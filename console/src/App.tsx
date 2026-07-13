@@ -1,15 +1,9 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Toaster } from "@/components/ui/sonner"
 import { AppShell } from "@/components/layout/AppShell"
 import { ConnectionProvider } from "@/features/connection/connection-context"
+import { DataBrowserPage } from "@/features/data-browser/DataBrowserPage"
 import { QueryRunnerPage } from "@/features/query-runner/QueryRunnerPage"
-
-function PagePlaceholder({ title }: { title: string }) {
-  return (
-    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-      {title} — coming up next
-    </div>
-  )
-}
 
 export default function App() {
   return (
@@ -27,10 +21,11 @@ export default function App() {
             <QueryRunnerPage />
           </TabsContent>
           <TabsContent value="data" className="h-full">
-            <PagePlaceholder title="Data browser" />
+            <DataBrowserPage />
           </TabsContent>
         </AppShell>
       </Tabs>
+      <Toaster position="bottom-right" />
     </ConnectionProvider>
   )
 }
