@@ -205,6 +205,11 @@ and waiting requests. Reserved slots include connections being established or
 validated. Loopback scrapes need no credential. A non-loopback management
 listener requires `x-hasura-admin-secret`.
 
+Every response carries `x-request-id`, taken from a valid `traceparent`
+header or generated. Log lines for failures carry the same id and the
+PostgreSQL SQLSTATE. They never include database messages, row values,
+headers or connection settings.
+
 ### PostgreSQL bigint and numeric
 
 PostgreSQL `bigint` columns use the GraphQL `bigint` scalar. GraphQL

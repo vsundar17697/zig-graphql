@@ -315,7 +315,7 @@ fn connectionWorker(allocator: std.mem.Allocator, queue: *ConnectionQueue, ctx: 
         defer _ = ctx.metrics.active.fetchSub(1, .monotonic);
 
         handleConnection(allocator, io, stream, ctx, idle_ms, read_ms, write_ms, max_requests) catch |err| {
-            if (err != error.HttpConnectionClosing) std.log.err("request handling failed: {t}", .{err});
+            if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         };
     }
 }
@@ -373,7 +373,7 @@ fn handleConnection(
             return err;
         };
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
-        routes.resetCors();
+        routes.beginRequest(io, request.head_buffer);
         if (index + 1 == max_requests) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;

@@ -986,7 +986,7 @@ const project = {
     },
     {
      "id": "G1.05",
-     "state": "P0",
+     "state": "Partial",
      "name": "Redacted diagnostics",
      "test": "Correlate failures by trace and SQLSTATE. No fixture secrets in any output.",
      "edge": "FK details, headers, HTTP 200 errors, exporter outage."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Server log checked for markers across FK failure, trigger NOTICE/WARNING, bad headers and HTTP 200 errors: none leaked, trace id and SQLSTATE present. No telemetry exporter exists, so the exporter-outage case is open",
+   "lesson": "Log fixed vocabularies, never libpq messages.",
+   "link": "../../test/integration/snapshot_e2e.py",
+   "id": "G1.05"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

@@ -339,7 +339,7 @@ fn handleMutationOperation(
     // The writes are durable from here on; a failure below must not look like
     // a rejected mutation in diagnostics.
     respondMutation(a, request, media, ctx, root_fields, operations, result.value) catch |err| {
-        std.log.err("mutation committed but its response failed: {t}", .{err});
+        std.log.err("mutation committed but its response failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         return err;
     };
 }
@@ -404,6 +404,10 @@ fn projectMutationResponse(a: std.mem.Allocator, root: pg_gql.graphql_parser.Fie
 
 fn respondEnvelope(request: *std.http.Server.Request, a: std.mem.Allocator, media: Media, status: std.http.Status, envelope: std.json.Value) !void {
     const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
+    // Failures answered with HTTP 200 must still be visible.
+    if (envelope.object.get("errors")) |errors| std.log.warn("graphql request failed trace={s} status={d} errors={d}", .{
+        pg_gql.pg_wire.trace.id(), @backingInt(status), errors.array.items.len,
+    });
     return routes.respond(request, text, .{
         .status = status,
         .extra_headers = &.{

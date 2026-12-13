@@ -297,8 +297,38 @@ fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.S
 threadlocal var cors_origin: ?[]const u8 = null;
 threadlocal var cors_buffer: [startup_policy.max_origin]u8 = undefined;
 
-pub fn resetCors() void {
+threadlocal var request_id: [32]u8 = undefined;
+
+/// Resets per-request response state. A valid incoming `traceparent` keeps the
+/// caller's trace id; otherwise one is generated.
+pub fn beginRequest(io: std.Io, head: []const u8) void {
     cors_origin = null;
+    var headers = std.http.HeaderIterator.init(head);
+    const inherited = while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "traceparent")) break traceId(header.value);
+    } else null;
+    if (inherited) |value| {
+        request_id = value.*;
+    } else {
+        var bytes: [16]u8 = undefined;
+        io.random(&bytes);
+        request_id = std.fmt.bytesToHex(bytes, .lower);
+    }
+    pg_gql.pg_wire.trace.set(&request_id);
+}
+
+/// `00-<32 hex>-<16 hex>-<2 hex>`; anything else is ignored, never logged.
+fn traceId(value: []const u8) ?*const [32]u8 {
+    if (value.len != 55 or !std.mem.startsWith(u8, value, "00-") or value[35] != '-' or value[52] != '-') return null;
+    for (value[3..35]) |c| if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return null;
+    return value[3..35];
+}
+
+test "only well-formed trace ids are adopted" {
+    const id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    try std.testing.expectEqualStrings(id, traceId("00-" ++ id ++ "-00f067aa0ba902b7-01").?);
+    for ([_][]const u8{ "", id, "00-" ++ id, "01-" ++ id ++ "-00f067aa0ba902b7-01", "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01", "00-secret-value-that-is-exactly-55-bytes-long-000000000000" }) |bad|
+        try std.testing.expect(traceId(bad) == null);
 }
 
 /// An early response must not drain an unread request body or interpret its
@@ -314,17 +344,20 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         request.head.keep_alive = false;
         request.head.expect = null;
     }
-    var with_cors = options;
+    var annotated = options;
     var headers: [8]std.http.Header = undefined;
+    var count = options.extra_headers.len;
+    std.debug.assert(count + 3 <= headers.len);
+    @memcpy(headers[0..count], options.extra_headers);
+    headers[count] = .{ .name = "x-request-id", .value = pg_gql.pg_wire.trace.id() };
+    count += 1;
     if (cors_origin) |origin| {
-        const count = options.extra_headers.len;
-        std.debug.assert(count + 2 <= headers.len);
-        @memcpy(headers[0..count], options.extra_headers);
         headers[count] = .{ .name = "access-control-allow-origin", .value = origin };
         headers[count + 1] = .{ .name = "vary", .value = "Origin" };
-        with_cors.extra_headers = headers[0 .. count + 2];
+        count += 2;
     }
-    return request.respond(body, with_cors);
+    annotated.extra_headers = headers[0..count];
+    return request.respond(body, annotated);
 }
 
 pub fn methodNotAllowed(request: *std.http.Server.Request, body: []const u8, allow: []const u8) !void {

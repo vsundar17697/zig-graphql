@@ -2,6 +2,7 @@
 //! which supersedes the native wire-protocol client of ADRs 0001/0002).
 
 const std = @import("std");
+const trace = @import("trace.zig");
 
 const c = @import("libpq");
 
@@ -166,6 +167,7 @@ pub const Connection = struct {
         const maybe_pg: ?*c.PGconn = c.PQconnectdbParams(keywords.items.ptr, values.items.ptr, 0);
         const pg = maybe_pg orelse return Error.OutOfMemory;
         errdefer c.PQfinish(pg);
+        _ = c.PQsetNoticeReceiver(pg, discardNotice, null);
 
         // Log at warn, not err, throughout this file: every failure here is
         // also reported to the caller as a Zig error, and the caller (not
@@ -175,7 +177,8 @@ pub const Connection = struct {
         // counts them), and several integration tests trigger these paths
         // deliberately.
         if (c.PQstatus(pg) != c.CONNECTION_OK) {
-            std.log.warn("postgres connection failed: {s}", .{trimmed(c.PQerrorMessage(pg))});
+            // libpq's message can name hosts, users and databases.
+            std.log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
             return Error.ConnectionFailed;
         }
 
@@ -292,7 +295,7 @@ pub const Connection = struct {
         const handle = self.cancel_handle orelse return;
         var err_buf: [256]u8 = undefined;
         if (c.PQcancel(handle, &err_buf, err_buf.len) == 0) {
-            std.log.warn("postgres cancel request failed: {s}", .{trimmed(@ptrCast(&err_buf))});
+            std.log.warn("postgres cancel request failed trace={s}", .{trace.id()});
         }
     }
 
@@ -374,15 +377,16 @@ pub const Connection = struct {
     fn resultFailure(self: *Connection, res: *c.PGresult) Error {
         if (c.PQstatus(self.pg) != c.CONNECTION_OK) return self.transportFailure();
         const sqlstate = c.PQresultErrorField(res, c.PG_DIAG_SQLSTATE);
-        std.log.warn("postgres error [{s}]: {s}", .{
+        // Never the message or detail: they quote row values.
+        std.log.warn("postgres error trace={s} sqlstate={s}", .{
+            trace.id(),
             if (sqlstate != null) std.mem.span(@as([*:0]const u8, @ptrCast(sqlstate))) else "-----",
-            trimmed(c.PQresultErrorMessage(res)),
         });
         return Error.ServerError;
     }
 
-    fn transportFailure(self: *Connection) Error {
-        std.log.warn("postgres connection lost: {s}", .{trimmed(c.PQerrorMessage(self.pg))});
+    fn transportFailure(_: *Connection) Error {
+        std.log.warn("postgres connection lost trace={s}", .{trace.id()});
         return Error.ConnectionLost;
     }
 };
@@ -400,9 +404,19 @@ fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) std.mem.
     return values;
 }
 
-/// libpq error messages arrive NUL-terminated with a trailing newline.
-fn trimmed(message: [*c]const u8) []const u8 {
-    if (message == null) return "(no message)";
-    const span = std.mem.span(@as([*:0]const u8, @ptrCast(message)));
-    return std.mem.trimEnd(u8, span, "\n");
+/// A fixed vocabulary for connection failures, safe to log.
+fn connectionFailure(message: [*c]const u8) []const u8 {
+    const text = if (message == null) "" else std.mem.span(@as([*:0]const u8, @ptrCast(message)));
+    for ([_][2][]const u8{
+        .{ "password authentication", "authentication" },
+        .{ "no password supplied", "authentication" },
+        .{ "certificate", "tls" },
+        .{ "SSL", "tls" },
+        .{ "timeout expired", "timeout" },
+        .{ "does not exist", "missing-database-or-role" },
+    }) |known| if (std.mem.indexOf(u8, text, known[0]) != null) return known[1];
+    return "unreachable";
 }
+
+/// libpq's default receiver prints notices, which can quote row values.
+fn discardNotice(_: ?*anyopaque, _: ?*const c.PGresult) callconv(.c) void {}

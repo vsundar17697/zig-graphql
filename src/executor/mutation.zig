@@ -79,7 +79,7 @@ fn executeOperations(
 fn rollbackQuietly(connection: *pg_wire.Connection) void {
     // A rejected COMMIT has already ended the transaction.
     if (connection.isIdle()) return;
-    connection.rollback() catch |err| std.log.warn("rollback failed: {t}", .{err});
+    connection.rollback() catch |err| std.log.warn("rollback failed trace={s}: {t}", .{ pg_wire.trace.id(), err });
 }
 
 /// Runs an ndc_ir.MutationRequest as one all-or-nothing transaction: `BEGIN`,

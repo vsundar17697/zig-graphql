@@ -47,6 +47,6 @@ for version in TLSv1.3 TLSv1.2; do
     echo "server accepted a certificate for another host" >&2
     exit 1
   fi
-  grep -q "does not match host name" "$certs/wrong-host.log" || { cat "$certs/wrong-host.log" >&2; exit 1; }
+  grep -q "category=tls" "$certs/wrong-host.log" || { cat "$certs/wrong-host.log" >&2; exit 1; }
 done
 echo "TLS 1.3 and 1.2 passed"

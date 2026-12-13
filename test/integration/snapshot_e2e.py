@@ -585,6 +585,55 @@ def verify_dev_mode(env, snapshot):
         process.wait(timeout=5)
 
 
+def verify_redaction(env, snapshot, db, log_path):
+    """No request, row or credential value reaches the log; failures correlate."""
+    marker = "SECRETMARKER"
+    sql(db, f"""
+        CREATE FUNCTION leak_probe() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE NOTICE '%', NEW.title;
+            RAISE WARNING '%', NEW.title;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER leak_probe BEFORE INSERT ON task FOR EACH ROW EXECUTE FUNCTION leak_probe();
+    """)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env = dict(env, PG_GQL_SCHEMA_FILE=str(snapshot), PG_GQL_LISTEN_PORT=str(port))
+    trace = "4bf92f3577b34da6a3ce929d0e0e4736"
+    traced = {**ADMIN_HEADERS, "traceparent": f"00-{trace}-00f067aa0ba902b7-01"}
+    with open(log_path, "w") as log:
+        process = subprocess.Popen([SERVER], env=env, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    request(port, "/healthz")
+                    break
+                except URLError:
+                    assert process.poll() is None and time.monotonic() < deadline, "server not ready"
+                    time.sleep(0.05)
+            # A missing parent row: PostgreSQL's detail quotes the key and row.
+            status, headers = status_of(port, "/graphql", traced, payload={"query":
+                'mutation { insert_task(objects: [{id: 424242, project_id: 909090909, title: "%s"}]) { affected_rows } }' % marker})
+            assert status == 200 and headers["x-request-id"] == trace, (status, headers)
+            _, headers = status_of(port, "/graphql", {"x-hasura-admin-secret": marker, "traceparent": marker},
+                                   payload={"query": "{ __typename }"})
+            assert len(headers["x-request-id"]) == 32, headers
+            status_of(port, "/graphql", {"Authorization": f"Bearer {marker}"}, payload={"query": "{ __typename }"})
+            status_of(port, "/graphql", ADMIN_HEADERS, payload={"query": "{ %s }" % marker})
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            sql(db, "DROP TRIGGER leak_probe ON task; DROP FUNCTION leak_probe();")
+    text = Path(log_path).read_text()
+    assert f"postgres error trace={trace} sqlstate=23503" in text, text
+    assert f"graphql request failed trace={trace}" in text, text
+    for secret in (marker, "909090909", "424242", "snapshot-e2e-admin", "Key ("):
+        assert secret not in text, (secret, text)
+
+
 def verify_analyst(graphql):
     headers = member_headers(1, role="analyst")
 
@@ -918,6 +967,7 @@ def main():
         export(env, snapshot)
         verify_startup_matrix(env, snapshot)
         verify_dev_mode(env, snapshot)
+        verify_redaction(env, snapshot, db, Path(directory) / "server.log")
         with serve(dict(env, PG_GQL_MANAGEMENT_HOST="0.0.0.0"), snapshot) as graphql:
             exposed = next(reversed(MANAGEMENT.values()))
             assert status_of(exposed, "/metrics")[0] == 401
