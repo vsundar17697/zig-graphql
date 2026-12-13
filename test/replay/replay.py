@@ -109,10 +109,11 @@ def permissions_to_hasura(metadata, admin):
                     "allow_aggregations": grant.get("allow_aggregates", False)}}})
 
 
-def run_engines(cases, metadata, seed, configure=None, prepare=None):
+def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql"):
     """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`.
     `prepare(admin, environment)` instead returns that metadata, made from what
-    v2 holds; the environment reaches pg-gql's database."""
+    v2 holds; the environment reaches pg-gql's database. Another `login`, a role
+    the seed creates, is what both engines read and write as."""
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
         net = "pg-gql-replay-" + uuid.uuid4().hex
@@ -141,9 +142,12 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None):
             psql("pggql", f"CREATE DATABASE {database}")
             psql(database, seed)
         bind("zig", "127.0.0.1", port(db, 5432), "pggql", key)
+        if login != "pggql":
+            psql("pggql", f"ALTER ROLE {login} LOGIN PASSWORD '{key}'")
 
         env_flags = dict(FLAGS, HASURA_GRAPHQL_ADMIN_SECRET=key,
-                         HASURA_GRAPHQL_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")
+                         HASURA_GRAPHQL_DATABASE_URL=f"postgres://{login}:{key}@fixture:5432/hge",
+                         HASURA_GRAPHQL_METADATA_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")
         hge = start("-p", "127.0.0.1::8080",
                     *[item for k, v in env_flags.items() for item in ("-e", f"{k}={v}")], HASURA)
         hasura_url = "http://127.0.0.1:" + port(hge, 8080)
@@ -159,7 +163,7 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None):
         if prepare:
             clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
             metadata = prepare(admin, dict(clean, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key,
-                                           PG_GQL_DB_NAME="zig", PG_GQL_ADMIN_SECRET=key))
+                                           PG_GQL_DB_NAME="zig", PG_GQL_DB_USER=login, PG_GQL_ADMIN_SECRET=key))
 
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
             json.dump(metadata, handle)
@@ -167,7 +171,7 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None):
         zig_port = free_port()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
         process = subprocess.Popen([str(ROOT / "zig-out/bin/pg-gql-server")], env=dict(
-            env, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME="zig",
+            env, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME="zig", PG_GQL_DB_USER=login,
             PG_GQL_ADMIN_SECRET=key, PG_GQL_METADATA_FILE=handle.name,
             PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=zig_port),
             stdout=subprocess.DEVNULL, stderr=sys.stderr)

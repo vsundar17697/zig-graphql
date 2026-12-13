@@ -213,6 +213,16 @@ Both URLs must be `https`, or `http` to the same machine. Unlike v2, neither
 tokens nor the hook can make an administrator, and hook answers are not cached.
 One issuer is supported, with claims under `https://hasura.io/jwt/claims`.
 
+## Role composition
+
+A grant with `"columns": []` and write permissions is write-only. A permission
+filter may use `{"_exists": {"_table": "t", "_where": {...}}}`.
+`inherited_roles: [{"name": "n", "roles": ["a", "b"]}]` composes roles as v2
+does: cells no parent shows read as null. Where parents scope a table's rows
+differently, only one agreed write grant is kept, and computed fields needing the
+whole row are not offered. Writes publish the session as `hasura.user` for
+triggers and row-level security; an administrator's carries only the role.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

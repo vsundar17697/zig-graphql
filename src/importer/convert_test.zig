@@ -127,7 +127,7 @@ test "anything the native grant cannot express exactly blocks the whole import" 
         .{ .{ .update = "{\"columns\":[\"title\"]," ++ owner ++ ",\"check\":{\"title\":{\"_neq\":\"\"}}}" }, "update_permissions[0].permission.check" },
         .{ .{ .delete = "{\"filter\":{}}" }, "delete_permissions[0].permission.filter" },
         .{ .{ .select = "{\"title\":{\"_like\":\"a%\"}}" }, "filter.title._like" },
-        .{ .{ .select = "{\"_exists\":{\"_table\":\"account\",\"_where\":{}}}" }, "filter._exists" },
+        .{ .{ .select = "{\"_exists\":{\"_table\":\"untracked\",\"_where\":{}}}" }, "filter._exists" },
         .{ .{ .select = "{\"_or\":[]}" }, "filter._or" },
         .{ .{ .select = "{\"user_id\":{\"_in\":\"X-Hasura-Allowed-Ids\"}}" }, "filter.user_id._in" },
         // The filter reaches this table again, so a title change could leave it.

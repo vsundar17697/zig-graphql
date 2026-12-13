@@ -126,19 +126,35 @@ fn nestedAlias(collection: []const u8, outer_alias: []const u8) []const u8 {
 /// don't drift.
 fn appendJoinConjuncts(
     allocator: std.mem.Allocator,
+    schema_model: *const schema.SchemaModel,
     out: *std.ArrayListUnmanaged(ast.SqlExpr),
     rel: ndc_ir.Relationship,
+    source_collection: []const u8,
     source_alias: []const u8,
     target_alias: []const u8,
 ) Error!void {
+    const source = schema_model.collections.get(source_collection) orelse return Error.UnknownCollection;
+    const target = schema_model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
     var mapping_it = rel.column_mapping.iterator();
     while (mapping_it.next()) |mapping| {
         try out.append(allocator, .{ .binary = .{
-            .column = .{ .table_alias = target_alias, .column = mapping.value_ptr.* },
+            .column = .{ .table_alias = target_alias, .column = try target.joinColumn(allocator, mapping.value_ptr.*) },
             .op = .eq,
-            .rhs = .{ .column = .{ .table_alias = source_alias, .column = mapping.key_ptr.* } },
+            .rhs = .{ .column = .{ .table_alias = source_alias, .column = try source.joinColumn(allocator, mapping.key_ptr.*) } },
         } });
     }
+}
+
+/// A predicate over `collection` read as `alias`.
+pub fn condition(
+    allocator: std.mem.Allocator,
+    query: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    collection: []const u8,
+    alias: []const u8,
+    expr: ndc_ir.Expression,
+) Error!ast.SqlExpr {
+    return translateExpr(allocator, query, schema_model, collection, alias, expr);
 }
 
 /// `query`/`schema_model` are threaded through purely to resolve relationship
@@ -295,7 +311,7 @@ pub fn translateExpr(
             const target_name = switch (e.in_collection) {
                 .related => |r| blk: {
                     const rel = resolveRelationship(query, schema_model, current_collection, r.relationship) orelse return Error.UnknownRelationship;
-                    try appendJoinConjuncts(allocator, &conjuncts, rel, alias, nestedAlias(rel.target_collection, alias));
+                    try appendJoinConjuncts(allocator, schema_model, &conjuncts, rel, current_collection, alias, nestedAlias(rel.target_collection, alias));
                     break :blk rel.target_collection;
                 },
                 .unrelated => |u| u.collection,
@@ -311,7 +327,7 @@ pub fn translateExpr(
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias, .columns = target_collection.columns, .computed = target_collection.computed },
+                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias, .columns = target_collection.columns, .computed = target_collection.computed, .mask = target_collection.mask },
                 .where = if (conjuncts.items.len > 0) .{ .and_ = try conjuncts.toOwnedSlice(allocator) } else null,
             };
             return .{ .exists = sub_select };
@@ -322,7 +338,7 @@ pub fn translateExpr(
             const target = schema_model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
             const object = schema_model.object_types.get(target.object_type) orelse return Error.UnknownCollection;
             var conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-            try appendJoinConjuncts(allocator, &conjuncts, rel, alias, target_alias);
+            try appendJoinConjuncts(allocator, schema_model, &conjuncts, rel, current_collection, alias, target_alias);
             if (a.filter) |filter|
                 try conjuncts.append(allocator, try translateExpr(allocator, query, schema_model, rel.target_collection, target_alias, filter.*));
 
@@ -334,7 +350,7 @@ pub fn translateExpr(
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed },
+                .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed, .mask = target.mask },
                 .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
             };
             const aggregate = try allocator.create(ast.AggregateExists);
@@ -407,7 +423,7 @@ fn translateOrderValue(
     const target = model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
     const target_alias = nestedAlias(rel.target_collection, alias);
     var conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-    try appendJoinConjuncts(allocator, &conjuncts, rel, alias, target_alias);
+    try appendJoinConjuncts(allocator, model, &conjuncts, rel, current, alias, target_alias);
     if (element.path_predicates.len != 0) {
         if (element.path_predicates[depth]) |predicate| {
             try conjuncts.append(allocator, try translateExpr(allocator, query, model, rel.target_collection, target_alias, predicate));
@@ -415,7 +431,7 @@ fn translateOrderValue(
     }
     const related = try allocator.create(ast.RelatedOrder);
     related.* = .{
-        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed },
+        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed, .mask = target.mask },
         .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
         .value = try translateOrderValue(allocator, query, model, element, rel.target_collection, target_alias, depth + 1),
         .aggregate_limit = if (is_aggregate_target) element.aggregate_limit else null,
@@ -538,7 +554,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                 // Fold the FK join condition into the nested select's WHERE, ANDed
                 // with whatever predicate the nested query already carries.
                 var join_conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-                try appendJoinConjuncts(allocator, &join_conjuncts, rel, alias, target_alias);
+                try appendJoinConjuncts(allocator, schema_model, &join_conjuncts, rel, query.collection, alias, target_alias);
                 if (nested_rsq.select.where) |existing| try join_conjuncts.append(allocator, existing);
 
                 var joined_select = nested_rsq.select.*;
@@ -581,6 +597,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     .alias = target_alias,
                     .columns = target.columns,
                     .computed = target.computed,
+                    .mask = target.mask,
                     .function = try functionArguments(allocator, computed.call),
                     .function_row = row,
                 };
@@ -660,9 +677,9 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
     select.* = .{
         .items = try items.toOwnedSlice(allocator),
         .from = if (query.function) |call|
-            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .computed = collection.computed, .function = try functionArguments(allocator, call), .template = call.template }
+            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .computed = collection.computed, .function = try functionArguments(allocator, call), .template = call.template, .mask = collection.mask }
         else
-            .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns, .computed = collection.computed },
+            .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns, .computed = collection.computed, .mask = collection.mask },
         .where = where,
         .order_by = order_by,
         .distinct_on = distinct_on,

@@ -1218,7 +1218,7 @@ const project = {
     },
     {
      "id": "G3.09",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Role permissions · B2",
      "test": "Independent grants, presets, inherited roles and row checks match across two tenants with least-privilege DB access.",
      "edge": "Write-only role, masked columns, nested exists, RLS, upsert conflicts."
@@ -2190,6 +2190,14 @@ const project = {
    "lesson": "Configuration, never the token, picks the key type; keys refresh off the request path and expire an hour after the provider goes away",
    "link": "../../test/http/auth_e2e.py",
    "id": "G3.08"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Role permissions: `permission_compare.py` imports v2 metadata and matches it for write-only and inherited roles with cell masking, `_exists`, upserts and `hasura.user`, also as a least-privileged login with row-level security. Open: update, delete and insert filters independent of the select filter are still refused by import",
+   "lesson": "Every read of a masked table renders from a narrowed source",
+   "link": "../../test/permission/permission_compare.py",
+   "id": "G3.09"
   }
  ],
  "reference": [

@@ -180,6 +180,22 @@ fn predicateJoins(
     }
 }
 
+/// A grant and those it reads through.
+fn readingGrants(arena: Allocator, grant: Grant) ![]const Grant {
+    const parents = grant.reads orelse &.{};
+    const out = try arena.alloc(Grant, parents.len + 1);
+    out[0] = grant;
+    @memcpy(out[1..], parents);
+    return out;
+}
+
+/// `reads` appears only where roles are composed, so other digests keep.
+fn grantText(arena: Allocator, grant: Grant) ![]const u8 {
+    var value = try std.json.parseFromSliceLeaky(Value, arena, try canonical(arena, grant), .{});
+    if (grant.reads == null) _ = value.object.orderedRemove("reads");
+    return canonical(arena, value);
+}
+
 fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const engine.Role) !Digest {
     var grants: std.ArrayListUnmanaged([]const u8) = .empty;
     var used: std.StringArrayHashMapUnmanaged(void) = .empty;
@@ -190,10 +206,12 @@ fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const
         grant.relationships = try sorted(arena, grant.relationships);
         if (grant.insert_columns) |columns| grant.insert_columns = try sorted(arena, columns);
         if (grant.update_columns) |columns| grant.update_columns = try sorted(arena, columns);
-        try grants.append(arena, try canonical(arena, grant));
-        for (grant.relationships) |name| _ = try joins(arena, model, &used, grant.collection, name);
-        for ([_]?Value{ grant.predicate, grant.insert_predicate, grant.update_predicate }) |configured| {
-            if (configured) |predicate| try predicateJoins(arena, model, &used, grant.collection, predicate);
+        try grants.append(arena, try grantText(arena, grant));
+        for (try readingGrants(arena, grant)) |part| {
+            for (part.relationships) |name| _ = try joins(arena, model, &used, part.collection, name);
+            for ([_]?Value{ part.predicate, part.insert_predicate, part.update_predicate }) |configured| {
+                if (configured) |predicate| try predicateJoins(arena, model, &used, part.collection, predicate);
+            }
         }
     }
     std.mem.sort([]const u8, grants.items, {}, lessString);

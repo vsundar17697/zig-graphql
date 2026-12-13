@@ -75,7 +75,8 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         try schema.metadata.compileRootNames(arena, &model, config);
     }
     const types = try graphql_schema.buildTypeSystem(arena, &model);
-    const compiled = try compileRoles(arena, &model, if (metadata) |config| config.roles else &.{});
+    const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, config.roles, config.inherited_roles) else &.{};
+    const compiled = try compileRoles(arena, &model, declared);
     return .{
         .model = model,
         .types = types,
@@ -102,16 +103,23 @@ pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, fiel
     return query;
 }
 
+/// The caller's `x-hasura-*` variables; an administrator's name only the role.
+fn sessionVariables(arena: std.mem.Allocator, session: ?Session) !std.json.Value {
+    if (session) |bound| return bound.claims.document(arena, bound.role.name);
+    var admin: std.json.ObjectMap = .empty;
+    try admin.put(arena, "x-hasura-role", .{ .string = "admin" });
+    return .{ .object = admin };
+}
+
+/// What a write's transaction publishes as `hasura.user`.
+pub fn sessionDocument(arena: std.mem.Allocator, session: ?Session) ![]const u8 {
+    return std.json.Stringify.valueAlloc(arena, try sessionVariables(arena, session), .{});
+}
+
 /// Fills a function's session argument, which no client can supply.
 fn withSession(arena: std.mem.Allocator, called: ndc_ir.FunctionCall, session: ?Session) !ndc_ir.FunctionCall {
     const name = called.session_argument orelse return called;
-    const variables: std.json.Value = if (session) |bound|
-        try bound.claims.document(arena, bound.role.name)
-    else variables: {
-        var admin: std.json.ObjectMap = .empty;
-        try admin.put(arena, "x-hasura-role", .{ .string = "admin" });
-        break :variables .{ .object = admin };
-    };
+    const variables = try sessionVariables(arena, session);
     const arguments = try arena.alloc(ndc_ir.FunctionCall.Argument, called.arguments.len + 1);
     @memcpy(arguments[0..called.arguments.len], called.arguments);
     arguments[called.arguments.len] = .{ .name = name, .value = variables, .scalar_type = "json" };
@@ -460,6 +468,7 @@ fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admi
 
 test {
     _ = roles;
+    _ = @import("inherit.zig");
     _ = commands;
     _ = endpoints;
     _ = tenancy;

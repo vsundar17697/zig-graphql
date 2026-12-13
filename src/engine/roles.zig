@@ -29,68 +29,96 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         var claim_names: std.StringHashMapUnmanaged(void) = .{};
         var writes: graphql_schema.ScopedWrites = .{};
         var aggregate_collections: std.ArrayListUnmanaged([]const u8) = .empty;
-        for (declaration.select) |grant| {
+        for (declaration.select) |declared_grant| {
+            // What the role may read of the table; `declared_grant` also writes.
+            const grant = try executor.select_policy.readView(arena, declared_grant);
             const collection = base.collections.get(grant.collection) orelse return error.InvalidGrant;
             const object = base.object_types.get(collection.object_type) orelse return error.InvalidGrant;
-            if (grant.columns.len == 0) return error.InvalidGrant;
-            for ([_]schema.metadata.FixedRowFilter{ grant.row_filter, grant.insert_check, grant.update_check }) |filter| {
+            // With no columns the role only writes: nothing of the rows is read.
+            const writes_only = grant.columns.len == 0;
+            const masked = declared_grant.reads != null;
+            for (declared_grant.reads orelse &.{}) |part| {
+                try executor.select_policy.validateRowFilter(object, part.row_filter);
+                try executor.select_policy.validateGrantPredicate(arena, base, object, part, &claim_names);
+                if (part.owner) |owner| {
+                    const column = object.fields.get(owner.column) orelse return error.InvalidGrant;
+                    if (!schema.metadata.validSessionClaimName(owner.claim) or
+                        column.array or !executor.select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
+                    try claim_names.put(arena, owner.claim, {});
+                }
+            }
+            if (writes_only and !masked and (grant.allow_aggregates or grant.relationships.len != 0 or
+                (declared_grant.insert_columns == null and declared_grant.update_columns == null and !declared_grant.allow_delete)))
+                return error.InvalidGrant;
+            for ([_]schema.metadata.FixedRowFilter{ declared_grant.row_filter, declared_grant.insert_check, declared_grant.update_check }) |filter| {
                 try executor.select_policy.validateRowFilter(object, filter);
             }
-            try executor.select_policy.validateGrantPredicate(arena, base, object, grant, &claim_names);
-            try executor.write_policy.validatePresets(object, grant);
-            if (grant.insert_check.map.count() > 0 and grant.insert_columns == null) return error.InvalidGrant;
-            if (grant.update_check.map.count() > 0 and grant.update_columns == null) return error.InvalidGrant;
-            if (grant.insert_predicate != null and grant.insert_columns == null) return error.InvalidGrant;
-            if (grant.update_predicate != null and grant.update_columns == null) return error.InvalidGrant;
+            try executor.select_policy.validateGrantPredicate(arena, base, object, declared_grant, &claim_names);
+            try executor.write_policy.validatePresets(object, declared_grant);
+            if (declared_grant.insert_check.map.count() > 0 and declared_grant.insert_columns == null) return error.InvalidGrant;
+            if (declared_grant.update_check.map.count() > 0 and declared_grant.update_columns == null) return error.InvalidGrant;
+            if (declared_grant.insert_predicate != null and declared_grant.insert_columns == null) return error.InvalidGrant;
+            if (declared_grant.update_predicate != null and declared_grant.update_columns == null) return error.InvalidGrant;
             const entry = try grants.getOrPut(arena, grant.collection);
             if (entry.found_existing) return error.DuplicateGrant;
-            entry.value_ptr.* = grant;
+            entry.value_ptr.* = declared_grant;
 
             var projection: schema.ObjectType = .{};
             // A grant names computed fields among its columns. One that returns
             // rows needs only the grant on the table it returns.
             var computed: std.ArrayListUnmanaged(schema.ComputedField) = .empty;
             for (collection.computed) |declared| {
+                // A masked table offers no computed field that needs the whole row.
+                if (masked and (declared.rows != null or !declared.isColumn())) continue;
                 if (declared.rows == null) for (grant.columns) |name| {
                     if (std.mem.eql(u8, name, declared.name)) try computed.append(arena, declared);
                 };
                 if (declared.rows) |target| for (declaration.select) |other| {
-                    if (std.mem.eql(u8, other.collection, target)) try computed.append(arena, declared);
+                    if (std.mem.eql(u8, other.collection, target) and other.columns.len != 0) try computed.append(arena, declared);
                 };
             }
             for (grant.columns) |name| {
                 if (collection.computedField(name)) |declared| {
                     if (declared.rows != null) return error.InvalidGrant;
-                    if (!declared.isColumn()) continue;
+                    if (!declared.isColumn()) {
+                        continue;
+                    }
                 }
                 const field = object.fields.get(name) orelse return error.InvalidGrant;
                 const column = try projection.fields.getOrPut(arena, name);
                 if (column.found_existing) return error.DuplicateGrantColumn;
                 column.value_ptr.* = field;
+                // A cell some parent does not show reads as null.
+                for (declared_grant.reads orelse &.{}) |part| {
+                    for (part.columns) |granted| {
+                        if (std.mem.eql(u8, granted, name)) break;
+                    } else column.value_ptr.nullable = true;
+                }
             }
-            if (grant.owner) |owner| {
+            if (declared_grant.owner) |owner| {
                 const column = object.fields.get(owner.column) orelse return error.InvalidGrant;
                 if (!schema.metadata.validSessionClaimName(owner.claim) or
                     column.array or !executor.select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
                 try claim_names.put(arena, owner.claim, {});
             }
-            for (grant.insert_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
-            for (grant.update_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
-            try executor.write_policy.validateWriteScope(grant);
-            if (collection.read_only and (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete))
+            for (declared_grant.insert_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
+            for (declared_grant.update_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
+            try executor.write_policy.validateWriteScope(declared_grant);
+            if (collection.read_only and (declared_grant.insert_columns != null or declared_grant.update_columns != null or declared_grant.allow_delete))
                 return error.InvalidGrant;
-            if (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete) {
-                const owner_column = if (grant.owner) |owner| owner.column else null;
+            if (declared_grant.insert_columns != null or declared_grant.update_columns != null or declared_grant.allow_delete) {
+                const owner_column = if (declared_grant.owner) |owner| owner.column else null;
                 if (owner_column) |column| {
-                    if (grant.insert_columns != null and object.fields.get(column).?.is_generated) return error.InvalidGrant;
+                    if (declared_grant.insert_columns != null and object.fields.get(column).?.is_generated) return error.InvalidGrant;
                 }
                 try writes.put(arena, grant.collection, .{
-                    .insert = if (grant.insert_columns) |names|
-                        try insertColumns(arena, object, owner_column, names, grant.allow_explicit_owner)
+                    .insert = if (declared_grant.insert_columns) |names|
+                        try insertColumns(arena, object, owner_column, names, declared_grant.allow_explicit_owner)
                     else
                         null,
-                    .update = if (grant.update_columns) |names| try writableColumns(arena, object, owner_column, names) else null,
-                    .delete = grant.allow_delete,
+                    .update = if (declared_grant.update_columns) |names| try writableColumns(arena, object, owner_column, names) else null,
+                    .delete = declared_grant.allow_delete,
+                    .readable = !writes_only,
                 });
             }
             var scoped_collection = collection;
@@ -100,13 +128,14 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             if (grant.allow_aggregates) try aggregate_collections.append(arena, grant.collection);
         }
 
-        for (declaration.select) |grant| {
+        for (declaration.select) |declared_grant| {
+            const grant = try executor.select_policy.readView(arena, declared_grant);
             if (grant.relationships.len == 0) continue;
             const server = base.relationships.get(grant.collection) orelse return error.InvalidGrant;
             var allowed: ndc_ir.RelationshipMap = .{};
             for (grant.relationships) |name| {
                 const rel = server.get(name) orelse return error.InvalidGrant;
-                if (!grants.contains(rel.target_collection) or rel.column_mapping.count() == 0) return error.InvalidGrant;
+                if (!readable(grants, rel.target_collection) or rel.column_mapping.count() == 0) return error.InvalidGrant;
                 const entry = try allowed.getOrPut(arena, name);
                 if (entry.found_existing) return error.DuplicateGrantRelationship;
                 entry.value_ptr.* = rel;
@@ -116,10 +145,10 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
 
         for (declaration.functions) |name| {
             const function = base.functions.get(name) orelse return error.InvalidGrant;
-            if (!function.mutation or !grants.contains(function.collection)) return error.InvalidGrant;
+            if (!function.mutation or !readable(grants, function.collection)) return error.InvalidGrant;
         }
         for (base.functions.keys(), base.functions.values()) |name, function| {
-            if (!grants.contains(function.collection)) continue;
+            if (!readable(grants, function.collection)) continue;
             if (function.mutation) {
                 for (declaration.functions) |allowed| {
                     if (std.mem.eql(u8, allowed, name)) break;
@@ -140,6 +169,11 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         };
     }
     return roles;
+}
+
+fn readable(grants: std.StringHashMapUnmanaged(Grant), collection: []const u8) bool {
+    const grant = grants.get(collection) orelse return false;
+    return grant.columns.len != 0 or grant.reads != null;
 }
 
 fn insertColumns(

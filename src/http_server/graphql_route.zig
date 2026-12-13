@@ -533,7 +533,10 @@ fn handleMutationOperation(
         };
     }
 
-    const mutation_request = pg_gql.ndc_ir.MutationRequest{ .operations = operations };
+    const mutation_request = pg_gql.ndc_ir.MutationRequest{
+        .operations = operations,
+        .session = if (read_only) null else try engine.sessionDocument(a, session),
+    };
 
     var invocation: engine.Invocation = .{};
     const procedures = try invocation.bind(a, &ctx.commands, operations, session, engine.surface(ctx.schema_model, ctx.type_system));

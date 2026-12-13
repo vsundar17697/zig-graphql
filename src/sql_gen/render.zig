@@ -17,6 +17,7 @@ pub const Error = std.mem.Allocator.Error;
 const Buffers = struct {
     sql: std.ArrayListUnmanaged(u8) = .empty,
     params: std.ArrayListUnmanaged(ast.Value) = .empty,
+    masks: []const ast.Mask = &.{},
 };
 
 /// Writes `"name"` with embedded double-quotes doubled, the standard SQL
@@ -497,8 +498,8 @@ fn appendScan(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast.S
 /// NDC QueryResponse RowSet shape directly — see
 /// docs/decisions/0003-json-shaping-sql-in-generator.md and
 /// docs/decisions/0008-aggregate-rendering.md.
-pub fn renderRowSet(allocator: std.mem.Allocator, rsq: *const ast.RowSetQuery) Error!RenderedSql {
-    var bufs = Buffers{};
+pub fn renderRowSet(allocator: std.mem.Allocator, rsq: *const ast.RowSetQuery, masks: []const ast.Mask) Error!RenderedSql {
+    var bufs = Buffers{ .masks = masks };
     try appendRowSet(&bufs, allocator, rsq, false);
     return .{
         .sql = try bufs.sql.toOwnedSlice(allocator),
@@ -513,8 +514,52 @@ fn writeTableRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator,
 }
 
 /// A table to read from, under the API's column names.
+/// The table as a composed role reads it: only the rows some parent admits,
+/// and null in a cell none of those parents shows. Joins read the raw copies.
+fn writeMasked(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef, mask: ast.Mask) Error!void {
+    try bufs.sql.appendSlice(allocator, "(SELECT ");
+    var first = true;
+    for ([_][]const []const u8{ mask.columns, mask.computed }) |names| for (names) |name| {
+        if (!first) try bufs.sql.appendSlice(allocator, ", ");
+        first = false;
+        const when: ?ast.SqlExpr = for (mask.cells) |cell| {
+            if (std.mem.eql(u8, cell.column, name)) break cell.when;
+        } else null;
+        if (when) |condition| {
+            try bufs.sql.appendSlice(allocator, "CASE WHEN ");
+            try renderExpr(bufs, allocator, condition);
+            try bufs.sql.appendSlice(allocator, " THEN ");
+        }
+        try writeIdent(&bufs.sql, allocator, ast.masked_alias);
+        try bufs.sql.append(allocator, '.');
+        try writeIdent(&bufs.sql, allocator, name);
+        if (when != null) try bufs.sql.appendSlice(allocator, " END");
+        try bufs.sql.appendSlice(allocator, " AS ");
+        try writeIdent(&bufs.sql, allocator, name);
+        if (when == null) continue;
+        try bufs.sql.appendSlice(allocator, ", ");
+        try writeIdent(&bufs.sql, allocator, ast.masked_alias);
+        try bufs.sql.append(allocator, '.');
+        try writeIdent(&bufs.sql, allocator, name);
+        try bufs.sql.appendSlice(allocator, " AS ");
+        try writeIdent(&bufs.sql, allocator, try std.fmt.allocPrint(allocator, "__pg_gql_raw_{s}", .{name}));
+    };
+    try bufs.sql.appendSlice(allocator, " FROM ");
+    var unmasked = table;
+    unmasked.mask = null;
+    try writeSource(bufs, allocator, unmasked);
+    try bufs.sql.appendSlice(allocator, " AS ");
+    try writeIdent(&bufs.sql, allocator, ast.masked_alias);
+    if (mask.filter) |filter| {
+        try bufs.sql.appendSlice(allocator, " WHERE ");
+        try renderExpr(bufs, allocator, filter);
+    }
+    try bufs.sql.append(allocator, ')');
+}
+
 fn writeSource(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
     const buf = &bufs.sql;
+    if (table.mask) |index| return writeMasked(bufs, allocator, table, bufs.masks[index]);
     const computed = table.computed.len != 0;
     const wrapped = computed or table.columns.len != 0 or table.written;
     if (wrapped) {
@@ -830,7 +875,7 @@ test "renders a scalar-only select with no predicate" {
         .from = .{ .schema = "public", .table = "album", .alias = "album" },
     };
 
-    const rendered = try renderRowSet(allocator, &.{ .select = &select });
+    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -858,7 +903,7 @@ test "renders a WHERE clause with and_/not_ nesting and correct param ordering" 
         .where = .{ .and_ = &children },
     };
 
-    const rendered = try renderRowSet(allocator, &.{ .select = &select });
+    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -876,7 +921,7 @@ test "renders IN with one placeholder per value" {
         .where = .{ .in_ = .{ .column = .{ .table_alias = "album", .column = "Title" }, .values = &values } },
     };
 
-    const rendered = try renderRowSet(allocator, &.{ .select = &select });
+    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -897,7 +942,7 @@ test "renders order_by, limit and offset" {
         .offset = 5,
     };
 
-    const rendered = try renderRowSet(allocator, &.{ .select = &select });
+    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -929,7 +974,7 @@ test "renders a relationship field as a correlated subquery, forcing LIMIT 1 for
         .from = .{ .schema = "public", .table = "album", .alias = "album" },
     };
 
-    const rendered = try renderRowSet(allocator, &.{ .select = &select });
+    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -966,7 +1011,7 @@ test "renders an exists expression as EXISTS (SELECT ... FROM ... WHERE ...)" {
         .where = .{ .exists = &exists_select },
     };
 
-    const rendered = try renderRowSet(allocator, &.{ .select = &select });
+    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -990,7 +1035,7 @@ test "renders rows and aggregates together, computed over the same wrapped subqu
     };
     const rsq = ast.RowSetQuery{ .select = &select, .aggregates = &aggregates };
 
-    const rendered = try renderRowSet(allocator, &rsq);
+    const rendered = try renderRowSet(allocator, &rsq, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -1009,7 +1054,7 @@ test "aggregate-only query (no display fields) omits the 'rows' key" {
     const aggregates = [_]ast.AggregateItem{.{ .alias = "count", .expr = .star_count }};
     const rsq = ast.RowSetQuery{ .select = &select, .row_field_aliases = &.{}, .aggregates = &aggregates };
 
-    const rendered = try renderRowSet(allocator, &rsq);
+    const rendered = try renderRowSet(allocator, &rsq, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -1036,7 +1081,7 @@ test "row_field_aliases re-projects 't' so an aggregate-only column doesn't leak
     };
     const rsq = ast.RowSetQuery{ .select = &select, .row_field_aliases = &row_field_aliases, .aggregates = &aggregates };
 
-    const rendered = try renderRowSet(allocator, &rsq);
+    const rendered = try renderRowSet(allocator, &rsq, &.{});
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 

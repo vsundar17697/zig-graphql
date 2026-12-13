@@ -396,16 +396,20 @@ fn validateWritePredicate(expr: ndc_ir.Expression, object: schema.ObjectType, mo
         },
         .not_ => |child| try validateWritePredicate(child.*, object, model, collection, depth + 1),
         .exists => |exists| {
-            const name = switch (exists.in_collection) {
-                .related => |rel| rel.relationship,
-                .unrelated => return Error.InvalidWriteFilter,
+            // Only a permission names an unrelated collection; callers'
+            // predicates are refused one before they reach here.
+            const target_name = switch (exists.in_collection) {
+                .related => |rel| related: {
+                    const relationships = model.relationships.get(collection) orelse return Error.InvalidWriteFilter;
+                    const relationship = relationships.get(rel.relationship) orelse return Error.InvalidWriteFilter;
+                    if (relationship.column_mapping.count() == 0) return Error.InvalidWriteFilter;
+                    break :related relationship.target_collection;
+                },
+                .unrelated => |named| named.collection,
             };
-            const relationships = model.relationships.get(collection) orelse return Error.InvalidWriteFilter;
-            const relationship = relationships.get(name) orelse return Error.InvalidWriteFilter;
-            if (relationship.column_mapping.count() == 0) return Error.InvalidWriteFilter;
-            const target = model.collections.get(relationship.target_collection) orelse return Error.InvalidWriteFilter;
+            const target = model.collections.get(target_name) orelse return Error.InvalidWriteFilter;
             const target_object = model.object_types.get(target.object_type) orelse return Error.InvalidWriteFilter;
-            if (exists.predicate) |child| try validateWritePredicate(child.*, target_object, model, relationship.target_collection, depth + 1);
+            if (exists.predicate) |child| try validateWritePredicate(child.*, target_object, model, target_name, depth + 1);
         },
         .aggregate => |aggregate| {
             const relationships = model.relationships.get(collection) orelse return Error.InvalidWriteFilter;

@@ -201,6 +201,17 @@ pub const Collection = struct {
     computed: []const ComputedField = &.{},
     /// A logical model: rows only a native query produces, with no table.
     logical: bool = false,
+    /// Set while generating one statement: which of its masks narrows reads of
+    /// this table, and the columns that mask can null.
+    mask: ?u32 = null,
+    masked: []const []const u8 = &.{},
+
+    /// The column as a join reads it, past any mask.
+    pub fn joinColumn(self: Collection, arena: std.mem.Allocator, name: []const u8) std.mem.Allocator.Error![]const u8 {
+        for (self.masked) |column| if (std.mem.eql(u8, column, name))
+            return std.fmt.allocPrint(arena, "__pg_gql_raw_{s}", .{name});
+        return name;
+    }
 
     pub fn computedField(self: Collection, name: []const u8) ?ComputedField {
         for (self.computed) |field| if (std.mem.eql(u8, field.name, name)) return field;

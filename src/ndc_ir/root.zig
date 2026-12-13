@@ -35,6 +35,7 @@ pub const BinaryOperator = expression.BinaryOperator;
 pub const UnaryOperator = expression.UnaryOperator;
 pub const binaryOperatorFromName = expression.binaryOperatorFromName;
 pub const ExistsExpression = expression.ExistsExpression;
+pub const Mask = @import("query.zig").Mask;
 pub const AggregateExists = expression.AggregateExists;
 pub const aggregate_value = expression.aggregate_value;
 pub const ExistsInCollection = expression.ExistsInCollection;

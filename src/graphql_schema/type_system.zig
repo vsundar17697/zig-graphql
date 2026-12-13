@@ -746,11 +746,11 @@ fn appendUpdateMany(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanage
     try fields.append(allocator, try buildProcedureField(allocator, ts, name, .{ .kind = .update_many, .collection = collection }));
 }
 
-fn buildMutationResponse(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8) Error!void {
+fn buildMutationResponse(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8, returning: bool) Error!void {
     const mutation_response_name = try concatName(allocator, "{s}_mutation_response", .{collection_name});
-    const response_fields = try allocator.alloc(ObjectField, 2);
+    const response_fields = try allocator.alloc(ObjectField, if (returning) 2 else 1);
     response_fields[0] = .{ .name = "affected_rows", .type = try nonNull(allocator, named("Int")) };
-    response_fields[1] = .{
+    if (returning) response_fields[1] = .{
         .name = "returning",
         .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(collection_name)))),
     };
@@ -791,13 +791,13 @@ fn buildScopedMutationFields(
         if (has_visible_key and (grant.update != null or grant.delete)) {
             try buildPkColumnsInput(allocator, ts, name, collection, visible);
         }
-        try buildMutationResponse(allocator, ts, name);
+        try buildMutationResponse(allocator, ts, name, grant.readable);
         if (grant.insert) |object| {
             try buildConflictInput(allocator, ts, name, collection, grant.update orelse .{});
             try buildWritableInput(allocator, ts, try concatName(allocator, "{s}_insert_input", .{name}), object);
             const procedure_name = try concatName(allocator, "insert_{s}", .{name});
             try fields.append(allocator, try buildProcedureField(allocator, ts, procedure_name, .{ .kind = .insert, .collection = name }));
-            try appendInsertOne(allocator, &fields, ts, schema_model, name);
+            if (grant.readable) try appendInsertOne(allocator, &fields, ts, schema_model, name);
         }
         if (grant.update) |object| {
             try buildWritableInput(allocator, ts, try concatName(allocator, "{s}_set_input", .{name}), object);
@@ -879,7 +879,14 @@ pub const ScopedWrites = std.StringHashMapUnmanaged(struct {
     insert: ?schema.ObjectType = null,
     update: ?schema.ObjectType = null,
     delete: bool = false,
+    /// False for a role that writes the collection but reads nothing from it.
+    readable: bool = true,
 });
+
+fn readable(writes: ScopedWrites, collection: []const u8) bool {
+    const grant = writes.get(collection) orelse return true;
+    return grant.readable;
+}
 
 pub fn buildScoped(
     allocator: std.mem.Allocator,
@@ -1025,21 +1032,21 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object = schema_model.object_types.get(collection.object_type) orelse continue;
-        try buildSelectColumnEnum(allocator, &ts, collection_name, object);
+        if (readable(writes, collection_name)) try buildSelectColumnEnum(allocator, &ts, collection_name, object);
     }
 
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object_type = schema_model.object_types.get(collection.object_type) orelse schema.ObjectType{};
 
-        try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped);
+        if (readable(writes, collection_name)) try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped);
         try buildBoolExp(allocator, &ts, schema_model, collection_name, object_type, scoped);
         if (aggregatesAllowed(scoped, collection_name)) try buildAggregateBoolExp(allocator, &ts, collection_name, object_type);
         try buildOrderBy(allocator, &ts, schema_model, collection_name, object_type, scoped);
         if (scoped == null and !collection.read_only) {
             try buildMutationInputs(allocator, &ts, collection_name, object_type);
             try buildConflictInput(allocator, &ts, collection_name, collection, object_type);
-            try buildMutationResponse(allocator, &ts, collection_name);
+            try buildMutationResponse(allocator, &ts, collection_name, true);
             try buildPkColumnsInput(allocator, &ts, collection_name, collection, object_type);
         }
         if (aggregatesAllowed(scoped, collection_name)) {
@@ -1052,7 +1059,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
 
     var query_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
     for (collection_names) |collection_name| {
-        if (schema_model.collections.get(collection_name).?.logical) continue;
+        if (schema_model.collections.get(collection_name).?.logical or !readable(writes, collection_name)) continue;
         try query_fields.append(allocator, .{
             .name = collection_name,
             .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(collection_name)))),
@@ -1082,6 +1089,9 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         }
     }
     try appendFunctions(allocator, &query_fields, &ts, schema_model, false, scoped);
+    // A query type may not be empty. v2 publishes the same placeholder.
+    if (query_fields.items.len == 0 and writes.count() > 0)
+        try query_fields.append(allocator, .{ .name = "no_queries_available", .type = try nonNull(allocator, named("String")) });
     try ts.register(allocator, ts.query_type_name, .{ .object = .{ .name = ts.query_type_name, .fields = try query_fields.toOwnedSlice(allocator) } });
 
     for (collection_names) |collection_name| {

@@ -115,9 +115,37 @@ pub fn applyRole(
     grants: GrantMap,
     claims: SessionClaims,
 ) Error!ndc_ir.Query {
-    const grant = grants.get(input.collection) orelse return Error.SelectDenied;
-    return (Planner{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims }).query(input, grant, 0);
+    const grant = try readView(arena, grants.get(input.collection) orelse return Error.SelectDenied);
+    if (grant.columns.len == 0) return Error.SelectDenied;
+    var reached: Reached = .{};
+    const planner: Planner = .{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims, .reached = &reached };
+    if (grant.reads != null) try reached.put(arena, grant.collection, grant);
+    var authorized = try planner.query(input, grant, 0);
+    authorized.masks = try planner.masks();
+    return authorized;
 }
+
+/// What a grant lets its role read. A composed grant reads through its parents,
+/// which its own scope (that of its writes) does not describe.
+pub fn readView(arena: std.mem.Allocator, grant: Grant) std.mem.Allocator.Error!Grant {
+    const parents = grant.reads orelse return grant;
+    var columns: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var relationships: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var out: Grant = .{ .collection = grant.collection, .columns = &.{}, .reads = parents };
+    for (parents) |parent| {
+        for (parent.columns) |name| try columns.put(arena, name, {});
+        for (parent.relationships) |name| try relationships.put(arena, name, {});
+        out.allow_aggregates = out.allow_aggregates or parent.allow_aggregates;
+        // The largest limit any parent states, as in v2.
+        if (parent.limit) |limit| out.limit = @max(out.limit orelse 0, limit);
+    }
+    out.columns = columns.keys();
+    out.relationships = relationships.keys();
+    return out;
+}
+
+/// The composed tables a read reaches, each of which needs its mask.
+const Reached = std.StringArrayHashMapUnmanaged(Grant);
 
 /// `applyRole` for the selection a mutation returns. The written rows are not
 /// filtered again, but what they reach is.
@@ -128,13 +156,18 @@ pub fn applyReturning(
     grants: GrantMap,
     claims: SessionClaims,
 ) Error!ndc_ir.Query {
-    var unfiltered = grants.get(input.collection) orelse return Error.SelectDenied;
+    var unfiltered = try readView(arena, grants.get(input.collection) orelse return Error.SelectDenied);
+    if (unfiltered.columns.len == 0) return Error.SelectDenied;
     unfiltered.row_filter = .{};
     unfiltered.predicate = null;
     unfiltered.owner = null;
     unfiltered.limit = null;
-    var authorized = try (Planner{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims })
-        .query(input, unfiltered, 0);
+    var reached: Reached = .{};
+    const planner: Planner = .{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims, .reached = &reached };
+    // A composed role's cells stay masked on the rows it just wrote.
+    if (unfiltered.reads != null) try reached.put(arena, unfiltered.collection, unfiltered);
+    var authorized = try planner.query(input, unfiltered, 0);
+    authorized.masks = try planner.masks();
     authorized.over_written_rows = true;
     return authorized;
 }
@@ -156,6 +189,57 @@ const Planner = struct {
     schema_model: *const schema.SchemaModel,
     grants: GrantMap,
     claims: SessionClaims,
+    /// Null while authorizing a write's filter, which runs unmasked and so
+    /// must not reach a composed table.
+    reached: ?*Reached = null,
+
+    /// The grant governing a read of another table.
+    fn reading(self: Planner, collection: []const u8) Error!Grant {
+        const grant = try readView(self.arena, self.grants.get(collection) orelse return Error.SelectDenied);
+        if (grant.reads != null) {
+            const reached = self.reached orelse return Error.SelectDenied;
+            try reached.put(self.arena, collection, grant);
+        }
+        return grant;
+    }
+
+    /// One mask per composed table: the rows any parent admits, and each column
+    /// only on the rows of a parent that grants it.
+    fn masks(self: Planner) Error![]const ndc_ir.Mask {
+        const found = self.reached.?.values();
+        const out = try self.arena.alloc(ndc_ir.Mask, found.len);
+        for (found, out) |grant, *mask| {
+            const parents = grant.reads.?;
+            const object = try self.objectFor(grant);
+            const admits = try self.arena.alloc(?ndc_ir.Expression, parents.len);
+            for (parents, admits) |parent, *admitted| admitted.* = try self.scanPredicate(parent, null, 0);
+            var cells: std.ArrayListUnmanaged(ndc_ir.Mask.Cell) = .empty;
+            for (grant.columns) |column| {
+                var granting: std.ArrayListUnmanaged(?ndc_ir.Expression) = .empty;
+                for (parents, admits) |parent, admitted| {
+                    for (parent.columns) |name| if (std.mem.eql(u8, name, column)) {
+                        try granting.append(self.arena, admitted);
+                        break;
+                    };
+                }
+                // A column every parent grants shows on every admitted row.
+                if (granting.items.len == parents.len) continue;
+                const when = try self.either(granting.items) orelse continue;
+                try cells.append(self.arena, .{ .column = column, .when = when });
+            }
+            var columns: std.ArrayListUnmanaged([]const u8) = .empty;
+            for (object.fields.keys()) |name| try columns.append(self.arena, name);
+            mask.* = .{ .collection = grant.collection, .filter = try self.either(admits), .cells = cells.items, .columns = columns.items };
+        }
+        return out;
+    }
+
+    /// Null when one of them admits every row.
+    fn either(self: Planner, conditions: []const ?ndc_ir.Expression) Error!?ndc_ir.Expression {
+        const terms = try self.arena.alloc(ndc_ir.Expression, conditions.len);
+        for (conditions, terms) |condition, *term| term.* = condition orelse return null;
+        return if (terms.len == 1) terms[0] else .{ .or_ = terms };
+    }
 
     fn query(self: Planner, input: *const ndc_ir.Query, grant: Grant, depth: usize) Error!ndc_ir.Query {
         if (depth >= 64) return Error.UnsupportedPolicyQuery;
@@ -178,16 +262,14 @@ const Planner = struct {
                     const target = try self.relationshipTarget(grant, rel.relationship);
                     if (!std.mem.eql(u8, target.collection, rel.query.collection)) return Error.UnsupportedPolicyQuery;
                     const child = try self.arena.create(ndc_ir.Query);
-                    const reached = self.grants.get(rel.query.collection) orelse return Error.SelectDenied;
-                    child.* = try self.query(rel.query, reached, depth + 1);
+                    child.* = try self.query(rel.query, try self.reading(rel.query.collection), depth + 1);
                     break :blk .{ .relationship = .{ .relationship = rel.relationship, .query = child } };
                 },
                 .computed => |computed| blk: {
                     var scoped_computed = computed;
                     if (computed.query) |nested| {
-                        const reached = self.grants.get(nested.collection) orelse return Error.SelectDenied;
                         const child = try self.arena.create(ndc_ir.Query);
-                        child.* = try self.query(nested, reached, depth + 1);
+                        child.* = try self.query(nested, try self.reading(nested.collection), depth + 1);
                         scoped_computed.query = child;
                     } else {
                         // The role's model holds only the computed fields it was granted.
@@ -261,11 +343,12 @@ const Planner = struct {
         const relationships = self.schema_model.relationships.get(grant.collection) orelse return Error.InvalidGrant;
         const rel = relationships.get(name) orelse return Error.InvalidGrant;
         if (rel.column_mapping.count() == 0) return Error.InvalidGrant;
-        return self.grants.get(rel.target_collection) orelse Error.SelectDenied;
+        return self.reading(rel.target_collection);
     }
 
     fn scanPredicate(self: Planner, grant: Grant, input: ?ndc_ir.Expression, depth: usize) Error!?ndc_ir.Expression {
         const scoped = if (input) |value| try self.predicate(grant, value, depth) else null;
+        if (grant.reads != null) return scoped;
         return rowCondition(self.arena, self.schema_model, try self.objectFor(grant), grant, self.claims, scoped);
     }
 
@@ -478,6 +561,20 @@ fn compilePredicate(
             const child = try arena.create(ndc_ir.Expression);
             child.* = try compilePredicate(arena, target, value, bindings, depth + 1);
             term.* = .{ .not_ = child };
+        } else if (std.mem.eql(u8, key, "_exists")) {
+            // A row of another collection, whether or not the role can read it.
+            if (value != .object or value.object.count() != 2) return Error.InvalidGrant;
+            const name = value.object.get("_table") orelse return Error.InvalidGrant;
+            const where = value.object.get("_where") orelse return Error.InvalidGrant;
+            if (name != .string or where != .object) return Error.InvalidGrant;
+            const collection = target.model.collections.get(name.string) orelse return Error.InvalidGrant;
+            const object = target.model.object_types.get(collection.object_type) orelse return Error.InvalidGrant;
+            var child: ?*ndc_ir.Expression = null;
+            if (where.object.count() != 0) {
+                child = try arena.create(ndc_ir.Expression);
+                child.?.* = try compilePredicate(arena, .{ .model = target.model, .collection = name.string, .object = object }, where, bindings, depth + 1);
+            }
+            term.* = .{ .exists = .{ .in_collection = .{ .unrelated = .{ .collection = name.string } }, .predicate = child } };
         } else if (target.object.fields.get(key)) |field| {
             if (value != .object or value.object.count() == 0) return Error.InvalidGrant;
             // Permission filters over arrays test only for null.

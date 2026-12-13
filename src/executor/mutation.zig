@@ -400,6 +400,12 @@ fn makeReadOnly(connection: anytype) Error!void {
     }
 }
 
+/// Local to the transaction, so it never reaches the connection's next user.
+fn bindSession(connection: anytype, variables: []const u8) Error!void {
+    var result = try connection.query("SELECT set_config('hasura.user', $1, true)", &.{.{ .text = variables }});
+    result.deinit();
+}
+
 /// A failed rollback keeps the original error; the connection is then not
 /// idle and the pool discards it.
 fn rollbackQuietly(connection: anytype) void {
@@ -475,6 +481,11 @@ fn runTransaction(
 
     try connection.begin();
     if (read_only) makeReadOnly(connection) catch |err| {
+        rollbackQuietly(connection);
+        return err;
+    };
+
+    if (request.session) |variables| bindSession(connection, variables) catch |err| {
         rollbackQuietly(connection);
         return err;
     };

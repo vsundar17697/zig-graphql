@@ -157,7 +157,7 @@ Rewrite these in the source, or move the operation into a
 | `columns: "*"` | New database columns would be granted |
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
-| Actions, remote schemas, event triggers, cron triggers, inherited roles, allow lists, namespaces, backend-only permissions | Not supported |
+| Actions, remote schemas, event triggers, cron triggers, allow lists, namespaces, backend-only permissions | Not supported |
 | Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
 

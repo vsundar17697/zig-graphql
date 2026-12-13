@@ -405,7 +405,10 @@ pub fn run(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const operations = try arena.allocator().dupe(ndc_ir.MutationOperation, &.{operation});
-    const request = ndc_ir.MutationRequest{ .operations = operations };
+    const request = ndc_ir.MutationRequest{
+        .operations = operations,
+        .session = if (published.command.kind == .command) try @import("root.zig").sessionDocument(arena.allocator(), session) else null,
+    };
     const procedures = try invocation.bind(arena.allocator(), commands, operations, session, project);
     return switch (published.command.kind) {
         .command => executor.runMutationWith(allocator, connection, &request, project.model, procedures),

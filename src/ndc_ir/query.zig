@@ -104,6 +104,18 @@ pub const FunctionCall = struct {
     };
 };
 
+pub const Mask = struct {
+    collection: []const u8,
+    /// Which rows exist at all for the reader; null is every row.
+    filter: ?Expression,
+    /// Columns that read as null except on the rows `when` admits.
+    cells: []const Cell,
+    /// Every column of the table.
+    columns: []const []const u8,
+
+    pub const Cell = struct { column: []const u8, when: Expression };
+};
+
 pub const Query = struct {
     collection: []const u8,
     function: ?FunctionCall = null,
@@ -126,6 +138,9 @@ pub const Query = struct {
     /// Set when a permission caps the rows returned: aggregates still cover
     /// what the request asked for, as in v2.
     aggregate_window: ?struct { limit: ?u32 } = null,
+    /// On a root query only: tables whose every read in this statement is
+    /// narrowed to what the role may see.
+    masks: []const Mask = &.{},
 
     pub fn distinctOrderMatches(self: *const Query) bool {
         if (self.distinct_on.len == 0 or self.order_by.len == 0) return true;

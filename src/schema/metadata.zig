@@ -5,7 +5,16 @@ const introspect = @import("introspect.zig");
 
 pub const FixedRowFilter = std.json.ArrayHashMap(std.json.Value);
 
+/// A role made of others, as v2's inherited roles. See `engine.inherit`.
+pub const InheritedRole = struct {
+    name: []const u8,
+    roles: []const []const u8,
+};
+
 pub const SelectGrant = struct {
+    /// Set only by composing roles: reads see what any of these grants show,
+    /// and the other fields describe writes alone.
+    reads: ?[]const SelectGrant = null,
     collection: []const u8,
     columns: []const []const u8,
     relationships: []const []const u8 = &.{},
@@ -72,6 +81,7 @@ pub const Metadata = struct {
     native_queries: []const model.NativeQuery = &.{},
     relationships: []const Relationship = &.{},
     roles: []const Role = &.{},
+    inherited_roles: []const InheritedRole = &.{},
     endpoints: []const Endpoint = &.{},
     /// GraphQL documents clients may name by hash. See `engine.persisted`.
     persisted: []const []const u8 = &.{},

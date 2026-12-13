@@ -100,6 +100,9 @@ pub const InsertLink = struct {
 /// transaction (see docs/decisions/0011-mutation-transactions.md).
 pub const MutationRequest = struct {
     operations: []MutationOperation,
+    /// The caller's session variables as JSON, which triggers and row-level
+    /// security read from `hasura.user`, as under v2. Borrowed.
+    session: ?[]const u8 = null,
 
     pub fn deinit(self: *MutationRequest, allocator: std.mem.Allocator) void {
         for (self.operations) |*op| op.deinit(allocator);

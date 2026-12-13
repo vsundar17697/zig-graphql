@@ -129,6 +129,7 @@ const Converter = struct {
     entries: std.ArrayListUnmanaged(Entry) = .empty,
     environment: std.StringArrayHashMapUnmanaged(void) = .empty,
     tables: std.ArrayListUnmanaged(Table) = .empty,
+    inherited: std.ArrayListUnmanaged(schema.metadata.InheritedRole) = .empty,
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     blocked: usize = 0,
@@ -183,7 +184,6 @@ const Converter = struct {
             .{ "custom_types", "action types are not imported" },
             .{ "action_types_sdl", "action types are not imported" },
             .{ "remote_schemas", "remote schemas are not imported" },
-            .{ "inherited_roles", "inherited roles are not imported" },
             .{ "allow_list", "allow lists are not imported" },
             .{ "allowlist", "allow lists are not imported" },
             .{ "api_limits", "API limits are deployment settings" },
@@ -194,6 +194,8 @@ const Converter = struct {
             .{ "opentelemetry", "telemetry settings are not imported" },
         }) |feature| try root.unused(feature[0], feature[1]);
         try self.rest(try root.take("query_collections"), try root.take("rest_endpoints"));
+        for (try self.items(try root.take("inherited_roles"), "inherited_roles"), 0..) |item, index|
+            try self.inheritedRole(item, try self.print("inherited_roles[{d}]", .{index}));
 
         const sources = try self.items(try root.take("sources"), "sources");
         if (sources.len == 0) try self.mark("sources", .blocked, "no database source");
@@ -202,6 +204,19 @@ const Converter = struct {
             if (index == 0) try self.source(item, path) else try self.mark(path, .blocked, "one database per server");
         }
         try root.finish();
+    }
+
+    fn inheritedRole(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const name = try self.required(&object, "role_name");
+        var parents: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (try self.items(try object.take("role_set"), try object.at("role_set"))) |parent| {
+            if (parent == .string) try parents.append(self.arena, parent.string) else try self.mark(path, .blocked, "expected role names");
+        }
+        try object.mark("role_name", .converted, "");
+        try object.mark("role_set", .converted, "");
+        try object.finish();
+        try self.inherited.append(self.arena, .{ .name = name orelse return, .roles = parents.items });
     }
 
     fn required(self: *Converter, object: *Fields, key: []const u8) Allocator.Error!?[]const u8 {
@@ -815,6 +830,8 @@ const Converter = struct {
                 try out.put(self.arena, key, .{ .array = terms });
             } else if (std.mem.eql(u8, key, "_not")) {
                 if (try self.filter(operand, index, at, depth + 1, reads)) |child| try out.put(self.arena, key, child) else ok = false;
+            } else if (std.mem.eql(u8, key, "_exists")) {
+                if (try self.existsFilter(operand, at, depth, reads)) |child| try out.put(self.arena, key, child) else ok = false;
             } else if (self.hasColumn(table, key)) {
                 if (reads) |found| {
                     if (index == found.root) try found.columns.put(self.arena, key, {});
@@ -835,6 +852,24 @@ const Converter = struct {
             }
         }
         return if (ok) .{ .object = out } else null;
+    }
+
+    /// `_exists` names a tracked table, which the role need not read.
+    fn existsFilter(self: *Converter, value: Value, path: []const u8, depth: usize, reads: ?*Reads) Allocator.Error!?Value {
+        const target = found: {
+            if (value != .object or value.object.count() != 2 or value.object.get("_where") == null) break :found null;
+            const named = tableName(value.object.get("_table") orelse break :found null) orelse break :found null;
+            break :found self.find(named.schema, named.name);
+        } orelse {
+            try self.mark(path, .blocked, "expected a tracked _table and a _where filter");
+            return null;
+        };
+        if (reads) |found| found.itself = found.itself or target == found.root;
+        var out: ObjectMap = .empty;
+        try out.put(self.arena, "_table", .{ .string = self.tables.items[target].collection });
+        const where = try self.filter(value.object.get("_where").?, target, try self.print("{s}._where", .{path}), depth + 1, reads) orelse return null;
+        try out.put(self.arena, "_where", where);
+        return .{ .object = out };
     }
 
     fn comparisons(self: *Converter, value: Value, path: []const u8) Allocator.Error!?Value {
@@ -1010,16 +1045,24 @@ const Converter = struct {
     /// One role's grant on one table. The native format has one row scope, so
     /// every v2 filter and check must reduce to the select filter.
     fn grantFor(self: *Converter, index: usize, role: []const u8, granted: Permissions) Allocator.Error!?Grant {
-        const select = granted.select orelse {
-            for ([_]?Permission{ granted.insert, granted.update, granted.delete }) |write| {
-                if (write) |permission| try self.mark(permission.path, .blocked, "writes need a select permission for the same role");
-            }
-            return null;
-        };
         var reads: Reads = .{ .root = index };
-        const selected = try self.selectGrant(index, role, select, &reads) orelse return null;
-        var grant = selected.grant;
-        const scope = selected.filter;
+        var grant: Grant = .{ .collection = self.tables.items[index].collection, .columns = &.{} };
+        var scope = Value{ .object = .empty };
+        if (granted.select) |select| {
+            const selected = try self.selectGrant(index, role, select, &reads) orelse return null;
+            grant = selected.grant;
+            scope = selected.filter;
+        } else {
+            // A role that only writes takes its row scope from what it may
+            // change, else from what it may add.
+            const changing = granted.update orelse granted.delete;
+            const basis = changing orelse granted.insert orelse return null;
+            const key = if (changing != null) "filter" else "check";
+            const stated = if (basis.body == .object) basis.body.object.get(key) else null;
+            if (stated) |value| if (value != .null) {
+                scope = try self.filter(value, index, try self.print("{s}.{s}", .{ basis.path, key }), 0, &reads) orelse return null;
+            };
+        }
         const writes = granted.insert != null or granted.update != null or granted.delete != null;
         // Writes need a stated scope, even the one that admits every row.
         if (writes or scope.object.count() != 0) grant.predicate = scope;
@@ -1199,6 +1242,7 @@ const Converter = struct {
             out.* = .{ .name = name, .select = grants.items, .functions = functions };
         }
         metadata.roles = list;
+        metadata.inherited_roles = self.inherited.items;
         if (self.blocked != 0) return null;
         var columns: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
         for (metadata.native_queries) |query| for (metadata.logical_models) |logical| {

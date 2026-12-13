@@ -22,8 +22,32 @@ pub const MutationError = mutation_to_sql.Error;
 pub const bounded = render.bounded;
 
 pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!RenderedSql {
-    const row_set_query = try ir_to_sql.translate(allocator, query, schema_model);
-    return render.renderRowSet(allocator, row_set_query);
+    if (query.masks.len == 0) return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, schema_model), &.{});
+    // Every read of a masked table, at any depth, comes from its narrowed source.
+    var narrowed = schema_model.*;
+    narrowed.collections = try schema_model.collections.clone(allocator);
+    const masks = try allocator.alloc(ast.Mask, query.masks.len);
+    for (query.masks, masks, 0..) |mask, *out, index| {
+        const collection = narrowed.collections.getPtr(mask.collection) orelse return Error.UnknownCollection;
+        const cells = try allocator.alloc(ast.Mask.Cell, mask.cells.len);
+        const nulled = try allocator.alloc([]const u8, mask.cells.len);
+        for (mask.cells, cells, nulled) |cell, *translated, *name| {
+            // Conditions read the tables themselves, never a mask.
+            translated.* = .{ .column = cell.column, .when = try ir_to_sql.condition(allocator, query, schema_model, mask.collection, ast.masked_alias, cell.when) };
+            name.* = cell.column;
+        }
+        var computed: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (collection.computed) |field| if (field.isColumn()) try computed.append(allocator, field.name);
+        out.* = .{
+            .filter = if (mask.filter) |filter| try ir_to_sql.condition(allocator, query, schema_model, mask.collection, ast.masked_alias, filter) else null,
+            .cells = cells,
+            .columns = mask.columns,
+            .computed = computed.items,
+        };
+        collection.mask = @intCast(index);
+        collection.masked = nulled;
+    }
+    return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, &narrowed), masks);
 }
 
 /// Translates and renders one mutation operation in one step -- the

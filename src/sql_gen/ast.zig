@@ -145,7 +145,22 @@ pub const TableRef = struct {
     /// The table's computed fields: the source then offers each one that reads
     /// like a column, and the whole row as `row_column` for the others.
     computed: []const @import("schema").ComputedField = &.{},
+    /// Index into the statement's masks, narrowing what this source shows.
+    mask: ?u32 = null,
 };
+
+/// A source narrowed to what a composed role reads.
+pub const Mask = struct {
+    filter: ?SqlExpr,
+    cells: []const Cell,
+    columns: []const []const u8,
+    /// Value computed fields the source offers as columns.
+    computed: []const []const u8 = &.{},
+
+    pub const Cell = struct { column: []const u8, when: SqlExpr };
+};
+
+pub const masked_alias = "__pg_gql_masked";
 
 pub const row_column = "__pg_gql_row";
 pub const row_alias = "__pg_gql";
