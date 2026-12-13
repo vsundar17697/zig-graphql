@@ -309,7 +309,6 @@ fn translateUpdate(
             try assignments.append(allocator, .{ .column = name, .rhs = rhs, .operator = operator });
         }
     }
-    if (assignments.items.len == 0) return Error.EmptySetClause;
 
     return .{
         .table = tableRefFor(collection),
@@ -530,6 +529,8 @@ pub fn translateMutation(
             const predicate = try translateWritePredicate(allocator, operation, object_type, collection, proc.collection, schema_model);
             break :blk .{ .update = try translateUpdate(allocator, operation, collection, object_type, predicate, false) };
         },
+        // Planned as one `update_where` per entry.
+        .update_many => return Error.UnexpectedArgumentShape,
         .delete_where => blk: {
             if (operation.arguments.count() != 1) return Error.UnexpectedArgumentShape;
             const predicate = try translateWritePredicate(allocator, operation, object_type, collection, proc.collection, schema_model);
@@ -543,6 +544,7 @@ pub fn translateMutation(
     stmt.* = .{
         .op = if (collection.columns.len == 0) op else try databaseColumns(allocator, op, collection),
         .returning = returning,
+        .rows = operation.returning.len != 0 or operation.wants_rows,
         .post_check = if (operation.post_check) |expr|
             try translateBoundPredicate(allocator, expr, object_type, "mutated", proc.collection, schema_model)
         else
@@ -667,7 +669,7 @@ test "translates update_<t>_by_pk into an UpdateStatement" {
     try std.testing.expectEqual(@as(usize, 1), stmt.op.update.pk_columns.len);
 }
 
-test "update_by_pk rejects an empty _set" {
+test "an update_by_pk that sets nothing writes nothing" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -679,7 +681,8 @@ test "update_by_pk rejects an empty _set" {
     }));
     try operation.arguments.put(allocator, "_set", try objectArg(allocator, .{}));
 
-    try std.testing.expectError(Error.EmptySetClause, translateMutation(allocator, &operation, &schema_model));
+    const statement = try translateMutation(allocator, &operation, &schema_model);
+    try std.testing.expectEqual(0, statement.op.update.assignments.len);
 }
 
 test "update_by_pk rejects a partial pk_columns argument" {

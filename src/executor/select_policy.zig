@@ -94,7 +94,28 @@ pub fn applyRole(
     grants: GrantMap,
     claims: SessionClaims,
 ) Error!ndc_ir.Query {
-    return (Planner{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims }).query(input, 0);
+    const grant = grants.get(input.collection) orelse return Error.SelectDenied;
+    return (Planner{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims }).query(input, grant, 0);
+}
+
+/// `applyRole` for the selection a mutation returns. The written rows are not
+/// filtered again, but what they reach is.
+pub fn applyReturning(
+    arena: std.mem.Allocator,
+    input: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    grants: GrantMap,
+    claims: SessionClaims,
+) Error!ndc_ir.Query {
+    var unfiltered = grants.get(input.collection) orelse return Error.SelectDenied;
+    unfiltered.row_filter = .{};
+    unfiltered.predicate = null;
+    unfiltered.owner = null;
+    unfiltered.limit = null;
+    var authorized = try (Planner{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims })
+        .query(input, unfiltered, 0);
+    authorized.over_written_rows = true;
+    return authorized;
 }
 
 pub fn scopeCallerPredicate(
@@ -115,9 +136,8 @@ const Planner = struct {
     grants: GrantMap,
     claims: SessionClaims,
 
-    fn query(self: Planner, input: *const ndc_ir.Query, depth: usize) Error!ndc_ir.Query {
+    fn query(self: Planner, input: *const ndc_ir.Query, grant: Grant, depth: usize) Error!ndc_ir.Query {
         if (depth >= 64) return Error.UnsupportedPolicyQuery;
-        const grant = self.grants.get(input.collection) orelse return Error.SelectDenied;
         const object = try self.objectFor(grant);
         for (grant.columns) |column| {
             if (!object.fields.contains(column)) return Error.InvalidGrant;
@@ -136,7 +156,8 @@ const Planner = struct {
                     const target = try self.relationshipTarget(grant, rel.relationship);
                     if (!std.mem.eql(u8, target.collection, rel.query.collection)) return Error.UnsupportedPolicyQuery;
                     const child = try self.arena.create(ndc_ir.Query);
-                    child.* = try self.query(rel.query, depth + 1);
+                    const reached = self.grants.get(rel.query.collection) orelse return Error.SelectDenied;
+                    child.* = try self.query(rel.query, reached, depth + 1);
                     break :blk .{ .relationship = .{ .relationship = rel.relationship, .query = child } };
                 },
             };

@@ -67,6 +67,9 @@ pub const Field = union(enum) {
 /// the relationships map, and boxed nested Query/Expression values).
 pub const Query = struct {
     collection: []const u8,
+    /// Reads rows a mutation just wrote, supplied at run time, instead of the
+    /// collection's table.
+    over_written_rows: bool = false,
     fields: FieldSelection = .{},
     predicate: ?Expression = null,
     order_by: []OrderByElement = &.{},

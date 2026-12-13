@@ -675,6 +675,13 @@ fn lowerConflictPredicate(allocator: std.mem.Allocator, field: ast.Field, model:
     return null;
 }
 
+/// The read of one `returning` selection over rows of `collection`.
+pub fn lowerReturning(allocator: std.mem.Allocator, selection_set: []const ast.Field, collection: []const u8, model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    var query = try lowerField(allocator, .{ .name = collection, .selection_set = selection_set }, collection, model);
+    query.over_written_rows = true;
+    return query;
+}
+
 /// Lowers one mutation root. A schema is needed to resolve relationship filters.
 pub fn lowerMutationField(allocator: std.mem.Allocator, field: ast.Field) Error!ndc_ir.MutationOperation {
     return lowerMutationFieldWithSchema(allocator, field, null);

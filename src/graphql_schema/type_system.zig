@@ -336,9 +336,8 @@ fn buildMutationInputs(allocator: std.mem.Allocator, ts: *TypeSystem, collection
         if (field.is_generated) continue;
 
         const scalar_ref = named(field.scalar_type);
-        const insert_optional = field.nullable or field.has_default;
-        const insert_type = if (insert_optional) scalar_ref else try nonNull(allocator, scalar_ref);
-        try insert_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = insert_type });
+        // As in v2, every column is optional: PostgreSQL enforces NOT NULL.
+        try insert_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref });
         try set_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref });
     }
 
@@ -422,7 +421,8 @@ fn buildConflictInput(
     for (object.fields.keys(), object.fields.values()) |name, column| {
         if (!column.is_generated and isEnumValue(name)) try columns.append(allocator, name);
     }
-    if (columns.items.len == 0) return;
+    // As in v2: with nothing to update, a conflict can still be ignored.
+    if (columns.items.len == 0) try columns.append(allocator, "_PLACEHOLDER");
 
     const constraint_name = try concatName(allocator, "{s}_constraint", .{collection_name});
     const column_name = try concatName(allocator, "{s}_update_column", .{collection_name});
@@ -638,19 +638,10 @@ fn buildProcedureField(allocator: std.mem.Allocator, ts: *const TypeSystem, proc
         },
         .delete_by_pk => blk: {
             const pk_type_name = try concatName(allocator, "{s}_pk_columns_input", .{procedure.collection});
-            const keys = ts.get(pk_type_name).?.input_object.fields;
-            const exposes_grouped_key = for (keys) |key| {
-                if (std.mem.eql(u8, key.name, "pk_columns")) break false;
-            } else true;
             var args: std.ArrayListUnmanaged(FieldArgument) = .empty;
-            for (keys) |key| {
-                if (!isGraphQLSafeName(key.name)) continue;
-                // GraphQL arguments cannot express alternatives. Require a
-                // complete key at execution when both forms are exposed.
-                const key_type = if (exposes_grouped_key) key.type.non_null.* else key.type;
-                try args.append(allocator, .{ .name = key.name, .type = key_type });
+            for (ts.get(pk_type_name).?.input_object.fields) |key| {
+                if (isGraphQLSafeName(key.name)) try args.append(allocator, .{ .name = key.name, .type = key.type });
             }
-            if (exposes_grouped_key) try args.append(allocator, .{ .name = "pk_columns", .type = named(pk_type_name) });
             break :blk .{ .name = procedure_name, .type = return_type, .arguments = try args.toOwnedSlice(allocator) };
         },
         .update_where, .delete_where => blk: {
@@ -668,7 +659,27 @@ fn buildProcedureField(allocator: std.mem.Allocator, ts: *const TypeSystem, proc
             const response = named(try concatName(allocator, "{s}_mutation_response", .{procedure.collection}));
             break :blk .{ .name = procedure_name, .type = response, .arguments = args };
         },
+        .update_many => blk: {
+            const args = try allocator.alloc(FieldArgument, 1);
+            args[0] = .{ .name = "updates", .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(try concatName(allocator, "{s}_updates", .{procedure.collection}))))) };
+            const response = try listOf(allocator, named(try concatName(allocator, "{s}_mutation_response", .{procedure.collection})));
+            break :blk .{ .name = procedure_name, .type = response, .arguments = args };
+        },
     };
+}
+
+/// `update_<t>_many` and its `<t>_updates` entries, where `update_<t>` exists.
+fn appendUpdateMany(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged(ObjectField), ts: *TypeSystem, model: *const schema.SchemaModel, collection: []const u8) Error!void {
+    const suffix = try concatName(allocator, "{s}_many", .{collection});
+    if (model.collections.contains(suffix)) return;
+    const entry_name = try concatName(allocator, "{s}_updates", .{collection});
+    const where: FieldArgument = .{ .name = "where", .type = try nonNull(allocator, named(try concatName(allocator, "{s}_bool_exp", .{collection}))) };
+    const arguments = try updateArguments(allocator, ts, collection, where);
+    const inputs = try allocator.alloc(InputField, arguments.len);
+    for (arguments, inputs) |argument, *input| input.* = .{ .name = argument.name, .type = argument.type };
+    try ts.register(allocator, entry_name, .{ .input_object = .{ .name = entry_name, .fields = inputs } });
+    const name = try concatName(allocator, "update_{s}", .{suffix});
+    try fields.append(allocator, try buildProcedureField(allocator, ts, name, .{ .kind = .update_many, .collection = collection }));
 }
 
 fn buildMutationResponse(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8) Error!void {
@@ -687,14 +698,13 @@ fn buildWritableInput(
     ts: *TypeSystem,
     name: []const u8,
     object: schema.ObjectType,
-    insert: bool,
 ) Error!void {
     const fields = try allocator.alloc(InputField, object.fields.count());
     for (object.fields.keys(), object.fields.values(), fields) |column, field, *out| {
         const scalar = named(field.scalar_type);
         out.* = .{
             .name = column,
-            .type = if (insert and !field.nullable and !field.has_default) try nonNull(allocator, scalar) else scalar,
+            .type = scalar,
         };
     }
     try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = fields } });
@@ -718,19 +728,18 @@ fn buildScopedMutationFields(
         }
         try buildMutationResponse(allocator, ts, name);
         if (grant.insert) |object| {
-            if (grant.update) |update| {
-                try buildConflictInput(allocator, ts, name, collection, update);
-            }
-            try buildWritableInput(allocator, ts, try concatName(allocator, "{s}_insert_input", .{name}), object, true);
+            try buildConflictInput(allocator, ts, name, collection, grant.update orelse .{});
+            try buildWritableInput(allocator, ts, try concatName(allocator, "{s}_insert_input", .{name}), object);
             const procedure_name = try concatName(allocator, "insert_{s}", .{name});
             try fields.append(allocator, try buildProcedureField(allocator, ts, procedure_name, .{ .kind = .insert, .collection = name }));
             try appendInsertOne(allocator, &fields, ts, schema_model, name);
         }
         if (grant.update) |object| {
-            try buildWritableInput(allocator, ts, try concatName(allocator, "{s}_set_input", .{name}), object, false);
+            try buildWritableInput(allocator, ts, try concatName(allocator, "{s}_set_input", .{name}), object);
             try buildUpdateOperatorInputs(allocator, ts, name, object);
             const procedure_name = try concatName(allocator, "update_{s}", .{name});
             try fields.append(allocator, try buildProcedureField(allocator, ts, procedure_name, .{ .kind = .update_where, .collection = name }));
+            try appendUpdateMany(allocator, &fields, ts, schema_model, name);
             if (has_visible_key) {
                 const by_pk = try concatName(allocator, "update_{s}_by_pk", .{name});
                 try fields.append(allocator, try buildProcedureField(allocator, ts, by_pk, .{ .kind = .update_by_pk, .collection = name }));
@@ -748,6 +757,44 @@ fn buildScopedMutationFields(
     if (fields.items.len == 0) return;
     ts.mutation_type_name = "mutation_root";
     try ts.register(allocator, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = try fields.toOwnedSlice(allocator) } });
+}
+
+fn lessText(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
+}
+
+/// Adds the relationship fields of every insert input: a row may bring the
+/// rows it points at, and those that point at it, where they can be inserted.
+fn linkNestedInserts(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const schema.SchemaModel, collection_names: []const []const u8) Error!void {
+    for (collection_names) |collection| {
+        const input_name = try concatName(allocator, "{s}_insert_input", .{collection});
+        const input = ts.get(input_name) orelse continue;
+        const relationships = model.relationships.get(collection) orelse continue;
+        var fields: std.ArrayListUnmanaged(InputField) = .empty;
+        try fields.appendSlice(allocator, input.input_object.fields);
+        const object = model.object_types.get(model.collections.get(collection).?.object_type).?;
+        var names: std.ArrayListUnmanaged([]const u8) = .empty;
+        var entries = relationships.keyIterator();
+        while (entries.next()) |name| try names.append(allocator, name.*);
+        std.mem.sort([]const u8, names.items, {}, lessText);
+        for (names.items) |name| {
+            const relationship = relationships.get(name).?;
+            const target = relationship.target_collection;
+            const data = try concatName(allocator, "{s}_insert_input", .{target});
+            if (object.fields.contains(name) or !isGraphQLSafeName(name) or ts.get(data) == null) continue;
+            const array = relationship.relationship_type == .array;
+            const wrapper = try concatName(allocator, "{s}_{s}_rel_insert_input", .{ target, if (array) "arr" else "obj" });
+            if (ts.get(wrapper) == null) {
+                var parts: std.ArrayListUnmanaged(InputField) = .empty;
+                try parts.append(allocator, .{ .name = "data", .type = try nonNull(allocator, if (array) try listOf(allocator, try nonNull(allocator, named(data))) else named(data)) });
+                const conflict = try concatName(allocator, "{s}_on_conflict", .{target});
+                if (ts.get(conflict) != null) try parts.append(allocator, .{ .name = "on_conflict", .type = named(conflict) });
+                try ts.register(allocator, wrapper, .{ .input_object = .{ .name = wrapper, .fields = parts.items } });
+            }
+            try fields.append(allocator, .{ .name = name, .type = named(wrapper) });
+        }
+        ts.types.getPtr(input_name).?.input_object.fields = fields.items;
+    }
 }
 
 /// Builds the full derived GraphQL type system from `schema_model` +
@@ -881,6 +928,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
 
     if (scoped != null) {
         try buildScopedMutationFields(allocator, &ts, writes, schema_model, collection_names);
+        try linkNestedInserts(allocator, &ts, schema_model, collection_names);
         return ts;
     }
 
@@ -900,10 +948,13 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
                 const procedure = try schema.resolveProcedure(schema_model, name);
                 if (procedure.kind != .update_where and procedure.kind != .delete_where) continue;
                 try mutation_fields.append(allocator, try buildProcedureField(allocator, &ts, name, procedure));
+                if (procedure.kind == .update_where)
+                    try appendUpdateMany(allocator, &mutation_fields, &ts, schema_model, collection_name);
             }
         }
         ts.mutation_type_name = "mutation_root";
         try ts.register(allocator, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = try mutation_fields.toOwnedSlice(allocator) } });
+        try linkNestedInserts(allocator, &ts, schema_model, collection_names);
     }
 
     return ts;

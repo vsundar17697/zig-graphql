@@ -36,6 +36,18 @@ pub const MutationOperation = struct {
     /// are deferred (see docs/roadmap.md). `null` means the caller requested no
     /// returning data at all (only `affected_rows`).
     fields: ?FieldSelection = null,
+    /// Returning selections that follow relationships. Each is read back from
+    /// the written rows, after the write, in the same transaction.
+    returning: []const Returning = &.{},
+    /// The written rows are needed even with no returning selection.
+    wants_rows: bool = false,
+    /// `update_<t>_many`: these run in order and `arguments` is empty.
+    batch: ?[]const MutationOperation = null,
+    /// An insert through relationships: these rows are written one at a time,
+    /// and `arguments` is empty.
+    nested: ?[]const InsertRow = null,
+
+    pub const Returning = struct { key: []const u8, query: *const query_mod.Query };
 
     pub fn updateValues(self: *const MutationOperation, operator: UpdateOperator) error{UnexpectedArgumentShape}!std.json.ObjectMap {
         return switch (self.arguments.get(@tagName(operator)) orelse .null) {
@@ -59,6 +71,27 @@ pub const MutationOperation = struct {
         }
         self.* = undefined;
     }
+};
+
+/// One row of a nested insert: the rows it points at, the row, then the rows
+/// that point at it.
+pub const InsertRow = struct {
+    insert: MutationOperation,
+    before: []const InsertLink = &.{},
+    after: []const InsertLink = &.{},
+};
+
+pub const InsertLink = struct {
+    keys: []const Key,
+    rows: []const InsertRow,
+
+    /// A key copied from the row already written into the one about to be.
+    pub const Key = struct {
+        /// The written row's database column.
+        from: []const u8,
+        /// The next row's API column.
+        to: []const u8,
+    };
 };
 
 /// NDC's `operations[]`: a multi-operation request runs as one all-or-nothing

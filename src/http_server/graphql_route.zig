@@ -590,14 +590,20 @@ fn respondMutation(
             continue;
         }
         const procedure = try pg_gql.schema.resolveProcedure(ctx.schema_model, operation.name);
-        const shaped = if (!std.mem.eql(u8, operation.name, field.name))
-            try pg_gql.graphql_schema.projectMutationRow(a, field, op_result, procedure.collection)
-        else if (pg_gql.graphql_parser.usesMutationResponse(field))
-            try projectMutationResponse(a, field, op_result)
-        else switch (procedure.kind) {
-            .update_by_pk, .delete_by_pk => try pg_gql.graphql_schema.projectMutationRow(a, field, op_result, procedure.collection),
-            else => op_result,
-        };
+        const shaped: std.json.Value = if (operation.batch) |batch| many: {
+            var responses = try std.json.Array.initCapacity(a, batch.len);
+            for (batch, op_result.array.items) |entry, entry_result|
+                try responses.append(try projectMutationResponse(a, ctx.schema_model, field, procedure.collection, entry, entry_result));
+            break :many .{ .array = responses };
+        } else if (!std.mem.eql(u8, operation.name, field.name) or procedure.kind == .update_by_pk or procedure.kind == .delete_by_pk) one: {
+            if (operation.returning.len == 0)
+                break :one try pg_gql.graphql_schema.projectMutationRow(a, field, op_result, procedure.collection);
+            const rows = try returnedRows(a, ctx.schema_model, procedure.collection, field.selection_set, operation.returning[0].key, op_result);
+            break :one if (rows.array.items.len == 0) .null else rows.array.items[0];
+        } else if (pg_gql.graphql_parser.usesMutationResponse(field))
+            try projectMutationResponse(a, ctx.schema_model, field, procedure.collection, operation, op_result)
+        else
+            op_result;
         try data.put(a, field.responseKey(), shaped);
     }
     var envelope_obj: std.json.ObjectMap = .empty;
@@ -606,12 +612,31 @@ fn respondMutation(
     return respondEnvelope(reply, a, .ok, .{ .object = envelope_obj });
 }
 
-fn projectMutationResponse(a: std.mem.Allocator, root: pg_gql.graphql_parser.Field, result: std.json.Value) !std.json.Value {
-    const prefix_end = std.mem.indexOfScalar(u8, root.name, '_').?;
-    const collection = root.name[prefix_end + 1 ..];
+fn returnedRows(
+    a: std.mem.Allocator,
+    model: *const pg_gql.schema.SchemaModel,
+    collection: []const u8,
+    selections: []const pg_gql.graphql_parser.Field,
+    key: []const u8,
+    result: std.json.Value,
+) !std.json.Value {
+    const row_set = result.object.get("returned").?.object.get(key).?;
+    return pg_gql.graphql_schema.returnedRows(a, model, collection, selections, row_set);
+}
+
+fn projectMutationResponse(
+    a: std.mem.Allocator,
+    model: *const pg_gql.schema.SchemaModel,
+    root: pg_gql.graphql_parser.Field,
+    collection: []const u8,
+    operation: pg_gql.ndc_ir.MutationOperation,
+    result: std.json.Value,
+) !std.json.Value {
     var projected: std.json.ObjectMap = .empty;
     for (root.selection_set) |field| {
-        const value: std.json.Value = if (std.mem.eql(u8, field.name, "returning")) blk: {
+        const value: std.json.Value = if (std.mem.eql(u8, field.name, "returning") and operation.returning.len != 0)
+            try returnedRows(a, model, collection, field.selection_set, field.responseKey(), result)
+        else if (std.mem.eql(u8, field.name, "returning")) blk: {
             const rows = result.object.get("returning").?.array.items;
             var returning = try std.json.Array.initCapacity(a, rows.len);
             for (rows) |row| {

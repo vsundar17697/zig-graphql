@@ -44,6 +44,8 @@ pub const RelationshipType = relationship.RelationshipType;
 pub const RelationshipColumnMapping = relationship.ColumnMapping;
 
 pub const MutationOperation = mutation.MutationOperation;
+pub const InsertRow = mutation.InsertRow;
+pub const InsertLink = mutation.InsertLink;
 pub const UpdateOperator = mutation.UpdateOperator;
 pub const MutationRequest = mutation.MutationRequest;
 pub const ArgumentMap = mutation.ArgumentMap;

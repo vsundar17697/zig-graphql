@@ -407,6 +407,18 @@ fn ensureColumnAvailable(
 /// lifetime beyond what `allocator` owns (an arena is expected — see
 /// docs/architecture.md's arena-per-request convention).
 pub fn translate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!*const ast.RowSetQuery {
+    const rows = try translateRows(allocator, query, schema_model);
+    if (!query.over_written_rows) return rows;
+    var select = try allocator.create(ast.Select);
+    select.* = rows.select.*;
+    select.from.written = true;
+    const out = try allocator.create(ast.RowSetQuery);
+    out.* = rows.*;
+    out.select = select;
+    return out;
+}
+
+fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!*const ast.RowSetQuery {
     return translateWithAlias(allocator, query, schema_model, query.collection);
 }
 

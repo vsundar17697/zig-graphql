@@ -1,7 +1,7 @@
 const std = @import("std");
 const model = @import("model.zig");
 
-pub const ProcedureKind = enum { insert, update_by_pk, delete_by_pk, update_where, delete_where };
+pub const ProcedureKind = enum { insert, update_by_pk, delete_by_pk, update_where, delete_where, update_many };
 
 pub const Procedure = struct {
     kind: ProcedureKind,
@@ -52,6 +52,10 @@ fn parseProcedure(schema_model: *const model.SchemaModel, name: []const u8) Erro
         if (!std.mem.startsWith(u8, name, entry.prefix)) continue;
         const collection = name[entry.prefix.len..];
         if (schema_model.collections.contains(collection)) return .{ .kind = entry.kind, .collection = collection };
+    }
+    if (std.mem.startsWith(u8, name, "update_") and std.mem.endsWith(u8, name, "_many")) {
+        const collection = name["update_".len .. name.len - "_many".len];
+        if (schema_model.collections.contains(collection)) return .{ .kind = .update_many, .collection = collection };
     }
     return Error.UnknownProcedure;
 }

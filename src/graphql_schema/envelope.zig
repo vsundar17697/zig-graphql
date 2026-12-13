@@ -80,6 +80,11 @@ fn errorObject(allocator: std.mem.Allocator, message: []const u8, path_head: ?[]
     return .{ .object = obj };
 }
 
+/// The rows one returning selection read back, shaped as that selection.
+pub fn returnedRows(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, collection: []const u8, selections: []const ast.Field, row_set: std.json.Value) Error!std.json.Value {
+    return reshapeRowSet(allocator, schema_model, collection, selections, row_set, true);
+}
+
 /// A primary-key mutation returns the selected object, or null for a miss.
 pub fn projectMutationRow(allocator: std.mem.Allocator, field: ast.Field, result: std.json.Value, collection: []const u8) Error!std.json.Value {
     const returning = result.object.get("returning") orelse return .null;

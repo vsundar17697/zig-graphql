@@ -129,6 +129,7 @@ pub const root_operations = [_]struct { key: []const u8, prefix: []const u8, suf
     .{ .key = "insert_one", .prefix = "insert_", .suffix = "_one" },
     .{ .key = "update", .prefix = "update_", .suffix = "" },
     .{ .key = "update_by_pk", .prefix = "update_", .suffix = model.by_pk_suffix },
+    .{ .key = "update_many", .prefix = "update_", .suffix = "_many" },
     .{ .key = "delete", .prefix = "delete_", .suffix = "" },
     .{ .key = "delete_by_pk", .prefix = "delete_", .suffix = model.by_pk_suffix },
 };

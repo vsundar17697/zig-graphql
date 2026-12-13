@@ -38,7 +38,7 @@ test "SDL rendered from the live fixture schema has the expected shapes" {
     // Mutation root: insert/update_by_pk/delete_by_pk for both PK'd collections.
     try std.testing.expect(std.mem.indexOf(u8, text, "  insert_album(objects: [album_insert_input!]!, on_conflict: album_on_conflict): album_mutation_response\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "  update_album_by_pk(pk_columns: album_pk_columns_input!, _set: album_set_input, _inc: album_inc_input): album\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "  delete_album_by_pk(album_id: Int, pk_columns: album_pk_columns_input): album\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "  delete_album_by_pk(album_id: Int!): album\n") != null);
 
     // album_id is a serial PK (has_default) -- optional in insert_input, required in pk_columns_input.
     try std.testing.expect(std.mem.indexOf(u8, text, "input album_insert_input {") != null);

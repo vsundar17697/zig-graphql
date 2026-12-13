@@ -408,7 +408,7 @@ const Converter = struct {
             if (name == .null) {
                 try self.mark(at, .ignored, "no name given");
             } else if (!served) {
-                try self.mark(at, if (oneOf(key, &.{ "select_stream", "update_many" })) .ignored else .blocked, "the operation is not served");
+                try self.mark(at, if (oneOf(key, &.{"select_stream"})) .ignored else .blocked, "the operation is not served");
             } else if (name != .string or name.string.len == 0) {
                 try self.mark(at, .blocked, "expected a name");
             } else {

@@ -1302,17 +1302,13 @@
            {
             "name": "album_id",
             "type": {
-             "kind": "SCALAR",
-             "name": "Int",
-             "ofType": null
-            }
-           },
-           {
-            "name": "pk_columns",
-            "type": {
-             "kind": "INPUT_OBJECT",
-             "name": "album_pk_columns_input",
-             "ofType": null
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
             }
            }
           ],
@@ -1328,17 +1324,13 @@
            {
             "name": "artist_id",
             "type": {
-             "kind": "SCALAR",
-             "name": "Int",
-             "ofType": null
-            }
-           },
-           {
-            "name": "pk_columns",
-            "type": {
-             "kind": "INPUT_OBJECT",
-             "name": "artist_pk_columns_input",
-             "ofType": null
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
             }
            }
           ],
@@ -1481,6 +1473,72 @@
            "kind": "OBJECT",
            "name": "artist_mutation_response",
            "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "updates",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "album_updates"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "name": "update_album_many",
+          "type": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "album_mutation_response",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "updates",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "artist_updates"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "name": "update_artist_many",
+          "type": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "artist_mutation_response",
+            "ofType": null
+           }
           }
          },
          {
@@ -4246,17 +4304,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
-     "errors": [
-      {
-       "extensions": {
-        "code": "validation-failed"
-       },
-       "message": "invalid GraphQL selection: UnknownOutputField"
-      }
-     ]
+     "data": {
+      "update_artist_many": [
+       {
+        "affected_rows": 1
+       }
+      ]
+     }
     },
     "media": "application/json",
     "status": 200

@@ -99,11 +99,248 @@ pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, fiel
 /// The write counterpart of `planRead`, for one mutation root.
 pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
     try admit(model, session);
-    var operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, model);
+    const visible = if (session) |bound| &bound.role.schema_model else model;
+    // `insert_<t>_one` is `insert_<t>` with one row.
+    const name = if (std.mem.startsWith(u8, field.name, "insert_") and std.mem.endsWith(u8, field.name, "_one") and argumentNamed(field, "object") != null)
+        field.name[0 .. field.name.len - "_one".len]
+    else
+        field.name;
+    const procedure = schema.resolveProcedure(model, name) catch null;
+    if (procedure) |found| if (found.kind == .update_many) return planUpdateMany(arena, model, field, found.collection, session);
+
+    if (procedure) |found| if (found.kind == .insert and insertsThrough(visible, found.collection, field))
+        return planNested(arena, model, field, found.collection, session);
+
+    const read_back = try readBack(arena, field);
+    const written = read_back.written;
+    var operation = try graphql_parser.lowerMutationFieldWithSchema(arena, written, model);
     if (session) |bound|
         operation = try executor.write_policy.applyForRole(arena, operation, model, bound.role.grants, bound.claims);
+    if (read_back.selections.len != 0) {
+        const collection = (try schema.resolveProcedure(model, operation.name)).collection;
+        operation.returning = try planReturning(arena, model, collection, read_back.selections, session);
+    }
     _ = try sql_gen.generateMutation(arena, &operation, model);
     return operation;
+}
+
+fn singleRow(field: graphql_parser.Field) bool {
+    return !graphql_parser.usesMutationResponse(field) or
+        (std.mem.startsWith(u8, field.name, "insert_") and std.mem.endsWith(u8, field.name, "_one"));
+}
+
+/// A returning selection that follows a relationship is read back after the
+/// write, so the write is planned without it.
+fn readBack(arena: std.mem.Allocator, field: graphql_parser.Field) !struct {
+    written: graphql_parser.Field,
+    selections: []const graphql_parser.Field,
+} {
+    const single = singleRow(field);
+    var follows = false;
+    for (field.selection_set) |selection| {
+        if (single) {
+            if (selection.hasSelection()) follows = true;
+        } else for (selection.selection_set) |column| {
+            if (column.hasSelection()) follows = true;
+        }
+    }
+    if (!follows) return .{ .written = field, .selections = &.{} };
+
+    var written = field;
+    var selections: std.ArrayListUnmanaged(graphql_parser.Field) = .empty;
+    var kept: std.ArrayListUnmanaged(graphql_parser.Field) = .empty;
+    if (single) {
+        try selections.append(arena, field);
+    } else for (field.selection_set) |selection| {
+        if (std.mem.eql(u8, selection.name, "returning")) try selections.append(arena, selection) else try kept.append(arena, selection);
+    }
+    written.selection_set = kept.items;
+    return .{ .written = written, .selections = selections.items };
+}
+
+fn planReturning(arena: std.mem.Allocator, model: *const schema.SchemaModel, collection: []const u8, selections: []const graphql_parser.Field, session: ?Session) ![]const ndc_ir.MutationOperation.Returning {
+    const visible = if (session) |bound| &bound.role.schema_model else model;
+    const returning = try arena.alloc(ndc_ir.MutationOperation.Returning, selections.len);
+    for (selections, returning) |selection, *out| {
+        const query = try arena.create(ndc_ir.Query);
+        query.* = try graphql_parser.lowerReturning(arena, selection.selection_set, collection, visible);
+        if (session) |bound|
+            query.* = try executor.select_policy.applyReturning(arena, query, model, bound.role.grants, bound.claims);
+        _ = try sql_gen.generate(arena, query, model);
+        out.* = .{ .key = selection.responseKey(), .query = query };
+    }
+    return returning;
+}
+
+fn argumentNamed(field: graphql_parser.Field, name: []const u8) ?graphql_parser.Value {
+    for (field.arguments) |argument| {
+        if (std.mem.eql(u8, argument.name, name)) return argument.value;
+    }
+    return null;
+}
+
+fn manyValues(value: *const graphql_parser.Value) []const graphql_parser.Value {
+    return if (value.* == .list) value.list else @as(*const [1]graphql_parser.Value, value);
+}
+
+fn relationshipFor(model: *const schema.SchemaModel, collection: []const u8, name: []const u8) ?ndc_ir.Relationship {
+    const object = model.object_types.get((model.collections.get(collection) orelse return null).object_type) orelse return null;
+    if (object.fields.contains(name)) return null;
+    return (model.relationships.get(collection) orelse return null).get(name);
+}
+
+fn insertsThrough(model: *const schema.SchemaModel, collection: []const u8, field: graphql_parser.Field) bool {
+    const value = argumentNamed(field, "objects") orelse argumentNamed(field, "object") orelse return false;
+    for (manyValues(&value)) |row| {
+        if (row != .object) continue;
+        for (row.object) |entry| {
+            if (relationshipFor(model, collection, entry.name) != null) return true;
+        }
+    }
+    return false;
+}
+
+const NestedPlan = struct {
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    session: ?Session,
+    /// Each row is its own statement, so a request has only so many.
+    remaining: usize = 10_000,
+
+    /// `linked` are columns a relationship will set, so the caller may not.
+    fn rows(self: *NestedPlan, collection: []const u8, values: []const graphql_parser.Value, on_conflict: ?graphql_parser.Value, returning: []const graphql_parser.Field, linked: []const ndc_ir.InsertLink.Key, depth: usize) anyerror![]const ndc_ir.InsertRow {
+        if (depth >= 64 or values.len > self.remaining) return error.UnsupportedArgumentValue;
+        self.remaining -= values.len;
+        const visible = if (self.session) |bound| &bound.role.schema_model else self.model;
+        const out = try self.arena.alloc(ndc_ir.InsertRow, values.len);
+        for (values, out) |value, *row| {
+            if (value != .object) return error.InvalidArgumentType;
+            var columns: std.ArrayListUnmanaged(graphql_parser.ObjectField) = .empty;
+            var before: std.ArrayListUnmanaged(ndc_ir.InsertLink) = .empty;
+            var after: std.ArrayListUnmanaged(ndc_ir.InsertLink) = .empty;
+            var assigned: std.ArrayListUnmanaged([]const u8) = .empty;
+            for (value.object) |entry| {
+                const relationship = relationshipFor(visible, collection, entry.name) orelse {
+                    for (linked) |key| if (std.mem.eql(u8, key.to, entry.name)) return error.LinkedColumnAssigned;
+                    try columns.append(self.arena, entry);
+                    continue;
+                };
+                if (entry.value == .null_) continue;
+                var data: ?graphql_parser.Value = null;
+                var conflict: ?graphql_parser.Value = null;
+                if (entry.value != .object) return error.InvalidArgumentType;
+                for (entry.value.object) |part| {
+                    if (std.mem.eql(u8, part.name, "data")) data = part.value else if (std.mem.eql(u8, part.name, "on_conflict")) conflict = part.value else return error.InvalidArgumentType;
+                }
+                const given = data orelse return error.InvalidArgumentType;
+
+                const source = self.model.collections.get(collection) orelse return error.UnknownCollection;
+                const target = self.model.collections.get(relationship.target_collection) orelse return error.UnknownCollection;
+                // Array children point at this row. An object is pointed at,
+                // unless it hangs from this row's own primary key.
+                const follows = relationship.relationship_type == .array or
+                    (isKey(source, relationship.column_mapping, .ours) and !isKey(target, relationship.column_mapping, .theirs));
+                const keys = try self.arena.alloc(ndc_ir.InsertLink.Key, relationship.column_mapping.count());
+                var mapping = relationship.column_mapping.iterator();
+                for (keys) |*key| {
+                    const pair = mapping.next().?;
+                    const ours = pair.key_ptr.*;
+                    const theirs = pair.value_ptr.*;
+                    key.* = if (follows)
+                        .{ .from = source.dbColumn(ours), .to = theirs }
+                    else
+                        .{ .from = target.dbColumn(theirs), .to = ours };
+                }
+                const list = try self.arena.create(graphql_parser.Value);
+                list.* = given;
+                if (relationship.relationship_type == .object and given != .object) return error.InvalidArgumentType;
+                const nested = try self.rows(relationship.target_collection, manyValues(list), conflict, &.{}, if (follows) keys else &.{}, depth + 1);
+                if (follows) {
+                    try after.append(self.arena, .{ .keys = keys, .rows = nested });
+                } else {
+                    for (keys) |key| try assigned.append(self.arena, key.to);
+                    try before.append(self.arena, .{ .keys = keys, .rows = nested });
+                }
+            }
+            for (columns.items) |column| for (assigned.items) |name| {
+                if (std.mem.eql(u8, column.name, name)) return error.LinkedColumnAssigned;
+            };
+
+            const object = try self.arena.alloc(graphql_parser.Value, 1);
+            object[0] = .{ .object = columns.items };
+            var arguments: std.ArrayListUnmanaged(graphql_parser.Argument) = .empty;
+            try arguments.append(self.arena, .{ .name = "objects", .value = .{ .list = object } });
+            if (on_conflict) |options| try arguments.append(self.arena, .{ .name = "on_conflict", .value = options });
+            var insert = try planWrite(self.arena, self.model, .{
+                .name = try std.fmt.allocPrint(self.arena, "insert_{s}", .{collection}),
+                .arguments = arguments.items,
+                .selection_set = returning,
+            }, self.session);
+            insert.wants_rows = true;
+            row.* = .{ .insert = insert, .before = before.items, .after = after.items };
+        }
+        return out;
+    }
+};
+
+/// Whether one side of `mapping` is exactly `collection`'s primary key.
+fn isKey(collection: schema.Collection, mapping: anytype, side: enum { ours, theirs }) bool {
+    if (collection.primary_key.len != mapping.count()) return false;
+    var pairs = mapping.iterator();
+    while (pairs.next()) |pair| {
+        const column = if (side == .ours) pair.key_ptr.* else pair.value_ptr.*;
+        for (collection.primary_key) |key| {
+            if (std.mem.eql(u8, key, column)) break;
+        } else return false;
+    }
+    return true;
+}
+
+fn planNested(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, collection: []const u8, session: ?Session) anyerror!ndc_ir.MutationOperation {
+    const single = singleRow(field);
+    const value = try arena.create(graphql_parser.Value);
+    value.* = argumentNamed(field, if (single) "object" else "objects") orelse return error.InvalidArgumentType;
+    if (field.arguments.len != @as(usize, if (argumentNamed(field, "on_conflict") == null) 1 else 2)) return error.InvalidArgumentType;
+
+    // Each row returns the top columns asked for, in mutation-response form.
+    const read_back = try readBack(arena, field);
+    var returning: []const graphql_parser.Field = read_back.written.selection_set;
+    if (single) {
+        if (returning.len != 0) {
+            const wrapped = try arena.alloc(graphql_parser.Field, 1);
+            wrapped[0] = .{ .name = "returning", .selection_set = returning };
+            returning = wrapped;
+        }
+    }
+    var plan: NestedPlan = .{ .arena = arena, .model = model, .session = session };
+    const rows = try plan.rows(collection, manyValues(value), argumentNamed(field, "on_conflict"), returning, &.{}, 0);
+    return .{
+        .name = try std.fmt.allocPrint(arena, "insert_{s}", .{collection}),
+        .nested = rows,
+        .fields = if (rows.len != 0) rows[0].insert.fields else null,
+        .returning = try planReturning(arena, model, collection, read_back.selections, session),
+    };
+}
+
+/// Each entry of `updates` is planned as its own `update_<t>`, so the same
+/// rules apply to it.
+fn planUpdateMany(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, collection: []const u8, session: ?Session) anyerror!ndc_ir.MutationOperation {
+    if (field.arguments.len != 1 or !std.mem.eql(u8, field.arguments[0].name, "updates")) return error.InvalidArgumentType;
+    const value = field.arguments[0].value;
+    const entries = if (value == .list) value.list else @as([]const graphql_parser.Value, &.{value});
+    const batch = try arena.alloc(ndc_ir.MutationOperation, entries.len);
+    for (entries, batch) |entry, *out| {
+        if (entry != .object) return error.InvalidArgumentType;
+        var update = field;
+        update.name = try std.fmt.allocPrint(arena, "update_{s}", .{collection});
+        var arguments: std.ArrayListUnmanaged(graphql_parser.Argument) = .empty;
+        for (entry.object) |argument| {
+            if (argument.value != .null_) try arguments.append(arena, .{ .name = argument.name, .value = argument.value });
+        }
+        update.arguments = arguments.items;
+        out.* = try planWrite(arena, model, update, session);
+    }
+    return .{ .name = field.name, .batch = batch };
 }
 
 fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !graphql_parser.ResolvedOperation {

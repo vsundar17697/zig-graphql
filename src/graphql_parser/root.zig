@@ -32,6 +32,7 @@ pub const lowerMutation = to_ir.lowerMutation;
 pub const lowerMutationAll = to_ir.lowerMutationAll;
 pub const lowerMutationAllWithSchema = to_ir.lowerMutationAllWithSchema;
 pub const lowerRootField = to_ir.lowerRootField;
+pub const lowerReturning = to_ir.lowerReturning;
 pub const lowerMutationField = to_ir.lowerMutationField;
 pub const lowerMutationFieldWithSchema = to_ir.lowerMutationFieldWithSchema;
 pub const usesMutationResponse = to_ir.usesMutationResponse;

@@ -151,7 +151,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try bufs.sql.appendSlice(allocator, ") AS ");
             try writeIdent(&bufs.sql, allocator, @import("ndc_ir").aggregate_value);
             try bufs.sql.appendSlice(allocator, " FROM ");
-            try writeSource(&bufs.sql, allocator, aggregate.select.from);
+            try writeSource(bufs, allocator, aggregate.select.from);
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, aggregate.select.from.alias);
             if (aggregate.select.where) |where| {
@@ -245,7 +245,7 @@ fn renderOrderValue(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Ord
 
 fn renderRelatedOrderScan(bufs: *Buffers, allocator: std.mem.Allocator, related: *const ast.RelatedOrder) Error!void {
     try bufs.sql.appendSlice(allocator, " FROM ");
-    try writeSource(&bufs.sql, allocator, related.from);
+    try writeSource(bufs, allocator, related.from);
     try bufs.sql.appendSlice(allocator, " AS ");
     try writeIdent(&bufs.sql, allocator, related.from.alias);
     try bufs.sql.appendSlice(allocator, " WHERE ");
@@ -273,7 +273,7 @@ fn renderSelect(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast
     }
 
     try bufs.sql.appendSlice(allocator, " FROM ");
-    try writeSource(&bufs.sql, allocator, select.from);
+    try writeSource(bufs, allocator, select.from);
     try bufs.sql.appendSlice(allocator, " AS ");
     try writeIdent(&bufs.sql, allocator, select.from.alias);
 
@@ -474,12 +474,19 @@ fn writeTableRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator,
 }
 
 /// A table to read from, under the API's column names.
-fn writeSource(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
-    if (table.columns.len == 0) return writeTableRef(buf, allocator, table);
+fn writeSource(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
+    const buf = &bufs.sql;
+    if (table.columns.len == 0 and !table.written) return writeTableRef(buf, allocator, table);
     try buf.appendSlice(allocator, "(SELECT ");
-    try writeRenamed(buf, allocator, table);
+    if (table.columns.len == 0) try buf.append(allocator, '*') else try writeRenamed(buf, allocator, table);
     try buf.appendSlice(allocator, " FROM ");
-    try writeTableRef(buf, allocator, table);
+    if (table.written) {
+        try buf.appendSlice(allocator, "pg_catalog.json_populate_recordset(NULL::");
+        try writeTableRef(buf, allocator, table);
+        try buf.appendSlice(allocator, ", ");
+        try writePlaceholder(bufs, allocator, .written_rows);
+        try buf.appendSlice(allocator, "::pg_catalog.json)");
+    } else try writeTableRef(buf, allocator, table);
     try buf.append(allocator, ')');
 }
 
@@ -576,6 +583,13 @@ fn renderWriteWhere(
 }
 
 fn renderUpdate(bufs: *Buffers, allocator: std.mem.Allocator, upd: ast.UpdateStatement) Error!void {
+    if (upd.assignments.len == 0) {
+        try bufs.sql.appendSlice(allocator, "SELECT ");
+        if (upd.table.columns.len == 0) try bufs.sql.append(allocator, '*') else try writeRenamed(&bufs.sql, allocator, upd.table);
+        try bufs.sql.appendSlice(allocator, " FROM ");
+        try writeTableRef(&bufs.sql, allocator, upd.table);
+        return bufs.sql.appendSlice(allocator, " WHERE FALSE");
+    }
     try bufs.sql.appendSlice(allocator, "UPDATE ");
     try writeTableRef(&bufs.sql, allocator, upd.table);
     try bufs.sql.appendSlice(allocator, " SET ");
@@ -632,6 +646,7 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
     if (stmt.op == .insert and stmt.op.insert.rows.len == 0) {
         try bufs.sql.appendSlice(allocator, "SELECT json_build_object('affected_rows', 0");
         if (stmt.returning != null) try bufs.sql.appendSlice(allocator, ", 'returning', '[]'::json");
+        if (stmt.rows) try bufs.sql.appendSlice(allocator, ", 'rows', '[]'::text");
         if (stmt.post_check != null) try bufs.sql.appendSlice(allocator, ", 'policy_ok', true");
         try bufs.sql.append(allocator, ')');
         return .{ .sql = try bufs.sql.toOwnedSlice(allocator), .params = &.{} };
@@ -646,10 +661,13 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
     const target = switch (stmt.op) {
         inline else => |write| write.table,
     };
-    try bufs.sql.appendSlice(allocator, " RETURNING ");
-    if (target.columns.len == 0) {
-        try bufs.sql.append(allocator, '*');
-    } else try writeRenamed(&bufs.sql, allocator, target);
+    // An update that assigns nothing is a read of no rows: see `renderUpdate`.
+    if (stmt.op != .update or stmt.op.update.assignments.len != 0) {
+        try bufs.sql.appendSlice(allocator, " RETURNING ");
+        if (target.columns.len == 0) {
+            try bufs.sql.append(allocator, '*');
+        } else try writeRenamed(&bufs.sql, allocator, target);
+    }
     try bufs.sql.appendSlice(allocator, ") ");
     const result_offset = bufs.sql.items.len;
     try bufs.sql.appendSlice(allocator, "SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated)");
@@ -658,6 +676,18 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         try bufs.sql.appendSlice(allocator, ", 'policy_ok', (SELECT coalesce(bool_and((");
         try renderExpr(&bufs, allocator, predicate);
         try bufs.sql.appendSlice(allocator, ") IS TRUE), true) FROM mutated)");
+    }
+
+    if (stmt.rows) {
+        try bufs.sql.appendSlice(allocator, ", 'rows', (SELECT coalesce(json_agg(row_to_json(\"db\".*)), '[]'::json)::text FROM (SELECT ");
+        if (target.columns.len == 0) try bufs.sql.appendSlice(allocator, "mutated.*");
+        for (target.columns, 0..) |column, index| {
+            if (index > 0) try bufs.sql.appendSlice(allocator, ", ");
+            try writeIdent(&bufs.sql, allocator, column.api);
+            try bufs.sql.appendSlice(allocator, " AS ");
+            try writeIdent(&bufs.sql, allocator, column.db);
+        }
+        try bufs.sql.appendSlice(allocator, " FROM mutated) AS \"db\")");
     }
 
     if (stmt.returning) |columns| {

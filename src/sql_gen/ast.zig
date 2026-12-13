@@ -26,6 +26,8 @@ pub const Value = union(enum) {
     /// array-literal parameter rather than a scalar -- see
     /// executor/pg_array.zig.
     array_variable_ref: []const u8,
+    /// The rows a mutation returned, as JSON text, bound when it has run.
+    written_rows,
 };
 
 pub const ColumnRef = struct {
@@ -128,6 +130,8 @@ pub const TableRef = struct {
     alias: []const u8,
     /// Set for a table with renamed columns: reads see the API names.
     columns: []const @import("schema").ColumnName = &.{},
+    /// Read `Value.written_rows` as rows of this table, not the table itself.
+    written: bool = false,
 };
 
 pub const ColumnItem = struct {
@@ -272,6 +276,9 @@ pub const MutationStatement = struct {
     op: MutationOp,
     returning: ?[]const ColumnItem = null,
     post_check: ?SqlExpr = null,
+    /// Also return the whole written rows as `rows`, JSON text under the
+    /// database's column names.
+    rows: bool = false,
 };
 
 test "ast types are plain data, no behavior to test directly" {

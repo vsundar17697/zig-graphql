@@ -213,7 +213,6 @@ fn matchesOwner(value: std.json.Value, expected: std.json.Value, uuid: bool) boo
 }
 
 fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: schema.metadata.SelectGrant) Error!bool {
-    const writable = grant.update_columns orelse return error.UpdateDenied;
     if (options != .object) return error.UpdateDenied;
     const selected = options.object.get("update_columns") orelse return error.UpdateDenied;
     const single = [_]std.json.Value{selected};
@@ -222,6 +221,9 @@ fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: s
         .array => |list| list.items,
         else => return error.UpdateDenied,
     };
+    // Ignoring the conflict updates nothing, so needs no permission to update.
+    if (columns.len == 0) return false;
+    const writable = grant.update_columns orelse return error.UpdateDenied;
     const owner_column = if (grant.owner) |owner| owner.column else null;
     for (columns) |name| {
         if (name != .string) return error.UpdateColumnDenied;
@@ -229,7 +231,7 @@ fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: s
         if (column.is_generated or isOwnerColumn(owner_column, name.string) or !contains(writable, name.string))
             return error.UpdateColumnDenied;
     }
-    return columns.len != 0;
+    return true;
 }
 
 fn intersect(arena: std.mem.Allocator, policy: ndc_ir.Expression, caller: ndc_ir.Expression) Error!ndc_ir.Expression {
