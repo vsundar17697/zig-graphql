@@ -122,11 +122,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return respondRequestError(request, a, media, if (media == .graphql) .unprocessable_entity else .ok, try errMessage(a, "invalid GraphQL selection", err));
     };
 
-    if (resolved.operation_type == .mutation) {
-        var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
-        defer lease.release(io);
-        return handleMutationOperation(a, request, media, ctx, &lease, resolved.root_fields, session);
-    }
+    if (resolved.operation_type == .mutation)
+        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session);
     return handleQueryOperation(a, io, request, media, ctx, resolved.root_fields, session);
 }
 
@@ -233,6 +230,13 @@ fn handleQueryOperation(
         if (isIntrospectionField(field)) try introspection_fields.append(a, field) else try data_fields.append(a, field);
     }
 
+    const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
+    for (data_fields.items, queries) |field, *query| {
+        query.* = planQuery(a, ctx, field, session) catch |err| {
+            return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
+        };
+    }
+
     var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0)
         null
     else
@@ -246,8 +250,8 @@ fn handleQueryOperation(
     defer for (parsed_results.items) |*p| p.deinit();
 
     var outcomes: std.ArrayListUnmanaged(pg_gql.graphql_schema.FieldOutcome) = .empty;
-    for (data_fields.items) |field| {
-        const outcome = executeDataField(a, ctx, lease.?.conn, field, &parsed_results, session) catch |err| blk: {
+    for (queries) |*query| {
+        const outcome = executeDataField(a, ctx, lease.?.conn, query, &parsed_results) catch |err| blk: {
             if (lease) |*connection| connection.markBrokenUnless(err);
             break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try errMessage(a, "execution failed", err) };
         };
@@ -268,20 +272,29 @@ fn handleQueryOperation(
     return respondEnvelope(request, a, media, .ok, envelope_value);
 }
 
+/// Everything that can reject a root field, with no database involved.
+fn planQuery(a: std.mem.Allocator, ctx: *const ServerContext, field: pg_gql.graphql_parser.Field, session: ?Session) !pg_gql.ndc_ir.Query {
+    const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
+    var query = try pg_gql.graphql_parser.lowerRootField(a, field, visible);
+    if (session) |scoped|
+        query = try pg_gql.executor.select_policy.applyRole(a, &query, ctx.schema_model, scoped.role.grants, scoped.claims);
+    _ = try pg_gql.sql_gen.generate(a, &query, ctx.schema_model);
+    return query;
+}
+
+fn planStatus(media: Media, err: anyerror) std.http.Status {
+    if (media != .graphql) return .ok;
+    return if (err == error.SelectDenied or err == error.MissingSessionClaim) .forbidden else .unprocessable_entity;
+}
+
 fn executeDataField(
     a: std.mem.Allocator,
     ctx: *const ServerContext,
     conn: *pg_gql.pg_wire.Connection,
-    field: pg_gql.graphql_parser.Field,
+    query: *const pg_gql.ndc_ir.Query,
     parsed_results: *std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)),
-    session: ?Session,
 ) !pg_gql.graphql_schema.FieldOutcome {
-    const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
-    const query = try pg_gql.graphql_parser.lowerRootField(a, field, visible);
-    var result = if (session) |scoped| blk: {
-        const authorized = try pg_gql.executor.select_policy.applyRole(a, &query, ctx.schema_model, scoped.role.grants, scoped.claims);
-        break :blk try pg_gql.executor.run(a, conn, &authorized, ctx.schema_model);
-    } else try pg_gql.executor.run(a, conn, &query, ctx.schema_model);
+    var result = try pg_gql.executor.run(a, conn, query, ctx.schema_model);
     errdefer result.deinit();
     try parsed_results.append(a, result);
     // executor.run always returns a one-element response array for a single
@@ -293,10 +306,10 @@ fn executeDataField(
 
 fn handleMutationOperation(
     a: std.mem.Allocator,
+    io: std.Io,
     request: *std.http.Server.Request,
     media: Media,
     ctx: *const ServerContext,
-    lease: *pg_gql.pg_wire.Pool.Lease,
     root_fields: []const pg_gql.graphql_parser.Field,
     session: ?Session,
 ) !void {
@@ -320,6 +333,15 @@ fn handleMutationOperation(
     }
 
     const mutation_request = pg_gql.ndc_ir.MutationRequest{ .operations = operations };
+
+    for (operations) |*operation| {
+        _ = pg_gql.sql_gen.generateMutation(a, operation, ctx.schema_model) catch |err| {
+            return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
+        };
+    }
+
+    var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
+    defer lease.release(io);
 
     var result = pg_gql.executor.runMutation(a, lease.conn, &mutation_request, ctx.schema_model) catch |err| {
         lease.markBrokenUnless(err);

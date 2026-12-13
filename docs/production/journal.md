@@ -4,6 +4,7 @@
 
 | Type | Finding | Lesson | Link | Work |
 |---|---|---|---|---|
+| Evidence | HTTP now lowers, authorizes and renders every root before a lease; plan errors are returned with the database unreachable. One denial now matches v2: the whole request fails. Open: no shared session facade, and the C ABI and Zig exports still run unauthorized | Behavior change: an invalid root no longer yields partial data. | ../../test/integration/snapshot_e2e.py | G1.02 |
 | Evidence | Failing each allocation in turn in reads, batches, mutations, connections and the C ABI, plus server cancellation, leaves no leaks. Fixed leaked result arenas in run.zig and a lost result at C handle allocation | Sweep every new owner with `FailingAllocator`. | ../../test/integration/ownership_test.zig | G1.06 |
 | Evidence | Nesting, expansion, root-field, pool-wait, statement-time and result-byte limits pass with the next request succeeding. Open: row budget, one request-wide deadline, and libpq buffers a result before the byte check | Count expanded selections, not document bytes. | ../../test/integration/snapshot_e2e.py | G1.04 |
 | Evidence | Server log checked for markers across FK failure, trigger NOTICE/WARNING, bad headers and HTTP 200 errors: none leaked, trace id and SQLSTATE present. No telemetry exporter exists, so the exporter-outage case is open | Log fixed vocabularies, never libpq messages. | ../../test/integration/snapshot_e2e.py | G1.05 |

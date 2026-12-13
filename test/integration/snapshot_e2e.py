@@ -930,6 +930,12 @@ def main():
                                PG_GQL_DB_PORT=str(unavailable.getsockname()[1]),
                                PG_GQL_DB_CONNECT_TIMEOUT_SECONDS="2")
             with serve(offline_env, snapshot, database_ready=False) as graphql:
+                # With the database unreachable, a plan error proves no lease was taken.
+                for query in ("{ task { title } task_missing: task(where: {nope: {_eq: 1}}) { id } }",
+                              'mutation { insert_task(objects: [{id: 1, nope: 1}]) { affected_rows } }'):
+                    rejected = graphql(query)
+                    assert "data" not in rejected or rejected["data"] is None, rejected
+                    assert "connection" not in rejected["errors"][0]["message"], rejected
                 assert "title" in task_fields(graphql)
                 failure = graphql("{ task { id } }")
                 assert failure["errors"][0]["message"].startswith(

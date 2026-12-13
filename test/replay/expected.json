@@ -2130,15 +2130,9 @@
    "match": false,
    "zig": {
     "body": {
-     "data": {
-      "album": null
-     },
      "errors": [
       {
-       "message": "execution failed: MissingSessionClaim",
-       "path": [
-        "album"
-       ]
+       "message": "request rejected: MissingSessionClaim"
       }
      ]
     },

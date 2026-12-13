@@ -965,7 +965,7 @@ const project = {
     },
     {
      "id": "G1.02",
-     "state": "P0",
+     "state": "Partial",
      "name": "Session-bound planner",
      "test": "Same role, results and denials through HTTP, Zig and C. Invalid plans take zero leases.",
      "edge": "Invalid sibling root, hidden sort key, caller-defined joins."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "HTTP now lowers, authorizes and renders every root before a lease; plan errors are returned with the database unreachable. One denial now matches v2: the whole request fails. Open: no shared session facade, and the C ABI and Zig exports still run unauthorized",
+   "lesson": "Behavior change: an invalid root no longer yields partial data.",
+   "link": "../../test/integration/snapshot_e2e.py",
+   "id": "G1.02"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",
