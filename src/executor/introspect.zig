@@ -24,8 +24,9 @@ const tables_query =
 /// generated, so nothing offers to write it.
 const columns_query =
     \\SELECT r.relname::text AS table_name, a.attname::text AS column_name,
-    \\  CASE WHEN t.typtype = 'e' THEN 'enum:' || t.typname
-    \\       ELSE coalesce(c.data_type::text, pg_catalog.format_type(a.atttypid, NULL)) END,
+    \\  CASE WHEN e.typtype = 'e' THEN 'enum:' || e.typname
+    \\       WHEN e.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN pg_catalog.format_type(e.oid, NULL)
+    \\       ELSE e.typname::text END || CASE WHEN b.typcategory = 'A' THEN '[]' ELSE '' END,
     \\  coalesce(c.is_nullable::text, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END),
     \\  coalesce(c.column_default IS NOT NULL OR c.is_identity = 'YES', false) AS has_default,
     \\  coalesce(c.is_generated = 'ALWAYS', false)
@@ -35,6 +36,9 @@ const columns_query =
     \\JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
     \\JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
     \\JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+    \\LEFT JOIN pg_catalog.pg_type d ON d.oid = t.typbasetype
+    \\JOIN pg_catalog.pg_type b ON b.oid = coalesce(nullif(d.typbasetype, 0), nullif(t.typbasetype, 0), t.oid)
+    \\JOIN pg_catalog.pg_type e ON e.oid = CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN b.typelem ELSE b.oid END
     \\LEFT JOIN information_schema.columns c
     \\  ON c.table_schema = n.nspname AND c.table_name = r.relname AND c.column_name = a.attname
     \\WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f') AND (c.column_name IS NOT NULL OR r.relkind = 'm')

@@ -27,14 +27,16 @@ fn jsonValueToSqlValue(value: std.json.Value) Error!ast.Value {
         .bool => |b| .{ .boolean = b },
         .integer => |i| .{ .integer = i },
         .float => |f| .{ .float = f },
-        .string => |s| .{ .text = s },
-        .number_string, .array, .object => Error.UnsupportedArgumentValue,
+        .string, .number_string => |s| .{ .text = s },
+        .array, .object => Error.UnsupportedArgumentValue,
     };
 }
 
 fn assignmentValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
-    if (std.mem.eql(u8, field.scalar_type, "jsonb")) return ir_to_sql.jsonbValue(allocator, value);
-    return jsonValueToSqlValue(value);
+    return ir_to_sql.columnValue(allocator, field, value) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => Error.UnsupportedArgumentValue,
+    };
 }
 
 fn objectArgument(operation: *const ndc_ir.MutationOperation, key: []const u8) Error!std.json.ObjectMap {
@@ -327,8 +329,8 @@ fn updateOperand(allocator: std.mem.Allocator, field: schema.ObjectField, operat
             const kind = field.incrementKind() orelse return Error.InvalidIncrementValue;
             const valid = switch (value) {
                 .integer => true,
-                .float => kind == .float,
-                .string => kind == .decimal,
+                .float => kind != .integer,
+                .string, .number_string => kind == .decimal,
                 .null => field.nullable,
                 else => false,
             };
@@ -338,7 +340,7 @@ fn updateOperand(allocator: std.mem.Allocator, field: schema.ObjectField, operat
         else => {},
     }
 
-    if (!std.mem.eql(u8, field.scalar_type, "jsonb") or value == .null) return Error.InvalidJsonbUpdate;
+    if (field.array or !std.mem.eql(u8, field.scalar_type, "jsonb") or value == .null) return Error.InvalidJsonbUpdate;
     return switch (operator) {
         ._append, ._prepend => .{ .value = try ir_to_sql.jsonbValue(allocator, value) },
         ._delete_key => if (value == .string) .{ .value = .{ .text = value.string } } else Error.InvalidJsonbUpdate,
@@ -435,15 +437,21 @@ fn writeFilterScalar(column: ndc_ir.ComparisonTarget, object: schema.ObjectType)
 }
 
 fn validFilterScalar(value: std.json.Value, name: []const u8) bool {
-    if (std.mem.eql(u8, name, "jsonb")) return value != .null;
+    if (schema.isJsonScalar(name)) return value != .null;
     return switch (value) {
         .integer => |n| if (std.mem.eql(u8, name, "Int"))
             std.math.cast(i32, n) != null
+        else if (std.mem.eql(u8, name, "smallint"))
+            std.math.cast(i16, n) != null
         else
-            std.mem.eql(u8, name, "Float") or std.mem.eql(u8, name, "bigint") or std.mem.eql(u8, name, "numeric"),
-        .float => std.mem.eql(u8, name, "Float"),
-        .string => |text| std.mem.eql(u8, name, "String") or std.mem.eql(u8, name, "Timestamp") or
-            std.mem.eql(u8, name, "numeric") or (std.mem.eql(u8, name, "uuid") and schema.isUuid(text)),
+            schema.isNumberScalar(name),
+        .float => schema.isFloatScalar(name) or std.mem.eql(u8, name, "numeric") or std.mem.eql(u8, name, "money"),
+        // PostgreSQL parses the text of every type that is not a JSON number.
+        .string => |text| if (std.mem.eql(u8, name, "uuid"))
+            schema.isUuid(text)
+        else
+            !schema.isIntegerScalar(name) and !schema.isFloatScalar(name) and !std.mem.eql(u8, name, "Boolean"),
+        .number_string => schema.isNumberScalar(name),
         .bool => std.mem.eql(u8, name, "Boolean"),
         else => false,
     };
@@ -490,6 +498,7 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
                 .path = c.path,
                 .alias = entry.key_ptr.*,
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
+                .array = if (object.fields.get(c.column)) |field| field.array else false,
             },
             .relationship => return Error.UnsupportedReturningField,
         };

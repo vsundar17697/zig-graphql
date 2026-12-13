@@ -124,6 +124,20 @@ selection may follow relationships; it reads the database after the write, under
 the role's read rules. Native commands cannot yet use nested inserts,
 `update_many` or a relationship in `returning`.
 
+## Column types
+
+Columns take the scalar names v2 gives them: `Int`, `smallint`, `bigint`,
+`Float`, `float8`, `numeric`, `String`, `bpchar`, `timestamptz` and so on.
+Domains use their base type, arrays are lists of their element's type, and the
+`citext`, `ltree` and `hstore` extensions are supported. `numeric` answers as a
+string, and long decimals keep every digit both ways, including inside `jsonb`.
+An array element may be null.
+
+Composite types, PostGIS `geometry` and `geography`, and other extension types
+are not supported: tracking such a column fails at startup and names it. Row
+filters can only test an array column for null, and session variables filter
+integer, text, `uuid`, boolean and enum columns.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

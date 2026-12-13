@@ -69,7 +69,7 @@ const Presets = struct {
         for (self.session.map.keys(), self.session.map.values()) |name, claim| {
             const column = try presetColumn(object, writable, owner, name);
             if (self.literals.map.contains(name) or !schema.metadata.validSessionClaimName(claim) or
-                !select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
+                column.array or !select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
         }
     }
 

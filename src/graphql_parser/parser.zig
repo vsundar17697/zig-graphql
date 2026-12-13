@@ -1,4 +1,5 @@
 const std = @import("std");
+const ndc_ir = @import("ndc_ir");
 const lexer_mod = @import("lexer.zig");
 const ast = @import("ast.zig");
 
@@ -264,7 +265,8 @@ pub const Parser = struct {
             .float => {
                 const text = self.current.text;
                 try self.advance();
-                return .{ .float = std.fmt.parseFloat(f64, text) catch return Error.UnexpectedToken };
+                const number = std.fmt.parseFloat(f64, text) catch return Error.UnexpectedToken;
+                return if (ndc_ir.numbers.fitsDouble(text)) .{ .float = number } else .{ .decimal = text };
             },
             .string => {
                 const text = self.current.text;

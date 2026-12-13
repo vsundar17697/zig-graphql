@@ -36,7 +36,7 @@ pub const ColumnRef = struct {
     as_text: bool = false,
 };
 
-pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match };
+pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext };
 
 /// A binary comparison's right-hand side is either a bindable value (the common
 /// case: a WHERE-clause literal from GraphQL/query-builder input) or another
@@ -137,6 +137,8 @@ pub const TableRef = struct {
 
 pub const ColumnItem = struct {
     stringify: bool = false,
+    /// `stringify` applies to each element of an array.
+    array: bool = false,
     /// Read from within a `jsonb` column, bound as parameters.
     path: []const []const u8 = &.{},
     column: ColumnRef,
@@ -187,6 +189,7 @@ pub const AggregateExpr = union(enum) {
 
 pub const AggregateItem = struct {
     stringify: bool = false,
+    array: bool = false,
     alias: []const u8,
     expr: AggregateExpr,
 };

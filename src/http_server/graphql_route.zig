@@ -353,7 +353,7 @@ fn parseGetParameters(a: std.mem.Allocator, target: []const u8) !std.json.Object
         else if (operation_name)
             .{ .string = value }
         else blk: {
-            const json = try std.json.parseFromSliceLeaky(std.json.Value, a, value, .{});
+            const json = try pg_gql.ndc_ir.numbers.parse(a, value);
             if (json != .object) return error.InvalidParameterType;
             break :blk json;
         };

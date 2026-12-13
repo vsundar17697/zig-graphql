@@ -52,6 +52,7 @@ fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Va
     return switch (value) {
         .int => |i| .{ .integer = i },
         .float => |f| .{ .float = f },
+        .decimal => |text| .{ .number_string = text },
         .string => |s| .{ .string = s },
         .boolean => |b| .{ .bool = b },
         .null_ => .null,
@@ -535,15 +536,21 @@ fn lowerPrimaryKeyField(
     for (collection.primary_key, clauses) |column, *clause| {
         const value = findArgument(root.arguments, column) orelse return Error.InvalidPrimaryKeyArgument;
         const scalar = object.fields.get(column).?.scalar_type;
+        const number = schema.isNumberScalar(scalar);
         const valid = switch (value) {
             .int => |n| if (std.mem.eql(u8, scalar, "Int"))
                 std.math.cast(i32, n) != null
             else
-                std.mem.eql(u8, scalar, "Float") or std.mem.eql(u8, scalar, "bigint") or std.mem.eql(u8, scalar, "numeric"),
-            .float => std.mem.eql(u8, scalar, "Float"),
+                number,
+            .float, .decimal => number and !schema.isIntegerScalar(scalar),
             .boolean => std.mem.eql(u8, scalar, "Boolean"),
-            .string => |text| std.mem.eql(u8, scalar, "String") or std.mem.eql(u8, scalar, "Timestamp") or
-                std.mem.eql(u8, scalar, "numeric") or (std.mem.eql(u8, scalar, "uuid") and schema.isUuid(text)),
+            // PostgreSQL parses the text of every type that is not a JSON number.
+            .string => |text| if (std.mem.eql(u8, scalar, "uuid"))
+                schema.isUuid(text)
+            else if (std.mem.eql(u8, scalar, "numeric") or std.mem.eql(u8, scalar, "money"))
+                true
+            else
+                !number and !std.mem.eql(u8, scalar, "Boolean"),
             else => false,
         };
         if (!valid) return Error.InvalidPrimaryKeyArgument;

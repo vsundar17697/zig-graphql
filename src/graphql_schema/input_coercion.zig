@@ -207,11 +207,13 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
             switch (definition) {
                 .object => unreachable,
                 .scalar => |scalar| {
-                    if (std.mem.eql(u8, scalar, "numeric")) return switch (value) {
-                        .int => value,
+                    if (std.mem.eql(u8, scalar, "numeric") or std.mem.eql(u8, scalar, "money")) return switch (value) {
+                        .int, .float, .decimal => value,
                         .string => |text| blk: {
-                            if (text.len == 0 or !(text[0] == '-' or std.ascii.isDigit(text[0])) or
-                                !(try std.json.validate(allocator, text))) return Error.InvalidVariableValue;
+                            const number = text.len != 0 and (text[0] == '-' or std.ascii.isDigit(text[0])) and
+                                (try std.json.validate(allocator, text));
+                            // `money` also reads its own spelling, such as "$1.50".
+                            if (!number and std.mem.eql(u8, scalar, "numeric")) return Error.InvalidVariableValue;
                             break :blk value;
                         },
                         else => Error.InvalidVariableValue,
@@ -221,8 +223,11 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
                         .string => |text| .{ .int = std.fmt.parseInt(i64, text, 10) catch return Error.InvalidVariableValue },
                         else => Error.InvalidVariableValue,
                     };
-                    if (std.mem.eql(u8, scalar, "Timestamp") and value != .string) return Error.InvalidVariableValue;
                     if (std.mem.eql(u8, scalar, "uuid") and (value != .string or !isUuid(value.string))) return Error.InvalidVariableValue;
+                    if (std.mem.eql(u8, scalar, "oid") and value != .string) return Error.InvalidVariableValue;
+                    // PostgreSQL parses the value and reports what it cannot.
+                    if (!std.mem.eql(u8, scalar, "json") and !std.mem.eql(u8, scalar, "jsonb") and
+                        (value == .list or value == .object)) return Error.InvalidVariableValue;
                     return value;
                 },
                 .enum_ => |enum_type| {
@@ -254,7 +259,11 @@ fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, i
         } else return Error.InvalidVariableValue;
         // As in Hasura, null is not a value to compare with.
         if (provided.value == .null_ and std.mem.endsWith(u8, input.name, "_comparison_exp")) return Error.InvalidVariableValue;
-        dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, type_ref, provided.value, depth, enum_from_json) };
+        const nullable = for (input.fields) |field| {
+            if (std.mem.eql(u8, field.name, provided.name)) break field.null_elements;
+        } else false;
+        const expected = if (nullable) try nullableElements(allocator, type_ref) else type_ref;
+        dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, expected, provided.value, depth, enum_from_json) };
     }
     for (input.fields) |field| {
         if (field.type != .non_null or field.default_value != null) continue;
@@ -263,6 +272,24 @@ fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, i
         } else return Error.InvalidVariableValue;
     }
     return .{ .object = out };
+}
+
+/// `ref` with every scalar element allowed to be null.
+fn nullableElements(allocator: std.mem.Allocator, ref: schema.TypeRef) Error!schema.TypeRef {
+    switch (ref) {
+        .named => return ref,
+        .non_null => |inner| {
+            const relaxed = try allocator.create(schema.TypeRef);
+            relaxed.* = try nullableElements(allocator, inner.*);
+            return .{ .non_null = relaxed };
+        },
+        .list => |inner| {
+            const relaxed = try allocator.create(schema.TypeRef);
+            const element = if (inner.* == .non_null and inner.non_null.* == .named) inner.non_null.* else inner.*;
+            relaxed.* = try nullableElements(allocator, element);
+            return .{ .list = relaxed };
+        },
+    }
 }
 
 test "schema variable coercion validates nested fields, required keys, and enums" {

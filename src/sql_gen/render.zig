@@ -75,6 +75,11 @@ fn binaryOpText(op: ast.BinaryOp) []const u8 {
         // Rendered as calls, not infix.
         .jsonb_path_exists => "pg_catalog.jsonb_path_exists",
         .jsonb_path_match => "pg_catalog.jsonb_path_match",
+        .ancestor, .ancestor_any => "@>",
+        .descendant, .descendant_any => "<@",
+        .matches => "~",
+        .matches_any => "?",
+        .matches_fulltext => "@",
     };
 }
 
@@ -116,6 +121,14 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
             try bufs.sql.appendSlice(allocator, " ");
             try renderBinaryRhs(bufs, allocator, b.rhs);
+            // The operand's type differs from the column's.
+            try bufs.sql.appendSlice(allocator, switch (b.op) {
+                .matches => "::lquery",
+                .matches_any => "::lquery[]",
+                .matches_fulltext => "::ltxtquery",
+                .ancestor_any, .descendant_any => "::ltree[]",
+                else => "",
+            });
         },
         .in_ => |in_expr| {
             if (in_expr.values.len == 0) {
@@ -208,7 +221,7 @@ fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.Sele
     switch (item) {
         .column => |c| {
             try writeColumnValue(bufs, allocator, c);
-            if (c.stringify) try bufs.sql.appendSlice(allocator, "::text");
+            if (c.stringify) try bufs.sql.appendSlice(allocator, if (c.array) "::text[]" else "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
         },
@@ -439,7 +452,7 @@ fn appendRowSet(bufs: *Buffers, allocator: std.mem.Allocator, rsq: *const ast.Ro
             try writeStringLiteral(&bufs.sql, allocator, agg.alias);
             try bufs.sql.appendSlice(allocator, ", ");
             try renderAggregateExpr(bufs, allocator, agg.expr);
-            if (agg.stringify) try bufs.sql.appendSlice(allocator, "::text");
+            if (agg.stringify) try bufs.sql.appendSlice(allocator, if (agg.array) "::text[]" else "::text");
         }
         try bufs.sql.appendSlice(allocator, ")");
     }
@@ -707,7 +720,7 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         for (columns, 0..) |c, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
             try writeColumnValue(&bufs, allocator, c);
-            if (c.stringify) try bufs.sql.appendSlice(allocator, "::text");
+            if (c.stringify) try bufs.sql.appendSlice(allocator, if (c.array) "::text[]" else "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
         }

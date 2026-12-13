@@ -3,7 +3,7 @@ const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
-const pg_array = @import("pg_array.zig");
+const pg_array = sql_gen.pg_array;
 
 pub const Error = sql_gen.Error || pg_wire.Error || std.mem.Allocator.Error ||
     std.json.ParseError(std.json.Scanner) || error{ UnexpectedResultShape, UnboundVariable, UnsupportedVariableValue };
@@ -37,7 +37,8 @@ fn jsonScalarText(allocator: std.mem.Allocator, value: std.json.Value) Error!?[]
         .integer => |i| try std.fmt.allocPrint(allocator, "{d}", .{i}),
         .float => |f| try std.fmt.allocPrint(allocator, "{d}", .{f}),
         .string => |s| s,
-        .number_string, .array, .object => Error.UnsupportedVariableValue,
+        .number_string => |s| s,
+        .array, .object => Error.UnsupportedVariableValue,
     };
 }
 
@@ -111,7 +112,7 @@ fn decodeRowSet(allocator: std.mem.Allocator, result: *pg_wire.QueryResult) Erro
     // `sql_gen.bounded` answers NULL for an oversized result.
     const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
 
-    return std.json.parseFromSliceLeaky(std.json.Value, allocator, json_text, .{});
+    return ndc_ir.numbers.parse(allocator, json_text);
 }
 
 /// `run` inside a command's transaction. `arena` owns the returned row set.

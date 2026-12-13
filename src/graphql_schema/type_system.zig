@@ -35,6 +35,9 @@ pub const InputField = struct {
     name: []const u8,
     type: TypeRef,
     default_value: ?[]const u8 = null,
+    /// An array column's value: as in v2, its elements may be null although
+    /// the published type says otherwise.
+    null_elements: bool = false,
 };
 
 pub const InputObjectTypeDef = struct {
@@ -142,16 +145,46 @@ fn concatName(allocator: std.mem.Allocator, comptime fmt: []const u8, args: anyt
 /// Registers `<Scalar>_comparison_exp` for `scalar_name` if not already
 /// present -- shared across every column of that scalar type, across every
 /// collection, so it's only built once no matter how many columns use it.
+/// The type a column of this field is read and written as.
+fn columnType(allocator: std.mem.Allocator, field: schema.ObjectField) Error!TypeRef {
+    const scalar = named(field.scalar_type);
+    return if (field.array) listOf(allocator, try nonNull(allocator, scalar)) else scalar;
+}
+
+fn comparisonTypeName(allocator: std.mem.Allocator, field: schema.ObjectField) Error![]const u8 {
+    return if (field.array)
+        concatName(allocator, "{s}_array_comparison_exp", .{field.scalar_type})
+    else
+        concatName(allocator, "{s}_comparison_exp", .{field.scalar_type});
+}
+
+fn ensureArrayComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, field: schema.ObjectField) Error!void {
+    const type_name = try comparisonTypeName(allocator, field);
+    if (ts.types.contains(type_name)) return;
+    const value = try columnType(allocator, field);
+    const values = try listOf(allocator, try nonNull(allocator, value));
+    const fields = try allocator.alloc(InputField, 11);
+    for ([_][]const u8{ "_eq", "_neq", "_gt", "_gte", "_lt", "_lte", "_contains", "_contained_in" }, fields[0..8]) |name, *out| {
+        out.* = .{ .name = name, .type = value, .null_elements = true };
+    }
+    fields[8] = .{ .name = "_in", .type = values, .null_elements = true };
+    fields[9] = .{ .name = "_nin", .type = values, .null_elements = true };
+    fields[10] = .{ .name = "_is_null", .type = named("Boolean") };
+    try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
+}
+
 fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar_name: []const u8) Error!void {
     const type_name = try concatName(allocator, "{s}_comparison_exp", .{scalar_name});
     if (ts.types.contains(type_name)) return;
 
     const scalar_ref = named(scalar_name);
     const list_ref = try listOf(allocator, try nonNull(allocator, scalar_ref));
-    const extra_operators = if (std.mem.eql(u8, scalar_name, "String"))
+    const extra_operators: []const ndc_ir.BinaryOperator = if (schema.isTextScalar(scalar_name))
         &ndc_ir.BinaryOperator.text_patterns
     else if (std.mem.eql(u8, scalar_name, "jsonb"))
         &ndc_ir.BinaryOperator.jsonb_operators
+    else if (std.mem.eql(u8, scalar_name, "ltree"))
+        &ndc_ir.BinaryOperator.ltree_operators
     else
         &.{};
     // Enum values have no order that a client may rely on.
@@ -179,7 +212,10 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
     for (extra_operators, fields[9..][0..extra_operators.len]) |op, *field| {
         const operand = switch (op) {
             .has_key, .jsonb_path_exists, .jsonb_path_match => named("String"),
-            .has_keys_any, .has_keys_all => try listOf(allocator, try nonNull(allocator, named("String"))),
+            .has_keys_any, .has_keys_all, .matches_any => try listOf(allocator, try nonNull(allocator, named("String"))),
+            .ancestor_any, .descendant_any => list_ref,
+            .matches => try operandScalar(allocator, ts, "lquery"),
+            .matches_fulltext => try operandScalar(allocator, ts, "ltxtquery"),
             else => scalar_ref,
         };
         field.* = .{ .name = try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), .type = operand };
@@ -190,6 +226,11 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
         fields[fields.len - 1] = .{ .name = "_cast", .type = named("jsonb_cast_exp") };
     }
     try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
+}
+
+fn operandScalar(allocator: std.mem.Allocator, ts: *TypeSystem, name: []const u8) Error!TypeRef {
+    if (!ts.types.contains(name)) try ts.register(allocator, name, .{ .scalar = name });
+    return named(name);
 }
 
 fn isBooleanConnective(name: []const u8) bool {
@@ -209,7 +250,7 @@ fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const sch
             if (rels.contains(name)) continue; // Mirrors relationship precedence during lowering.
         }
         if (isBooleanConnective(name)) continue;
-        const comparison_type_name = try concatName(allocator, "{s}_comparison_exp", .{entry.value_ptr.scalar_type});
+        const comparison_type_name = try comparisonTypeName(allocator, entry.value_ptr.*);
         try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = named(comparison_type_name) });
     }
 
@@ -245,7 +286,7 @@ fn buildAggregateBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, collecti
     var booleans: std.ArrayListUnmanaged([]const u8) = .empty;
     var it = object_type.fields.iterator();
     while (it.next()) |entry| {
-        if (std.mem.eql(u8, entry.value_ptr.scalar_type, "Boolean") and isGraphQLSafeName(entry.key_ptr.*))
+        if (std.mem.eql(u8, entry.value_ptr.scalar_type, "Boolean") and !entry.value_ptr.array and isGraphQLSafeName(entry.key_ptr.*))
             try booleans.append(allocator, entry.key_ptr.*);
     }
 
@@ -342,10 +383,10 @@ fn buildMutationInputs(allocator: std.mem.Allocator, ts: *TypeSystem, collection
         const field = entry.value_ptr.*;
         if (field.is_generated) continue;
 
-        const scalar_ref = named(field.scalar_type);
+        const scalar_ref = try columnType(allocator, field);
         // As in v2, every column is optional: PostgreSQL enforces NOT NULL.
-        try insert_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref });
-        try set_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref });
+        try insert_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref, .null_elements = field.array });
+        try set_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref, .null_elements = field.array });
     }
 
     const insert_name = try concatName(allocator, "{s}_insert_input", .{collection_name});
@@ -371,7 +412,7 @@ fn buildUpdateOperatorInputs(allocator: std.mem.Allocator, ts: *TypeSystem, coll
     try buildIncrementInput(allocator, ts, collection_name, object);
     var columns: std.ArrayListUnmanaged([]const u8) = .empty;
     for (object.fields.keys(), object.fields.values()) |name, field| {
-        if (isGraphQLSafeName(name) and !field.is_generated and std.mem.eql(u8, field.scalar_type, "jsonb")) {
+        if (isGraphQLSafeName(name) and !field.is_generated and std.mem.eql(u8, field.scalar_type, "jsonb") and !field.array) {
             try columns.append(allocator, name);
         }
     }
@@ -457,8 +498,8 @@ fn buildPkColumnsInput(allocator: std.mem.Allocator, ts: *TypeSystem, collection
 
     const fields = try allocator.alloc(InputField, collection.primary_key.len);
     for (collection.primary_key, fields) |pk_col, *dst| {
-        const scalar_name = if (object_type.fields.get(pk_col)) |f| f.scalar_type else "String";
-        dst.* = .{ .name = pk_col, .type = try nonNull(allocator, named(scalar_name)) };
+        const key_type = if (object_type.fields.get(pk_col)) |f| try columnType(allocator, f) else named("String");
+        dst.* = .{ .name = pk_col, .type = try nonNull(allocator, key_type) };
     }
 
     const type_name = try concatName(allocator, "{s}_pk_columns_input", .{collection_name});
@@ -486,7 +527,11 @@ fn buildAggregateTypes(allocator: std.mem.Allocator, ts: *TypeSystem, collection
         while (columns.next()) |column| {
             if (!isGraphQLSafeName(column.key_ptr.*)) continue;
             const scalar = column.value_ptr.aggregateResultScalar(function) orelse continue;
-            try fields.append(allocator, .{ .name = column.key_ptr.*, .type = named(scalar) });
+            const result: TypeRef = if (column.value_ptr.aggregateResultIsArray(function))
+                try listOf(allocator, try nonNull(allocator, named(scalar)))
+            else
+                named(scalar);
+            try fields.append(allocator, .{ .name = column.key_ptr.*, .type = result });
         }
         if (fields.items.len == 0) continue;
         const function_name = @tagName(function);
@@ -546,9 +591,9 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
     var col_it = object_type.fields.iterator();
     while (col_it.next()) |entry| {
         if (!isGraphQLSafeName(entry.key_ptr.*)) continue;
-        const scalar_ref = named(entry.value_ptr.scalar_type);
-        const field_type = if (entry.value_ptr.nullable) scalar_ref else try nonNull(allocator, scalar_ref);
-        const arguments: []const FieldArgument = if (std.mem.eql(u8, entry.value_ptr.scalar_type, "jsonb"))
+        const column_ref = try columnType(allocator, entry.value_ptr.*);
+        const field_type = if (entry.value_ptr.nullable) column_ref else try nonNull(allocator, column_ref);
+        const arguments: []const FieldArgument = if (!entry.value_ptr.array and schema.isJsonScalar(entry.value_ptr.scalar_type))
             try allocator.dupe(FieldArgument, &.{.{ .name = "path", .type = named("String") }})
         else
             &.{};
@@ -707,10 +752,11 @@ fn buildWritableInput(
 ) Error!void {
     const fields = try allocator.alloc(InputField, object.fields.count());
     for (object.fields.keys(), object.fields.values(), fields) |column, field, *out| {
-        const scalar = named(field.scalar_type);
+        const scalar = try columnType(allocator, field);
         out.* = .{
             .name = column,
             .type = scalar,
+            .null_elements = field.array,
         };
     }
     try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = fields } });
@@ -871,7 +917,9 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object = schema_model.object_types.get(collection.object_type) orelse continue;
-        for (object.fields.values()) |field| try ensureComparisonExpType(allocator, &ts, field.scalar_type);
+        for (object.fields.values()) |field| {
+            if (field.array) try ensureArrayComparisonExpType(allocator, &ts, field) else try ensureComparisonExpType(allocator, &ts, field.scalar_type);
+        }
     }
 
     for (collection_names) |collection_name| {
@@ -920,7 +968,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
             for (collection.primary_key, args) |column, *arg| {
                 arg.* = .{
                     .name = column,
-                    .type = try nonNull(allocator, named(object.fields.get(column).?.scalar_type)),
+                    .type = try nonNull(allocator, try columnType(allocator, object.fields.get(column).?)),
                 };
             }
             try query_fields.append(allocator, .{

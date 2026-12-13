@@ -9,16 +9,47 @@ pub const ScalarType = struct {
     supports_is_null: bool = true,
 };
 
-pub fn isIntegerScalar(name: []const u8) bool {
-    return std.mem.eql(u8, name, "Int") or std.mem.eql(u8, name, "bigint");
+fn among(name: []const u8, names: []const []const u8) bool {
+    for (names) |candidate| if (std.mem.eql(u8, name, candidate)) return true;
+    return false;
 }
 
+pub fn isIntegerScalar(name: []const u8) bool {
+    return among(name, &.{ "smallint", "Int", "bigint" });
+}
+
+pub fn isFloatScalar(name: []const u8) bool {
+    return among(name, &.{ "Float", "float8" });
+}
+
+pub fn isNumberScalar(name: []const u8) bool {
+    return isIntegerScalar(name) or isFloatScalar(name) or among(name, &.{ "numeric", "money" });
+}
+
+pub fn isTextScalar(name: []const u8) bool {
+    return among(name, &.{ "String", "bpchar", "citext" });
+}
+
+pub fn isJsonScalar(name: []const u8) bool {
+    return among(name, &.{ "json", "jsonb" });
+}
+
+/// The PostgreSQL types pg-gql knows, by the names v2 gives their scalars.
 /// Every other scalar is a PostgreSQL enum, named for its type.
-pub const builtin_scalars = [_][]const u8{ "Int", "Float", "String", "Boolean", "numeric", "bigint", "Timestamp", "uuid", "jsonb" };
+pub const builtin_scalars = [_][]const u8{
+    "smallint",       "Int",            "bigint",        "Float",          "float8",       "numeric",
+    "money",          "String",         "bpchar",        "citext",         "name",         "Boolean",
+    "date",           "timestamp",      "timestamptz",   "time",           "timetz",       "interval",
+    "uuid",           "json",           "jsonb",         "bytea",          "inet",         "cidr",
+    "macaddr",        "macaddr8",       "bit",           "varbit",         "xml",          "oid",
+    "int4range",      "int8range",      "numrange",      "daterange",      "tsrange",      "tstzrange",
+    "int4multirange", "int8multirange", "nummultirange", "datemultirange", "tsmultirange", "tstzmultirange",
+    "tsvector",       "tsquery",        "point",         "ltree",          "lquery",       "ltxtquery",
+    "hstore",
+};
 
 pub fn isEnumScalar(name: []const u8) bool {
-    for (builtin_scalars) |builtin| if (std.mem.eql(u8, name, builtin)) return false;
-    return true;
+    return !among(name, &builtin_scalars);
 }
 
 pub fn isUuid(value: []const u8) bool {
@@ -34,6 +65,8 @@ pub const ObjectField = struct {
     /// Key into SchemaModel.scalar_types.
     scalar_type: []const u8,
     nullable: bool,
+    /// An array of `scalar_type`.
+    array: bool = false,
     /// True if Postgres supplies a value when one isn't given (a literal
     /// DEFAULT expression, or a serial/identity column) -- the column may
     /// still be explicitly supplied to `insert_<t>`, it's just optional (see
@@ -55,30 +88,36 @@ pub const ObjectField = struct {
     }
 
     fn numericKind(self: ObjectField) ?NumericKind {
-        if (self.isExactDecimal()) return .decimal;
+        if (self.array) return null;
+        if (self.isExactDecimal() or std.mem.eql(u8, self.scalar_type, "money")) return .decimal;
         if (isIntegerScalar(self.scalar_type)) return .integer;
-        if (std.mem.eql(u8, self.scalar_type, "Float")) return .float;
+        if (isFloatScalar(self.scalar_type)) return .float;
         return null;
     }
 
-    /// PostgreSQL widens integral sums and computes integral averages as numeric.
+    /// The scalar v2 gives an aggregate of this column: `sum` keeps the
+    /// column's, the other statistics are `Float`. Exact decimals stay
+    /// `numeric`, which this engine answers as strings.
     pub fn aggregateResultScalar(self: ObjectField, function: ndc_ir.AggregateFunction) ?[]const u8 {
         const kind = self.numericKind();
         switch (function) {
             .min, .max => {
-                if (kind != null or std.mem.eql(u8, self.scalar_type, "String") or
-                    std.mem.eql(u8, self.scalar_type, "Timestamp")) return self.scalar_type;
+                if (self.array or kind != null or isTextScalar(self.scalar_type) or isEnumScalar(self.scalar_type) or
+                    among(self.scalar_type, &.{ "date", "timestamp", "timestamptz", "timetz", "uuid", "ltree" }))
+                    return self.scalar_type;
                 return null;
             },
-            .sum, .avg, .stddev, .stddev_pop, .stddev_samp, .variance, .var_pop, .var_samp => return switch (kind orelse return null) {
-                .decimal => "numeric",
-                .float => "Float",
-                .integer => if (function == .sum and std.mem.eql(u8, self.scalar_type, "Int"))
-                    "bigint"
-                else
-                    "numeric",
+            .sum => return if (kind == null) null else self.scalar_type,
+            .avg, .stddev, .stddev_pop, .stddev_samp, .variance, .var_pop, .var_samp => {
+                if (kind == null) return null;
+                return if (self.isExactDecimal()) "numeric" else "Float";
             },
         }
+    }
+
+    /// Whether the result of `function` is itself an array.
+    pub fn aggregateResultIsArray(self: ObjectField, function: ndc_ir.AggregateFunction) bool {
+        return self.array and (function == .min or function == .max);
     }
 
     pub fn supportsAggregateOrder(self: ObjectField, function: ndc_ir.OrderAggregate) bool {

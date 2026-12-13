@@ -2,6 +2,7 @@ const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const ast = @import("ast.zig");
+const pg_array = @import("pg_array.zig");
 
 pub const Error = error{
     UnknownCollection,
@@ -23,9 +24,35 @@ fn toSqlValue(value: std.json.Value) Error!ast.Value {
         .bool => |b| .{ .boolean = b },
         .integer => |i| .{ .integer = i },
         .float => |f| .{ .float = f },
-        .string => |s| .{ .text = s },
-        .number_string, .array, .object => Error.UnsupportedComparisonValue,
+        .string, .number_string => |s| .{ .text = s },
+        .array, .object => Error.UnsupportedComparisonValue,
     };
+}
+
+/// A value bound where `field`'s type is expected. PostgreSQL parses the text
+/// it is sent: JSON for `json` columns, an array literal for arrays.
+pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
+    if (value == .null) return .null_;
+    const json = schema.isJsonScalar(field.scalar_type);
+    if (!field.array) {
+        if (json) return jsonbValue(allocator, value);
+        return toSqlValue(value);
+    }
+    if (value != .array) return Error.UnsupportedComparisonValue;
+    const elements = try allocator.alloc(?[]const u8, value.array.items.len);
+    for (value.array.items, elements) |item, *element| {
+        element.* = switch (item) {
+            .null => null,
+            else => if (json) try std.json.Stringify.valueAlloc(allocator, item, .{}) else switch (item) {
+                .string, .number_string => |text| text,
+                .bool => |flag| if (flag) "t" else "f",
+                .integer => |number| try std.fmt.allocPrint(allocator, "{d}", .{number}),
+                .float => |number| try std.fmt.allocPrint(allocator, "{d}", .{number}),
+                else => return Error.UnsupportedComparisonValue,
+            },
+        };
+    }
+    return .{ .text = try pg_array.encodeLiteral(allocator, elements) };
 }
 
 /// Serialize a JSONB bind parameter. PostgreSQL infers its type from the
@@ -60,6 +87,13 @@ fn toBinaryOp(op: ndc_ir.BinaryOperator) ast.BinaryOp {
         .has_keys_all => .has_keys_all,
         .jsonb_path_exists => .jsonb_path_exists,
         .jsonb_path_match => .jsonb_path_match,
+        .ancestor => .ancestor,
+        .ancestor_any => .ancestor_any,
+        .descendant => .descendant,
+        .descendant_any => .descendant_any,
+        .matches => .matches,
+        .matches_any => .matches_any,
+        .matches_fulltext => .matches_fulltext,
         .in, .nin => unreachable, // Lowered as membership expressions.
     };
 }
@@ -124,17 +158,28 @@ pub fn translateExpr(
         },
         .binary_op => |b| {
             const column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text };
-            const stored_type = blk: {
-                const collection = schema_model.collections.get(current_collection) orelse break :blk "";
-                const object = schema_model.object_types.get(collection.object_type) orelse break :blk "";
-                const field = object.fields.get(b.column.name) orelse break :blk "";
-                break :blk field.scalar_type;
+            const stored: schema.ObjectField = blk: {
+                const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
+                const collection = schema_model.collections.get(current_collection) orelse break :blk unknown;
+                const object = schema_model.object_types.get(collection.object_type) orelse break :blk unknown;
+                break :blk object.fields.get(b.column.name) orelse unknown;
             };
+            const stored_type = stored.scalar_type;
             if (b.column.as_text and !std.mem.eql(u8, stored_type, "jsonb")) return Error.UnsupportedComparisonValue;
             const scalar_type: []const u8 = if (b.column.as_text) "String" else stored_type;
-            const jsonb = std.mem.eql(u8, scalar_type, "jsonb");
+            const jsonb = schema.isJsonScalar(scalar_type);
             const jsonb_operator = std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.jsonb_operators, b.operator) != null;
-            if (jsonb_operator and !jsonb) return Error.UnsupportedComparisonValue;
+            const containment = b.operator == .contains or b.operator == .contained_in;
+            if (jsonb_operator and !jsonb and !(stored.array and containment)) return Error.UnsupportedComparisonValue;
+            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.ltree_operators, b.operator) != null) {
+                if (stored.array or !std.mem.eql(u8, scalar_type, "ltree")) return Error.UnsupportedComparisonValue;
+                const list = b.operator == .ancestor_any or b.operator == .descendant_any or b.operator == .matches_any;
+                const operand: ast.Value = switch (b.value) {
+                    .scalar => |s| try columnValue(allocator, .{ .scalar_type = "String", .nullable = false, .array = list }, s),
+                    .variable => return Error.UnsupportedComparisonValue,
+                };
+                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = operand } } };
+            }
             if (b.operator == .has_key or b.operator == .has_keys_any or b.operator == .has_keys_all) {
                 if (b.value == .variable) {
                     return .{ .binary = .{
@@ -168,6 +213,21 @@ pub fn translateExpr(
                 };
                 return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = path } } };
             }
+            if (stored.array) {
+                const operand = switch (b.value) {
+                    .scalar => |s| s,
+                    .variable => return Error.UnsupportedComparisonValue,
+                };
+                if (b.operator == .in or b.operator == .nin) {
+                    if (operand != .array) return Error.UnsupportedComparisonValue;
+                    const values = try allocator.alloc(ast.Value, operand.array.items.len);
+                    for (operand.array.items, values) |item, *value| value.* = try columnValue(allocator, stored, item);
+                    return .{ .in_ = .{ .column = column, .values = values, .negated = b.operator == .nin } };
+                }
+                if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.text_patterns, b.operator) != null)
+                    return Error.UnsupportedTextPattern;
+                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = try columnValue(allocator, stored, operand) } } };
+            }
             if (b.operator == .in or b.operator == .nin) {
                 const negated = b.operator == .nin;
                 // A literal list lowers to `IN ($1, $2, ...)`; a variable's
@@ -191,15 +251,15 @@ pub fn translateExpr(
                     else => return Error.UnsupportedComparisonValue,
                 };
                 const values = try allocator.alloc(ast.Value, array.items.len);
-                for (array.items, 0..) |item, i| values[i] = if (jsonb) try jsonbValue(allocator, item) else try toSqlValue(item);
+                for (array.items, 0..) |item, i| values[i] = try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, item);
                 return .{ .in_ = .{ .column = column, .values = values, .negated = negated } };
             }
             if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.text_patterns, b.operator) != null) {
-                if (!std.mem.eql(u8, scalar_type, "String")) return Error.UnsupportedTextPattern;
+                if (!schema.isTextScalar(scalar_type)) return Error.UnsupportedTextPattern;
                 if (b.value == .scalar and b.value.scalar != .string) return Error.UnsupportedComparisonValue;
             }
             const value: ast.Value = switch (b.value) {
-                .scalar => |s| if (jsonb) try jsonbValue(allocator, s) else try toSqlValue(s),
+                .scalar => |s| try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, s),
                 .variable => |name| if (jsonb)
                     .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } }
                 else
@@ -444,13 +504,14 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         switch (entry.value_ptr.*) {
             .column => |c| {
                 if (c.path.len != 0) if (object.fields.get(c.column)) |field| {
-                    if (!std.mem.eql(u8, field.scalar_type, "jsonb")) return Error.UnsupportedJsonPath;
+                    if (field.array or !schema.isJsonScalar(field.scalar_type)) return Error.UnsupportedJsonPath;
                 };
                 try items.append(allocator, .{ .column = .{
                     .path = c.path,
                     .column = .{ .table_alias = alias, .column = c.column },
                     .alias = field_alias,
                     .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
+                    .array = if (object.fields.get(c.column)) |field| field.array else false,
                 } });
             },
             .relationship => |r| {
@@ -524,6 +585,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                 try aggregate_items.append(allocator, .{
                     .alias = agg_alias,
                     .stringify = std.mem.eql(u8, scalar, "numeric"),
+                    .array = if (object.fields.get(sc.column)) |field| field.aggregateResultIsArray(sc.function) else false,
                     .expr = .{ .single_column = .{ .column_alias = col_alias, .function = sc.function } },
                 });
             },

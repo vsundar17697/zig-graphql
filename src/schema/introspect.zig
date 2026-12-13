@@ -75,19 +75,13 @@ pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTracke
 
 const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
-/// Fixed operator set applied to every scalar type in milestone 1 (see
-/// docs/roadmap.md) rather than discovered per-type from pg_operator.
-const SCALAR_TYPES = [_]model.ScalarType{
-    .{ .name = "Int", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "numeric", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "bigint", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "Float", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "String", .comparison_operators = &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.text_patterns) },
-    .{ .name = "Boolean", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "Timestamp", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "uuid", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "jsonb", .comparison_operators = &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.jsonb_operators) },
-};
+/// The operators of each scalar, as v2 publishes them.
+fn operatorsFor(scalar: []const u8) []const ndc_ir.BinaryOperator {
+    if (model.isTextScalar(scalar)) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.text_patterns);
+    if (std.mem.eql(u8, scalar, "jsonb")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.jsonb_operators);
+    if (std.mem.eql(u8, scalar, "ltree")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.ltree_operators);
+    return &ALL_OPERATORS;
+}
 
 /// The scalar an enum column takes: its type's name, when that can be one.
 fn enumScalarName(pg_type: []const u8) ?[]const u8 {
@@ -100,22 +94,25 @@ fn enumScalarName(pg_type: []const u8) ?[]const u8 {
     return name;
 }
 
-fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, pg_type, "uuid")) return "uuid";
-    if (std.mem.eql(u8, pg_type, "jsonb")) return "jsonb";
-    if (std.mem.eql(u8, pg_type, "bigint")) return "bigint";
-    const int_types = [_][]const u8{ "smallint", "integer" };
-    if (std.mem.eql(u8, pg_type, "numeric")) return "numeric";
-    const float_types = [_][]const u8{ "real", "double precision" };
-    const string_types = [_][]const u8{ "text", "character varying", "character" };
-    const bool_types = [_][]const u8{"boolean"};
-    const timestamp_types = [_][]const u8{ "timestamp without time zone", "timestamp with time zone", "date" };
+/// PostgreSQL's spelling of the types whose scalar is named differently.
+const PG_TYPE_NAMES = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "integer", "Int" },
+    .{ "real", "Float" },
+    .{ "double precision", "float8" },
+    .{ "text", "String" },
+    .{ "character varying", "String" },
+    .{ "character", "bpchar" },
+    .{ "boolean", "Boolean" },
+    .{ "timestamp without time zone", "timestamp" },
+    .{ "timestamp with time zone", "timestamptz" },
+    .{ "time without time zone", "time" },
+    .{ "time with time zone", "timetz" },
+    .{ "bit varying", "varbit" },
+});
 
-    for (int_types) |t| if (std.mem.eql(u8, pg_type, t)) return "Int";
-    for (float_types) |t| if (std.mem.eql(u8, pg_type, t)) return "Float";
-    for (string_types) |t| if (std.mem.eql(u8, pg_type, t)) return "String";
-    for (bool_types) |t| if (std.mem.eql(u8, pg_type, t)) return "Boolean";
-    for (timestamp_types) |t| if (std.mem.eql(u8, pg_type, t)) return "Timestamp";
+fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
+    if (PG_TYPE_NAMES.get(pg_type)) |name| return name;
+    for (model.builtin_scalars) |name| if (std.mem.eql(u8, pg_type, name)) return name;
     return null;
 }
 
@@ -255,8 +252,8 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
 pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, tracking: Tracking) Error!model.SchemaModel {
     var schema = model.SchemaModel{};
 
-    for (SCALAR_TYPES) |scalar_type| {
-        try schema.scalar_types.put(allocator, scalar_type.name, scalar_type);
+    for (model.builtin_scalars) |name| {
+        try schema.scalar_types.put(allocator, name, .{ .name = name, .comparison_operators = operatorsFor(name) });
     }
 
     if (tracking.tables) |names| {
@@ -297,9 +294,11 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     for (rows.columns) |col| {
         const name = (findCollection(&schema, col.schema_name, col.table_name)) orelse continue;
         const object_type = schema.object_types.getPtr(name).?;
-        const enumeration = enumScalarName(col.pg_type);
+        const array = std.mem.endsWith(u8, col.pg_type, "[]");
+        const element = if (array) col.pg_type[0 .. col.pg_type.len - 2] else col.pg_type;
+        const enumeration = enumScalarName(element);
         if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
-        const scalar_name = enumeration orelse pgTypeToScalarName(col.pg_type) orelse {
+        const scalar_name = enumeration orelse pgTypeToScalarName(element) orelse {
             if (tracking.report_unsupported) |report| {
                 const collection = schema.collections.get(name).?;
                 report(.{ .schema_name = collection.db_schema, .table_name = collection.db_table }, col);
@@ -309,6 +308,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         };
         try object_type.fields.put(allocator, schema.collections.get(name).?.apiColumn(col.column_name), .{
             .scalar_type = scalar_name,
+            .array = array,
             .nullable = col.nullable,
             .has_default = col.has_default,
             .is_generated = col.is_generated,
@@ -558,9 +558,39 @@ test "build populates the fixed scalar type registry" {
 
     const schema = try build(arena.allocator(), .{ .tables = &.{}, .columns = &.{} });
 
-    try std.testing.expectEqual(@as(usize, 9), schema.scalar_types.count());
+    try std.testing.expectEqual(model.builtin_scalars.len, schema.scalar_types.count());
     try std.testing.expect(schema.scalar_types.contains("Int"));
-    try std.testing.expect(schema.scalar_types.contains("Timestamp"));
+    try std.testing.expect(schema.scalar_types.contains("timestamptz"));
+}
+
+test "columns take v2's scalar names, and arrays their element's" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const columns = [_]struct { []const u8, []const u8, bool }{
+        .{ "integer", "Int", false },
+        .{ "smallint", "smallint", false },
+        .{ "double precision", "float8", false },
+        .{ "character", "bpchar", false },
+        .{ "timestamp with time zone", "timestamptz", false },
+        .{ "citext", "citext", false },
+        .{ "uuid[]", "uuid", true },
+        .{ "character varying[]", "String", true },
+        .{ "enum:mood[]", "mood", true },
+    };
+    var rows: [columns.len]ColumnRow = undefined;
+    for (columns, &rows, 0..) |column, *row, i| row.* = .{
+        .schema_name = "public",
+        .table_name = "t",
+        .column_name = try std.fmt.allocPrint(arena.allocator(), "c{d}", .{i}),
+        .pg_type = column[0],
+        .nullable = true,
+    };
+    const schema = try build(arena.allocator(), .{ .tables = &.{.{ .schema_name = "public", .table_name = "t" }}, .columns = &rows });
+    const fields = schema.object_types.get("t").?.fields;
+    for (columns, fields.values()) |column, field| {
+        try std.testing.expectEqualStrings(column[1], field.scalar_type);
+        try std.testing.expectEqual(column[2], field.array);
+    }
 }
 
 test "build maps tables and columns into collections and object types" {
@@ -796,7 +826,7 @@ test "build rejects an unrecognized Postgres type" {
     const result = build(arena.allocator(), .{
         .tables = &.{.{ .schema_name = "public", .table_name = "widget" }},
         .columns = &.{
-            .{ .table_name = "widget", .column_name = "payload", .pg_type = "tsvector", .nullable = true },
+            .{ .table_name = "widget", .column_name = "payload", .pg_type = "postal_address", .nullable = true },
         },
     });
 
@@ -813,7 +843,7 @@ test "unsupported columns only fail discovery when their table is tracked" {
         },
         .columns = &.{
             .{ .table_name = "course", .column_name = "code", .pg_type = "text", .nullable = false },
-            .{ .table_name = "search_index", .column_name = "document", .pg_type = "tsvector", .nullable = false },
+            .{ .table_name = "search_index", .column_name = "document", .pg_type = "postal_address", .nullable = false },
         },
     };
     const tracked = try buildTracked(arena.allocator(), rows, .{ .tables = &.{"course"} });

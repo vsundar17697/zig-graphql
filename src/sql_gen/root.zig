@@ -11,6 +11,7 @@ const mutation_to_sql = @import("mutation_to_sql.zig");
 const render = @import("render.zig");
 
 pub const ast = ast_mod;
+pub const pg_array = @import("pg_array.zig");
 pub const RenderedSql = render.RenderedSql;
 pub const Error = ir_to_sql.Error;
 pub const MutationError = mutation_to_sql.Error;

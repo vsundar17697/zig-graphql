@@ -10,6 +10,8 @@ pub const OperationType = enum { query, mutation };
 pub const Value = union(enum) {
     int: i64,
     float: f64,
+    /// A number a double may not hold, kept as written.
+    decimal: []const u8,
     string: []const u8,
     boolean: bool,
     null_,

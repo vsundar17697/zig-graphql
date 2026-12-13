@@ -329,13 +329,14 @@ pub fn ownerConditionForSession(
     session: SessionClaims,
 ) Error!ndc_ir.Expression {
     const field = object.fields.get(column) orelse return Error.InvalidGrant;
+    if (field.array) return Error.InvalidGrant;
     return equality(column, try session.scalarValue(field.scalar_type, claim));
 }
 
 pub fn validateRowFilter(object: schema.ObjectType, filter: schema.metadata.FixedRowFilter) Error!void {
     for (filter.map.keys(), filter.map.values()) |column, value| {
         const field = object.fields.get(column) orelse return Error.InvalidGrant;
-        if (value != .null and !validOwnerValue(field.scalar_type, value)) return Error.InvalidGrant;
+        if (value != .null and (field.array or !validOwnerValue(field.scalar_type, value))) return Error.InvalidGrant;
     }
 }
 
@@ -439,6 +440,10 @@ fn compilePredicate(
             term.* = .{ .not_ = child };
         } else if (target.object.fields.get(key)) |field| {
             if (value != .object or value.object.count() == 0) return Error.InvalidGrant;
+            // Permission filters over arrays test only for null.
+            if (field.array) for (value.object.keys()) |operator| {
+                if (!std.mem.eql(u8, operator, "_is_null")) return Error.InvalidGrant;
+            };
             const comparisons = try arena.alloc(ndc_ir.Expression, value.object.count());
             for (value.object.keys(), value.object.values(), comparisons) |operator, operand, *comparison| {
                 comparison.* = try compilePolicyComparison(arena, key, field.scalar_type, operator, operand, bindings);
@@ -558,17 +563,22 @@ fn equality(column: []const u8, value: std.json.Value) ndc_ir.Expression {
 }
 
 pub fn supportsSessionScalar(scalar: []const u8) bool {
-    return schema.isIntegerScalar(scalar) or std.mem.eql(u8, scalar, "String") or
+    return schema.isIntegerScalar(scalar) or schema.isTextScalar(scalar) or
         std.mem.eql(u8, scalar, "uuid") or std.mem.eql(u8, scalar, "Boolean") or schema.isEnumScalar(scalar);
 }
 
 fn validOwnerValue(scalar: []const u8, value: std.json.Value) bool {
     return switch (value) {
         // PostgreSQL refuses a label the enum does not have.
-        .string => |text| std.mem.eql(u8, scalar, "String") or schema.isEnumScalar(scalar) or
-            (std.mem.eql(u8, scalar, "uuid") and schema.isUuid(text)),
+        // PostgreSQL refuses text its type cannot read.
+        .string => |text| if (std.mem.eql(u8, scalar, "uuid"))
+            schema.isUuid(text)
+        else
+            !schema.isNumberScalar(scalar) and !std.mem.eql(u8, scalar, "Boolean") and !schema.isJsonScalar(scalar),
         .integer => |number| if (std.mem.eql(u8, scalar, "Int"))
             std.math.cast(i32, number) != null
+        else if (std.mem.eql(u8, scalar, "smallint"))
+            std.math.cast(i16, number) != null
         else
             std.mem.eql(u8, scalar, "bigint"),
         .bool => std.mem.eql(u8, scalar, "Boolean"),

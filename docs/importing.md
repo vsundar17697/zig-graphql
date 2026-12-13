@@ -116,6 +116,9 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 - `update_many` answers one entry per update, also for one that sets nothing.
   v2 answers none when all set nothing and fails when only some do.
 - `update_<t>_by_pk` with nothing to set answers `null`; v2 answers `{}`.
+- A variable declared `[T!]` refuses a null element; v2 lets it through.
+- `_in` on `jsonb` and array columns, and `jsonb[]` filters and writes, work
+  here; v2 fails with a database error.
 
 ## Converted
 

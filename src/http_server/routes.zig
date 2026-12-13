@@ -363,10 +363,12 @@ pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request)
         return null;
     };
 
-    return std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always }) catch {
+    var parsed = std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always, .parse_numbers = false }) catch {
         try respondJson(request, "{\"error\":\"invalid JSON\"}", .bad_request);
         return null;
     };
+    pg_gql.ndc_ir.numbers.restore(&parsed.value);
+    return parsed;
 }
 
 fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {

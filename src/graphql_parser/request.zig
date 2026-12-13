@@ -333,7 +333,7 @@ pub fn coerceBuiltinInput(type_name: []const u8, value: ast.Value) Error!?ast.Va
     if (value == .null_) return value;
     const valid = switch (builtin) {
         .Int => value == .int and std.math.cast(i32, value.int) != null,
-        .Float => value == .int or (value == .float and std.math.isFinite(value.float)),
+        .Float => value == .int or (value == .float and std.math.isFinite(value.float)) or value == .decimal,
         .String => value == .string,
         .Boolean => value == .boolean,
         .ID => value == .int or value == .string,
@@ -347,7 +347,8 @@ fn jsonValueToAstValue(allocator: std.mem.Allocator, value: std.json.Value) Erro
         .bool => |b| .{ .boolean = b },
         .integer => |i| .{ .int = i },
         .float => |f| .{ .float = f },
-        .number_string, .string => |s| .{ .string = s },
+        .number_string => |s| .{ .decimal = s },
+        .string => |s| .{ .string = s },
         .array => |arr| blk: {
             const out = try allocator.alloc(ast.Value, arr.items.len);
             for (arr.items, out) |item, *dst| dst.* = try jsonValueToAstValue(allocator, item);

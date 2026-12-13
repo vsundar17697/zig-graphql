@@ -1197,7 +1197,7 @@ const project = {
     },
     {
      "id": "G3.06",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Scalar registry · A6",
      "test": "Round-trip numeric, bigint, UUID, JSONB, arrays, enum, network, range, time and extension types.",
      "edge": "DST, overflow, JS precision, null elements, missing PostGIS."
@@ -2126,6 +2126,30 @@ const project = {
    "lesson": "Native commands cannot use nested inserts, `update_many` or relationship `returning`; scalar names differ until G3.06; four documented strictnesses in importing.md; CI not run",
    "link": "phases.md",
    "id": "G3.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "Columns collapsed into nine scalars (`timestamp`, `timestamptz` and `date` as one), arrays and most types could not be tracked, and long decimals were rounded in literals, variables and `jsonb` results",
+   "lesson": "A type registry keyed to v2 names; parse every JSON number without loss",
+   "link": "../../src/ndc_ir/numbers.zig",
+   "id": "G3.06"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "v2 accepts null array elements behind `[T!]`, wants a string for `oid`, and fails on `_in` over `jsonb` or arrays and on any `jsonb[]` filter or write",
+   "lesson": "Published types do not describe what v2 accepts; round-trip each type",
+   "link": "../importing.md",
+   "id": "G3.06"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`scalar_compare.py`: 270 cases over 60 columns under a daylight-saving time zone match v2 (20 refused by both, including overflow, invalid and domain values; 4 work only here) and the type schema matches; every suite passes, macOS ARM64",
+   "lesson": "Spatial types untested without a PostGIS image; composite and unknown extension types refused; numeric statistics stay `numeric` where v2 says `Float`",
+   "link": "phases.md",
+   "id": "G3.06"
   }
  ],
  "reference": [

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "test/query"))
 import mutation_compare as fixture  # noqa: E402
 import replay  # noqa: E402
 
-REF = "type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }"
+REF = "type { kind name " + "ofType { kind name " * 5 + "}" * 6
 QUERY = ("{ __schema { types { kind name fields { name args { name defaultValue %s } %s } "
          "inputFields { name defaultValue %s } enumValues { name } } } }") % (REF, REF, REF)
 ROLES = {"admin": {}, "writer": {"x-hasura-role": "writer", "x-hasura-user": "u1"}}

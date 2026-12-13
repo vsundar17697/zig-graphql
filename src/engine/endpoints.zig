@@ -96,14 +96,17 @@ fn placeholder(types: *const graphql_schema.TypeSystem, type_name: []const u8) V
     const name, const single = baseType(type_name);
     if (!single) return .{ .array = .init(std.heap.page_allocator) };
     const eql = std.mem.eql;
-    if (eql(u8, name, "Int") or eql(u8, name, "bigint") or eql(u8, name, "numeric")) return .{ .integer = 0 };
-    if (eql(u8, name, "Float")) return .{ .float = 0.5 };
+    for ([_][]const u8{ "smallint", "Int", "bigint", "numeric", "money" }) |number| {
+        if (eql(u8, name, number)) return .{ .integer = 0 };
+    }
+    if (eql(u8, name, "Float") or eql(u8, name, "float8")) return .{ .float = 0.5 };
     if (eql(u8, name, "Boolean")) return .{ .bool = false };
     if (eql(u8, name, "uuid")) return .{ .string = "00000000-0000-0000-0000-000000000000" };
-    if (eql(u8, name, "Timestamp")) return .{ .string = "2000-01-01T00:00:00Z" };
     if (types.get(name)) |definition| switch (definition) {
         .enum_ => |enumeration| if (enumeration.values.len != 0) return .{ .string = enumeration.values[0] },
         .input_object => return .{ .object = .empty },
+        // Only compiled, never read by PostgreSQL.
+        .scalar => return .{ .string = "2000-01-01T00:00:00Z" },
         else => {},
     };
     return .{ .string = "x" };

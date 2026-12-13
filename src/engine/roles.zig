@@ -54,7 +54,7 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             if (grant.owner) |owner| {
                 const column = object.fields.get(owner.column) orelse return error.InvalidGrant;
                 if (!schema.metadata.validSessionClaimName(owner.claim) or
-                    !executor.select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
+                    column.array or !executor.select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
                 try claim_names.put(arena, owner.claim, {});
             }
             for (grant.insert_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});

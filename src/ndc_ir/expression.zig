@@ -26,6 +26,15 @@ pub const BinaryOperator = enum {
     has_keys_all,
     jsonb_path_exists,
     jsonb_path_match,
+    ancestor,
+    ancestor_any,
+    descendant,
+    descendant_any,
+    matches,
+    matches_any,
+    matches_fulltext,
+
+    pub const ltree_operators = [_]BinaryOperator{ .ancestor, .ancestor_any, .descendant, .descendant_any, .matches, .matches_any, .matches_fulltext };
 
     pub const jsonb_operators = [_]BinaryOperator{ .contains, .contained_in, .has_key, .has_keys_any, .has_keys_all, .jsonb_path_exists, .jsonb_path_match };
 

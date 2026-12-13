@@ -184,7 +184,7 @@ fn resultText(result: *const pg_wire.QueryResult) Error![]const u8 {
 fn runWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, write: Write) Error!std.json.Value {
     var result = try connection.query(write.sql, write.params);
     defer result.deinit();
-    var decoded = try std.json.parseFromSliceLeaky(std.json.Value, a, try resultText(&result), .{ .allocate = .alloc_always });
+    var decoded = try ndc_ir.numbers.parse(a, try resultText(&result));
     if (operation.post_check != null) {
         if (decoded != .object) return Error.UnexpectedResultShape;
         const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
@@ -206,7 +206,7 @@ fn readWritten(a: std.mem.Allocator, connection: anytype, decoded: *std.json.Val
         for (read.rows) |position| params[position] = .{ .text = rows.value.string };
         var row_set = try connection.query(read.sql, params);
         defer row_set.deinit();
-        try returned.put(a, read.key, try std.json.parseFromSliceLeaky(std.json.Value, a, try resultText(&row_set), .{ .allocate = .alloc_always }));
+        try returned.put(a, read.key, try ndc_ir.numbers.parse(a, try resultText(&row_set)));
     }
     try decoded.object.put(a, "returned", .{ .object = returned });
 }

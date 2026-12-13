@@ -54,6 +54,7 @@ fn sameValue(left: ast.Value, right: ast.Value) bool {
     return switch (left) {
         .int => |value| value == right.int,
         .float => |value| value == right.float,
+        .decimal => |value| std.mem.eql(u8, value, right.decimal),
         .boolean => |value| value == right.boolean,
         .string => |value| std.mem.eql(u8, value, right.string),
         .enum_ => |value| std.mem.eql(u8, value, right.enum_),
