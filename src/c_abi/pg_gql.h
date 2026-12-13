@@ -47,6 +47,21 @@ PgGqlQueryResult *pg_gql_query_graphql(
     const char *query_text
 );
 
+/* pg_gql_query_graphql above is trusted operator access with no policy.
+ * To serve an end user, load the server's metadata JSON once, then query as
+ * that user's role with their authenticated claims, e.g.
+ * {"x-hasura-user-id": "1"}. Denials match the server's. Returns 0 on success.
+ * Loading roles again replaces them. */
+int pg_gql_load_roles(PgGqlSchema *schema, const char *metadata_json);
+
+PgGqlQueryResult *pg_gql_query_graphql_as(
+    PgGqlConnection *connection,
+    PgGqlSchema *schema,
+    const char *role,
+    const char *claims_json,
+    const char *query_text
+);
+
 /* Returned pointer is owned by `result` and valid until pg_gql_free_result
  * is called -- do not free it separately. */
 const char *pg_gql_result_json(PgGqlQueryResult *result);

@@ -1,7 +1,8 @@
 const std = @import("std");
-const pg_gql = @import("pg_gql");
-
-const schema = pg_gql.schema;
+const schema = @import("schema");
+const ndc_ir = @import("ndc_ir");
+const executor = @import("executor");
+const graphql_schema = @import("graphql_schema");
 const Grant = schema.metadata.SelectGrant;
 pub const Registry = std.StringHashMapUnmanaged(Role);
 
@@ -9,7 +10,7 @@ pub const Role = struct {
     grants: std.StringHashMapUnmanaged(Grant) = .{},
     claim_names: std.StringHashMapUnmanaged(void) = .{},
     schema_model: schema.SchemaModel,
-    type_system: pg_gql.graphql_schema.TypeSystem,
+    type_system: graphql_schema.TypeSystem,
 };
 
 pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declarations: []const schema.metadata.Role) !Registry {
@@ -23,17 +24,17 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         var visible: schema.SchemaModel = .{ .scalar_types = base.scalar_types };
         var grants: std.StringHashMapUnmanaged(Grant) = .{};
         var claim_names: std.StringHashMapUnmanaged(void) = .{};
-        var writes: pg_gql.graphql_schema.ScopedWrites = .{};
+        var writes: graphql_schema.ScopedWrites = .{};
         var aggregate_collections: std.ArrayListUnmanaged([]const u8) = .empty;
         for (declaration.select) |grant| {
             const collection = base.collections.get(grant.collection) orelse return error.InvalidGrant;
             const object = base.object_types.get(collection.object_type) orelse return error.InvalidGrant;
             if (grant.columns.len == 0) return error.InvalidGrant;
             for ([_]schema.metadata.FixedRowFilter{ grant.row_filter, grant.insert_check, grant.update_check }) |filter| {
-                try pg_gql.executor.select_policy.validateRowFilter(object, filter);
+                try executor.select_policy.validateRowFilter(object, filter);
             }
-            try pg_gql.executor.select_policy.validateGrantPredicate(arena, base, object, grant, &claim_names);
-            try pg_gql.executor.write_policy.validatePresets(object, grant);
+            try executor.select_policy.validateGrantPredicate(arena, base, object, grant, &claim_names);
+            try executor.write_policy.validatePresets(object, grant);
             if (grant.insert_check.map.count() > 0 and grant.insert_columns == null) return error.InvalidGrant;
             if (grant.update_check.map.count() > 0 and grant.update_columns == null) return error.InvalidGrant;
             const entry = try grants.getOrPut(arena, grant.collection);
@@ -50,12 +51,12 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             if (grant.owner) |owner| {
                 const column = object.fields.get(owner.column) orelse return error.InvalidGrant;
                 if (!schema.metadata.validSessionClaimName(owner.claim) or
-                    !pg_gql.executor.select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
+                    !executor.select_policy.supportsSessionScalar(column.scalar_type)) return error.InvalidGrant;
                 try claim_names.put(arena, owner.claim, {});
             }
             for (grant.insert_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
             for (grant.update_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
-            try pg_gql.executor.write_policy.validateWriteScope(grant);
+            try executor.write_policy.validateWriteScope(grant);
             if (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete) {
                 const owner_column = if (grant.owner) |owner| owner.column else null;
                 if (owner_column) |column| {
@@ -78,7 +79,7 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         for (declaration.select) |grant| {
             if (grant.relationships.len == 0) continue;
             const server = base.relationships.get(grant.collection) orelse return error.InvalidGrant;
-            var allowed: pg_gql.ndc_ir.RelationshipMap = .{};
+            var allowed: ndc_ir.RelationshipMap = .{};
             for (grant.relationships) |name| {
                 const rel = server.get(name) orelse return error.InvalidGrant;
                 if (!grants.contains(rel.target_collection) or rel.column_mapping.count() == 0) return error.InvalidGrant;
@@ -93,7 +94,7 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             .grants = grants,
             .claim_names = claim_names,
             .schema_model = visible,
-            .type_system = try pg_gql.graphql_schema.buildScopedTypeSystem(arena, &visible, aggregate_collections.items, writes),
+            .type_system = try graphql_schema.buildScopedTypeSystem(arena, &visible, aggregate_collections.items, writes),
         };
     }
     return roles;
@@ -126,22 +127,6 @@ fn writableColumns(arena: std.mem.Allocator, object: schema.ObjectType, owner: ?
         column.value_ptr.* = field;
     }
     return projection;
-}
-
-pub fn collectHeaders(arena: std.mem.Allocator, request: *const std.http.Server.Request, role: *const Role) !std.StringHashMapUnmanaged([]const u8) {
-    var claims: std.StringHashMapUnmanaged([]const u8) = .{};
-    var names = role.claim_names.keyIterator();
-    while (names.next()) |name| {
-        var headers = request.iterateHeaders();
-        var value: ?[]const u8 = null;
-        while (headers.next()) |header| {
-            if (!std.ascii.eqlIgnoreCase(header.name, name.*)) continue;
-            if (value != null) return error.DuplicateSessionClaim;
-            value = header.value;
-        }
-        if (value) |raw| try claims.put(arena, name.*, try arena.dupe(u8, raw));
-    }
-    return claims;
 }
 
 test "role snapshot publishes only granted collections and columns" {

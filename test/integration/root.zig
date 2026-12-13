@@ -35,6 +35,7 @@ const connection_test = @import("connection_test.zig");
 const tls_test = @import("tls_test.zig");
 const recovery_test = @import("recovery_test.zig");
 const ownership_test = @import("ownership_test.zig");
+const session_test = @import("session_test.zig");
 
 test {
     std.testing.refAllDecls(@This());
@@ -49,4 +50,5 @@ test {
     _ = tls_test;
     _ = recovery_test;
     _ = ownership_test;
+    _ = session_test;
 }

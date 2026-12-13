@@ -4,6 +4,7 @@
 
 | Type | Finding | Lesson | Link | Work |
 |---|---|---|---|---|
+| Evidence | `pg_gql.engine` is now the shared planner. Zig and C bound to one role return the HTTP replay rows and refuse the same documents, and a hidden sort key is refused. Open: C has no writes, so write parity is HTTP and Zig only and untested across adapters | Bind a session before planning; raw calls stay trusted. | ../../test/integration/session_test.zig | G1.02 |
 | Evidence | HTTP now lowers, authorizes and renders every root before a lease; plan errors are returned with the database unreachable. One denial now matches v2: the whole request fails. Open: no shared session facade, and the C ABI and Zig exports still run unauthorized | Behavior change: an invalid root no longer yields partial data. | ../../test/integration/snapshot_e2e.py | G1.02 |
 | Evidence | Failing each allocation in turn in reads, batches, mutations, connections and the C ABI, plus server cancellation, leaves no leaks. Fixed leaked result arenas in run.zig and a lost result at C handle allocation | Sweep every new owner with `FailingAllocator`. | ../../test/integration/ownership_test.zig | G1.06 |
 | Evidence | Nesting, expansion, root-field, pool-wait, statement-time and result-byte limits pass with the next request succeeding. Open: row budget, one request-wide deadline, and libpq buffers a result before the byte check | Count expanded selections, not document bytes. | ../../test/integration/snapshot_e2e.py | G1.04 |

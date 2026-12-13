@@ -10,7 +10,8 @@ const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const graphql_media = @import("graphql_media.zig");
 const Media = graphql_media.Media;
-const roles = @import("roles.zig");
+const engine = pg_gql.engine;
+const session_headers = @import("session_headers.zig");
 
 /// Bundles what every request needs. `pool` is a lease source (see
 /// docs/decisions/0015-connection-pool.md) -- every handler acquires exactly
@@ -22,8 +23,8 @@ pub const ServerContext = struct {
     schema_model: *const pg_gql.schema.SchemaModel,
     type_system: *const pg_gql.graphql_schema.TypeSystem,
     admin_secret: ?@import("admin_auth.zig").Digest = null,
-    roles: roles.Registry = .{},
-    anonymous_role: ?*const roles.Role = null,
+    roles: engine.Registry = .{},
+    anonymous_role: ?*const engine.Role = null,
     jwt: ?@import("jwt.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
@@ -34,13 +35,10 @@ pub const ServerContext = struct {
     open_metrics: bool = false,
 };
 
-const Session = struct {
-    role: *const roles.Role,
-    claims: pg_gql.executor.select_policy.SessionClaims,
-};
+const Session = engine.Session;
 
 pub const Access = struct {
-    role: *const roles.Role,
+    role: *const engine.Role,
     signed_claims: ?std.json.ObjectMap = null,
 };
 
@@ -60,7 +58,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         .claims = if (scoped.signed_claims) |claims|
             .{ .signed = claims }
         else
-            .{ .headers = roles.collectHeaders(a, request, scoped.role) catch |err|
+            .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch |err|
                 return respondRequestError(request, a, media, .bad_request, try errMessage(a, "invalid session headers", err)) },
     } else null;
 
@@ -232,7 +230,7 @@ fn handleQueryOperation(
 
     const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
     for (data_fields.items, queries) |field, *query| {
-        query.* = planQuery(a, ctx, field, session) catch |err| {
+        query.* = engine.planRead(a, ctx.schema_model, field, session) catch |err| {
             return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
         };
     }
@@ -272,19 +270,14 @@ fn handleQueryOperation(
     return respondEnvelope(request, a, media, .ok, envelope_value);
 }
 
-/// Everything that can reject a root field, with no database involved.
-fn planQuery(a: std.mem.Allocator, ctx: *const ServerContext, field: pg_gql.graphql_parser.Field, session: ?Session) !pg_gql.ndc_ir.Query {
-    const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
-    var query = try pg_gql.graphql_parser.lowerRootField(a, field, visible);
-    if (session) |scoped|
-        query = try pg_gql.executor.select_policy.applyRole(a, &query, ctx.schema_model, scoped.role.grants, scoped.claims);
-    _ = try pg_gql.sql_gen.generate(a, &query, ctx.schema_model);
-    return query;
-}
-
+/// Policy denials are 403; anything else wrong with the request is 422.
 fn planStatus(media: Media, err: anyerror) std.http.Status {
     if (media != .graphql) return .ok;
-    return if (err == error.SelectDenied or err == error.MissingSessionClaim) .forbidden else .unprocessable_entity;
+    return switch (err) {
+        error.SelectDenied, error.ColumnDenied, error.AggregateDenied, error.MissingSessionClaim, error.InvalidSessionClaim => .forbidden,
+        error.InsertDenied, error.InsertColumnDenied, error.UpdateDenied, error.UpdateColumnDenied, error.DeleteDenied => .forbidden,
+        else => .unprocessable_entity,
+    };
 }
 
 fn executeDataField(
@@ -320,25 +313,12 @@ fn handleMutationOperation(
     // from the already-resolved fields instead of re-parsing.
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, root_fields.len);
     for (root_fields, operations) |field, *out| {
-        out.* = pg_gql.graphql_parser.lowerMutationFieldWithSchema(a, field, ctx.schema_model) catch |err| {
-            return respondRequestError(request, a, media, if (media == .graphql) .unprocessable_entity else .ok, try errMessage(a, "failed to lower mutation field", err));
-        };
-    }
-    if (session) |scoped| {
-        for (operations) |*operation| {
-            operation.* = pg_gql.executor.write_policy.applyForRole(a, operation.*, ctx.schema_model, scoped.role.grants, scoped.claims) catch |err| {
-                return respondRequestError(request, a, media, if (media == .graphql) .forbidden else .ok, try errMessage(a, "mutation denied", err));
-            };
-        }
-    }
-
-    const mutation_request = pg_gql.ndc_ir.MutationRequest{ .operations = operations };
-
-    for (operations) |*operation| {
-        _ = pg_gql.sql_gen.generateMutation(a, operation, ctx.schema_model) catch |err| {
+        out.* = engine.planWrite(a, ctx.schema_model, field, session) catch |err| {
             return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
         };
     }
+
+    const mutation_request = pg_gql.ndc_ir.MutationRequest{ .operations = operations };
 
     var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
     defer lease.release(io);

@@ -207,7 +207,7 @@ pub fn main() !void {
 
     const declarations = if (metadata) |config| config.roles else &.{};
     if (declarations.len > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
-    const roles = try @import("roles.zig").compile(schema_arena.allocator(), &schema_model, declarations);
+    const roles = try pg_gql.engine.compileRoles(schema_arena.allocator(), &schema_model, declarations);
     const anonymous_role = if (anonymous_role_name) |name| blk: {
         const role = roles.getPtr(name) orelse return error.UnknownAnonymousRole;
         if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
@@ -399,6 +399,5 @@ fn handleConnection(
 test {
     std.testing.refAllDecls(@This());
     _ = routes;
-    _ = @import("roles.zig");
     _ = startup_policy;
 }

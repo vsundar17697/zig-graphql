@@ -18,6 +18,8 @@ const schema = @import("schema");
 const pg_wire = @import("pg_wire");
 const graphql_parser = @import("graphql_parser");
 const executor = @import("executor");
+const graphql_schema = @import("graphql_schema");
+const engine = @import("engine");
 
 /// Replaced only by allocation-failure tests.
 pub var handle_allocator: std.mem.Allocator = std.heap.c_allocator;
@@ -79,6 +81,8 @@ pub export fn pg_gql_close(handle: *PgGqlConnection) void {
 pub const PgGqlSchema = struct {
     arena: std.heap.ArenaAllocator,
     model: schema.SchemaModel,
+    roles: engine.Registry = .{},
+    types: ?graphql_schema.TypeSystem = null,
 };
 
 pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
@@ -87,7 +91,7 @@ pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
         setLastError("out of memory allocating schema handle", .{});
         return null;
     };
-    schema_handle.arena = std.heap.ArenaAllocator.init(allocator);
+    schema_handle.* = .{ .arena = std.heap.ArenaAllocator.init(allocator), .model = .{} };
     schema_handle.model = executor.introspectLive(schema_handle.arena.allocator(), handle.conn) catch |err| {
         setLastError("schema introspection failed: {t}", .{err});
         schema_handle.arena.deinit();
@@ -100,6 +104,24 @@ pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
 pub export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
     handle.arena.deinit();
     handle_allocator.destroy(handle);
+}
+
+/// Declares the roles of `pg_gql_query_graphql_as` from the same metadata JSON
+/// the server takes. Returns 0 on success.
+pub export fn pg_gql_load_roles(schema_handle: *PgGqlSchema, metadata_json: [*:0]const u8) c_int {
+    loadRoles(schema_handle, std.mem.span(metadata_json)) catch |err| {
+        setLastError("loading roles failed: {t}", .{err});
+        return -1;
+    };
+    return 0;
+}
+
+fn loadRoles(handle: *PgGqlSchema, json: []const u8) !void {
+    const a = handle.arena.allocator();
+    const config = try schema.metadata.parse(a, json);
+    const types = try graphql_schema.buildTypeSystem(a, &handle.model);
+    handle.roles = try engine.compileRoles(a, &handle.model, config.roles);
+    handle.types = types;
 }
 
 pub const PgGqlQueryResult = struct {
@@ -136,6 +158,41 @@ pub export fn pg_gql_query_graphql(
     };
     result_handle.* = .{ .parsed = parsed };
     return result_handle;
+}
+
+/// Runs a single-root query as `role` with the verified session claims in
+/// `claims_json`, under the same planner as the server. The caller is trusted
+/// to have authenticated the user those claims describe.
+pub export fn pg_gql_query_graphql_as(
+    conn_handle: *PgGqlConnection,
+    schema_handle: *PgGqlSchema,
+    role_name: [*:0]const u8,
+    claims_json: [*:0]const u8,
+    query_text: [*:0]const u8,
+) ?*PgGqlQueryResult {
+    return queryAs(conn_handle, schema_handle, std.mem.span(role_name), std.mem.span(claims_json), std.mem.span(query_text)) catch |err| {
+        setLastError("query as role failed: {t}", .{err});
+        return null;
+    };
+}
+
+fn queryAs(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8, text: []const u8) !*PgGqlQueryResult {
+    const allocator = handle_allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const types = if (schema_handle.types) |*value| value else return error.RolesNotLoaded;
+    const role = schema_handle.roles.getPtr(role_name) orelse return error.UnknownRole;
+    const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
+    if (claims != .object) return error.InvalidClaims;
+    const query = try engine.planDocument(a, &schema_handle.model, types, text, .{ .role = role, .claims = .{ .signed = claims.object } });
+
+    var parsed = try executor.run(allocator, conn_handle.conn, &query, &schema_handle.model);
+    errdefer parsed.deinit();
+    const result = try allocator.create(PgGqlQueryResult);
+    result.* = .{ .parsed = parsed };
+    return result;
 }
 
 pub export fn pg_gql_result_json(handle: *PgGqlQueryResult) ?[*:0]const u8 {

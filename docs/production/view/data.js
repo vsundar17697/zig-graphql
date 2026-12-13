@@ -1554,6 +1554,14 @@ const project = {
   {
    "date": "2026-12-13",
    "kind": "Evidence",
+   "finding": "`pg_gql.engine` is now the shared planner. Zig and C bound to one role return the HTTP replay rows and refuse the same documents, and a hidden sort key is refused. Open: C has no writes, so write parity is HTTP and Zig only and untested across adapters",
+   "lesson": "Bind a session before planning; raw calls stay trusted.",
+   "link": "../../test/integration/session_test.zig",
+   "id": "G1.02"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
    "finding": "HTTP now lowers, authorizes and renders every root before a lease; plan errors are returned with the database unreachable. One denial now matches v2: the whole request fails. Open: no shared session facade, and the C ABI and Zig exports still run unauthorized",
    "lesson": "Behavior change: an invalid root no longer yields partial data.",
    "link": "../../test/integration/snapshot_e2e.py",

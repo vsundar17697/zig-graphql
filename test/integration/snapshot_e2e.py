@@ -659,6 +659,9 @@ def verify_analyst(graphql):
     """, {"task_aggregate": {"aggregate": {"count": 1, "sum": {"id": "2"}}}})
     archived = graphql("{ archived_tasks { id label } }", member_headers(2, role="analyst"))
     assert archived == {"data": {"archived_tasks": [{"id": 1, "label": "Updated"}]}}, archived
+    # A column outside the grant cannot be used to order rows either.
+    ordered = graphql("{ task(order_by: {project_id: asc}) { id } }", member_headers(1))
+    assert ordered.get("data") is None and ordered["errors"], ordered
     hidden = analyst("{ archived_tasks { id } }")
     assert hidden == {"data": {"archived_tasks": []}}, hidden
     result = analyst("{ task_aggregate { aggregate { sum { budget } } } }")

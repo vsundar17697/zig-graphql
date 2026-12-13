@@ -205,6 +205,11 @@ and waiting requests. Reserved slots include connections being established or
 validated. Loopback scrapes need no credential. A non-loopback management
 listener requires `x-hasura-admin-secret`.
 
+Embedded callers bind a role the same way. Zig uses `pg_gql.engine`
+(`compileRoles`, `planDocument`, then `executor.run`). C uses
+`pg_gql_load_roles` and `pg_gql_query_graphql_as`. `pg_gql_query_graphql` and
+direct executor calls are trusted operator access with no policy.
+
 Requests are bounded. Documents may nest 64 levels, expand to 5,000
 selections and name 64 root fields. A request waits `PG_GQL_POOL_WAIT_MS`
 (default 5,000) for a connection, each statement runs at most

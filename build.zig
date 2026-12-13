@@ -94,6 +94,20 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const engine = b.addModule("engine", .{
+        .root_source_file = b.path("src/engine/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ndc_ir", .module = ndc_ir },
+            .{ .name = "schema", .module = schema },
+            .{ .name = "sql_gen", .module = sql_gen },
+            .{ .name = "executor", .module = executor },
+            .{ .name = "graphql_parser", .module = graphql_parser },
+            .{ .name = "graphql_schema", .module = graphql_schema },
+        },
+    });
+
     // --- Public library: the package other Zig code depends on directly ---
 
     const pg_gql = b.addModule("pg_gql", .{
@@ -109,6 +123,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "query_builder", .module = query_builder },
             .{ .name = "executor", .module = executor },
             .{ .name = "graphql_schema", .module = graphql_schema },
+            .{ .name = "engine", .module = engine },
         },
     });
 
@@ -125,6 +140,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "graphql_parser", .module = graphql_parser },
             .{ .name = "query_builder", .module = query_builder },
             .{ .name = "executor", .module = executor },
+            .{ .name = "graphql_schema", .module = graphql_schema },
+            .{ .name = "engine", .module = engine },
         },
     });
 
@@ -159,7 +176,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run pure unit tests (no DB required)");
     const unit_test_modules = [_]*std.Build.Module{
-        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, pg_gql, c_abi_mod, http_server_mod,
+        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, engine, pg_gql, c_abi_mod, http_server_mod,
     };
     // Pin the LLVM backend for coverage instrumentation across CI targets.
     const fuzz_llvm = b.option(bool, "fuzz", "Use LLVM for coverage-guided fuzzing") orelse false;
@@ -184,6 +201,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "c_abi", .module = c_abi_mod },
         },
     });
+    // The HTTP replay fixtures, so embedded callers are held to the same results.
+    inline for (.{ "metadata.json", "expected.json" }) |name|
+        integration_mod.addAnonymousImport("replay_" ++ name, .{ .root_source_file = b.path("test/replay/" ++ name) });
 
     const integration_test_step = b.step(
         "test-integration",
