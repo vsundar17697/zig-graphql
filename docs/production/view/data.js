@@ -1617,6 +1617,14 @@ const project = {
   },
   {
    "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "G2 exit rehearsed on substitutes, not Todo: two conversions of one export are byte-identical (`import_e2e.py`); a stale `apply` conflicts and `revert` restores the earlier revision, which serves what it served before (`cli_e2e.py`). Rollback covers metadata, not the binary. The exit stays open until Todo is available",
+   "lesson": "Substitute evidence does not close a pilot gate.",
+   "link": "../../test/cli/cli_e2e.py",
+   "id": "G2.13"
+  },
+  {
+   "date": "2026-12-13",
    "kind": "Finding",
    "finding": "The table and column catalog queries had no `ORDER BY`, so GraphQL field order followed the query plan and changed when unrelated tables appeared. Columns now come in declaration order, tables by name; the snapshot test expected the accidental order and was corrected. The bundle digest was already order-independent",
    "lesson": "A passing order-sensitive test is not proof of a defined order.",

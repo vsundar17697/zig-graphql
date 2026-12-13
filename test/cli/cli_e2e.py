@@ -118,7 +118,20 @@ def main():
         # apply, export and revert by revision.
         start = cli("status", url)
         assert start["drift"] == "none" and start["revision"] == cli("bundle", first, catalog)["bundle"], start
+        def reads_done():
+            request = urllib.request.Request(
+                "http://127.0.0.1:" + public + "/v1/graphql", json.dumps({"query": "{ todo { done } }"}).encode(),
+                {"content-type": "application/json", "x-hasura-admin-secret": key, "x-hasura-role": "user",
+                 "x-hasura-user-id": "1"})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return "data" in json.load(response)
+            except urllib.error.HTTPError:
+                return False
+
+        assert not reads_done(), "the first revision must not grant the column"
         applied = cli("apply", url, second, "--expect", start["revision"])
+        assert reads_done()
         assert applied["previous"] == start["revision"] and applied["revision"] == plan["to"], applied
         assert cli("apply", url, second, "--expect", start["revision"])["revision"] == plan["to"]
         lost = cli("apply", url, first, "--expect", "0" * 64, expect=2)
@@ -128,6 +141,8 @@ def main():
         assert cli("export", url, start["revision"]) == project("id", "title")
         assert cli("revert", url, start["revision"], "--expect", plan["to"])["revision"] == start["revision"]
         assert cli("export", url) == project("id", "title")
+        # The restored revision serves what it served before, not only its name.
+        assert not reads_done()
         cli("revert", url, "f" * 64, "--expect", start["revision"], expect=2)
 
         # Only the operator, only over a channel that keeps the secret.

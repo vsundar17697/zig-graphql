@@ -336,6 +336,14 @@ def main():
         again = subprocess.run([*command, "database"], capture_output=True, text=True, timeout=60)
         assert again.returncode == 2 and "DirectoryNotEmpty" in again.stdout, again.stdout
 
+        # The same export converts to the same bytes every time.
+        second = Path(directory) / "standalone-again"
+        repeat = subprocess.run([*command[:4], str(second), *command[5:], "database"],
+                                capture_output=True, text=True, timeout=60)
+        assert repeat.returncode == 0 and repeat.stdout == done.stdout, repeat.stdout[-3000:]
+        emitted = lambda root: {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        assert emitted(second) == emitted(standalone)
+
         # The split YAML directory converts to the same project.
         tree, again = Path(directory) / "tree", Path(directory) / "again.json"
         split(tree, json.loads(exported.read_text())["metadata"])
