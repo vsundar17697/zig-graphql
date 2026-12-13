@@ -1,11 +1,17 @@
-//! Hasura-claims JWT verification for a configured HS256 issuer.
+//! Hasura-claims JWT verification for one configured issuer: a shared HS256
+//! key, or the asymmetric keys of a JWK set. Never both.
 const std = @import("std");
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
 const Decoder = std.base64.url_safe_no_pad.Decoder;
 const claims_namespace = "https://hasura.io/jwt/claims";
 
+pub const jwks = @import("jwks.zig");
+
 pub const Config = struct {
-    key: []const u8,
+    /// The shared key, for HS256.
+    key: []const u8 = "",
+    /// Set instead of `key` for RS256, RS384, RS512 and ES256.
+    keys: ?*jwks.Store = null,
     issuer: []const u8,
     audience: []const u8,
 };
@@ -32,18 +38,27 @@ pub fn verify(
     const signature_segment = parts.next() orelse return error.InvalidToken;
     if (parts.next() != null) return error.InvalidToken;
 
-    var signature: [Hmac.mac_length]u8 = undefined;
-    if ((Decoder.calcSizeForSlice(signature_segment) catch return error.InvalidToken) != signature.len)
-        return error.InvalidToken;
-    Decoder.decode(&signature, signature_segment) catch return error.InvalidToken;
-    var expected: [Hmac.mac_length]u8 = undefined;
-    Hmac.create(&expected, token[0 .. header_segment.len + 1 + payload_segment.len], config.key);
-    if (!std.crypto.timing_safe.eql(@TypeOf(signature), signature, expected)) return error.InvalidToken;
-
     const header = try decodeObject(arena, header_segment);
     const alg = try stringField(header, "alg");
-    if (!std.mem.eql(u8, alg, "HS256") or header.contains("crit") or header.contains("b64"))
-        return error.InvalidToken;
+    if (header.contains("crit") or header.contains("b64")) return error.InvalidToken;
+    const signed = token[0 .. header_segment.len + 1 + payload_segment.len];
+    var signature: [512]u8 = undefined;
+    const length = Decoder.calcSizeForSlice(signature_segment) catch return error.InvalidToken;
+    if (length > signature.len) return error.InvalidToken;
+    Decoder.decode(signature[0..length], signature_segment) catch return error.InvalidToken;
+
+    // The configuration, not the token, decides what kind of key verifies.
+    if (config.keys) |store| {
+        const algorithm = std.meta.stringToEnum(jwks.Algorithm, alg) orelse return error.InvalidToken;
+        const id: ?[]const u8 = if (header.get("kid")) |kid| if (kid == .string) kid.string else return error.InvalidToken else null;
+        const key = store.find(id, now) orelse return error.InvalidToken;
+        if (!key.verifies(algorithm, signed, signature[0..length])) return error.InvalidToken;
+    } else {
+        if (!std.mem.eql(u8, alg, "HS256") or config.key.len == 0 or length != Hmac.mac_length) return error.InvalidToken;
+        var expected: [Hmac.mac_length]u8 = undefined;
+        Hmac.create(&expected, signed, config.key);
+        if (!std.crypto.timing_safe.eql([Hmac.mac_length]u8, signature[0..Hmac.mac_length].*, expected)) return error.InvalidToken;
+    }
 
     const payload = try decodeObject(arena, payload_segment);
     if (!std.mem.eql(u8, try stringField(payload, "iss"), config.issuer)) return error.InvalidToken;
@@ -163,4 +178,9 @@ test "JWT binds clock, issuer, audience, algorithm and permitted roles" {
         \\{"alg":"HS256","alg":"HS256"}
     , payload, config.key);
     try std.testing.expectError(error.InvalidToken, verify(a, config, malformed, null, 10));
+}
+
+test {
+    _ = jwks;
+    _ = @import("auth_hook.zig");
 }

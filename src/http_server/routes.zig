@@ -7,6 +7,7 @@ const graphql_route = @import("graphql_route.zig");
 const rest_route = @import("rest_route.zig");
 const telemetry = @import("telemetry.zig");
 const admin_auth = @import("admin_auth.zig");
+const auth_hook = @import("auth_hook.zig");
 const jwt = @import("jwt.zig");
 const startup_policy = @import("startup_policy.zig");
 
@@ -181,6 +182,9 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (bound == null) if (other_method) |allowed| return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", @tagName(allowed));
     if (!rest and graphql and method != .GET and method != .POST)
         return methodNotAllowed(request, "{\"errors\":[{\"message\":\"unsupported GraphQL HTTP method\"}]}", "GET, POST, OPTIONS");
+    // With a hook, whoever shows no admin secret is whoever the hook says.
+    if (ctx.auth_hook) |hook| if (api and credentials.secret == null and !credentials.duplicate)
+        return handleHook(allocator, io, request, ctx, hook, named_target);
     if (credentials.authorization) |authorization| {
         if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
         return handleBearer(allocator, io, request, ctx, credentials, authorization, named_target);
@@ -284,6 +288,30 @@ fn serve(
     if (named.command) |published| return rest_route.handle(allocator, io, request, ctx, published, access);
     if (named.endpoint) |endpoint| return graphql_route.handleEndpoint(allocator, io, request, ctx, endpoint, access);
     return graphql_route.handle(allocator, io, request, ctx, access);
+}
+
+fn handleHook(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    request: *std.http.Server.Request,
+    ctx: *const ServerContext,
+    hook: auth_hook.Config,
+    named: Target,
+) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sent: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| try sent.append(a, .{ .name = try a.dupe(u8, header.name), .value = try a.dupe(u8, header.value) });
+    const session = auth_hook.authenticate(io, a, hook, sent.items) catch |err| switch (err) {
+        error.Unauthorized => return respondJson(request, "{\"errors\":[{\"message\":\"authentication refused\"}]}", .unauthorized),
+        error.Unavailable => return respondJson(request, "{\"errors\":[{\"message\":\"authentication unavailable\"}]}", .service_unavailable),
+        error.OutOfMemory => return err,
+    };
+    const role = ctx.roles.getPtr(session.role) orelse
+        return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
+    return serve(allocator, io, request, ctx, named, .{ .role = role, .signed_claims = session.claims });
 }
 
 fn handleBearer(

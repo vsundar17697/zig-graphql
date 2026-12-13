@@ -1211,7 +1211,7 @@ const project = {
     },
     {
      "id": "G3.08",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Authentication · B1",
      "test": "Verify JWT/JWK, webhook, anonymous and rotating admin identities across supported transports.",
      "edge": "Unknown key, wrong audience, expired token, conflicting headers."
@@ -2182,6 +2182,14 @@ const project = {
    "lesson": "Headers are chosen by the caller, so they reach SQL only for admin-secret holders",
    "link": "../../test/import/database_logic_e2e.py",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Authentication: `auth_e2e.py` passes on GET and POST for two rotating admin secrets, anonymous, RS256/ES256 with key rotation and a broken or stopped provider, and a GET or POST webhook with a 5 s deadline; wrong audience or issuer, expired, unknown key, key confusion, conflicting credentials and an admin claim are refused",
+   "lesson": "Configuration, never the token, picks the key type; keys refresh off the request path and expire an hour after the provider goes away",
+   "link": "../../test/http/auth_e2e.py",
+   "id": "G3.08"
   }
  ],
  "reference": [

@@ -187,6 +187,32 @@ naming the logical model, with the same columns and row predicate as a table.
 Unlike v2, a role cannot filter or order by columns it was not granted. Logical
 models have no relationships or arrays, and tenant projects refuse native queries.
 
+## Authentication
+
+`PG_GQL_ADMIN_SECRET` is the operator's credential. To rotate it, set
+`PG_GQL_ADMIN_SECRETS` to the new and old values (comma separated, at most
+four), move callers over, then drop the old one.
+
+Other callers are identified in one of two ways. Both need an admin secret.
+
+**Tokens.** `PG_GQL_JWT_ISSUER` and `PG_GQL_JWT_AUDIENCE` with exactly one of
+`PG_GQL_JWT_HS256_KEY`, `PG_GQL_JWT_JWKS_URL` or `PG_GQL_JWT_JWKS_FILE`. A JWK
+set accepts RS256, RS384, RS512 and ES256. It is read at startup, which fails
+without it, and again every `PG_GQL_JWT_JWKS_REFRESH_SECONDS` (60). When it
+cannot be read the last keys stay, for at most an hour. A token signed with a
+new key is refused until the next refresh.
+
+**Webhook.** `PG_GQL_AUTH_HOOK` receives the request's headers, as headers
+(`PG_GQL_AUTH_HOOK_MODE=GET`, the default) or as `{"headers": {...}}` (`POST`).
+It answers 200 with `X-Hasura-Role` and the session variables, or 401; it is not
+sent the query. It has
+five seconds. A request with no admin secret always goes to the hook, so it
+cannot be combined with tokens, tenants or `PG_GQL_UNAUTHORIZED_ROLE`.
+
+Both URLs must be `https`, or `http` to the same machine. Unlike v2, neither
+tokens nor the hook can make an administrator, and hook answers are not cached.
+One issuer is supported, with claims under `https://hasura.io/jwt/claims`.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

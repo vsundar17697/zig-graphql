@@ -23,7 +23,7 @@ pub const ServerContext = struct {
     metrics: *@import("metrics.zig").Metrics,
     schema_model: *const pg_gql.schema.SchemaModel,
     type_system: *const pg_gql.graphql_schema.TypeSystem,
-    admin_secret: ?@import("admin_auth.zig").Digest = null,
+    admin_secret: ?@import("admin_auth.zig").Secrets = null,
     roles: engine.Registry = .{},
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
@@ -37,6 +37,7 @@ pub const ServerContext = struct {
     /// False serves REST bindings only.
     graphql: bool = true,
     jwt: ?@import("jwt.zig").Config = null,
+    auth_hook: ?@import("auth_hook.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
     cors_origins: []const u8 = "",
