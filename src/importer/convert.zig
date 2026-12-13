@@ -112,6 +112,8 @@ const Converter = struct {
     entries: std.ArrayListUnmanaged(Entry) = .empty,
     environment: std.StringArrayHashMapUnmanaged(void) = .empty,
     tables: std.ArrayListUnmanaged(Table) = .empty,
+    /// Converted REST endpoints, each with its source path.
+    endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     blocked: usize = 0,
 
     fn mark(self: *Converter, path: []const u8, class: Class, note: []const u8) Allocator.Error!void {
@@ -159,10 +161,8 @@ const Converter = struct {
             .{ "action_types_sdl", "action types are not imported" },
             .{ "remote_schemas", "remote schemas are not imported" },
             .{ "inherited_roles", "inherited roles are not imported" },
-            .{ "query_collections", "query collections are not imported" },
             .{ "allow_list", "allow lists are not imported" },
             .{ "allowlist", "allow lists are not imported" },
-            .{ "rest_endpoints", "REST endpoints are not imported" },
             .{ "api_limits", "API limits are deployment settings" },
             .{ "network", "network settings are not imported" },
             .{ "graphql_schema_introspection", "per-role introspection settings are not imported" },
@@ -170,6 +170,7 @@ const Converter = struct {
             .{ "backend_configs", "backend settings are not imported" },
             .{ "opentelemetry", "telemetry settings are not imported" },
         }) |feature| try root.unused(feature[0], feature[1]);
+        try self.rest(try root.take("query_collections"), try root.take("rest_endpoints"));
 
         const sources = try self.items(try root.take("sources"), "sources");
         if (sources.len == 0) try self.mark("sources", .blocked, "no database source");
@@ -178,6 +179,80 @@ const Converter = struct {
             if (index == 0) try self.source(item, path) else try self.mark(path, .blocked, "one database per server");
         }
         try root.finish();
+    }
+
+    fn required(self: *Converter, object: *Fields, key: []const u8) Allocator.Error!?[]const u8 {
+        const value = try object.take(key) orelse .null;
+        if (value == .string) return value.string;
+        try self.mark(try object.at(key), .blocked, "expected text");
+        return null;
+    }
+
+    /// A query is stored for the endpoints that name it. Without an allow list
+    /// a collection restricts nothing, so an unused one is dropped.
+    fn rest(self: *Converter, collections: ?Value, endpoints: ?Value) Allocator.Error!void {
+        const Query = struct { path: []const u8, text: []const u8, used: bool = false };
+        var queries: std.StringArrayHashMapUnmanaged(Query) = .empty;
+        for (try self.items(collections, "query_collections"), 0..) |item, index| {
+            const path = try self.print("query_collections[{d}]", .{index});
+            var object = try self.fields(item, path) orelse continue;
+            const collection = try self.required(&object, "name") orelse continue;
+            try object.ignore("comment", "a comment");
+            var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse continue;
+            for (try self.items(try definition.take("queries"), try definition.at("queries")), 0..) |entry, position| {
+                const at = try self.print("{s}.definition.queries[{d}]", .{ path, position });
+                var query = try self.fields(entry, at) orelse continue;
+                const name = try self.required(&query, "name") orelse continue;
+                const source_text = try self.required(&query, "query") orelse continue;
+                try query.ignore("comment", "a comment");
+                try query.finish();
+                // Neither name can contain the separator.
+                const key = try std.mem.concat(self.arena, u8, &.{ collection, "\x00", name });
+                const slot = try queries.getOrPut(self.arena, key);
+                if (slot.found_existing) try self.mark(at, .blocked, "two queries share a name");
+                slot.value_ptr.* = .{ .path = at, .text = source_text };
+            }
+            try definition.finish();
+            try object.finish();
+        }
+
+        for (try self.items(endpoints, "rest_endpoints"), 0..) |item, index| {
+            const path = try self.print("rest_endpoints[{d}]", .{index});
+            var object = try self.fields(item, path) orelse continue;
+            const name = try self.required(&object, "name") orelse continue;
+            const url = try self.required(&object, "url") orelse continue;
+            try object.ignore("comment", "a comment");
+            var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse continue;
+            var reference = try self.fields(try definition.take("query") orelse .null, try definition.at("query")) orelse continue;
+            const collection = try self.required(&reference, "collection_name") orelse continue;
+            const query_name = try self.required(&reference, "query_name") orelse continue;
+            try reference.finish();
+            try definition.finish();
+            const methods = try self.items(try object.take("methods"), try object.at("methods"));
+            try object.finish();
+            const query = queries.getPtr(try std.mem.concat(self.arena, u8, &.{ collection, "\x00", query_name })) orelse {
+                try self.mark(try object.at("definition"), .blocked, "names a query that is not in any collection");
+                continue;
+            };
+            query.used = true;
+            if (methods.len == 0) try self.mark(try object.at("methods"), .blocked, "an endpoint needs a method");
+            const route = try std.mem.concat(self.arena, u8, &.{ engine.endpoints.prefix, std.mem.trimStart(u8, url, "/") });
+            for (methods) |method| {
+                if (method != .string) {
+                    try self.mark(try object.at("methods"), .blocked, "expected text");
+                    continue;
+                }
+                try self.endpoints.append(self.arena, .{ path, .{
+                    .name = if (methods.len == 1) name else try self.print("{s} {s}", .{ name, method.string }),
+                    .method = method.string,
+                    .path = route,
+                    .query = query.text,
+                } });
+            }
+        }
+        for (queries.values()) |query| {
+            try self.mark(query.path, if (query.used) .converted else .ignored, if (query.used) "" else "no endpoint uses it");
+        }
     }
 
     fn source(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
@@ -782,6 +857,20 @@ const Converter = struct {
         const list = try self.arena.alloc(schema.metadata.Role, roles.count());
         for (roles.keys(), roles.values(), list) |name, grants, *out| out.* = .{ .name = name, .select = grants.items };
         metadata.roles = list;
+        if (self.blocked != 0) return null;
+        // Each endpoint is judged alone first, so a refusal names it.
+        const project = engine.compileProject(self.arena, self.catalog, null, metadata) catch |err| return self.rejected(err);
+        const declarations = try self.arena.alloc(schema.metadata.Endpoint, self.endpoints.items.len);
+        for (self.endpoints.items, declarations) |endpoint, *out| {
+            const path, out.* = endpoint;
+            if (engine.endpoints.check(self.arena, &project.model, &project.types, &project.roles, out.*)) |_| {
+                try self.mark(path, .converted, "errors are answered as problem documents");
+            } else |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                try self.mark(path, .blocked, try self.print("the engine rejects the endpoint: {t}", .{err}));
+            }
+        }
+        metadata.endpoints = declarations;
         if (self.blocked != 0) return null;
 
         const json = try std.json.Stringify.valueAlloc(self.arena, metadata, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });

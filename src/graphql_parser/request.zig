@@ -27,6 +27,8 @@ pub const ResolvedOperation = struct {
     root_fields: []const ast.Field,
     variable_definitions: []const ast.VariableDefinition = &.{},
     validation_fields: ?[]const ast.Field = null,
+    /// Declared variables with neither a value nor a default.
+    unset_variables: []const []const u8 = &.{},
 };
 
 /// Selects one operation from `document` (by `operation_name`, or the sole
@@ -85,6 +87,11 @@ pub fn resolveOperationWithInputs(
         entry.value_ptr.* = if (value == null) null else coerced_value;
     }
 
+    var unset: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (operation.variable_definitions) |def| {
+        if (coerced.get(def.name).? == null) try unset.append(allocator, def.name);
+    }
+
     var resolver = Resolver{
         .allocator = allocator,
         .document = document,
@@ -104,6 +111,7 @@ pub fn resolveOperationWithInputs(
         .root_fields = active,
         .variable_definitions = operation.variable_definitions,
         .validation_fields = if ((resolver.has_excluded_fields or resolver.has_fragment_types) and inputs != null) fields else null,
+        .unset_variables = try unset.toOwnedSlice(allocator),
     };
 }
 

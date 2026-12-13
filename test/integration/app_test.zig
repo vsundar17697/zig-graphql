@@ -630,3 +630,75 @@ test "revisions: activation is compare-and-swap, atomic and bounded" {
     try expectContains(try send(a, io, manage, "GET", "/revision", ""), "\"drift\":\"breaking\"");
     try expectContains(try publishRequest(a, io, manage, try revisionOf(four), try probeMetadata(a, reader_both)), "InvalidGrant");
 }
+
+test "endpoints: a stored operation behind a path is planned and authorized for its caller" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    try sql(allocator, "DROP TABLE IF EXISTS endpoint_probe");
+    try sql(allocator, "CREATE TABLE endpoint_probe (id integer PRIMARY KEY, owner integer NOT NULL, name text)");
+    defer sql(allocator, "DROP TABLE IF EXISTS endpoint_probe") catch {};
+    try sql(allocator, "INSERT INTO endpoint_probe VALUES (1, 1, 'mine'), (2, 2, 'theirs')");
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "metadata.json", .data =
+        \\{"version":1,"tables":["endpoint_probe"],"roles":[{"name":"owner","select":[
+        \\ {"collection":"endpoint_probe","columns":["id","name"],"predicate":{"owner":{"_eq":{"session":"x-hasura-user-id"}}}}]}],
+        \\ "endpoints":[
+        \\ {"name":"one","method":"GET","path":"/api/rest/probe/:id","query":"query($id: Int!) { endpoint_probe_by_pk(id: $id) { id name } }"},
+        \\ {"name":"search","method":"POST","path":"/api/rest/probe","query":"query($name: String) { endpoint_probe(where: {name: {_eq: $name}}) { id } }"},
+        \\ {"name":"rename","method":"PATCH","path":"/api/rest/probe/:id","query":"mutation($id: Int!, $name: String!) { update_endpoint_probe(where: {id: {_eq: $id}}, _set: {name: $name}) { affected_rows } }"}]}
+    });
+    var env = try environment(a, "0");
+    _ = env.swapRemove("PG_GQL_TRACKED_TABLES");
+    try env.put(a, "PG_GQL_METADATA_FILE", try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/metadata.json", .{tmp.sub_path}));
+    try env.put(a, "PG_GQL_MANAGEMENT_PORT", "0");
+    const running = (try server.Server.start(allocator, .{ .environment = &env })).?;
+    defer running.stop();
+    const port = portOf(running);
+    const owner = "x-hasura-admin-secret: app-secret\r\nx-hasura-role: owner\r\nx-hasura-user-id: 1\r\n";
+    const operator = "x-hasura-admin-secret: app-secret\r\n";
+
+    // The row filter of the role applies, not the path.
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", owner, ""), "{\"endpoint_probe_by_pk\":{\"id\":1,\"name\":\"mine\"}}");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/2", owner, ""), "{\"endpoint_probe_by_pk\":null}");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/2", operator, ""), "theirs");
+    try expectContains(try exchange(a, io, port, "POST", "/api/rest/probe", owner, "{\"name\":\"theirs\"}"), "{\"endpoint_probe\":[]}");
+    // A filter value left out or null never widens the answer.
+    for ([_][]const u8{ "{}", "{\"name\":null}" }) |body|
+        try expectContains(try exchange(a, io, port, "POST", "/api/rest/probe", owner, body), "400 Bad Request");
+    for ([_][]const u8{
+        "{\"query\":\"query($n: String) { endpoint_probe(where: {name: {_eq: $n}}) { id } }\"}",
+        "{\"query\":\"query($n: String) { endpoint_probe(where: {_or: [{name: {_eq: $n}}]}) { id } }\"}",
+        "{\"query\":\"query($n: String) { endpoint_probe(where: {name: {_eq: $n}}) { id } }\",\"variables\":{\"n\":null}}",
+        "{\"query\":\"{ endpoint_probe(where: {name: {_eq: null}}) { id } }\"}",
+        "{\"query\":\"query($c: String_comparison_exp) { endpoint_probe(where: {name: $c}) { id } }\"}",
+    }) |body|
+        try expectContains(try exchange(a, io, port, "POST", "/graphql", owner, body), "\"errors\"");
+    // An omitted whole filter still means no filter.
+    try expectContains(try exchange(a, io, port, "POST", "/graphql", owner, "{\"query\":\"query($w: endpoint_probe_bool_exp) { endpoint_probe(where: $w) { id } }\"}"), "{\"data\":{\"endpoint_probe\":[{\"id\":1}]}}");
+
+    // Identity first, then the endpoint's callers, then the values.
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", "", ""), "401 Unauthorized");
+    try expectContains(try exchange(a, io, port, "PATCH", "/api/rest/probe/1", owner, "{\"name\":\"x\"}"), "403 Forbidden");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/one", owner, ""), "invalid_parameters");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1?owner=2", owner, ""), "invalid_parameters");
+    try expectContains(try exchange(a, io, port, "DELETE", "/api/rest/probe/1", operator, ""), "405 Method Not Allowed");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/absent", operator, ""), "404 Not Found");
+    try expectContains(try send(a, io, running.management_listener.?.socket.address.getPort(), "GET", "/api/rest/probe/1", ""), "404 Not Found");
+
+    try expectContains(try exchange(a, io, port, "PATCH", "/api/rest/probe/1", operator, "{\"name\":\"renamed\"}"), "{\"update_endpoint_probe\":{\"affected_rows\":1}}");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", owner, ""), "renamed");
+    // A constraint failure is a problem, and writes nothing.
+    try sql(allocator, "ALTER TABLE endpoint_probe ADD CHECK (name <> 'bad')");
+    const refused = try exchange(a, io, port, "PATCH", "/api/rest/probe/1", operator, "{\"name\":\"bad\"}");
+    try expectContains(refused, "400 Bad Request");
+    try expectContains(refused, "application/problem+json");
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", owner, ""), "renamed");
+}

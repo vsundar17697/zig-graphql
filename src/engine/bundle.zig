@@ -20,6 +20,7 @@ pub const Digest = [64]u8;
 
 pub const RoleDigest = struct { name: []const u8, sdl: Digest, policy: Digest };
 pub const OperationDigest = struct { name: []const u8, contract: Digest };
+pub const EndpointDigest = struct { name: []const u8, contract: Digest };
 
 pub const Manifest = struct {
     format: u32 = format,
@@ -30,6 +31,7 @@ pub const Manifest = struct {
     admin: Digest,
     roles: []const RoleDigest,
     operations: []const OperationDigest,
+    endpoints: []const EndpointDigest,
     /// Over everything above.
     bundle: Digest = undefined,
 };
@@ -244,6 +246,18 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         try operations.append(arena, .{ .name = published.command.name, .contract = try operationDigest(arena, published.command) });
     std.mem.sort(OperationDigest, operations.items, {}, byName(OperationDigest));
 
+    var bound: std.ArrayListUnmanaged(EndpointDigest) = .empty;
+    for (project.endpoints) |endpoint| try bound.append(arena, .{
+        .name = endpoint.name,
+        .contract = digest(try canonical(arena, .{
+            .method = @tagName(endpoint.method),
+            .path = endpoint.path,
+            .query = endpoint.query,
+            .roles = endpoint.roles,
+        })),
+    });
+    std.mem.sort(EndpointDigest, bound.items, {}, byName(EndpointDigest));
+
     var out: Manifest = .{
         .catalog = digest(try canonical(arena, .{
             .tables = try rowSet(arena, schema.TableRow, rows.tables, model),
@@ -255,6 +269,7 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .admin = try adminDigest(arena, project),
         .roles = roles.items,
         .operations = operations.items,
+        .endpoints = bound.items,
     };
     out.bundle = digest(try canonical(arena, .{
         .format = out.format,
@@ -263,6 +278,7 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .admin = out.admin,
         .roles = out.roles,
         .operations = out.operations,
+        .endpoints = out.endpoints,
     }));
     return out;
 }

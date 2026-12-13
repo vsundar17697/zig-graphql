@@ -8,6 +8,7 @@
 const std = @import("std");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
+const rest_route = @import("rest_route.zig");
 const graphql_media = @import("graphql_media.zig");
 const Media = graphql_media.Media;
 const engine = pg_gql.engine;
@@ -26,6 +27,7 @@ pub const ServerContext = struct {
     roles: engine.Registry = .{},
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
+    endpoints: []const engine.endpoints.Endpoint = &.{},
     routes: []const Route = &.{},
     /// Non-null requires a signed identity and a pinned tenant.
     tenancy: ?*const engine.tenancy.Tenancy = null,
@@ -150,11 +152,11 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     }
 
     const document = pg_gql.graphql_parser.parse(a, query_text) catch |err| {
-        return respondRequestError(request, a, media, if (media == .graphql) .bad_request else .ok, try errMessage(a, "invalid GraphQL syntax", err));
+        return respondRequestError(request, a, media, if (media != .legacy) .bad_request else .ok, try errMessage(a, "invalid GraphQL syntax", err));
     };
     if (is_get) {
         const operation = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch |err| {
-            return respondRequestError(request, a, media, if (media == .graphql) .unprocessable_entity else .ok, try errMessage(a, "failed to select operation", err));
+            return respondRequestError(request, a, media, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to select operation", err));
         };
         if (operation.operation_type == .mutation) {
             return routes.methodNotAllowed(request, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
@@ -162,11 +164,11 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     }
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const coerced = pg_gql.graphql_schema.resolveOperation(a, &document, operation_name, variables, inputs) catch |err| {
-        return respondRequestError(request, a, media, if (media == .graphql) .unprocessable_entity else .ok, try errMessage(a, "failed to resolve operation", err));
+        return respondRequestError(request, a, media, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to resolve operation", err));
     };
 
     const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| {
-        return respondRequestError(request, a, media, if (media == .graphql) .unprocessable_entity else .ok, try errMessage(a, "invalid GraphQL selection", err));
+        return respondRequestError(request, a, media, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "invalid GraphQL selection", err));
     };
 
     if (resolved.operation_type == .mutation)
@@ -322,7 +324,7 @@ fn handleQueryOperation(
 
     if (introspection_fields.items.len > 0) {
         const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, if (session) |scoped| &scoped.role.type_system else ctx.type_system, introspection_fields.items) catch |err| {
-            return respondRequestError(request, a, media, if (media == .graphql) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
+            return respondRequestError(request, a, media, if (media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
         };
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
@@ -333,7 +335,7 @@ fn handleQueryOperation(
 
 /// Policy denials are 403; anything else wrong with the request is 422.
 fn planStatus(media: Media, err: anyerror) std.http.Status {
-    if (media != .graphql) return .ok;
+    if (media == .legacy) return .ok;
     return switch (err) {
         error.SelectDenied, error.ColumnDenied, error.AggregateDenied, error.MissingSessionClaim, error.InvalidSessionClaim => .forbidden,
         error.InsertDenied, error.InsertColumnDenied, error.UpdateDenied, error.UpdateColumnDenied, error.DeleteDenied => .forbidden,
@@ -413,7 +415,7 @@ fn handleMutationOperation(
             try extensions.put(a, "code", .{ .string = code });
             try envelope.object.get("errors").?.array.items[0].object.put(a, "extensions", .{ .object = extensions });
         }
-        if (media == .graphql) {
+        if (media != .legacy) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
             return respondEnvelope(request, a, media, .ok, executed);
@@ -504,6 +506,7 @@ fn respondEnvelope(request: *std.http.Server.Request, a: std.mem.Allocator, medi
     if (envelope.object.get("errors")) |errors| std.log.warn("graphql request failed trace={s} status={d} errors={d}", .{
         pg_gql.pg_wire.trace.id(), @backingInt(status), errors.array.items.len,
     });
+    if (media == .endpoint) return respondEndpoint(request, a, status, envelope);
     return routes.respond(request, text, .{
         .status = status,
         .extra_headers = &.{
@@ -512,6 +515,78 @@ fn respondEnvelope(request: *std.http.Server.Request, a: std.mem.Allocator, medi
             .{ .name = "cache-control", .value = "no-store" },
         },
     });
+}
+
+/// A REST endpoint answers with the data alone; any error is a problem.
+fn respondEndpoint(request: *std.http.Server.Request, a: std.mem.Allocator, status: std.http.Status, envelope: std.json.Value) !void {
+    if (envelope.object.get("errors")) |errors| {
+        const first = errors.array.items[0].object;
+        const code = if (first.get("extensions")) |extensions| extensions.object.get("code").?.string else first.get("message").?.string;
+        return rest_route.problem(request, if (status == .ok) .bad_request else status, code);
+    }
+    return routes.respond(request, try std.json.Stringify.valueAlloc(a, envelope.object.get("data").?, .{}), .{
+        .status = status,
+        .extra_headers = &.{
+            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "cache-control", .value = "no-store" },
+        },
+    });
+}
+
+/// A stored operation behind a method and path. Planned and authorized exactly
+/// as if the caller had sent it to `/graphql`.
+pub fn handleEndpoint(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    request: *std.http.Server.Request,
+    ctx: *const ServerContext,
+    endpoint: *const engine.endpoints.Endpoint,
+    access: ?Access,
+) !void {
+    const deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    if (access) |scoped| if (!endpoint.allows(scoped.role.name)) return rest_route.problem(request, .forbidden, "forbidden");
+
+    const session: ?Session = if (access) |scoped| .{
+        .role = scoped.role,
+        .tenant = scoped.tenant,
+        .claims = if (scoped.signed_claims) |claims|
+            .{ .signed = claims }
+        else
+            .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch
+                return rest_route.problem(request, .bad_request, "invalid_session_headers") },
+    } else null;
+
+    // Copied: header memory is invalid once the body has been read.
+    const target = try a.dupe(u8, request.head.target);
+    var body: ?std.json.ObjectMap = null;
+    if ((request.head.content_length orelse 0) != 0) {
+        // Never dropped in silence.
+        if (!request.head.method.requestHasBody()) return rest_route.problem(request, .bad_request, "invalid_body");
+        if (!hasJsonContentType(request)) return rest_route.problem(request, .unsupported_media_type, "unsupported_media_type");
+        const parsed = try routes.readJsonBody(a, request) orelse return;
+        if (parsed.value != .object) return rest_route.problem(request, .bad_request, "invalid_body");
+        body = parsed.value.object;
+    }
+    const variables = engine.endpoints.variables(a, endpoint, target, body) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
+    };
+
+    const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const coerced = pg_gql.graphql_schema.resolveOperation(a, &endpoint.document, null, .{ .object = variables }, inputs) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
+    };
+    const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
+    };
+    if (endpoint.mutation)
+        return handleMutationOperation(a, io, request, .endpoint, ctx, resolved.root_fields, session, deadline, false);
+    return handleQueryOperation(a, io, request, .endpoint, ctx, resolved.root_fields, session, deadline);
 }
 
 fn respondRequestError(request: *std.http.Server.Request, a: std.mem.Allocator, media: Media, status: std.http.Status, message: []const u8) !void {

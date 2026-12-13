@@ -18,7 +18,11 @@ pub fn resolveOperation(
     });
 }
 
-pub const ArgumentError = Error || error{ InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType };
+pub const ArgumentError = Error || error{ InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType, UnsetFilterVariable };
+
+fn isFilter(type_name: []const u8) bool {
+    return std.mem.endsWith(u8, type_name, "_bool_exp") or std.mem.endsWith(u8, type_name, "_comparison_exp");
+}
 
 /// Validates resolved arguments against the generated schema and applies input
 /// coercion before lowering. Introspection has its own execution schema.
@@ -32,10 +36,10 @@ pub fn validateArguments(
         .mutation => types.mutation_type_name orelse return error.UnknownOutputField,
     };
     if (operation.validation_fields) |fields| {
-        _ = try validateFields(allocator, types, root, fields, operation.variable_definitions, 0);
+        _ = try validateFields(allocator, types, root, fields, operation, 0);
     }
     var validated = operation;
-    validated.root_fields = try validateFields(allocator, types, root, operation.root_fields, operation.variable_definitions, 0);
+    validated.root_fields = try validateFields(allocator, types, root, operation.root_fields, operation, 0);
     return validated;
 }
 
@@ -44,7 +48,7 @@ fn validateFields(
     types: *const schema.TypeSystem,
     type_name: []const u8,
     fields: []const parser.Field,
-    variables: []const parser.VariableDefinition,
+    operation: parser.ResolvedOperation,
     depth: usize,
 ) ArgumentError![]const parser.Field {
     if (depth >= 64) return error.InvalidFieldArgument;
@@ -78,7 +82,7 @@ fn validateFields(
                 return error.InvalidFieldArgument;
 
             if (i < field.original_arguments.len) {
-                try validateVariablePosition(types, variables, ref, field.original_arguments[i].value, 0);
+                try validateVariablePosition(types, operation, ref, field.original_arguments[i].value, 0);
             }
             arg.value = coerce(allocator, types, ref, arg.value, 0, false) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -94,16 +98,16 @@ fn validateFields(
         field.arguments = args;
         if (field.hasSelection()) {
             const child = namedType(declared.type);
-            field.selection_set = try validateFields(allocator, types, child, field.selection_set, variables, depth + 1);
+            field.selection_set = try validateFields(allocator, types, child, field.selection_set, operation, depth + 1);
         }
     }
     return out;
 }
 
-fn validateVariablePosition(types: *const schema.TypeSystem, variables: []const parser.VariableDefinition, expected: schema.TypeRef, value: parser.Value, depth: usize) ArgumentError!void {
+fn validateVariablePosition(types: *const schema.TypeSystem, operation: parser.ResolvedOperation, expected: schema.TypeRef, value: parser.Value, depth: usize) ArgumentError!void {
     if (depth >= 64) return error.InvalidFieldArgument;
     if (value == .variable) {
-        for (variables) |def| {
+        for (operation.variable_definitions) |def| {
             if (!std.mem.eql(u8, def.name, value.variable)) continue;
             const non_null_default = if (def.default_value) |default| default != .null_ else false;
             if (!variableTypeMatches(def.type_name, expected, non_null_default)) return error.InvalidVariablePosition;
@@ -112,12 +116,12 @@ fn validateVariablePosition(types: *const schema.TypeSystem, variables: []const 
         return error.UndefinedVariable;
     }
     switch (expected) {
-        .non_null => |inner| try validateVariablePosition(types, variables, inner.*, value, depth + 1),
+        .non_null => |inner| try validateVariablePosition(types, operation, inner.*, value, depth + 1),
         .list => |inner| {
             if (value == .list) {
-                for (value.list) |item| try validateVariablePosition(types, variables, inner.*, item, depth + 1);
+                for (value.list) |item| try validateVariablePosition(types, operation, inner.*, item, depth + 1);
             } else {
-                try validateVariablePosition(types, variables, inner.*, value, depth + 1);
+                try validateVariablePosition(types, operation, inner.*, value, depth + 1);
             }
         },
         .named => |name| {
@@ -128,9 +132,16 @@ fn validateVariablePosition(types: *const schema.TypeSystem, variables: []const 
                 for (value.object[0..i]) |previous| {
                     if (std.mem.eql(u8, previous.name, entry.name)) return error.InvalidFieldArgument;
                 }
+                // Leaving a filter value out would drop the condition and
+                // widen what the request reaches.
+                if (entry.value == .variable and isFilter(name)) {
+                    for (operation.unset_variables) |unset| {
+                        if (std.mem.eql(u8, unset, entry.value.variable)) return error.UnsetFilterVariable;
+                    }
+                }
                 for (definition.input_object.fields) |field| {
                     if (!std.mem.eql(u8, field.name, entry.name)) continue;
-                    try validateVariablePosition(types, variables, field.type, entry.value, depth + 1);
+                    try validateVariablePosition(types, operation, field.type, entry.value, depth + 1);
                     break;
                 } else return error.InvalidFieldArgument;
             }
@@ -228,6 +239,8 @@ fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, i
         const type_ref = for (input.fields) |field| {
             if (std.mem.eql(u8, field.name, provided.name)) break field.type;
         } else return Error.InvalidVariableValue;
+        // As in Hasura, null is not a value to compare with.
+        if (provided.value == .null_ and std.mem.endsWith(u8, input.name, "_comparison_exp")) return Error.InvalidVariableValue;
         dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, type_ref, provided.value, depth, enum_from_json) };
     }
     for (input.fields) |field| {

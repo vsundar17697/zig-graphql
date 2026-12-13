@@ -677,6 +677,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     pinned.type_system = &generation.project.types;
     pinned.roles = generation.project.roles;
     pinned.commands = generation.project.commands;
+    pinned.endpoints = generation.project.endpoints;
     pinned.anonymous_role = generation.anonymous;
     return routes.handle(self.allocator, io, request, &pinned);
 }

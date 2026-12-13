@@ -16,6 +16,8 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,7 +49,57 @@ def permission(role, body):
     return {"role": role, "permission": body}
 
 
-SOURCE = {"version": 3, "sources": [{
+# v2 REST endpoints: path, query-string and body variables, reads and writes.
+QUERIES = [
+    {"name": "one", "query": "query one($id: Int!) { todo_by_pk(id: $id) { id title done } }"},
+    {"name": "list", "query": "query list($limit: Int, $done: Boolean) "
+     "{ todo(order_by: {id: asc}, limit: $limit, where: {done: {_eq: $done}}) { id title } }"},
+    {"name": "add", "query": "mutation add($id: Int!, $title: String!) "
+     "{ insert_todo_one(object: {id: $id, title: $title}) { id user_id } }"},
+    {"name": "finish", "query": "mutation finish($id: Int!) "
+     "{ update_todo_by_pk(pk_columns: {id: $id}, _set: {done: true}) { id done } }"},
+    {"name": "unused", "query": "query unused { account { id } }"},
+]
+
+
+def rest(name, url, *methods):
+    return {"name": name, "url": url, "methods": list(methods), "comment": "",
+            "definition": {"query": {"collection_name": "app", "query_name": name}}}
+
+
+ENDPOINTS = [rest("one", "todo/:id", "GET"), rest("list", "todos", "GET", "POST"),
+             rest("add", "todo", "POST"), rest("finish", "todo/:id/done", "PUT", "PATCH")]
+
+# (method, path below /api/rest/, body). NEW is an id each user may create.
+CALLS = [
+    ("GET", "todo/1", None),
+    ("GET", "todo/2", None),
+    ("GET", "todos", None),
+    ("GET", "todos?limit=1", None),
+    ("POST", "todos", {"done": False}),
+    ("GET", "todo/one", None),
+    ("POST", "todo", {"id": "NEW", "title": "rest"}),
+    ("POST", "todo", {"id": "NEW"}),
+    ("PUT", "todo/1/done", None),
+    ("PATCH", "todo/2/done", None),
+    ("GET", "todo/1", None),
+    ("GET", "missing", None),
+]
+
+
+def call(base, method, path, body, headers):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(base + "/api/rest/" + path, data=data, method=method,
+                                     headers=dict(headers, **({"content-type": "application/json"} if data else {})))
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError:
+        return "refused"
+
+
+SOURCE = {"version": 3, "query_collections": [{"name": "app", "definition": {"queries": QUERIES}}],
+          "rest_endpoints": ENDPOINTS, "sources": [{
     "name": "default", "kind": "postgres",
     "configuration": {"connection_info": {"database_url": {"from_env": "HASURA_GRAPHQL_DATABASE_URL"}}},
     "tables": [
@@ -113,6 +165,22 @@ CASES = [
 ]
 
 
+# A value left out of a filter must not widen what is read or written.
+FILTER = "query($d: Boolean) { todo(where: {done: {_eq: $d}}, order_by: {id: asc}) { id } }"
+VARIABLES = [
+    (FILTER, {"d": True}),
+    (FILTER, {"d": None}),
+    (FILTER, {}),
+    ("{ todo(where: {done: {_eq: null}}) { id } }", {}),
+    ("query($d: Boolean) { todo(where: {done: {_is_null: $d}}) { id } }", {}),
+    ("query($c: Boolean_comparison_exp) { todo(where: {done: $c}) { id } }", {}),
+    ("query($w: todo_bool_exp) { todo(where: $w, order_by: {id: asc}) { id } }", {}),
+    ("query($n: Int) { todo(limit: $n, order_by: {id: asc}) { id } }", {}),
+    ("mutation($d: Boolean) { delete_todo(where: {done: {_eq: $d}}) { affected_rows } }", {}),
+    ("mutation($d: Boolean) { delete_todo(where: {_or: [{done: {_eq: $d}}]}) { affected_rows } }", {"d": None}),
+]
+
+
 def outcome(response):
     """Both refuse, or both answer the same data."""
     body = response["body"]
@@ -131,6 +199,8 @@ def split(directory, metadata):
     (directory / "version.yaml").write_text("version: 3\n")
     (directory / "actions.graphql").write_text("")
     (directory / "cron_triggers.yaml").write_text("[]\n")
+    for key in ("query_collections", "rest_endpoints"):
+        (directory / (key + ".yaml")).write_text(json.dumps(metadata[key]) + "\n")
     (directory / "databases/databases.yaml").write_text(json.dumps([source]) + "\n")
     names = []
     for table in tables:
@@ -274,6 +344,24 @@ def main():
                     refusals.append((user, CASES.index(case)))
                 if answers[0] != answers[1]:
                     differences.append((user, query, answers))
+        for user in (1, 2):
+            headers = {"x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": str(user)}
+            for query, variables in VARIABLES:
+                answers = [outcome(post(url + "/v1/graphql", {"query": query, "variables": variables}, headers))
+                           for url in (hasura_url, zig_url)]
+                run += 1
+                if answers[0] != answers[1]:
+                    differences.append((user, f"{query} {variables}", answers))
+        calls = 0
+        for user in (1, 2):
+            headers = {"x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": str(user)}
+            for method, path, body in CALLS:
+                if body and body.get("id") == "NEW":
+                    body = dict(body, id=20 + user)
+                answers = [call(url, method, path, body, headers) for url in (hasura_url, zig_url)]
+                calls += 1
+                if answers[0] != answers[1]:
+                    differences.append((user, f"{method} {path} {body}", answers))
         rows = [f"SELECT json_agg(t ORDER BY id) FROM {name} t" for name in ("account", "todo", "note", "shared", "booking")]
         for query in rows:
             if psql("hge", query) != psql("zig", query):
@@ -285,7 +373,7 @@ def main():
         # Agreement means little if both refuse everything: only the forged owner is refused.
         if refusals != [(user, case) for user in (1, 2) for case in (6, 8)]:
             sys.exit(f"import e2e failed: unexpected refusals {refusals}")
-        print(f"import e2e passed: {run} requests and final rows agree")
+        print(f"import e2e passed: {run} GraphQL and {calls} REST requests and final rows agree")
 
 
 if __name__ == "__main__":

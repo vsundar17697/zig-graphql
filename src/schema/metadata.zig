@@ -40,12 +40,21 @@ pub const Role = struct {
     select: []const SelectGrant,
 };
 
+/// A REST binding of one stored operation. See `engine.endpoints`.
+pub const Endpoint = struct {
+    name: []const u8,
+    method: []const u8,
+    path: []const u8,
+    query: []const u8,
+};
+
 pub const Metadata = struct {
     version: u32,
     tables: []const []const u8,
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
     relationships: []const Relationship = &.{},
     roles: []const Role = &.{},
+    endpoints: []const Endpoint = &.{},
 
     pub const Relationship = struct {
         source: []const u8,

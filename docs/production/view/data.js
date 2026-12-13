@@ -1116,7 +1116,7 @@ const project = {
     },
     {
      "id": "G2.09",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Route compiler",
      "test": "Translate source REST bindings once. Compile native paths, verbs, inputs and results. Show route and grant diffs before activation.",
      "edge": "Ambiguous template, reserved path, missing collection, invalid coercion."
@@ -1582,6 +1582,22 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "`/graphql` dropped a filter condition whose variable was omitted, returning rows the request meant to exclude, and compared with SQL NULL for an explicit null. Pinned Hasura refuses both. Now refused; differential cases cover reads and writes. Writes were already protected for emptied column filters",
+   "lesson": "A missing value must never widen a request.",
+   "link": "../../test/import/import_e2e.py",
+   "id": "G2.09"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Metadata binds methods and `/api/rest/` paths to stored operations, compiled at activation and authorized per request; `plan` lists changed routes and callers. v2 `rest_endpoints` import: `test/import/import_e2e.py` agrees with pinned Hasura on 24 REST requests and final rows. Ambiguous templates, reserved paths, missing collections, bad coercion, GET writes and endpoints no one may run are refused. Endpoints are not named in telemetry events; they cannot call commands; v2 error bodies are not reproduced. macOS ARM64; CI not run",
+   "lesson": "A stored operation reuses one planner and one authorization path.",
+   "link": "../../src/engine/endpoints_test.zig",
+   "id": "G2.09"
   },
   {
    "date": "2026-12-13",

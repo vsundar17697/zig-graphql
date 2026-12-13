@@ -92,7 +92,25 @@ pub const Plan = struct {
     paths: []const Change,
     /// Roles whose schema or rules differ, whatever caused it.
     roles: []const Change,
+    /// REST endpoints whose binding or callers differ.
+    routes: []const Route,
+
+    pub const Route = struct { name: []const u8, before: ?Binding, after: ?Binding };
+    pub const Binding = struct { method: []const u8, path: []const u8, roles: []const []const u8 };
 };
+
+fn binding(compiled: *const Compiled, name: []const u8) ?Plan.Binding {
+    for (compiled.project.endpoints) |endpoint| {
+        if (std.mem.eql(u8, endpoint.name, name))
+            return .{ .method = @tagName(endpoint.method), .path = endpoint.path, .roles = endpoint.roles };
+    }
+    return null;
+}
+
+fn endpointDigest(manifest: engine.bundle.Manifest, name: []const u8) ?engine.bundle.Digest {
+    for (manifest.endpoints) |endpoint| if (std.mem.eql(u8, endpoint.name, name)) return endpoint.contract;
+    return null;
+}
 
 /// Lists that are sets get their members' names as keys, so that moving an
 /// entry is not a change.
@@ -181,7 +199,17 @@ pub fn plan(arena: Allocator, from: *Compiled, to: *Compiled) !Plan {
     for (to.manifest.roles) |role| {
         if (roleDigest(from.manifest, role.name) == null) try roles.append(arena, .{ .path = role.name, .change = .added });
     }
+    var routes: std.ArrayListUnmanaged(Plan.Route) = .empty;
+    for (from.manifest.endpoints) |endpoint| {
+        if (endpointDigest(to.manifest, endpoint.name)) |other| if (std.mem.eql(u8, &endpoint.contract, &other)) continue;
+        try routes.append(arena, .{ .name = endpoint.name, .before = binding(from, endpoint.name), .after = binding(to, endpoint.name) });
+    }
+    for (to.manifest.endpoints) |endpoint| {
+        if (endpointDigest(from.manifest, endpoint.name) == null)
+            try routes.append(arena, .{ .name = endpoint.name, .before = null, .after = binding(to, endpoint.name) });
+    }
     return .{
+        .routes = routes.items,
         .from = try arena.dupe(u8, &from.manifest.bundle),
         .to = try arena.dupe(u8, &to.manifest.bundle),
         .paths = paths.items,

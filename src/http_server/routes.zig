@@ -1,5 +1,6 @@
 const std = @import("std");
 const pg_gql = @import("pg_gql");
+const engine = pg_gql.engine;
 const ndc_request = @import("ndc_request.zig");
 const schema_json = @import("schema_json.zig");
 const graphql_route = @import("graphql_route.zig");
@@ -15,7 +16,7 @@ pub const RouteContext = graphql_route.RouteContext;
 
 /// Paths the engine answers, or keeps for the APIs it will.
 const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision", "/operations" };
-const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1" };
+const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1", "/api/rest" };
 
 pub fn checkRoutes(declared: []const Route) error{ ReservedRoute, DuplicateRoute, InvalidRoute }!void {
     for (declared, 0..) |route, index| {
@@ -127,7 +128,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
-                .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" },
+                .{ .name = "access-control-allow-methods", .value = if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
                 .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role" },
             },
         });
@@ -150,9 +151,16 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     };
     const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
     const bound = ctx.commands.bound(method, path);
-    const api = bound != null or (graphql and ctx.graphql);
+    const endpoint = engine.endpoints.find(ctx.endpoints, method, path);
+    // A browser asks first, and a wrong method is answered as one.
+    const other_method: ?std.http.Method = if (endpoint == null) for (ctx.endpoints) |*candidate| {
+        if (engine.endpoints.matches(candidate, path)) break candidate.method;
+    } else null else null;
+    // REST callers get problem documents, not GraphQL errors.
+    const rest = bound != null or endpoint != null or other_method != null;
+    const api = rest or (graphql and ctx.graphql);
     if (ctx.surface == .management) observed.route = .management;
-    if (ctx.surface == .public and api) observed.route = if (bound == null) .graphql else .rest;
+    if (ctx.surface == .public and api) observed.route = if (rest) .rest else .graphql;
     if (bound) |published| observed.operation = published.command.name;
     // Connector and telemetry routes exist only on the management listener,
     // and application traffic only on the public one.
@@ -161,6 +169,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (ctx.open_metrics and method == .GET and std.mem.eql(u8, target, "/metrics"))
         return handleMetrics(allocator, io, request, ctx);
 
+    const named_target: Target = .{ .command = bound, .endpoint = endpoint };
     var credentials: admin_auth.Credentials = .{};
     var headers = request.iterateHeaders();
     while (headers.next()) |header| credentials.add(header);
@@ -169,32 +178,33 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         if (method != published.command.rest.?.method)
             return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", allowed);
     }
-    if (bound == null and graphql and method != .GET and method != .POST)
+    if (bound == null) if (other_method) |allowed| return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", @tagName(allowed));
+    if (!rest and graphql and method != .GET and method != .POST)
         return methodNotAllowed(request, "{\"errors\":[{\"message\":\"unsupported GraphQL HTTP method\"}]}", "GET, POST, OPTIONS");
     if (credentials.authorization) |authorization| {
         if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
-        return handleBearer(allocator, io, request, ctx, credentials, authorization, bound);
+        return handleBearer(allocator, io, request, ctx, credentials, authorization, named_target);
     }
     // With tenants, an admin secret or an anonymous caller names no member.
     if (api and ctx.tenancy != null) {
-        if (bound != null) return rest_route.problem(request, .unauthorized, "identity_required");
+        if (rest) return rest_route.problem(request, .unauthorized, "identity_required");
         return respondJson(request, "{\"errors\":[{\"message\":\"a signed identity is required\"}]}", .unauthorized);
     }
     if (!credentials.authenticate(ctx.admin_secret)) {
         if (api and credentials.secret == null and credentials.role == null and !credentials.duplicate) {
             if (ctx.anonymous_role) |role| {
-                return serve(allocator, io, request, ctx, bound, .{ .role = role, .signed_claims = .{} });
+                return serve(allocator, io, request, ctx, named_target, .{ .role = role, .signed_claims = .{} });
             }
         }
-        if (bound != null) return rest_route.problem(request, .unauthorized, "unauthenticated");
+        if (rest) return rest_route.problem(request, .unauthorized, "unauthenticated");
         return respondJson(request, "{\"errors\":[{\"message\":\"admin authentication required\"}]}", .unauthorized);
     }
     if (credentials.role) |name| {
         if (!std.mem.eql(u8, name, "admin")) {
             if (api and ctx.admin_secret != null) {
-                if (ctx.roles.getPtr(name)) |role| return serve(allocator, io, request, ctx, bound, .{ .role = role });
+                if (ctx.roles.getPtr(name)) |role| return serve(allocator, io, request, ctx, named_target, .{ .role = role });
             }
-            if (bound != null) return rest_route.problem(request, .forbidden, "forbidden");
+            if (rest) return rest_route.problem(request, .forbidden, "forbidden");
             return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
         }
     }
@@ -230,7 +240,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return handleMutation(allocator, io, request, ctx);
     }
 
-    if (api) return serve(allocator, io, request, ctx, bound, null);
+    if (api) return serve(allocator, io, request, ctx, named_target, null);
 
     return respondJson(request, "{\"error\":\"not found\"}", .not_found);
 }
@@ -257,15 +267,22 @@ fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const Se
     return respondJson(request, "{\"status\":\"ok\"}", .ok);
 }
 
+/// What the request's path names, besides `/graphql`.
+const Target = struct {
+    command: ?*const pg_gql.engine.commands.Published,
+    endpoint: ?*const engine.endpoints.Endpoint,
+};
+
 fn serve(
     allocator: std.mem.Allocator,
     io: std.Io,
     request: *std.http.Server.Request,
     ctx: *const ServerContext,
-    bound: ?*const pg_gql.engine.commands.Published,
+    named: Target,
     access: ?graphql_route.Access,
 ) !void {
-    if (bound) |published| return rest_route.handle(allocator, io, request, ctx, published, access);
+    if (named.command) |published| return rest_route.handle(allocator, io, request, ctx, published, access);
+    if (named.endpoint) |endpoint| return graphql_route.handleEndpoint(allocator, io, request, ctx, endpoint, access);
     return graphql_route.handle(allocator, io, request, ctx, access);
 }
 
@@ -276,8 +293,9 @@ fn handleBearer(
     ctx: *const ServerContext,
     credentials: admin_auth.Credentials,
     authorization: []const u8,
-    bound: ?*const pg_gql.engine.commands.Published,
+    named: Target,
 ) !void {
+    const rest = named.command != null or named.endpoint != null;
     const unauthorized = "{\"errors\":[{\"message\":\"invalid bearer credentials\"}]}";
     const forbidden = "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}";
     const config = ctx.jwt orelse return respondJson(request, unauthorized, .unauthorized);
@@ -308,7 +326,7 @@ fn handleBearer(
                 error.Unavailable, error.StalePlacement => .{ .service_unavailable, "tenant_unavailable" },
                 error.Denied, error.Ambiguous, error.AmbiguousTenant, error.WrongPlacement => .{ .forbidden, "tenant_denied" },
             };
-            if (bound != null) return rest_route.problem(request, status, code);
+            if (rest) return rest_route.problem(request, status, code);
             var buffer: [128]u8 = undefined;
             const body = try std.fmt.bufPrint(&buffer, "{{\"errors\":[{{\"message\":\"{s}\"}}]}}", .{code});
             return respondJson(request, body, status);
@@ -316,7 +334,7 @@ fn handleBearer(
         access.signed_claims = pinned.claims.signed;
         access.tenant = pinned.tenant;
     }
-    return serve(allocator, io, request, ctx, bound, access);
+    return serve(allocator, io, request, ctx, named, access);
 }
 
 /// Reads the request body into `arena`, requiring Content-Length -- the

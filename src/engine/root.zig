@@ -31,6 +31,7 @@ pub const Project = struct {
     types: graphql_schema.TypeSystem,
     roles: Registry,
     commands: Commands = .{},
+    endpoints: []const endpoints.Endpoint = &.{},
 
     /// Publishes application commands. Call once, before serving.
     pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
@@ -38,6 +39,7 @@ pub const Project = struct {
     }
 };
 
+pub const endpoints = @import("endpoints.zig");
 pub const tenancy = @import("tenancy.zig");
 pub const bundle = @import("bundle.zig");
 pub const revision = @import("revision.zig");
@@ -57,10 +59,12 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     });
     if (metadata) |config| try schema.metadata.compileRelationships(arena, &model, config);
     const types = try graphql_schema.buildTypeSystem(arena, &model);
+    const compiled = try compileRoles(arena, &model, if (metadata) |config| config.roles else &.{});
     return .{
         .model = model,
         .types = types,
-        .roles = try compileRoles(arena, &model, if (metadata) |config| config.roles else &.{}),
+        .roles = compiled,
+        .endpoints = try endpoints.compile(arena, &model, &types, &compiled, if (metadata) |config| config.endpoints else &.{}),
     };
 }
 
@@ -170,11 +174,13 @@ fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admi
 test {
     _ = roles;
     _ = commands;
+    _ = endpoints;
     _ = tenancy;
 }
 
 test {
     _ = @import("drift_test.zig");
     _ = @import("bundle_test.zig");
+    _ = @import("endpoints_test.zig");
     _ = revision;
 }

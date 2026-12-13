@@ -52,6 +52,9 @@ the application.
 - Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
   `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables.
 - Insert, update and delete permissions with column presets.
+- REST endpoints and the queries they name, one binding per method. They answer
+  the same data as v2; failures are `problem+json` documents, and a role that
+  may not call one gets 403. A query no endpoint names is dropped.
 
 ## Blocked
 
@@ -68,8 +71,14 @@ Rewrite these in the source, or move the operation into a
 | `columns: "*"` | New database columns would be granted |
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
-| Actions, remote schemas, event triggers, cron triggers, computed fields, functions, inherited roles, REST endpoints, allow lists, custom column or root field names, namespaces, backend-only permissions | Not supported |
+| Actions, remote schemas, event triggers, cron triggers, computed fields, functions, inherited roles, allow lists, custom column or root field names, namespaces, backend-only permissions | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
+
+## Filter values
+
+As in v2, `null`, or a variable with no value, inside `where` is an error rather
+than a condition that disappears. An omitted `where` or `limit` variable means
+none.
 
 ## Not in metadata
 

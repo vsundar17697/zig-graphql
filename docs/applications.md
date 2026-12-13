@@ -81,6 +81,27 @@ pg-gql call my-app reserveSeat --args '{"seat_id":7,"quantity":1}' --role member
 `my-app/.pg-gql/dev.json`, which the starter's `.gitignore` excludes. This is a
 development runner, not a migration tool for production.
 
+## REST endpoints over stored operations
+
+Metadata may bind a method and path to one GraphQL operation:
+
+```json
+"endpoints": [{"name": "todo", "method": "GET", "path": "/api/rest/todo/:id",
+  "query": "query($id: Int!) { todo_by_pk(id: $id) { id title } }"}]
+```
+
+Path segments and query-string values fill the variables of the same name; a
+JSON body supplies the rest. A value may arrive once, and only for a declared
+variable. The answer is the operation's `data`; a failure is a
+`problem+json` document. The caller is authorized exactly as on `/graphql`: a
+binding grants nothing.
+
+Activation refuses a binding outside `/api/rest/`, a `GET` that writes,
+templates that overlap, a variable the schema cannot accept, and an operation
+no one may run. `pg-gql plan` lists changed routes with the roles that may call
+each. An endpoint calls generated operations; application commands have their
+own REST binding.
+
 ## REST and Zig bindings
 
 Set `Command.rest` to bind the same operation to `POST` or `GET` under
