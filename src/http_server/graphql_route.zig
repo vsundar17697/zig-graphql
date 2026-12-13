@@ -26,6 +26,7 @@ pub const ServerContext = struct {
     roles: engine.Registry = .{},
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
+    routes: []const Route = &.{},
     jwt: ?@import("jwt.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
@@ -39,6 +40,37 @@ pub const ServerContext = struct {
 };
 
 const Session = engine.Session;
+
+/// An application's own handler on the public listener.
+pub const Route = struct {
+    method: std.http.Method,
+    /// Matched exactly, without the query string.
+    path: []const u8,
+    context: ?*anyopaque = null,
+    handler: *const fn (*RouteContext) anyerror!void,
+};
+
+pub const RouteContext = struct {
+    arena: std.mem.Allocator,
+    context: ?*anyopaque,
+    target: []const u8,
+    headers: []const std.http.Header,
+    /// At most 64 KiB.
+    body: []const u8,
+    request: *std.http.Server.Request,
+    respondFn: *const fn (*std.http.Server.Request, []const u8, std.http.Server.Request.RespondOptions) std.http.Server.Request.ExpectContinueError!void,
+    responded: bool = false,
+
+    /// Answers the request. Call at most once.
+    pub fn respond(self: *RouteContext, status: std.http.Status, content_type: []const u8, content: []const u8) !void {
+        std.debug.assert(!self.responded);
+        self.responded = true;
+        try self.respondFn(self.request, content, .{
+            .status = status,
+            .extra_headers = &.{.{ .name = "content-type", .value = content_type }},
+        });
+    }
+};
 
 pub const Access = struct {
     role: *const engine.Role,

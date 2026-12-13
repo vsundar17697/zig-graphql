@@ -220,6 +220,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "pg_gql", .module = pg_gql },
             .{ .name = "c_abi", .module = c_abi_mod },
+            .{ .name = "pg_gql_server", .module = http_server_mod },
         },
     });
     // The HTTP replay fixtures, so embedded callers are held to the same results.

@@ -37,7 +37,25 @@ Grant a role no generated write on the tables a command guards, so the command
 is the only way in. Keep rules that need no I/O in their own files and test
 them with `zig test`.
 
+## Routes and services
+
+`server.Config.routes` mounts handlers on the public listener. They get the
+method, target, headers and a body of at most 64 KiB. The engine does not
+authenticate them: the handler must, for example by checking a webhook
+signature. Engine paths and `/v1`, `/v2` and `/api/v1` are reserved, and a
+reserved or duplicate route fails startup.
+
+`server.Config.services` start in order before the server listens and stop in
+reverse after it has drained. A failed start stops what had started. Pass a
+service to a command through `Command.state` or to a route through
+`Route.context`, and pass a substitute there in tests.
+
+`server.run` serves until the process ends. A host that needs more uses
+`server.Server`: `start`, then `stop`, which stops admitting, finishes the
+requests in progress and releases everything. Servers share no state, so one
+process may run several, each with its own `Config.environment`.
+
 ## Not yet provided
 
-REST bindings, queries as commands, non-scalar arguments, app routes and
-services, and applying migrations. Apply them with your own tool.
+REST bindings, queries as commands, non-scalar arguments, signal handling in
+`run`, and applying migrations. Apply them with your own tool.

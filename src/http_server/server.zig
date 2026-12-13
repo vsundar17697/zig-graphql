@@ -1,11 +1,10 @@
-//! pg-gql-server: exposes the NDC HTTP surface (GET /capabilities, GET /schema,
-//! POST /query, POST /mutation) and the GraphQL-client-compatible POST /graphql.
+//! pg-gql-server: GraphQL on the public listener, the NDC connector routes and
+//! metrics on the management listener, and whatever routes an application adds.
 //!
-//! Connects to Postgres through a fixed-size connection pool (see
-//! docs/decisions/0015-connection-pool.md). Startup loads a schema snapshot
-//! or discovers the catalog through one leased connection. The `SchemaModel`/`TypeSystem` are then
-//! shared read-only across every request. A fixed HTTP worker pool and bounded
-//! accept queue limit concurrently handled and pending connections.
+//! A `Server` owns everything it needs, so one process can run several. Its
+//! schema is built once at start and shared read-only across requests; a fixed
+//! worker pool and bounded accept queue limit what is handled at once. See
+//! docs/decisions/0015-connection-pool.md.
 
 const std = @import("std");
 const pg_gql = @import("pg_gql");
@@ -15,18 +14,47 @@ const DeadlineReader = @import("deadline_reader.zig");
 const DeadlineWriter = @import("deadline_writer.zig");
 
 const ConnectionQueue = std.Io.Queue(std.Io.net.Stream);
+/// How often a blocked listener or idle connection looks for a stop request.
+const stop_check_ms = 50;
 
-fn positiveEnv(comptime T: type, name: [*:0]const u8, default: T) !T {
-    const raw = std.c.getenv(name) orelse return default;
-    const value = try std.fmt.parseInt(T, std.mem.span(raw), 10);
-    if (value == 0) return error.InvalidPositiveConfiguration;
-    return value;
-}
+pub const Route = routes.Route;
+pub const RouteContext = routes.RouteContext;
 
-fn getEnvOrDefault(allocator: std.mem.Allocator, name: [*:0]const u8, default: []const u8) ![]const u8 {
-    if (std.c.getenv(name)) |value| return allocator.dupe(u8, std.mem.span(value));
-    return allocator.dupe(u8, default);
-}
+/// Something the application's commands and routes use, started before the
+/// server listens and stopped, in reverse order, after it has drained.
+pub const Service = struct {
+    name: []const u8,
+    context: *anyopaque,
+    start: *const fn (*anyopaque) anyerror!void,
+    stop: *const fn (*anyopaque) void,
+};
+
+/// What an application adds to the stock server.
+pub const Config = struct {
+    /// Native commands, published next to the generated schema.
+    modules: []const pg_gql.engine.Module = &.{},
+    /// Handlers on the public listener. Engine paths are reserved.
+    routes: []const Route = &.{},
+    services: []const Service = &.{},
+    /// `PG_GQL_*` settings; null reads the process environment. Must outlive
+    /// the server.
+    environment: ?*const std.StringArrayHashMapUnmanaged([]const u8) = null,
+
+    fn get(self: Config, name: [:0]const u8) ?[]const u8 {
+        if (self.environment) |map| return map.get(name);
+        return std.mem.span(std.c.getenv(name) orelse return null);
+    }
+
+    fn getOr(self: Config, name: [:0]const u8, default: []const u8) []const u8 {
+        return self.get(name) orelse default;
+    }
+
+    fn positive(self: Config, comptime T: type, name: [:0]const u8, default: T) !T {
+        const value = try std.fmt.parseInt(T, self.get(name) orelse return default, 10);
+        if (value == 0) return error.InvalidPositiveConfiguration;
+        return value;
+    }
+};
 
 /// A comma-separated list of exact table names in the current public schema.
 fn trackedTables(allocator: std.mem.Allocator, raw: []const u8) !?[]const []const u8 {
@@ -48,24 +76,311 @@ fn loadMetadata(allocator: std.mem.Allocator, arena: std.mem.Allocator, io: std.
     return pg_gql.schema.metadata.parse(arena, json);
 }
 
-fn jwtConfig() !?@import("jwt.zig").Config {
-    const key = std.c.getenv("PG_GQL_JWT_HS256_KEY");
-    const issuer = std.c.getenv("PG_GQL_JWT_ISSUER");
-    const audience = std.c.getenv("PG_GQL_JWT_AUDIENCE");
+fn jwtConfig(app: Config) !?@import("jwt.zig").Config {
+    const key = app.get("PG_GQL_JWT_HS256_KEY");
+    const issuer = app.get("PG_GQL_JWT_ISSUER");
+    const audience = app.get("PG_GQL_JWT_AUDIENCE");
     if (key == null and issuer == null and audience == null) return null;
     const config: @import("jwt.zig").Config = .{
-        .key = std.mem.span(key orelse return error.IncompleteJwtConfiguration),
-        .issuer = std.mem.span(issuer orelse return error.IncompleteJwtConfiguration),
-        .audience = std.mem.span(audience orelse return error.IncompleteJwtConfiguration),
+        .key = key orelse return error.IncompleteJwtConfiguration,
+        .issuer = issuer orelse return error.IncompleteJwtConfiguration,
+        .audience = audience orelse return error.IncompleteJwtConfiguration,
     };
     if (config.key.len < 32 or config.issuer.len == 0 or config.audience.len == 0) return error.InvalidJwtConfiguration;
     return config;
 }
 
-/// What an application adds to the stock server.
-pub const Config = struct {
-    /// Native commands, published next to the generated schema.
-    modules: []const pg_gql.engine.Module = &.{},
+pub const Server = struct {
+    allocator: std.mem.Allocator,
+    config: Config,
+    /// Startup settings and the compiled schema.
+    arena: std.heap.ArenaAllocator,
+    threaded: std.Io.Threaded,
+    pool: pg_gql.pg_wire.Pool,
+    project: pg_gql.engine.Project = undefined,
+    metrics: @import("metrics.zig").Metrics = .{},
+    context: routes.ServerContext = undefined,
+    management_context: routes.ServerContext = undefined,
+    services_started: usize = 0,
+    listener: ?std.Io.net.Server = null,
+    management_listener: ?std.Io.net.Server = null,
+    queue: ConnectionQueue = undefined,
+    workers: []std.Thread = &.{},
+    workers_started: usize = 0,
+    accepting: ?std.Thread = null,
+    managing: ?std.Thread = null,
+    stopping: std.atomic.Value(bool) = .init(false),
+    timeouts: Timeouts = undefined,
+
+    const Timeouts = struct { idle_ms: i64, read_ms: i64, write_ms: i64, max_requests: u16 };
+
+    /// Returns once the listeners accept, or null after exporting a schema
+    /// snapshot. A failure releases whatever had started.
+    pub fn start(allocator: std.mem.Allocator, app: Config) !?*Server {
+        try routes.checkRoutes(app.routes);
+        const self = try allocator.create(Server);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .config = app,
+            .arena = .init(allocator),
+            .threaded = .init(allocator, .{}),
+            .pool = undefined,
+        };
+        errdefer self.arena.deinit();
+        errdefer self.threaded.deinit();
+        if (try self.open()) return self;
+        self.threaded.deinit();
+        self.arena.deinit();
+        allocator.destroy(self);
+        return null;
+    }
+
+    /// False after a snapshot export, with nothing left open.
+    fn open(self: *Server) !bool {
+        const allocator = self.allocator;
+        const a = self.arena.allocator();
+        const app = self.config;
+        const io = self.threaded.io();
+
+        const db_host = app.getOr("PG_GQL_DB_HOST", "127.0.0.1");
+        const db_port_str = app.getOr("PG_GQL_DB_PORT", "55432");
+        const db_user = app.getOr("PG_GQL_DB_USER", "pggql");
+        const db_password = app.getOr("PG_GQL_DB_PASSWORD", "");
+        const db_name = app.getOr("PG_GQL_DB_NAME", "pggql");
+        const db_connect_timeout_str = app.getOr("PG_GQL_DB_CONNECT_TIMEOUT_SECONDS", "10");
+        const db_connect_timeout = try std.fmt.parseInt(u32, db_connect_timeout_str, 10);
+        if (db_connect_timeout < 2) return error.InvalidDatabaseConnectTimeout;
+
+        const listen_port_str = app.getOr("PG_GQL_LISTEN_PORT", "8080");
+        const pool_size_str = app.getOr("PG_GQL_POOL_SIZE", "5");
+
+        const tracked_table_names = app.getOr("PG_GQL_TRACKED_TABLES", "");
+        const tracked_tables = try trackedTables(a, tracked_table_names);
+
+        const metadata_path = app.getOr("PG_GQL_METADATA_FILE", "");
+        if (metadata_path.len != 0 and tracked_tables != null) return error.ConflictingTrackingConfiguration;
+
+        const snapshot_path = app.getOr("PG_GQL_SCHEMA_FILE", "");
+        const export_path = app.getOr("PG_GQL_EXPORT_SCHEMA_FILE", "");
+        if (snapshot_path.len != 0 and export_path.len != 0) return error.ConflictingSchemaMode;
+
+        const bind_host = app.getOr("PG_GQL_LISTEN_HOST", "127.0.0.1");
+        const admin_secret = if (app.get("PG_GQL_ADMIN_SECRET")) |secret| blk: {
+            if (secret.len == 0) return error.EmptyAdminSecret;
+            break :blk @import("admin_auth.zig").digest(secret);
+        } else null;
+
+        const anonymous_role_name = app.get("PG_GQL_UNAUTHORIZED_ROLE");
+        if (anonymous_role_name != null and admin_secret == null) return error.AnonymousRoleRequiresAdminSecret;
+
+        const jwt = try jwtConfig(app);
+        if (jwt != null and admin_secret == null) return error.JwtRequiresAdminSecret;
+
+        const dev_mode = if (app.get("PG_GQL_DEV_MODE")) |value| blk: {
+            if (!std.mem.eql(u8, value, "true")) return error.InvalidDevMode;
+            break :blk true;
+        } else false;
+        // Exporting a snapshot opens no listener, so it needs no caller identity.
+        if (export_path.len == 0) try startup_policy.checkAuth(admin_secret != null, dev_mode, bind_host);
+        const cors_origins = app.getOr("PG_GQL_CORS_ORIGINS", "");
+        try startup_policy.checkCorsOrigins(cors_origins);
+
+        const management_port: ?u16 = if (app.get("PG_GQL_MANAGEMENT_PORT")) |value|
+            try std.fmt.parseInt(u16, value, 10)
+        else
+            null;
+        const management_host = app.getOr("PG_GQL_MANAGEMENT_HOST", "127.0.0.1");
+        const management_loopback = startup_policy.isLoopbackHost(management_host);
+        if (management_port != null and !management_loopback and admin_secret == null)
+            return error.ManagementListenerRequiresAdminSecret;
+
+        const db_port = try std.fmt.parseInt(u16, db_port_str, 10);
+        const listen_port = try std.fmt.parseInt(u16, listen_port_str, 10);
+        const pool_size = try std.fmt.parseInt(usize, pool_size_str, 10);
+
+        if (pool_size == 0) return error.InvalidPoolSize;
+        const Options = pg_gql.pg_wire.Connection.Options;
+        const requested_ssl_mode: ?Options.SslMode = if (app.get("PG_GQL_DB_SSLMODE")) |value|
+            Options.SslMode.parse(value) orelse return error.InvalidDatabaseSslMode
+        else
+            null;
+        const ssl_root_cert = app.get("PG_GQL_DB_SSLROOTCERT");
+        const ssl_mode = try startup_policy.databaseSslMode(
+            db_host,
+            if (std.c.getenv("PGHOSTADDR")) |value| std.mem.span(value) else null,
+            requested_ssl_mode,
+            ssl_root_cert,
+        );
+        const db_options = Options{
+            .host = db_host,
+            .port = db_port,
+            .user = db_user,
+            .password = db_password,
+            .database = db_name,
+            .connect_timeout_s = db_connect_timeout,
+            .ssl_mode = ssl_mode,
+            .ssl_root_cert = ssl_root_cert,
+            // Always bounded: there is no "no timeout" setting.
+            .statement_timeout_ms = try app.positive(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
+            .max_result_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
+            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 100_000),
+        };
+
+        self.pool = .init(allocator, db_options, pool_size);
+        errdefer self.pool.deinit();
+        self.pool.acquire_timeout_ms = try app.positive(u32, "PG_GQL_POOL_WAIT_MS", 5_000);
+
+        const metadata = if (metadata_path.len > 0) try loadMetadata(allocator, a, io, metadata_path) else null;
+        const tables = if (metadata) |config| config.tables else tracked_tables;
+        const rows = if (snapshot_path.len != 0) blk: {
+            const json = try std.Io.Dir.cwd().readFileAlloc(io, snapshot_path, a, .limited(pg_gql.schema.snapshot.max_bytes));
+            break :blk try pg_gql.schema.snapshot.parse(a, json);
+        } else blk: {
+            var lease = try self.pool.acquire(io);
+            defer lease.release(io);
+            break :blk try pg_gql.executor.introspectRowsWithScope(a, lease.conn, tables != null);
+        };
+        const declarations = if (metadata) |config| config.roles else &.{};
+        if (declarations.len > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
+        // Built once at startup, never per request (see
+        // docs/decisions/0013-graphql-type-system.md). Embedded hosts use the same call.
+        self.project = try pg_gql.engine.compileProject(a, rows, tracked_tables, metadata);
+        try self.project.publishCommands(a, app.modules);
+        const roles = self.project.roles;
+        std.log.info("loaded {d} collection(s) from {s}", .{ self.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
+
+        const anonymous_role = if (anonymous_role_name) |name| blk: {
+            const role = roles.getPtr(name) orelse return error.UnknownAnonymousRole;
+            if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
+            break :blk role;
+        } else null;
+        if (export_path.len != 0) {
+            const json = try pg_gql.schema.snapshot.serialize(a, rows, &self.project.model);
+            var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
+            defer file.deinit(io);
+            try file.file.writeStreamingAll(io, json);
+            try file.replace(io);
+            std.log.info("exported schema snapshot to {s}", .{export_path});
+            self.pool.deinit();
+            return false;
+        }
+
+        self.context = .{
+            .metrics = &self.metrics,
+            .pool = &self.pool,
+            .schema_model = &self.project.model,
+            .type_system = &self.project.types,
+            .admin_secret = admin_secret,
+            .roles = roles,
+            .commands = self.project.commands,
+            .routes = app.routes,
+            .anonymous_role = anonymous_role,
+            .jwt = jwt,
+            .cors_origins = cors_origins,
+            .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
+            .dev_mode = dev_mode,
+        };
+        self.management_context = self.context;
+        self.management_context.surface = .management;
+        self.management_context.open_metrics = management_loopback;
+
+        const worker_count = try app.positive(u16, "PG_GQL_HTTP_WORKERS", 16);
+        const queue_capacity = try app.positive(u16, "PG_GQL_HTTP_QUEUE_CAPACITY", 32);
+        self.timeouts = .{
+            .idle_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS", 10)) * 1000,
+            .read_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_READ_TIMEOUT_SECONDS", 10)) * 1000,
+            .write_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS", 10)) * 1000,
+            .max_requests = try app.positive(u16, "PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION", 32),
+        };
+
+        errdefer self.stopServices();
+        for (app.services) |service| {
+            service.start(service.context) catch |err| {
+                std.log.warn("service {s} failed to start: {t}", .{ service.name, err });
+                return err;
+            };
+            self.services_started += 1;
+        }
+
+        errdefer self.drain();
+        const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
+        self.listener = try @import("listener.zig").listen(address);
+        self.queue = .init(try a.alloc(std.Io.net.Stream, queue_capacity));
+        self.workers = try a.alloc(std.Thread, worker_count);
+        for (self.workers) |*worker| {
+            worker.* = try std.Thread.spawn(.{}, connectionWorker, .{self});
+            self.workers_started += 1;
+        }
+        if (management_port) |port| {
+            const management_address = try std.Io.net.IpAddress.parse(management_host, port);
+            self.management_listener = try @import("listener.zig").listen(management_address);
+            // Its own thread, so diagnostics stay reachable when the public queue is full.
+            self.managing = try std.Thread.spawn(.{}, managementWorker, .{self});
+            std.log.info("management listener on {s}:{d}", .{ management_host, port });
+        }
+        self.accepting = try std.Thread.spawn(.{}, acceptWorker, .{self});
+        std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} pending connections, pool size {d})", .{
+            bind_host, listen_port, worker_count, queue_capacity, pool_size,
+        });
+        return true;
+    }
+
+    /// Stops admitting, finishes the requests in progress, then stops services
+    /// and frees the server.
+    pub fn stop(self: *Server) void {
+        self.drain();
+        self.stopServices();
+        self.pool.deinit();
+        self.threaded.deinit();
+        self.arena.deinit();
+        self.allocator.destroy(self);
+    }
+
+    /// Blocks while the server serves.
+    pub fn wait(self: *Server) void {
+        if (self.accepting) |thread| {
+            thread.join();
+            self.accepting = null;
+        }
+    }
+
+    fn drain(self: *Server) void {
+        const io = self.threaded.io();
+        self.stopping.store(true, .release);
+        self.wait();
+        if (self.managing) |thread| thread.join();
+        self.managing = null;
+        if (self.listener) |*listener| listener.deinit(io);
+        self.listener = null;
+        if (self.management_listener) |*listener| listener.deinit(io);
+        self.management_listener = null;
+        if (self.workers.len != 0) {
+            self.queue.close(io);
+            for (self.workers[0..self.workers_started]) |thread| thread.join();
+            self.workers = &.{};
+        }
+    }
+
+    fn stopServices(self: *Server) void {
+        while (self.services_started > 0) {
+            self.services_started -= 1;
+            const service = self.config.services[self.services_started];
+            service.stop(service.context);
+        }
+    }
+
+    /// True once a connection waits; false once the server is stopping.
+    fn awaitReadable(self: *Server, socket: std.Io.net.Socket.Handle, limit_ms: ?i64) !bool {
+        var waited: i64 = 0;
+        while (!self.stopping.load(.acquire)) {
+            var fds = [_]std.posix.pollfd{.{ .fd = socket, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (try std.posix.poll(&fds, stop_check_ms) != 0) return true;
+            waited += stop_check_ms;
+            if (limit_ms) |limit| if (waited >= limit) return false;
+        }
+        return false;
+    }
 };
 
 /// Serves until the process is stopped. Configuration comes from the
@@ -73,304 +388,103 @@ pub const Config = struct {
 pub fn run(app: Config) !void {
     var gpa: std.heap.DebugAllocator(.{}) = .{};
     defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    const server = try Server.start(gpa.allocator(), app) orelse return;
+    server.wait();
+    server.stop();
+}
 
-    const db_host = try getEnvOrDefault(allocator, "PG_GQL_DB_HOST", "127.0.0.1");
-    defer allocator.free(db_host);
-    const db_port_str = try getEnvOrDefault(allocator, "PG_GQL_DB_PORT", "55432");
-    defer allocator.free(db_port_str);
-    const db_user = try getEnvOrDefault(allocator, "PG_GQL_DB_USER", "pggql");
-    defer allocator.free(db_user);
-    const db_password = try getEnvOrDefault(allocator, "PG_GQL_DB_PASSWORD", "");
-    defer allocator.free(db_password);
-    const db_name = try getEnvOrDefault(allocator, "PG_GQL_DB_NAME", "pggql");
-    defer allocator.free(db_name);
-    const db_connect_timeout_str = try getEnvOrDefault(allocator, "PG_GQL_DB_CONNECT_TIMEOUT_SECONDS", "10");
-    defer allocator.free(db_connect_timeout_str);
-    const db_connect_timeout = try std.fmt.parseInt(u32, db_connect_timeout_str, 10);
-    if (db_connect_timeout < 2) return error.InvalidDatabaseConnectTimeout;
-
-    const listen_port_str = try getEnvOrDefault(allocator, "PG_GQL_LISTEN_PORT", "8080");
-    defer allocator.free(listen_port_str);
-    const pool_size_str = try getEnvOrDefault(allocator, "PG_GQL_POOL_SIZE", "5");
-    defer allocator.free(pool_size_str);
-
-    const tracked_table_names = try getEnvOrDefault(allocator, "PG_GQL_TRACKED_TABLES", "");
-    defer allocator.free(tracked_table_names);
-    const tracked_tables = try trackedTables(allocator, tracked_table_names);
-    defer if (tracked_tables) |tables| allocator.free(tables);
-
-    const metadata_path = try getEnvOrDefault(allocator, "PG_GQL_METADATA_FILE", "");
-    defer allocator.free(metadata_path);
-    if (metadata_path.len != 0 and tracked_tables != null) return error.ConflictingTrackingConfiguration;
-
-    const snapshot_path = try getEnvOrDefault(allocator, "PG_GQL_SCHEMA_FILE", "");
-    defer allocator.free(snapshot_path);
-    const export_path = try getEnvOrDefault(allocator, "PG_GQL_EXPORT_SCHEMA_FILE", "");
-    defer allocator.free(export_path);
-    if (snapshot_path.len != 0 and export_path.len != 0) return error.ConflictingSchemaMode;
-
-    const bind_host = try getEnvOrDefault(allocator, "PG_GQL_LISTEN_HOST", "127.0.0.1");
-    defer allocator.free(bind_host);
-    const admin_secret = if (std.c.getenv("PG_GQL_ADMIN_SECRET")) |value| blk: {
-        const secret = std.mem.span(value);
-        if (secret.len == 0) return error.EmptyAdminSecret;
-        break :blk @import("admin_auth.zig").digest(secret);
-    } else null;
-
-    const anonymous_role_name = if (std.c.getenv("PG_GQL_UNAUTHORIZED_ROLE")) |name|
-        std.mem.span(name)
-    else
-        null;
-    if (anonymous_role_name != null and admin_secret == null) return error.AnonymousRoleRequiresAdminSecret;
-
-    const jwt = try jwtConfig();
-    if (jwt != null and admin_secret == null) return error.JwtRequiresAdminSecret;
-
-    const dev_mode = if (std.c.getenv("PG_GQL_DEV_MODE")) |value| blk: {
-        if (!std.mem.eql(u8, std.mem.span(value), "true")) return error.InvalidDevMode;
-        break :blk true;
-    } else false;
-    // Exporting a snapshot opens no listener, so it needs no caller identity.
-    if (export_path.len == 0) try startup_policy.checkAuth(admin_secret != null, dev_mode, bind_host);
-    const cors_origins = if (std.c.getenv("PG_GQL_CORS_ORIGINS")) |value| std.mem.span(value) else "";
-    try startup_policy.checkCorsOrigins(cors_origins);
-
-    const management_port: ?u16 = if (std.c.getenv("PG_GQL_MANAGEMENT_PORT")) |value|
-        try std.fmt.parseInt(u16, std.mem.span(value), 10)
-    else
-        null;
-    const management_host = if (std.c.getenv("PG_GQL_MANAGEMENT_HOST")) |value| std.mem.span(value) else "127.0.0.1";
-    const management_loopback = startup_policy.isLoopbackHost(management_host);
-    if (management_port != null and !management_loopback and admin_secret == null)
-        return error.ManagementListenerRequiresAdminSecret;
-
-    const db_port = try std.fmt.parseInt(u16, db_port_str, 10);
-    const listen_port = try std.fmt.parseInt(u16, listen_port_str, 10);
-    const pool_size = try std.fmt.parseInt(usize, pool_size_str, 10);
-
-    if (pool_size == 0) return error.InvalidPoolSize;
-    const Options = pg_gql.pg_wire.Connection.Options;
-    const requested_ssl_mode: ?Options.SslMode = if (std.c.getenv("PG_GQL_DB_SSLMODE")) |value|
-        Options.SslMode.parse(std.mem.span(value)) orelse return error.InvalidDatabaseSslMode
-    else
-        null;
-    const ssl_root_cert: ?[]const u8 = if (std.c.getenv("PG_GQL_DB_SSLROOTCERT")) |value| std.mem.span(value) else null;
-    const ssl_mode = try startup_policy.databaseSslMode(
-        db_host,
-        if (std.c.getenv("PGHOSTADDR")) |value| std.mem.span(value) else null,
-        requested_ssl_mode,
-        ssl_root_cert,
-    );
-    const db_options = Options{
-        .host = db_host,
-        .port = db_port,
-        .user = db_user,
-        .password = db_password,
-        .database = db_name,
-        .connect_timeout_s = db_connect_timeout,
-        .ssl_mode = ssl_mode,
-        .ssl_root_cert = ssl_root_cert,
-        // Always bounded: there is no "no timeout" setting.
-        .statement_timeout_ms = try positiveEnv(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
-        .max_result_bytes = try positiveEnv(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
-        .max_result_rows = try positiveEnv(u32, "PG_GQL_MAX_ROWS", 100_000),
-    };
-
-    var pool = pg_gql.pg_wire.Pool.init(allocator, db_options, pool_size);
-    defer pool.deinit();
-    pool.acquire_timeout_ms = try positiveEnv(u32, "PG_GQL_POOL_WAIT_MS", 5_000);
-
-    var threaded: std.Io.Threaded = .init(allocator, .{});
+fn acceptWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
     const io = threaded.io();
+    const listener = &self.listener.?;
 
-    var schema_arena = std.heap.ArenaAllocator.init(allocator);
-    defer schema_arena.deinit();
-
-    const metadata = if (metadata_path.len > 0)
-        try loadMetadata(allocator, schema_arena.allocator(), io, metadata_path)
-    else
-        null;
-    const schema_allocator = schema_arena.allocator();
-    const tables = if (metadata) |config| config.tables else tracked_tables;
-    const rows = if (snapshot_path.len != 0) blk: {
-        const json = try std.Io.Dir.cwd().readFileAlloc(io, snapshot_path, allocator, .limited(pg_gql.schema.snapshot.max_bytes));
-        defer allocator.free(json);
-        break :blk try pg_gql.schema.snapshot.parse(schema_allocator, json);
-    } else blk: {
-        var lease = try pool.acquire(io);
-        defer lease.release(io);
-        break :blk try pg_gql.executor.introspectRowsWithScope(schema_allocator, lease.conn, tables != null);
-    };
-    const declarations = if (metadata) |config| config.roles else &.{};
-    if (declarations.len > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
-    // Built once at startup, never per request (see
-    // docs/decisions/0013-graphql-type-system.md). Embedded hosts use the same call.
-    var project = try pg_gql.engine.compileProject(schema_allocator, rows, tracked_tables, metadata);
-    try project.publishCommands(schema_allocator, app.modules);
-    const schema_model = project.model;
-    const type_system = project.types;
-    const roles = project.roles;
-    std.log.info("loaded {d} collection(s) from {s}", .{ schema_model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
-
-    const anonymous_role = if (anonymous_role_name) |name| blk: {
-        const role = roles.getPtr(name) orelse return error.UnknownAnonymousRole;
-        if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
-        break :blk role;
-    } else null;
-    if (export_path.len != 0) {
-        const json = try pg_gql.schema.snapshot.serialize(schema_allocator, rows, &schema_model);
-        var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
-        defer file.deinit(io);
-        try file.file.writeStreamingAll(io, json);
-        try file.replace(io);
-        std.log.info("exported schema snapshot to {s}", .{export_path});
-        return;
-    }
-
-    var metrics: @import("metrics.zig").Metrics = .{};
-    const ctx = routes.ServerContext{
-        .metrics = &metrics,
-        .pool = &pool,
-        .schema_model = &schema_model,
-        .type_system = &type_system,
-        .admin_secret = admin_secret,
-        .roles = roles,
-        .commands = project.commands,
-        .anonymous_role = anonymous_role,
-        .jwt = jwt,
-        .cors_origins = cors_origins,
-        .request_timeout_ms = try positiveEnv(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
-        .dev_mode = dev_mode,
-    };
-    var management_ctx = ctx;
-    management_ctx.surface = .management;
-    management_ctx.open_metrics = management_loopback;
-
-    const bind_addr = try std.Io.net.IpAddress.parse(bind_host, listen_port);
-    var server = try std.Io.net.IpAddress.listen(&bind_addr, io, .{ .reuse_address = true });
-    defer server.deinit(io);
-
-    const worker_count = try positiveEnv(u16, "PG_GQL_HTTP_WORKERS", 16);
-    const queue_capacity = try positiveEnv(u16, "PG_GQL_HTTP_QUEUE_CAPACITY", 32);
-    const idle_seconds = try positiveEnv(u16, "PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS", 10);
-    const idle_ms: i32 = @as(i32, idle_seconds) * 1000;
-    const read_seconds = try positiveEnv(u16, "PG_GQL_HTTP_READ_TIMEOUT_SECONDS", 10);
-    const read_ms = @as(i64, read_seconds) * 1000;
-    const write_seconds = try positiveEnv(u16, "PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS", 10);
-    const write_ms = @as(i64, write_seconds) * 1000;
-    const max_requests = try positiveEnv(u16, "PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION", 32);
-
-    const pending = try allocator.alloc(std.Io.net.Stream, queue_capacity);
-    defer allocator.free(pending);
-    var queue: ConnectionQueue = .init(pending);
-    const workers = try allocator.alloc(std.Thread, worker_count);
-    defer allocator.free(workers);
-    var started: usize = 0;
-    defer {
-        queue.close(io);
-        for (workers[0..started]) |thread| thread.join();
-    }
-    for (workers) |*worker| {
-        worker.* = try std.Thread.spawn(.{}, connectionWorker, .{ allocator, &queue, &ctx, idle_ms, read_ms, write_ms, max_requests });
-        started += 1;
-    }
-
-    var management_server: ?std.Io.net.Server = if (management_port) |port| blk: {
-        const address = try std.Io.net.IpAddress.parse(management_host, port);
-        break :blk try std.Io.net.IpAddress.listen(&address, io, .{ .reuse_address = true });
-    } else null;
-    defer if (management_server) |*listener| listener.deinit(io);
-    if (management_server) |*listener| {
-        // Its own thread, so diagnostics stay reachable when the public queue is full.
-        const thread = try std.Thread.spawn(.{}, managementWorker, .{ allocator, listener, &management_ctx, idle_ms, read_ms, write_ms });
-        thread.detach();
-        std.log.info("management listener on {s}:{d}", .{ management_host, management_port.? });
-    }
-
-    std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} pending connections, pool size {d})", .{
-        bind_host, listen_port, worker_count, queue_capacity, pool_size,
-    });
-
-    while (true) {
-        const stream = server.accept(io) catch |err| {
+    while (!self.stopping.load(.acquire)) {
+        const ready = self.awaitReadable(listener.socket.handle, null) catch |err| {
             std.log.err("accept failed: {t}", .{err});
             continue;
         };
-
-        _ = metrics.connections.fetchAdd(1, .monotonic);
-        const queued = queue.put(io, &.{stream}, 0) catch |err| {
+        if (!ready) return;
+        const stream = listener.accept(io) catch |err| {
+            std.log.err("accept failed: {t}", .{err});
+            continue;
+        };
+        _ = self.metrics.connections.fetchAdd(1, .monotonic);
+        const queued = self.queue.put(io, &.{stream}, 0) catch {
             stream.close(io);
-            return err;
+            return;
         };
         if (queued == 0) {
-            _ = metrics.rejected.fetchAdd(1, .monotonic);
+            _ = self.metrics.rejected.fetchAdd(1, .monotonic);
             stream.close(io);
         }
     }
 }
 
-fn connectionWorker(allocator: std.mem.Allocator, queue: *ConnectionQueue, ctx: *const routes.ServerContext, idle_ms: i32, read_ms: i64, write_ms: i64, max_requests: u16) void {
-    var threaded: std.Io.Threaded = .init(allocator, .{});
+fn connectionWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
 
     while (true) {
-        const stream = queue.getOneUncancelable(io) catch return;
+        const stream = self.queue.getOneUncancelable(io) catch return;
         defer stream.close(io);
-        _ = ctx.metrics.active.fetchAdd(1, .monotonic);
-        defer _ = ctx.metrics.active.fetchSub(1, .monotonic);
+        _ = self.metrics.active.fetchAdd(1, .monotonic);
+        defer _ = self.metrics.active.fetchSub(1, .monotonic);
 
-        handleConnection(allocator, io, stream, ctx, idle_ms, read_ms, write_ms, max_requests) catch |err| {
+        handleConnection(self, io, stream, &self.context, self.timeouts.max_requests) catch |err| {
             if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         };
     }
 }
 
 /// One request per connection, served serially.
-fn managementWorker(allocator: std.mem.Allocator, listener: *std.Io.net.Server, ctx: *const routes.ServerContext, idle_ms: i32, read_ms: i64, write_ms: i64) void {
-    var threaded: std.Io.Threaded = .init(allocator, .{});
+fn managementWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
+    const listener = &self.management_listener.?;
 
-    while (true) {
+    while (!self.stopping.load(.acquire)) {
+        const ready = self.awaitReadable(listener.socket.handle, null) catch |err| {
+            std.log.err("management accept failed: {t}", .{err});
+            continue;
+        };
+        if (!ready) return;
         const stream = listener.accept(io) catch |err| {
             std.log.err("management accept failed: {t}", .{err});
             continue;
         };
         defer stream.close(io);
-        _ = ctx.metrics.active.fetchAdd(1, .monotonic);
-        defer _ = ctx.metrics.active.fetchSub(1, .monotonic);
-        handleConnection(allocator, io, stream, ctx, idle_ms, read_ms, write_ms, 1) catch |err| {
+        _ = self.metrics.active.fetchAdd(1, .monotonic);
+        defer _ = self.metrics.active.fetchSub(1, .monotonic);
+        handleConnection(self, io, stream, &self.management_context, 1) catch |err| {
             if (err != error.HttpConnectionClosing) std.log.err("management request failed: {t}", .{err});
         };
     }
 }
 
 fn handleConnection(
-    allocator: std.mem.Allocator,
+    self: *Server,
     io: std.Io,
     stream: std.Io.net.Stream,
     ctx: *const routes.ServerContext,
-    idle_ms: i32,
-    read_ms: i64,
-    write_ms: i64,
     max_requests: u16,
 ) !void {
     try @import("socket_deadline.zig").setNonblocking(stream.socket.handle);
     var read_buf: [16 * 1024]u8 = undefined;
     var write_buf: [16 * 1024]u8 = undefined;
     var stream_reader = DeadlineReader.init(io, stream, &read_buf);
-    var stream_writer = DeadlineWriter.init(io, stream.socket.handle, &write_buf, write_ms);
+    var stream_writer = DeadlineWriter.init(io, stream.socket.handle, &write_buf, self.timeouts.write_ms);
 
     var http_server = std.http.Server.init(&stream_reader.interface, &stream_writer.interface);
     for (0..max_requests) |index| {
         if (stream_reader.interface.buffered().len == 0) {
-            var fds = [_]std.posix.pollfd{.{ .fd = stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-            if (try std.posix.poll(&fds, idle_ms) == 0) return;
+            // A stop ends an idle connection; one with bytes waiting is served.
+            if (!try self.awaitReadable(stream.socket.handle, self.timeouts.idle_ms)) return;
         }
 
-        stream_reader.begin(read_ms);
+        stream_reader.begin(self.timeouts.read_ms);
         stream_writer.begin();
         var request = http_server.receiveHead() catch |err| {
             if (DeadlineReader.timedOut(&stream_reader.interface)) {
@@ -381,12 +495,12 @@ fn handleConnection(
         };
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
         routes.beginRequest(io, request.head_buffer);
-        if (index + 1 == max_requests) request.head.keep_alive = false;
+        if (index + 1 == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
             return routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
         }
-        routes.handle(allocator, io, &request, ctx) catch |err| {
+        routes.handle(self.allocator, io, &request, ctx) catch |err| {
             if (stream_writer.timed_out) {
                 _ = ctx.metrics.write_timeouts.fetchAdd(1, .monotonic);
                 return;
@@ -398,7 +512,7 @@ fn handleConnection(
     }
 }
 
-// `main()`'s body (where `routes` is actually referenced) isn't analyzed by
+// `run`'s body (where `routes` is actually referenced) isn't analyzed by
 // the test runner, so without this, routes.zig -- and transitively
 // ndc_request.zig/schema_json.zig -- would never be analyzed and their test
 // blocks would silently never run. Same pattern as every other root.zig in

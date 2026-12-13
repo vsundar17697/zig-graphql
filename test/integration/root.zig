@@ -20,6 +20,7 @@
 //!   prepared statements (milestone 6).
 //! - recovery_test.zig: fault injection for transaction certainty and lease reuse (G1.03).
 //! - command_test.zig: native commands: scoped CRUD and no surviving writes (G1.10).
+//! - app_test.zig: server instances, startup unwind and shutdown (G1.11).
 //! - tls_test.zig: negotiated-TLS assertions driven by the environment; the
 //!   suite-wide connection settings themselves live in fixture.zig (milestone 6).
 
@@ -38,6 +39,7 @@ const recovery_test = @import("recovery_test.zig");
 const ownership_test = @import("ownership_test.zig");
 const session_test = @import("session_test.zig");
 const command_test = @import("command_test.zig");
+const app_test = @import("app_test.zig");
 
 test {
     std.testing.refAllDecls(@This());
@@ -54,4 +56,5 @@ test {
     _ = ownership_test;
     _ = session_test;
     _ = command_test;
+    _ = app_test;
 }

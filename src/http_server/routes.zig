@@ -8,6 +8,78 @@ const jwt = @import("jwt.zig");
 const startup_policy = @import("startup_policy.zig");
 
 pub const ServerContext = graphql_route.ServerContext;
+pub const Route = graphql_route.Route;
+pub const RouteContext = graphql_route.RouteContext;
+
+/// Paths the engine answers, or keeps for the APIs it will.
+const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain" };
+const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1" };
+
+pub fn checkRoutes(declared: []const Route) error{ ReservedRoute, DuplicateRoute, InvalidRoute }!void {
+    for (declared, 0..) |route, index| {
+        if (route.path.len < 2 or route.path[0] != '/' or std.mem.indexOfAny(u8, route.path, "?# ") != null) return error.InvalidRoute;
+        for (reserved) |path| if (std.ascii.eqlIgnoreCase(route.path, path)) return error.ReservedRoute;
+        for (reserved_prefixes) |prefix| {
+            if (std.ascii.startsWithIgnoreCase(route.path, prefix) and
+                (route.path.len == prefix.len or route.path[prefix.len] == '/')) return error.ReservedRoute;
+        }
+        for (declared[0..index]) |previous| {
+            if (previous.method == route.method and std.mem.eql(u8, previous.path, route.path)) return error.DuplicateRoute;
+        }
+    }
+}
+
+test "engine paths cannot be shadowed by an application route" {
+    const noop = struct {
+        fn run(_: *RouteContext) anyerror!void {}
+    }.run;
+    for ([_][]const u8{ "/graphql", "/GraphQL", "/v1/graphql", "/v1", "/healthz", "/api/v1/anything", "/mutation" }) |path|
+        try std.testing.expectError(error.ReservedRoute, checkRoutes(&.{.{ .method = .POST, .path = path, .handler = noop }}));
+    const hook: Route = .{ .method = .POST, .path = "/hooks/payment", .handler = noop };
+    try checkRoutes(&.{ hook, .{ .method = .GET, .path = "/v1x", .handler = noop } });
+    try std.testing.expectError(error.DuplicateRoute, checkRoutes(&.{ hook, hook }));
+    try std.testing.expectError(error.InvalidRoute, checkRoutes(&.{.{ .method = .GET, .path = "hooks", .handler = noop }}));
+}
+
+/// Application routes run without engine authentication: the handler owns it.
+fn handleRoute(allocator: std.mem.Allocator, request: *std.http.Server.Request, route: Route) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var body: []const u8 = "";
+    var body_buffer: [64 * 1024]u8 = undefined;
+    var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    var iterator = request.iterateHeaders();
+    // Copied: header memory is invalid once the body has been read.
+    while (iterator.next()) |header|
+        try headers.append(a, .{ .name = try a.dupe(u8, header.name), .value = try a.dupe(u8, header.value) });
+    const target = try a.dupe(u8, request.head.target);
+    if (request.head.method.requestHasBody()) {
+        const length = request.head.content_length orelse
+            return respondJson(request, "{\"error\":\"Content-Length required\"}", .length_required);
+        if (length > body_buffer.len) return respondJson(request, "{\"error\":\"request body too large\"}", .payload_too_large);
+        const reader = request.readerExpectNone(&body_buffer);
+        body = reader.take(@intCast(length)) catch
+            return respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
+    }
+
+    var context = RouteContext{
+        .arena = a,
+        .context = route.context,
+        .target = target,
+        .headers = headers.items,
+        .body = body,
+        .request = request,
+        .respondFn = respond,
+    };
+    route.handler(&context) catch |err| {
+        std.log.warn("route {s} failed trace={s}: {t}", .{ route.path, pg_gql.pg_wire.trace.id(), err });
+        if (!context.responded) return respondJson(request, "{\"error\":\"request failed\"}", .internal_server_error);
+        return;
+    };
+    if (!context.responded) return respond(request, "", .{ .status = .no_content });
+}
 
 /// Capabilities document reflecting the connector's current feature set --
 /// array relationships, exists, aggregates, and variables landed in
@@ -67,6 +139,9 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     }
 
     const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+    if (ctx.surface == .public) for (ctx.routes) |route| {
+        if (route.method == method and std.mem.eql(u8, route.path, path)) return handleRoute(allocator, request, route);
+    };
     const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
     // Connector and telemetry routes exist only on the management listener,
     // and application traffic only on the public one.

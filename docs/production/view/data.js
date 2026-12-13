@@ -1028,14 +1028,14 @@ const project = {
     },
     {
      "id": "G1.11",
-     "state": "Next",
+     "state": "Verified",
      "name": "Feature lifecycle",
      "test": "Mount app routes and injectable services. Two app instances stay isolated. Unwind partial startup in reverse order.",
      "edge": "Reserved route, initialization failure, shutdown mid-request."
     },
     {
      "id": "G1.12",
-     "state": "Planned",
+     "state": "Next",
      "name": "Operation registry",
      "test": "Bind one typed operation to REST, GraphQL and Zig. Same policy, effects, budgets and trace context. Build a REST-only app.",
      "edge": "No GraphQL listener, unbound handler, hidden write, unsafe GET."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`server.Server` start/stop, app routes and services. Two instances with different commands and routes in one process; failed service and failed bind unwind in reverse; stop finishes an in-flight request before its services. Found: the listener set SO_REUSEPORT, so a second server silently shared the port; now exclusive. `run` still has no signal handling (G3). macOS only",
+   "lesson": "std `reuse_address` also sets SO_REUSEPORT.",
+   "link": "../../test/integration/app_test.zig",
+   "id": "G1.11"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

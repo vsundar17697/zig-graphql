@@ -1,0 +1,220 @@
+//! G1.11: servers as values. Two applications in one process, startup unwound
+//! in reverse, and a stop that finishes the request in progress.
+const std = @import("std");
+const pg_gql = @import("pg_gql");
+const server = @import("pg_gql_server");
+const fixture = @import("fixture.zig");
+
+const engine = pg_gql.engine;
+const Environment = std.StringArrayHashMapUnmanaged([]const u8);
+
+/// What the services and handlers of one test did, in order.
+const Events = struct {
+    text: [256]u8 = undefined,
+    length: usize = 0,
+
+    fn add(self: *Events, event: []const u8) void {
+        @memcpy(self.text[self.length..][0..event.len], event);
+        self.length += event.len;
+        self.text[self.length] = ' ';
+        self.length += 1;
+    }
+
+    fn slice(self: *const Events) []const u8 {
+        return self.text[0..self.length];
+    }
+};
+
+const Probe = struct {
+    events: *Events,
+    name: []const u8,
+    fails: bool = false,
+    entered: std.atomic.Value(bool) = .init(false),
+    calls: i64 = 0,
+
+    fn start(context: *anyopaque) anyerror!void {
+        const self: *Probe = @ptrCast(@alignCast(context));
+        if (self.fails) return error.Unavailable;
+        self.events.add(self.name);
+    }
+
+    fn stop(context: *anyopaque) void {
+        const self: *Probe = @ptrCast(@alignCast(context));
+        self.events.add("-");
+        self.events.add(self.name);
+    }
+
+    fn service(self: *Probe) server.Service {
+        return .{ .name = self.name, .context = self, .start = start, .stop = stop };
+    }
+};
+
+fn greet(ctx: *server.RouteContext) anyerror!void {
+    const self: *Probe = @ptrCast(@alignCast(ctx.context.?));
+    try ctx.respond(.ok, "text/plain", self.name);
+}
+
+fn slow(ctx: *server.RouteContext) anyerror!void {
+    const self: *Probe = @ptrCast(@alignCast(ctx.context.?));
+    self.entered.store(true, .release);
+    _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 300 * std.time.ns_per_ms }, null);
+    self.events.add("handled");
+    try ctx.respond(.ok, "text/plain", "finished");
+}
+
+fn count(ctx: *engine.Context) anyerror!void {
+    const self: *Probe = @ptrCast(@alignCast(ctx.state.?));
+    self.calls += 1;
+    try ctx.set("calls", .{ .integer = self.calls });
+}
+
+fn environment(a: std.mem.Allocator, port: []const u8) !Environment {
+    const db = fixture.options();
+    var map: Environment = .empty;
+    try map.put(a, "PG_GQL_DB_HOST", db.host);
+    try map.put(a, "PG_GQL_DB_PORT", try std.fmt.allocPrint(a, "{d}", .{db.port}));
+    try map.put(a, "PG_GQL_DB_USER", db.user);
+    try map.put(a, "PG_GQL_DB_PASSWORD", db.password);
+    try map.put(a, "PG_GQL_DB_NAME", db.database);
+    try map.put(a, "PG_GQL_ADMIN_SECRET", "app-secret");
+    try map.put(a, "PG_GQL_TRACKED_TABLES", "artist");
+    try map.put(a, "PG_GQL_LISTEN_PORT", port);
+    try map.put(a, "PG_GQL_HTTP_WORKERS", "2");
+    return map;
+}
+
+fn portOf(running: *const server.Server) u16 {
+    return running.listener.?.socket.address.getPort();
+}
+
+/// One request, returning the whole response.
+fn send(a: std.mem.Allocator, io: std.Io, port: u16, method: []const u8, path: []const u8, body: []const u8) ![]u8 {
+    const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var write_buffer: [1024]u8 = undefined;
+    var writer = stream.writer(io, &write_buffer);
+    try writer.interface.print(
+        "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\n" ++
+            "x-hasura-admin-secret: app-secret\r\nContent-Length: {d}\r\n\r\n{s}",
+        .{ method, path, body.len, body },
+    );
+    try writer.interface.flush();
+    var read_buffer: [1024]u8 = undefined;
+    var reader = stream.reader(io, &read_buffer);
+    return reader.interface.allocRemaining(a, .limited(16 * 1024));
+}
+
+fn expectContains(response: []const u8, wanted: []const u8) !void {
+    if (std.mem.indexOf(u8, response, wanted) != null) return;
+    std.debug.print("expected {s} in:\n{s}\n", .{ wanted, response });
+    return error.UnexpectedResponse;
+}
+
+test "lifecycle: two applications in one process share nothing" {
+    const allocator = std.testing.allocator;
+    if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var events: Events = .{};
+    var first: Probe = .{ .events = &events, .name = "first" };
+    var second: Probe = .{ .events = &events, .name = "second" };
+    const commands = [_]engine.Command{.{
+        .name = "countCall",
+        .result = &.{.{ .name = "calls", .type = .Int }},
+        .state = &first,
+        .run = count,
+    }};
+    const first_env = try environment(a, "0");
+    const second_env = try environment(a, "0");
+    const one = (try server.Server.start(allocator, .{
+        .environment = &first_env,
+        .modules = &.{.{ .id = "counting", .commands = &commands }},
+        .routes = &.{.{ .method = .POST, .path = "/hooks/one", .context = &first, .handler = greet }},
+        .services = &.{first.service()},
+    })).?;
+    defer one.stop();
+    const two = (try server.Server.start(allocator, .{
+        .environment = &second_env,
+        .routes = &.{.{ .method = .POST, .path = "/hooks/two", .context = &second, .handler = greet }},
+        .services = &.{second.service()},
+    })).?;
+    defer two.stop();
+
+    const mutation = "{\"query\":\"mutation{countCall{calls}}\"}";
+    try expectContains(try send(a, io, portOf(one), "POST", "/graphql", mutation), "\"calls\":1");
+    try expectContains(try send(a, io, portOf(two), "POST", "/graphql", mutation), "\"errors\"");
+    try expectContains(try send(a, io, portOf(one), "POST", "/hooks/one", "{}"), "first");
+    try expectContains(try send(a, io, portOf(two), "POST", "/hooks/two", "{}"), "second");
+    try expectContains(try send(a, io, portOf(two), "POST", "/hooks/one", "{}"), "404 Not Found");
+    try std.testing.expectEqual(@as(i64, 1), first.calls);
+}
+
+test "lifecycle: a failed start stops what started, in reverse order" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var events: Events = .{};
+    var database: Probe = .{ .events = &events, .name = "a" };
+    var mailer: Probe = .{ .events = &events, .name = "b" };
+    var broken: Probe = .{ .events = &events, .name = "c", .fails = true };
+    const env = try environment(a, "0");
+    try std.testing.expectError(error.Unavailable, server.Server.start(allocator, .{
+        .environment = &env,
+        .services = &.{ database.service(), mailer.service(), broken.service() },
+    }));
+    try std.testing.expectEqualStrings("a b - b - a ", events.slice());
+
+    // A later step failing, here the listener, unwinds the services too.
+    events = .{};
+    const holder = (try server.Server.start(allocator, .{ .environment = &env })).?;
+    defer holder.stop();
+    const taken = try environment(a, try std.fmt.allocPrint(a, "{d}", .{portOf(holder)}));
+    try std.testing.expectError(error.AddressInUse, server.Server.start(allocator, .{
+        .environment = &taken,
+        .services = &.{database.service()},
+    }));
+    try std.testing.expectEqualStrings("a - a ", events.slice());
+
+    try std.testing.expectError(error.ReservedRoute, server.Server.start(allocator, .{
+        .environment = &env,
+        .routes = &.{.{ .method = .POST, .path = "/graphql", .handler = greet }},
+    }));
+}
+
+test "lifecycle: stopping finishes the request in progress before its services" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var events: Events = .{};
+    var probe: Probe = .{ .events = &events, .name = "s" };
+    const env = try environment(a, "0");
+    const running = (try server.Server.start(allocator, .{
+        .environment = &env,
+        .routes = &.{.{ .method = .POST, .path = "/slow", .context = &probe, .handler = slow }},
+        .services = &.{probe.service()},
+    })).?;
+    const port = portOf(running);
+
+    var request_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer request_arena.deinit();
+    var pending = try io.concurrent(send, .{ request_arena.allocator(), io, port, "POST", "/slow", "{}" });
+    while (!probe.entered.load(.acquire)) try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    running.stop();
+
+    try std.testing.expectEqualStrings("s handled - s ", events.slice());
+    try expectContains(try pending.await(io), "finished");
+    try std.testing.expectError(error.ConnectionRefused, send(a, io, port, "POST", "/slow", "{}"));
+}

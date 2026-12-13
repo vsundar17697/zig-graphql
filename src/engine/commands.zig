@@ -27,6 +27,8 @@ pub const Command = struct {
     roles: []const []const u8 = &.{},
     /// Session claims the handler reads, e.g. "x-hasura-user-id".
     claims: []const []const u8 = &.{},
+    /// Passed to the handler as `Context.state`: a service or its substitute.
+    state: ?*anyopaque = null,
     run: *const fn (*Context) anyerror!void,
 };
 
@@ -48,6 +50,7 @@ pub const Context = struct {
     transaction: *executor.Transaction,
     project: Surface,
     session: ?Session,
+    state: ?*anyopaque,
     output: std.json.ObjectMap = .empty,
     rejection: ?[]const u8 = null,
 
@@ -333,6 +336,7 @@ pub const Invocation = struct {
             .transaction = transaction,
             .project = binding.project,
             .session = binding.session,
+            .state = command.state,
         };
         const outcome = command.run(&context);
         // A handler cannot swallow a database failure or its own rejection.
