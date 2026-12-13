@@ -1176,7 +1176,7 @@ const project = {
     },
     {
      "id": "G3.03",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Schema generation · A3",
      "test": "Match tables, views, enums, naming, manual relationships and composite keys.",
      "edge": "Read-only views, schema collisions, nullable joins."
@@ -1661,6 +1661,14 @@ const project = {
    "finding": "An enum column stopped startup, a tracked materialized view was unknown, and a read-only view was offered mutations",
    "lesson": "Probe each catalog object kind against v2 before claiming parity",
    "link": "architecture.md",
+   "id": "G3.03"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "G3.03 Verified: custom column and root field names are served and imported. `schema_compare.py` matches v2 on 44 cases, including reads, joins, aggregates, upserts, updates, deletes and a row-filtered role over two swapped column names; `verify-clean` (248 unit, 79 integration) and every end-to-end suite pass, macOS ARM64",
+   "lesson": "Admin schema adds relationships derived from foreign keys; object relationships stay nullable; insert nullability and `update_many` are G3.05",
+   "link": "phases.md",
    "id": "G3.03"
   },
   {
