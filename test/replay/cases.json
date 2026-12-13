@@ -1,0 +1,149 @@
+[
+ {
+  "name": "ordered",
+  "query": "{album(order_by:{album_id:asc},limit:2){album_id title}}"
+ },
+ {
+  "name": "unordered",
+  "query": "{album{album_id title}}",
+  "unordered": true
+ },
+ {
+  "name": "relationship",
+  "query": "{album_by_pk(album_id:1){title artist{name}}}"
+ },
+ {
+  "name": "summary",
+  "query": "{album_aggregate{aggregate{count max{album_id}}}}"
+ },
+ {
+  "name": "aggregate shorthand",
+  "query": "{album_aggregate{count}}"
+ },
+ {
+  "name": "by pk missing row",
+  "query": "{album_by_pk(album_id:999){title}}"
+ },
+ {
+  "name": "variables",
+  "query": "query($id:Int!){album_by_pk(album_id:$id){title}}",
+  "variables": {
+   "id": 2
+  }
+ },
+ {
+  "name": "variable coercion failure",
+  "query": "query($id:Int!){album_by_pk(album_id:$id){title}}",
+  "variables": {
+   "id": "x"
+  }
+ },
+ {
+  "name": "variable coercion failure, graphql-response media",
+  "query": "query($id:Int!){album_by_pk(album_id:$id){title}}",
+  "variables": {
+   "id": "x"
+  },
+  "headers": {
+   "Accept": "application/graphql-response+json"
+  }
+ },
+ {
+  "name": "invalid field",
+  "query": "{album{missing}}"
+ },
+ {
+  "name": "syntax error",
+  "query": "{album{"
+ },
+ {
+  "name": "admin schema roots",
+  "query": "{__schema{queryType{fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} mutationType{fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} subscriptionType{name}}}",
+  "unordered": true
+ },
+ {
+  "name": "admin object fields",
+  "query": "{artist:__type(name:\"artist\"){fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} album:__type(name:\"album\"){fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}}}",
+  "unordered": true
+ },
+ {
+  "name": "role rows filtered",
+  "query": "{album(order_by:{album_id:asc}){album_id title}}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "role foreign pk",
+  "query": "{album_by_pk(album_id:3){title}}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "role hidden aggregate",
+  "query": "{album_aggregate{aggregate{count}}}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "role schema roots",
+  "query": "{__schema{queryType{fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} mutationType{fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} subscriptionType{name}}}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  },
+  "unordered": true
+ },
+ {
+  "name": "role object fields",
+  "query": "{artist:__type(name:\"artist\"){fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} album:__type(name:\"album\"){fields{name args{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}}}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  },
+  "unordered": true
+ },
+ {
+  "name": "unknown role",
+  "query": "{album{album_id}}",
+  "headers": {
+   "x-hasura-role": "nobody"
+  }
+ },
+ {
+  "name": "role missing claim",
+  "query": "{album{album_id}}",
+  "headers": {
+   "x-hasura-role": "artist"
+  }
+ },
+ {
+  "name": "role relationship",
+  "query": "{album(order_by:{album_id:asc}){title artist{name}}}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "insert generated id",
+  "query": "mutation{insert_artist_one(object:{name:\"Aerosmith\"}){artist_id name}}"
+ },
+ {
+  "name": "insert then read",
+  "query": "{artist(order_by:{artist_id:asc}){artist_id name}}"
+ },
+ {
+  "name": "duplicate key error",
+  "query": "mutation{insert_artist_one(object:{artist_id:1,name:\"dup\"}){artist_id}}"
+ },
+ {
+  "name": "update many",
+  "query": "mutation{update_artist_many(updates:[{where:{artist_id:{_eq:2}},_set:{name:\"B\"}}]){affected_rows}}"
+ }
+]

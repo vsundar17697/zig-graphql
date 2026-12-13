@@ -133,6 +133,23 @@ jobs:
 
       - run: npm run lint
 
+  replay:
+    name: differential replay against Hasura v2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install libpq
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+
+      - run: zig build
+
+      - run: python3 test/replay/replay.py
+
   # Milestone 6 TLS exit tests, per docs/roadmap-v1.md: the whole integration
   # suite against (a) a TLS-required Postgres negotiating TLS 1.3 and (b) the
   # same server pinned to TLS 1.2 (the RDS/Azure scenario that motivated
