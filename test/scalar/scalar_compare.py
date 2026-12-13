@@ -193,11 +193,14 @@ def schema_differences(wanted):
             continue
         want = surface_compare.members(v2)
         got = surface_compare.members(types["zig"].get(name, {}))
-        # Statistics over exact decimals stay exact.
-        if name.endswith("_fields"):
-            for key, value in want.items():
-                if key in ("n", "n2") and name.split("_")[1] not in ("sum", "min", "max"):
-                    want[key] = value.replace(") Float", ") numeric")
+        # Sums of `bigint` and statistics of `numeric` stay exact.
+        if name.endswith("_fields") and name != "sample_aggregate_fields":
+            function = name.removeprefix("sample_").removesuffix("_fields")
+            if function == "sum":
+                want["i8"] = want["i8"].replace(") bigint", ") numeric")
+            elif function not in ("min", "max"):
+                for key in ("n", "n2"):
+                    want[key] = want[key].replace(") Float", ") numeric")
         if want != got:
             failed.append((name, {k: (want.get(k), got.get(k))
                                   for k in want.keys() | got.keys() if want.get(k) != got.get(k)}))

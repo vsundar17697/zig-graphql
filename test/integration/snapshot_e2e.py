@@ -473,7 +473,8 @@ def verify_ndc_access(port):
     }
     result = request(port, "/query", payload, ADMIN_HEADERS)
     deviation = result[0]["aggregates"]["sample_deviation"]
-    assert isinstance(deviation, str) and Decimal(deviation) == 0, result
+    # As in v2, a statistic of an integer column is a `Float`, not a decimal.
+    assert not isinstance(deviation, str) and deviation == 0, result
     for credentials, status in (
         ({}, 401),
         (member_headers(1), 403),
@@ -1193,7 +1194,7 @@ def main():
                     {"name": "project_id", "type": {"name": "numeric"}},
                     {"name": "budget", "type": {"name": "numeric"}},
                     {"name": "created_by", "type": {"name": "numeric"}},
-                    {"name": "priority", "type": {"name": "bigint"}},
+                    {"name": "priority", "type": {"name": "Int"}},
                 ]},
             })
             deviation, variance = sql(
@@ -1213,8 +1214,8 @@ def main():
                 }
             """, {
                 "task_aggregate": {"aggregate": {
-                    "stddev_pop": {"priority": deviation},
-                    "var_samp": {"priority": variance},
+                    "stddev_pop": {"priority": float(deviation)},
+                    "var_samp": {"priority": float(variance)},
                 }},
                 "single": {"aggregate": {"stddev_samp": {"priority": None}}},
                 "empty": {"aggregate": {"var_pop": {"priority": None}}},

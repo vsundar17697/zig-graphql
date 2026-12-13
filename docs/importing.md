@@ -106,7 +106,8 @@ application modules: to include commands, call `engine.bundle.manifest` from
 the application.
 
 Numeric values answer as strings, keeping their precision, where v2 answers
-JSON numbers. A `count` filter on related rows honours `distinct` and several
+JSON numbers. So do the sum of a `bigint` column and the statistics of a
+`numeric` one, which are typed `numeric`. A `count` filter on related rows honours `distinct` and several
 `arguments`; v2 ignores the first and fails on the second.
 
 Where this engine is stricter than v2, or answers what v2 cannot:

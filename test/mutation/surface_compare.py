@@ -50,12 +50,6 @@ def members(definition):
 
 def normalize(role, name, found):
     out = dict(found)
-    # Exact numerics keep their own scalars until the scalar registry (G3.06).
-    if name.endswith("_fields"):
-        for key, value in out.items():
-            for scalar in ("Float", "Int", "bigint", "numeric"):
-                value = value.replace(f") {scalar}", ") number")
-            out[key] = value
     if role == "writer":
         for key, value in list(out.items()):
             # A row filter can hide the related row, so it is nullable here.

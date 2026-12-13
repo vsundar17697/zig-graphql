@@ -96,8 +96,9 @@ pub const ObjectField = struct {
     }
 
     /// The scalar v2 gives an aggregate of this column: `sum` keeps the
-    /// column's, the other statistics are `Float`. Exact decimals stay
-    /// `numeric`, which this engine answers as strings.
+    /// column's, the other statistics are `Float`. Unlike v2, the sum of a
+    /// `bigint` and every statistic of a `numeric` stay exact `numeric`,
+    /// which this engine answers as strings.
     pub fn aggregateResultScalar(self: ObjectField, function: ndc_ir.AggregateFunction) ?[]const u8 {
         const kind = self.numericKind();
         switch (function) {
@@ -107,7 +108,10 @@ pub const ObjectField = struct {
                     return self.scalar_type;
                 return null;
             },
-            .sum => return if (kind == null) null else self.scalar_type,
+            .sum => {
+                if (kind == null) return null;
+                return if (std.mem.eql(u8, self.scalar_type, "bigint")) "numeric" else self.scalar_type;
+            },
             .avg, .stddev, .stddev_pop, .stddev_samp, .variance, .var_pop, .var_samp => {
                 if (kind == null) return null;
                 return if (self.isExactDecimal()) "numeric" else "Float";

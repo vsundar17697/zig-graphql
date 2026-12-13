@@ -2147,7 +2147,7 @@ const project = {
    "date": "2026-12-13",
    "kind": "Evidence",
    "finding": "`scalar_compare.py`: 270 cases over 60 columns under a daylight-saving time zone match v2 (20 refused by both, including overflow, invalid and domain values; 4 work only here) and the type schema matches; every suite passes, macOS ARM64",
-   "lesson": "Spatial types untested without a PostGIS image; composite and unknown extension types refused; numeric statistics stay `numeric` where v2 says `Float`",
+   "lesson": "Spatial types untested without a PostGIS image; composite and unknown extension types refused; `bigint` sums and `numeric` statistics stay exact `numeric`, unlike v2",
    "link": "phases.md",
    "id": "G3.06"
   }
