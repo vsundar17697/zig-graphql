@@ -919,7 +919,7 @@ const project = {
     },
     {
      "id": "G0.07",
-     "state": "Partial",
+     "state": "Verified",
      "name": "App ownership contract",
      "test": "Review the public packages, feature installation and reservation example against a downstream app layout.",
      "edge": "Name collision, private engine import, missing handler."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Review",
+   "finding": "Example builds outside the repo against only the published package paths; private import and a command without a handler fail to compile; name collision fails startup (unit test). Gaps against the contract (module versions, scaffold, app fixtures, one-command dev, bundles) are listed with their gates. macOS only",
+   "lesson": "Review closes the check; the listed features stay open in G2/G3.",
+   "link": "../applications.md",
+   "id": "G0.07"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

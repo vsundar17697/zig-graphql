@@ -111,3 +111,16 @@ process may run several, each with its own `Config.environment`.
 ## Not yet provided
 
 Non-scalar arguments, signal handling in `run`, and applying migrations. Apply them with your own tool.
+
+## Gaps against the ownership contract
+
+Reviewed against [the foundation contract](production/foundation.md). The layout
+and boundary hold. These parts of the contract are not met:
+
+| Contract | Today | Gate |
+|---|---|---|
+| Modules declare a version; incompatible versions are rejected | Id, dependencies and commands only | G2.07 |
+| Starter copied once with origin and digest; upgrade diffs | Copy the example by hand | G2.07 |
+| Fixtures live in the app | The example's database test is in the engine's `test/app/` | G2.07 |
+| One command provisions, migrates and starts | Apply `migrations/` with `psql` | G2.08, G3.12 |
+| Deploy and roll back an app with its bundle | No bundle or release manifest | G2.04, G3 |
