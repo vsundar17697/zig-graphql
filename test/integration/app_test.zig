@@ -376,3 +376,74 @@ fn sendBearer(a: std.mem.Allocator, io: std.Io, port: u16, path: []const u8, bea
     const headers = try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\nx-hasura-tenant-id: south\r\n", .{bearer});
     return exchange(a, io, port, "POST", path, headers, body);
 }
+
+/// An exporter that can hang or fail.
+const Collector = struct {
+    received: std.atomic.Value(usize) = .init(0),
+    hang: std.atomic.Value(bool) = .init(false),
+    fail: std.atomic.Value(bool) = .init(false),
+    last: server.Event = undefined,
+
+    fn @"export"(context: *anyopaque, events: []const server.Event) anyerror!void {
+        const self: *Collector = @ptrCast(@alignCast(context));
+        while (self.hang.load(.acquire)) _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms }, null);
+        if (self.fail.load(.acquire)) return error.CollectorDown;
+        self.last = events[events.len - 1];
+        _ = self.received.fetchAdd(events.len, .release);
+    }
+};
+
+fn divide(ctx: *engine.Context) anyerror!void {
+    var result = try ctx.query("SELECT 1/0", &.{});
+    result.deinit();
+    try ctx.set("value", .{ .integer = 0 });
+}
+
+test "telemetry: events correlate a failure, and a dead exporter costs only events" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var env = try environment(a, "0");
+    try env.put(a, "PG_GQL_TELEMETRY_QUEUE", "2");
+    var collector: Collector = .{};
+    const running = (try server.Server.start(allocator, .{
+        .environment = &env,
+        .observer = .{ .context = &collector, .exportFn = Collector.@"export" },
+        .modules = &.{.{ .id = "math", .commands = &.{.{
+            .name = "divide",
+            .result = &.{.{ .name = "value", .type = .Int }},
+            .rest = .{ .path = "/api/v1/divide" },
+            .run = divide,
+        }} }},
+    })).?;
+    var stopped = false;
+    defer if (!stopped) running.stop();
+    const port = portOf(running);
+
+    const response = try send(a, io, port, "POST", "/api/v1/divide", "{}");
+    try expectContains(response, "500 Internal Server Error");
+    while (collector.received.load(.acquire) == 0) try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    const event = collector.last;
+    try expectContains(response, &event.trace_id);
+    try std.testing.expectEqualStrings("22012", &event.sqlstate.?);
+    try std.testing.expectEqualStrings("divide", event.operation);
+    try std.testing.expectEqual(@as(u16, 500), event.status);
+    try std.testing.expectEqual(.rest, event.route);
+
+    collector.hang.store(true, .release);
+    for (0..8) |_| {
+        try expectContains(try send(a, io, port, "POST", "/graphql", "{\"query\":\"{nothing}\"}"), "200 OK");
+    }
+    try std.testing.expect(running.metrics.telemetry_dropped.load(.monotonic) > 0);
+    collector.fail.store(true, .release);
+    collector.hang.store(false, .release);
+    try expectContains(try send(a, io, port, "GET", "/healthz", ""), "200 OK");
+    while (running.metrics.telemetry_failures.load(.monotonic) == 0) try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    running.stop();
+    stopped = true;
+}

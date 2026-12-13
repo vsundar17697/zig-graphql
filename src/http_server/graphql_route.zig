@@ -376,6 +376,7 @@ fn handleMutationOperation(
     // from the already-resolved fields instead of re-parsing.
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, root_fields.len);
     for (root_fields, operations) |field, *out| {
+        if (ctx.commands.field(field.name)) |published| routes.observed.operation = published.command.name;
         const planned = if (ctx.commands.field(field.name)) |published|
             engine.planCommand(a, published, field, session)
         else
@@ -499,6 +500,7 @@ fn projectMutationResponse(a: std.mem.Allocator, root: pg_gql.graphql_parser.Fie
 fn respondEnvelope(request: *std.http.Server.Request, a: std.mem.Allocator, media: Media, status: std.http.Status, envelope: std.json.Value) !void {
     const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
     // Failures answered with HTTP 200 must still be visible.
+    if (envelope.object.get("errors")) |errors| routes.observed.errors = @intCast(errors.array.items.len);
     if (envelope.object.get("errors")) |errors| std.log.warn("graphql request failed trace={s} status={d} errors={d}", .{
         pg_gql.pg_wire.trace.id(), @backingInt(status), errors.array.items.len,
     });

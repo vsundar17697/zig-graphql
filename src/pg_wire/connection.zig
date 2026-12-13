@@ -442,6 +442,7 @@ pub const Connection = struct {
     fn resultFailure(self: *Connection, res: *c.PGresult) Error {
         if (c.PQstatus(self.pg) != c.CONNECTION_OK) return self.transportFailure();
         const sqlstate = c.PQresultErrorField(res, c.PG_DIAG_SQLSTATE);
+        if (sqlstate) |code| trace.databaseFailed(std.mem.span(code));
         // Never the message or detail: they quote row values.
         std.log.warn("postgres error trace={s} sqlstate={s}", .{
             trace.id(),

@@ -10,6 +10,8 @@ pub const Metrics = struct {
     requests: Counter = .init(0),
     read_timeouts: Counter = .init(0),
     write_timeouts: Counter = .init(0),
+    telemetry_dropped: Counter = .init(0),
+    telemetry_failures: Counter = .init(0),
 
     pub fn render(self: *const Metrics, allocator: std.mem.Allocator, pool: Pool.Stats) ![]const u8 {
         return std.fmt.allocPrint(allocator,
@@ -25,6 +27,10 @@ pub const Metrics = struct {
             \\pg_gql_http_read_timeouts_total {d}
             \\# TYPE pg_gql_http_write_timeouts_total counter
             \\pg_gql_http_write_timeouts_total {d}
+            \\# TYPE pg_gql_telemetry_events_dropped_total counter
+            \\pg_gql_telemetry_events_dropped_total {d}
+            \\# TYPE pg_gql_telemetry_export_failures_total counter
+            \\pg_gql_telemetry_export_failures_total {d}
             \\# TYPE pg_gql_db_pool_capacity gauge
             \\pg_gql_db_pool_capacity {d}
             \\# TYPE pg_gql_db_pool_idle gauge
@@ -41,6 +47,8 @@ pub const Metrics = struct {
             self.requests.load(.monotonic),
             self.read_timeouts.load(.monotonic),
             self.write_timeouts.load(.monotonic),
+            self.telemetry_dropped.load(.monotonic),
+            self.telemetry_failures.load(.monotonic),
             pool.capacity,
             pool.idle,
             pool.reserved,

@@ -986,7 +986,7 @@ const project = {
     },
     {
      "id": "G1.05",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Redacted diagnostics",
      "test": "Correlate failures by trace and SQLSTATE. No fixture secrets in any output.",
      "edge": "FK details, headers, HTTP 200 errors, exporter outage."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`server.Config.observer` gets fixed-label events correlated by trace id and SQLSTATE; a hung then failing exporter delayed no request, dropped and counted events, and did not block stop. Earlier log checks cover FK, header and 200 errors. A sink that never returns still blocks stop (documented contract). No OTLP exporter (G3.11). macOS only",
+   "lesson": "Recording takes a mutex and never waits for the sink.",
+   "link": "../../test/integration/app_test.zig",
+   "id": "G1.05"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

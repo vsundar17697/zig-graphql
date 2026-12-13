@@ -79,6 +79,17 @@ An embedded host calls `engine.tenancy.pin` and sets
 read once at start; supply `engine.tenancy.Directory` for live membership.
 Application routes are not covered: their handlers authenticate themselves.
 
+## Telemetry
+
+`server.Config.observer` receives one event per request: trace id (the
+response's `x-request-id`), method, route class, registered operation name,
+status, GraphQL error count, last SQLSTATE and duration. Nothing from the
+request or the database message is included. `exportFn` runs on its own thread
+and must return within a bounded time. A slow or failing exporter never delays a
+request: the buffer (`PG_GQL_TELEMETRY_QUEUE`, 1024) drops events, counted by
+`pg_gql_telemetry_events_dropped_total` and
+`pg_gql_telemetry_export_failures_total`. OpenTelemetry export is not built.
+
 ## Routes and services
 
 `server.Config.routes` mounts handlers on the public listener. They get the

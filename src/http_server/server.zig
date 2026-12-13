@@ -12,12 +12,15 @@ const routes = @import("routes.zig");
 const startup_policy = @import("startup_policy.zig");
 const DeadlineReader = @import("deadline_reader.zig");
 const DeadlineWriter = @import("deadline_writer.zig");
+const telemetry = @import("telemetry.zig");
 
 const ConnectionQueue = std.Io.Queue(std.Io.net.Stream);
 /// How often a blocked listener or idle connection looks for a stop request.
 const stop_check_ms = 50;
 
 pub const Route = routes.Route;
+pub const Observer = telemetry.Observer;
+pub const Event = telemetry.Event;
 pub const RouteContext = routes.RouteContext;
 
 /// Something the application's commands and routes use, started before the
@@ -40,6 +43,8 @@ pub const Config = struct {
     /// `PG_GQL_TENANCY_PATH`, if set. Needs JWT, and every application request
     /// is then pinned to the tenant this server's database holds.
     tenancy: ?pg_gql.engine.Tenancy = null,
+    /// Receives a redacted event per request. See `telemetry.Observer`.
+    observer: ?Observer = null,
     /// False opens no GraphQL endpoint.
     graphql: bool = true,
     /// `PG_GQL_*` settings; null reads the process environment. Must outlive
@@ -112,6 +117,8 @@ pub const Server = struct {
     listener: ?std.Io.net.Server = null,
     management_listener: ?std.Io.net.Server = null,
     queue: ConnectionQueue = undefined,
+    events: telemetry.Buffer = undefined,
+    exporting: ?std.Thread = null,
     workers: []std.Thread = &.{},
     workers_started: usize = 0,
     accepting: ?std.Thread = null,
@@ -326,6 +333,15 @@ pub const Server = struct {
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try @import("listener.zig").listen(address);
         self.queue = .init(try a.alloc(std.Io.net.Stream, queue_capacity));
+        if (app.observer) |observer| {
+            self.events = .{
+                .observer = observer,
+                .events = try a.alloc(Event, try app.positive(u16, "PG_GQL_TELEMETRY_QUEUE", 1024)),
+                .dropped = &self.metrics.telemetry_dropped,
+                .failed = &self.metrics.telemetry_failures,
+            };
+            self.exporting = try std.Thread.spawn(.{}, exportWorker, .{self});
+        }
         self.workers = try a.alloc(std.Thread, worker_count);
         for (self.workers) |*worker| {
             worker.* = try std.Thread.spawn(.{}, connectionWorker, .{self});
@@ -378,6 +394,12 @@ pub const Server = struct {
             self.queue.close(io);
             for (self.workers[0..self.workers_started]) |thread| thread.join();
             self.workers = &.{};
+        }
+        // After the last request, and before the services an exporter may use stop.
+        if (self.exporting) |thread| {
+            self.events.close(io);
+            thread.join();
+            self.exporting = null;
         }
     }
 
@@ -438,6 +460,26 @@ fn acceptWorker(self: *Server) void {
             stream.close(io);
         }
     }
+}
+
+fn exportWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    self.events.run(threaded.io());
+}
+
+fn record(self: *Server, io: std.Io, method: std.http.Method, started: i64) void {
+    if (self.exporting == null) return;
+    self.events.record(io, .{
+        .trace_id = pg_gql.pg_wire.trace.id()[0..32].*,
+        .method = method,
+        .route = routes.observed.route,
+        .operation = routes.observed.operation,
+        .status = routes.observed.status,
+        .errors = routes.observed.errors,
+        .sqlstate = pg_gql.pg_wire.trace.sqlstate(),
+        .duration_ms = @intCast(pg_gql.pg_wire.monotonicMs() - started),
+    });
 }
 
 fn connectionWorker(self: *Server) void {
@@ -514,6 +556,9 @@ fn handleConnection(
         };
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
         routes.beginRequest(io, request.head_buffer);
+        const method = request.head.method;
+        const started = pg_gql.pg_wire.monotonicMs();
+        defer record(self, io, method, started);
         if (index + 1 == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;

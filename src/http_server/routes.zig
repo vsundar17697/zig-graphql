@@ -4,6 +4,7 @@ const ndc_request = @import("ndc_request.zig");
 const schema_json = @import("schema_json.zig");
 const graphql_route = @import("graphql_route.zig");
 const rest_route = @import("rest_route.zig");
+const telemetry = @import("telemetry.zig");
 const admin_auth = @import("admin_auth.zig");
 const jwt = @import("jwt.zig");
 const startup_policy = @import("startup_policy.zig");
@@ -132,6 +133,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         });
     }
 
+    if (method == .GET and (std.mem.eql(u8, target, "/healthz") or std.mem.eql(u8, target, "/readyz"))) observed.route = .health;
     if (method == .GET and std.mem.eql(u8, target, "/healthz")) {
         return respondJson(request, "{\"status\":\"ok\"}", .ok);
     }
@@ -141,11 +143,17 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
 
     const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
     if (ctx.surface == .public) for (ctx.routes) |route| {
-        if (route.method == method and std.mem.eql(u8, route.path, path)) return handleRoute(allocator, request, route);
+        if (route.method == method and std.mem.eql(u8, route.path, path)) {
+            observed.route = .application;
+            return handleRoute(allocator, request, route);
+        }
     };
     const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
     const bound = ctx.commands.bound(method, path);
     const api = bound != null or (graphql and ctx.graphql);
+    if (ctx.surface == .management) observed.route = .management;
+    if (ctx.surface == .public and api) observed.route = if (bound == null) .graphql else .rest;
+    if (bound) |published| observed.operation = published.command.name;
     // Connector and telemetry routes exist only on the management listener,
     // and application traffic only on the public one.
     if ((ctx.surface == .public) != api)
@@ -430,8 +438,18 @@ threadlocal var request_id: [32]u8 = undefined;
 
 /// Resets per-request response state. A valid incoming `traceparent` keeps the
 /// caller's trace id; otherwise one is generated.
+/// What telemetry may say about the request this thread is serving.
+pub const Observed = struct {
+    route: telemetry.Route = .other,
+    operation: []const u8 = "",
+    status: u16 = 0,
+    errors: u32 = 0,
+};
+pub threadlocal var observed: Observed = .{};
+
 pub fn beginRequest(io: std.Io, head: []const u8) void {
     cors_origin = null;
+    observed = .{};
     var headers = std.http.HeaderIterator.init(head);
     const inherited = while (headers.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "traceparent")) break traceId(header.value);
@@ -486,6 +504,7 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         count += 2;
     }
     annotated.extra_headers = headers[0..count];
+    observed.status = @intCast(@backingInt(options.status));
     return request.respond(body, annotated);
 }
 
