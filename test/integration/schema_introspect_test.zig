@@ -133,7 +133,7 @@ test "saved catalog rows rebuild the same tracked GraphQL schema" {
     const a = arena.allocator();
     const catalog = try pg_gql.executor.introspectRows(a, conn);
     const live = try pg_gql.schema.buildTrackedSchemaModel(a, catalog, .{ .tables = &.{ "album", "artist" } });
-    const serialized = try pg_gql.schema.snapshot.serialize(a, catalog, &live);
+    const serialized = try pg_gql.schema.snapshot.serialize(a, catalog, &live, &.{});
     const stored = try pg_gql.schema.snapshot.parse(a, serialized);
     try std.testing.expectEqual(@as(usize, 2), stored.tables.len);
     const rebuilt = try pg_gql.schema.buildSchemaModel(a, stored);

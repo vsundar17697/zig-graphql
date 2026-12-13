@@ -2174,6 +2174,14 @@ const project = {
    "lesson": "A native query is a function root whose source is the operator's SQL; the database reports its column types without running it, so the release digest covers them",
    "link": "../../test/function/function_compare.py",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "v2 functions, computed fields and native queries import and answer as v2 does (`database_logic_e2e.py`, 7 calls). It exposed that a session argument received only the headers the role's filters named; it now gets every `x-hasura-*` header, and an anonymous role may not call such a function",
+   "lesson": "Headers are chosen by the caller, so they reach SQL only for admin-secret holders",
+   "link": "../../test/import/database_logic_e2e.py",
+   "id": "G3.07"
   }
  ],
  "reference": [

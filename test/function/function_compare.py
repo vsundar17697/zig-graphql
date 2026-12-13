@@ -218,6 +218,7 @@ case("native unknown argument", '{ find_hits(args: {q: "a", nope: 1}) { id } }')
 case("native has no aggregate", "{ all_hits_aggregate { aggregate { count } } }")
 case("model is no root", "{ hit { id } }")
 case("native is no mutation", "mutation { all_hits { id } }")
+case("claim no filter uses", "{ my_items { id } }", dict(READER, **{"x-hasura-user": "u1"}))
 case("stored", "{ item(order_by: {id: asc}) { name price } note { body } }")
 
 # v2 takes only the text form of an array argument; a list works here too. v2

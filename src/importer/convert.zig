@@ -102,6 +102,7 @@ const Table = struct {
     roots: std.json.ArrayHashMap([]const u8) = .{},
     relationships: std.StringArrayHashMapUnmanaged(Relationship) = .empty,
     roles: std.StringArrayHashMapUnmanaged(Permissions) = .empty,
+    computed: std.ArrayListUnmanaged(schema.TrackedComputedField) = .empty,
 };
 
 /// What a row filter reads from the row being written.
@@ -131,6 +132,12 @@ const Converter = struct {
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     blocked: usize = 0,
+    /// The source's lists, converted once every table is known.
+    logic_lists: struct { functions: ?Value = null, native_queries: ?Value = null, logical_models: ?Value = null, path: []const u8 = "" } = .{},
+    functions: std.ArrayListUnmanaged(schema.TrackedFunction) = .empty,
+    function_grants: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged([]const u8)) = .empty,
+    native_queries: std.ArrayListUnmanaged(schema.NativeQuery) = .empty,
+    logical_models: std.ArrayListUnmanaged(schema.LogicalModel) = .empty,
 
     fn mark(self: *Converter, path: []const u8, class: Class, note: []const u8) Allocator.Error!void {
         self.blocked += @intFromBool(class == .blocked);
@@ -280,11 +287,14 @@ const Converter = struct {
         if (try object.take("configuration")) |configuration| try self.connection(configuration, try object.at("configuration"));
         for ([_]struct { []const u8, []const u8 }{
             .{ "customization", "root namespaces and name prefixes are not supported" },
-            .{ "functions", "tracked functions are not imported" },
-            .{ "native_queries", "native queries are not imported" },
-            .{ "logical_models", "logical models are not imported" },
             .{ "stored_procedures", "stored procedures are not imported" },
         }) |feature| try object.unused(feature[0], feature[1]);
+        self.logic_lists = .{
+            .functions = try object.take("functions"),
+            .native_queries = try object.take("native_queries"),
+            .logical_models = try object.take("logical_models"),
+            .path = path,
+        };
         const tables = try self.items(try object.take("tables"), try object.at("tables"));
         for (tables, 0..) |table, index| try self.declare(table, try self.print("{s}.tables[{d}]", .{ path, index }));
         try object.finish();
@@ -363,6 +373,167 @@ const Converter = struct {
             } else try table.fields.mark("is_enum", if (table.is_enum) .converted else .ignored, "");
         }
         try self.tables.append(self.arena, table);
+    }
+
+    /// The name native metadata gives a function v2 names as `{schema, name}`
+    /// or a bare string, once the catalog is known to hold it.
+    fn functionName(self: *Converter, value: Value, path: []const u8) Allocator.Error!?[]const u8 {
+        const tracked = if (value == .string) value.string else blk: {
+            const named = tableName(value) orelse {
+                try self.mark(path, .blocked, "expected a function name");
+                return null;
+            };
+            break :blk if (std.mem.eql(u8, named.schema, "public")) named.name else try self.print("{s}.{s}", .{ named.schema, named.name });
+        };
+        for (self.catalog.functions) |row| if (schema.matchesFunction(tracked, row)) return tracked;
+        try self.mark(path, .blocked, try self.print("export the catalog with PG_GQL_EXPORT_FUNCTIONS={s}", .{tracked}));
+        return null;
+    }
+
+    fn computedFields(self: *Converter, index: usize) Allocator.Error!void {
+        const table = &self.tables.items[index];
+        const list_path = try table.fields.at("computed_fields");
+        for (try self.items(try table.fields.take("computed_fields"), list_path), 0..) |value, position| {
+            const path = try self.print("{s}[{d}]", .{ list_path, position });
+            var object = try self.fields(value, path) orelse continue;
+            const name = try object.take("name") orelse .null;
+            const definition = try object.take("definition") orelse .null;
+            try object.ignore("comment", "descriptions are not published");
+            try object.finish();
+            var declared = try self.fields(definition, try object.at("definition")) orelse continue;
+            const function = try declared.take("function") orelse .null;
+            try declared.unused("table_argument", "the row must be the function's first argument");
+            try declared.unused("session_argument", "computed fields take no session argument");
+            try declared.finish();
+            const found = try self.functionName(function, try declared.at("function")) orelse continue;
+            if (name != .string or name.string.len == 0) {
+                try self.mark(try object.at("name"), .blocked, "expected a name");
+                continue;
+            }
+            try table.computed.append(self.arena, .{ .source = table.tracked, .name = name.string, .function = found });
+            try self.mark(try object.at("name"), .converted, "");
+            try self.mark(try declared.at("function"), .converted, "");
+        }
+    }
+
+    /// Tracked functions, logical models and native queries.
+    fn databaseLogic(self: *Converter) Allocator.Error!void {
+        const source_path = self.logic_lists.path;
+        const functions_path = try self.print("{s}.functions", .{source_path});
+        for (try self.items(self.logic_lists.functions, functions_path), 0..) |value, position| {
+            const path = try self.print("{s}[{d}]", .{ functions_path, position });
+            var object = try self.fields(value, path) orelse continue;
+            const identity = try object.take("function") orelse .null;
+            const found = try self.functionName(identity, try object.at("function")) orelse continue;
+            try self.mark(try object.at("function"), .converted, "");
+            var tracked: schema.TrackedFunction = .{ .name = found };
+            if (try object.take("configuration")) |configuration| {
+                if (try self.fields(configuration, try object.at("configuration"))) |read| {
+                    var settings = read;
+                    if (try settings.take("exposed_as")) |as| {
+                        if (as == .string and std.mem.eql(u8, as.string, "mutation")) tracked.exposed_as = .mutation;
+                        const ok = as == .string and (tracked.exposed_as == .mutation or std.mem.eql(u8, as.string, "query"));
+                        try settings.mark("exposed_as", if (ok) .converted else .blocked, "");
+                    }
+                    if (try settings.take("session_argument")) |argument| {
+                        if (argument == .string) tracked.session_argument = argument.string;
+                        try settings.mark("session_argument", if (argument == .string) .converted else if (argument == .null) .ignored else .blocked, "");
+                    }
+                    try settings.unused("custom_name", "a function keeps its default root name");
+                    try settings.unused("custom_root_fields", "a function keeps its default root names");
+                    try settings.ignore("response", "the returned rows are answered");
+                    try settings.finish();
+                }
+            }
+            const permissions_path = try object.at("permissions");
+            for (try self.items(try object.take("permissions"), permissions_path)) |permission| {
+                const role = if (permission == .object and permission.object.count() == 1) permission.object.get("role") else null;
+                if (role == null or role.? != .string) {
+                    try self.mark(permissions_path, .blocked, "expected {role}");
+                } else if (tracked.exposed_as == .mutation) {
+                    const entry = try self.function_grants.getOrPut(self.arena, role.?.string);
+                    if (!entry.found_existing) entry.value_ptr.* = .empty;
+                    // The root field's name, which is how a role lists it.
+                    const root = if (std.mem.indexOfScalar(u8, found, '.')) |dot|
+                        try schema.collectionName(self.arena, found[0..dot], found[dot + 1 ..])
+                    else
+                        found;
+                    try entry.value_ptr.append(self.arena, root);
+                    try self.mark(permissions_path, .converted, "");
+                } else try self.mark(permissions_path, .ignored, "a query function follows the table's select permission");
+            }
+            try object.ignore("comment", "descriptions are not published");
+            try object.finish();
+            try self.functions.append(self.arena, tracked);
+        }
+        try self.logicalModels();
+        try self.nativeQueries();
+    }
+
+    fn nonEmpty(value: ?Value) ?[]const u8 {
+        const found = value orelse return null;
+        return if (found == .string and found.string.len != 0) found.string else null;
+    }
+
+    fn logicalModels(self: *Converter) Allocator.Error!void {
+        const list_path = try self.print("{s}.logical_models", .{self.logic_lists.path});
+        for (try self.items(self.logic_lists.logical_models, list_path), 0..) |value, position| {
+            const path = try self.print("{s}[{d}]", .{ list_path, position });
+            var object = try self.fields(value, path) orelse continue;
+            const name = nonEmpty(try object.take("name"));
+            const fields_path = try object.at("fields");
+            var columns: std.ArrayListUnmanaged(schema.LogicalModel.Field) = .empty;
+            var usable = name != null;
+            for (try self.items(try object.take("fields"), fields_path)) |field| {
+                const declared = if (field == .object and field.object.count() == 2) field.object.get("type") else null;
+                const scalar = if (declared != null and declared.? == .object) nonEmpty(declared.?.object.get("scalar")) else null;
+                const nullable = if (declared != null and declared.? == .object) declared.?.object.get("nullable") else null;
+                const column = if (field == .object) nonEmpty(field.object.get("name")) else null;
+                if (column == null or scalar == null) {
+                    usable = false;
+                    continue;
+                }
+                try columns.append(self.arena, .{ .name = column.?, .type = scalar.?, .nullable = nullable == null or nullable.? != .bool or nullable.?.bool });
+            }
+            try self.mark(fields_path, if (usable) .converted else .blocked, if (usable) "" else "only named scalar fields are supported");
+            try object.unused("select_permissions", "logical model permissions are not imported; add the grant by hand");
+            try object.ignore("description", "descriptions are not published");
+            try object.finish();
+            if (!usable) continue;
+            try self.mark(try object.at("name"), .converted, "");
+            try self.logical_models.append(self.arena, .{ .name = name.?, .fields = columns.items });
+        }
+    }
+
+    fn nativeQueries(self: *Converter) Allocator.Error!void {
+        const list_path = try self.print("{s}.native_queries", .{self.logic_lists.path});
+        for (try self.items(self.logic_lists.native_queries, list_path), 0..) |value, position| {
+            const path = try self.print("{s}[{d}]", .{ list_path, position });
+            var object = try self.fields(value, path) orelse continue;
+            const name = nonEmpty(try object.take("root_field_name"));
+            const code = nonEmpty(try object.take("code"));
+            const returns = nonEmpty(try object.take("returns"));
+            var arguments: std.ArrayListUnmanaged(schema.NativeQuery.Argument) = .empty;
+            var usable = name != null and code != null and returns != null;
+            const declared = try object.take("arguments") orelse .null;
+            if (declared != .object and declared != .null) usable = false;
+            if (declared == .object) for (declared.object.keys(), declared.object.values()) |argument, shape| {
+                const kind = if (shape == .object) nonEmpty(shape.object.get("type")) else null;
+                const nullable = if (shape == .object) shape.object.get("nullable") else null;
+                if (kind == null) {
+                    usable = false;
+                    continue;
+                }
+                try arguments.append(self.arena, .{ .name = argument, .type = kind.?, .nullable = nullable != null and nullable.? == .bool and nullable.?.bool });
+            };
+            try object.unused("object_relationships", "native query relationships are not supported");
+            try object.unused("array_relationships", "native query relationships are not supported");
+            try object.ignore("description", "descriptions are not published");
+            try object.finish();
+            for ([_][]const u8{ "root_field_name", "code", "returns", "arguments" }) |key|
+                try object.mark(key, if (usable) .converted else .blocked, if (usable) "" else "expected a name, SQL, a logical model and typed arguments");
+            if (usable) try self.native_queries.append(self.arena, .{ .name = name.?, .sql = code.?, .returns = returns.?, .arguments = arguments.items });
+        }
     }
 
     /// `column_config.<column>.custom_name`, and the older `custom_column_names`.
@@ -810,7 +981,19 @@ const Converter = struct {
         // v2 limits returned rows only; the engine also limits what aggregates count.
         if (grant.limit != null and (grant.allow_aggregates or grant.limit.? == 0))
             try self.mark(try object.at("limit"), .blocked, "a row limit with aggregates, or of zero, behaves differently");
-        try object.unused("computed_fields", "computed fields are not supported");
+        var granted: std.ArrayListUnmanaged([]const u8) = .empty;
+        try granted.appendSlice(self.arena, grant.columns);
+        if (try object.take("computed_fields")) |value| {
+            const path = try object.at("computed_fields");
+            for (try self.items(value, path)) |name| {
+                const known = name == .string and for (table.computed.items) |field| {
+                    if (std.mem.eql(u8, field.name, name.string)) break true;
+                } else false;
+                if (known) try granted.append(self.arena, name.string);
+                try self.mark(path, if (known) .converted else .blocked, if (known) "" else "not a computed field of this table");
+            }
+        }
+        grant.columns = granted.items;
         try object.unused("query_root_fields", "restricting root fields is not supported; ignoring it would widen access");
         try object.ignore("subscription_root_fields", "subscriptions are not provided");
         try object.finish();
@@ -928,6 +1111,8 @@ const Converter = struct {
         for (bundle.unread) |file| try self.mark(file, .blocked, "the file is not part of the metadata");
         try self.document(bundle.metadata);
         for (0..self.tables.items.len) |index| try self.relationships(index);
+        for (0..self.tables.items.len) |index| try self.computedFields(index);
+        try self.databaseLogic();
         for (0..self.tables.items.len) |index| try self.permissions(index);
 
         var roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant)) = .empty;
@@ -941,7 +1126,6 @@ const Converter = struct {
             }
             for ([_]struct { []const u8, []const u8 }{
                 .{ "event_triggers", "event triggers are not imported" },
-                .{ "computed_fields", "computed fields are not supported" },
                 .{ "remote_relationships", "remote relationships are not imported" },
                 .{ "apollo_federation_config", "federation is not supported" },
             }) |feature| try table.fields.unused(feature[0], feature[1]);
@@ -1002,15 +1186,29 @@ const Converter = struct {
             }
         }
         metadata.relationships = declared.items;
+        var computed: std.ArrayListUnmanaged(schema.TrackedComputedField) = .empty;
+        for (self.tables.items) |table| try computed.appendSlice(self.arena, table.computed.items);
+        metadata.computed_fields = computed.items;
+        metadata.functions = self.functions.items;
+        metadata.native_queries = self.native_queries.items;
+        metadata.logical_models = self.logical_models.items;
         const list = try self.arena.alloc(schema.metadata.Role, roles.count());
         for (roles.keys(), roles.values(), list) |name, grants, *out| {
             for (grants.items) |*grant| grant.* = try self.apiGrant(grant.*);
-            out.* = .{ .name = name, .select = grants.items };
+            const functions = if (self.function_grants.get(name)) |list_of| list_of.items else &.{};
+            out.* = .{ .name = name, .select = grants.items, .functions = functions };
         }
         metadata.roles = list;
         if (self.blocked != 0) return null;
+        var columns: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
+        for (metadata.native_queries) |query| for (metadata.logical_models) |logical| {
+            if (!std.mem.eql(u8, logical.name, query.returns)) continue;
+            for (logical.fields) |field| try columns.append(self.arena, .{ .query = query.name, .column = field.name, .pg_type = field.type });
+        };
+        var catalog = self.catalog;
+        if (columns.items.len != 0) catalog.native_columns = columns.items;
         // Each endpoint is judged alone first, so a refusal names it.
-        const project = engine.compileProject(self.arena, self.catalog, null, metadata) catch |err| return self.rejected(err);
+        const project = engine.compileProject(self.arena, catalog, null, metadata) catch |err| return self.rejected(err);
         const declarations = try self.arena.alloc(schema.metadata.Endpoint, self.endpoints.items.len);
         for (self.endpoints.items, declarations) |endpoint, *out| {
             const path, out.* = endpoint;
@@ -1027,7 +1225,7 @@ const Converter = struct {
         const json = try std.json.Stringify.valueAlloc(self.arena, metadata, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
         // The engine has the last word, so nothing is written that would not start.
         const parsed = schema.metadata.parse(self.arena, json) catch |err| return self.rejected(err);
-        _ = engine.compileProject(self.arena, self.catalog, null, parsed) catch |err| return self.rejected(err);
+        _ = engine.compileProject(self.arena, catalog, null, parsed) catch |err| return self.rejected(err);
         return json;
     }
 

@@ -109,8 +109,10 @@ def permissions_to_hasura(metadata, admin):
                     "allow_aggregations": grant.get("allow_aggregates", False)}}})
 
 
-def run_engines(cases, metadata, seed, configure=None):
-    """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`."""
+def run_engines(cases, metadata, seed, configure=None, prepare=None):
+    """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`.
+    `prepare(admin, environment)` instead returns that metadata, made from what
+    v2 holds; the environment reaches pg-gql's database."""
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
         net = "pg-gql-replay-" + uuid.uuid4().hex
@@ -151,8 +153,13 @@ def run_engines(cases, metadata, seed, configure=None):
             response = post(hasura_url + "/v1/metadata", body, {"x-hasura-admin-secret": key})
             if response["status"] != 200:
                 raise RuntimeError(f"Hasura metadata rejected: {response}")
+            return response["body"]
 
         (configure or permissions_to_hasura)(metadata, admin)
+        if prepare:
+            clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
+            metadata = prepare(admin, dict(clean, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key,
+                                           PG_GQL_DB_NAME="zig", PG_GQL_ADMIN_SECRET=key))
 
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
             json.dump(metadata, handle)

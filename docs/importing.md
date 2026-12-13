@@ -14,7 +14,8 @@ PG_GQL_EXPORT_SCHEMA_FILE=catalog.json zig-out/bin/pg-gql-server
 ```
 
 The export holds no table rows, except for enum tables: name any table marked
-`is_enum` in `PG_GQL_EXPORT_ENUM_TABLES` (comma separated).
+`is_enum` in `PG_GQL_EXPORT_ENUM_TABLES` (comma separated). Name the tracked
+functions and computed-field functions in `PG_GQL_EXPORT_FUNCTIONS` the same way.
 
 Convert a metadata directory or an exported `.json` file:
 
@@ -133,6 +134,10 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 - Insert, update and delete permissions with column presets. An insert or
   update check becomes a written-row check when the select filter admits every
   row, or the check is that filter `_and` something more.
+- Tracked functions with their exposure, session argument and mutation
+  permissions; computed fields and their grants; native queries and the logical
+  models they return. See [applications.md](applications.md#functions) for where
+  these differ from v2.
 - REST endpoints and the queries they name, one binding per method. They answer
   the same data as v2; failures are `problem+json` documents, and a role that
   may not call one gets 403. A query no endpoint names is dropped.
@@ -152,7 +157,8 @@ Rewrite these in the source, or move the operation into a
 | `columns: "*"` | New database columns would be granted |
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
-| Actions, remote schemas, event triggers, cron triggers, computed fields, functions, inherited roles, allow lists, namespaces, backend-only permissions | Not supported |
+| Actions, remote schemas, event triggers, cron triggers, inherited roles, allow lists, namespaces, backend-only permissions | Not supported |
+| Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
 
 ## Filter values

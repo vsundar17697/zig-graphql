@@ -17,7 +17,7 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8) !introspect.Introsp
     return snapshot.rows;
 }
 
-pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRows, visible: *const model.SchemaModel) ![]u8 {
+pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRows, visible: *const model.SchemaModel, also_functions: []const []const u8) ![]u8 {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
@@ -28,7 +28,7 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
         .primary_keys = try trackedRows(temporary, introspect.PrimaryKeyRow, rows.primary_keys, visible),
         .conflict_constraints = try trackedRows(temporary, introspect.ConflictConstraintRow, rows.conflict_constraints, visible),
         .enum_values = try trackedRows(temporary, introspect.EnumValueRow, rows.enum_values, visible),
-        .functions = try trackedFunctions(temporary, rows.functions, visible),
+        .functions = try trackedFunctions(temporary, rows.functions, visible, also_functions),
         .native_columns = rows.native_columns,
     };
     const json = try std.json.Stringify.valueAlloc(allocator, Snapshot{ .version = 1, .rows = filtered }, .{ .whitespace = .indent_2 });
@@ -39,10 +39,15 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
     return json;
 }
 
-fn trackedFunctions(allocator: std.mem.Allocator, rows: []const introspect.FunctionRow, visible: *const model.SchemaModel) ![]const introspect.FunctionRow {
+fn trackedFunctions(allocator: std.mem.Allocator, rows: []const introspect.FunctionRow, visible: *const model.SchemaModel, also: []const []const u8) ![]const introspect.FunctionRow {
     var retained: std.ArrayListUnmanaged(introspect.FunctionRow) = .empty;
     defer retained.deinit(allocator);
-    for (rows) |row| if (visible.usesFunction(row.schema_name, row.function_name)) try retained.append(allocator, row);
+    for (rows) |row| {
+        const listed = for (also) |name| {
+            if (introspect.matchesFunction(name, row)) break true;
+        } else false;
+        if (listed or visible.usesFunction(row.schema_name, row.function_name)) try retained.append(allocator, row);
+    }
     return retained.toOwnedSlice(allocator);
 }
 

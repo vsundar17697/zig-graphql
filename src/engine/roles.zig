@@ -10,6 +10,8 @@ pub const Role = struct {
     name: []const u8 = "",
     grants: std.StringHashMapUnmanaged(Grant) = .{},
     claim_names: std.StringHashMapUnmanaged(void) = .{},
+    /// A function it may call receives every session variable of the caller.
+    takes_session: bool = false,
     schema_model: schema.SchemaModel,
     type_system: graphql_schema.TypeSystem,
 };
@@ -130,6 +132,9 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             .name = declaration.name,
             .grants = grants,
             .claim_names = claim_names,
+            .takes_session = for (visible.functions.values()) |function| {
+                if (function.session_argument != null) break true;
+            } else false,
             .schema_model = visible,
             .type_system = try graphql_schema.buildScopedTypeSystem(arena, &visible, aggregate_collections.items, writes),
         };

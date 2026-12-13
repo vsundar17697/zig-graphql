@@ -59,16 +59,16 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",        "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",             "DB_PASSWORD",               "DB_PORT",                    "DB_SSLMODE",
-        "DB_SSLROOTCERT",      "DB_STATEMENT_TIMEOUT_MS",   "DB_USER",                    "DEV_MODE",
-        "EXPORT_ENUM_TABLES",  "EXPORT_SCHEMA_FILE",        "HTTP_IDLE_TIMEOUT_SECONDS",  "HTTP_MAX_REQUESTS_PER_CONNECTION",
-        "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
-        "JWT_AUDIENCE",        "JWT_HS256_KEY",             "JWT_ISSUER",                 "LISTEN_HOST",
-        "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",            "MAX_RESULT_BYTES",
-        "MAX_ROWS",            "METADATA_FILE",             "POOL_SIZE",                  "POOL_WAIT_MS",
-        "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",            "TENANCY_PATH",
-        "TRACKED_TABLES",      "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",                     "CORS_ORIGINS",            "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                          "DB_PASSWORD",             "DB_PORT",                    "DB_SSLMODE",
+        "DB_SSLROOTCERT",                   "DB_STATEMENT_TIMEOUT_MS", "DB_USER",                    "DEV_MODE",
+        "EXPORT_ENUM_TABLES",               "EXPORT_FUNCTIONS",        "EXPORT_SCHEMA_FILE",         "HTTP_IDLE_TIMEOUT_SECONDS",
+        "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",     "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
+        "HTTP_WRITE_TIMEOUT_SECONDS",       "JWT_AUDIENCE",            "JWT_HS256_KEY",              "JWT_ISSUER",
+        "LISTEN_HOST",                      "LISTEN_PORT",             "MANAGEMENT_HOST",            "MANAGEMENT_PORT",
+        "MAX_RESULT_BYTES",                 "MAX_ROWS",                "METADATA_FILE",              "POOL_SIZE",
+        "POOL_WAIT_MS",                     "REQUEST_TIMEOUT_MS",      "SCHEMA_FILE",                "TELEMETRY_QUEUE",
+        "TENANCY_PATH",                     "TRACKED_TABLES",          "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -153,6 +153,8 @@ pub const Server = struct {
     publishing: std.Io.Mutex = .init,
     tracked_tables: ?[]const []const u8 = null,
     export_enum_tables: []const []const u8 = &.{},
+    /// Functions an import will name, kept in the export though none is tracked yet.
+    export_functions: []const []const u8 = &.{},
     metadata_path: []const u8 = "",
     snapshot_path: []const u8 = "",
     has_tenancy: bool = false,
@@ -296,6 +298,7 @@ pub const Server = struct {
         self.tracked_tables = tracked_tables;
         self.export_enum_tables = (try trackedTables(a, app.getOr("PG_GQL_EXPORT_ENUM_TABLES", ""))) orelse &.{};
         self.metadata_path = metadata_path;
+        self.export_functions = (try trackedTables(a, app.getOr("PG_GQL_EXPORT_FUNCTIONS", ""))) orelse &.{};
         self.snapshot_path = snapshot_path;
         if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
         const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
@@ -329,7 +332,7 @@ pub const Server = struct {
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
             const rows = try self.catalog(io, a, metadata != null or tracked_tables != null, try self.configured(a, metadata));
-            const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model);
+            const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
             try file.file.writeStreamingAll(io, json);
@@ -473,7 +476,7 @@ pub const Server = struct {
         };
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
-            if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
+            if (role.claim_names.count() != 0 or role.takes_session) return error.AnonymousRoleRequiresSessionClaims;
             generation.anonymous = role;
         }
         return generation;

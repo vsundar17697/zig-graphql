@@ -60,3 +60,4 @@ test {
     @import("std").testing.refAllDecls(@This());
 }
 pub const nativeProbes = introspect.nativeProbes;
+pub const matchesFunction = introspect.matchesFunction;
