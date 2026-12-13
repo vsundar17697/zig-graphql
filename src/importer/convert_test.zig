@@ -1,0 +1,181 @@
+const std = @import("std");
+const schema = @import("schema");
+const load = @import("load.zig");
+const conversion = @import("convert.zig");
+const Value = std.json.Value;
+
+const catalog: schema.IntrospectionRows = .{
+    .tables = &.{
+        .{ .schema_name = "public", .table_name = "account" },
+        .{ .schema_name = "public", .table_name = "todo" },
+    },
+    .columns = &.{
+        .{ .table_name = "account", .column_name = "id", .pg_type = "integer", .nullable = false },
+        .{ .table_name = "account", .column_name = "name", .pg_type = "text", .nullable = false },
+        .{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true },
+        .{ .table_name = "todo", .column_name = "user_id", .pg_type = "integer", .nullable = false },
+        .{ .table_name = "todo", .column_name = "title", .pg_type = "text", .nullable = false },
+        .{ .table_name = "todo", .column_name = "done", .pg_type = "boolean", .nullable = false, .has_default = true },
+    },
+    .primary_keys = &.{ .{ .table_name = "account", .column_name = "id" }, .{ .table_name = "todo", .column_name = "id" } },
+    .foreign_keys = &.{.{ .constraint_name = "todo_user_fk", .table_name = "todo", .column_name = "user_id", .foreign_table_name = "account", .foreign_column_name = "id" }},
+};
+
+const todo_template =
+    \\{"version":3,"sources":[{"name":"default","kind":"postgres",
+    \\ "configuration":{"connection_info":{"database_url":{"from_env":"TODO_DATABASE_URL"},"pool_settings":{"max_connections":5}}},
+    \\ "tables":[
+    \\  {"table":{"schema":"public","name":"account"},
+    \\   "array_relationships":[{"name":"todos","using":{"foreign_key_constraint_on":{"table":{"schema":"public","name":"todo"},"column":"user_id"}}}],
+    \\   "select_permissions":[{"role":"user","permission":{"columns":["id","name"],"filter":{"id":{"_eq":"X-Hasura-User-Id"}},"limit":50}}]},
+    \\  {"table":{"schema":"public","name":"todo"},
+    \\   "object_relationships":[{"name":"user","using":{"foreign_key_constraint_on":"user_id"}}],
+    \\   "select_permissions":[{"role":"user","permission":{"columns":["id","user_id","title","done"],"filter":SELECT,"allow_aggregations":true}}],
+    \\   "insert_permissions":[{"role":"user","permission":INSERT}],
+    \\   "update_permissions":[{"role":"user","permission":UPDATE}],
+    \\   "delete_permissions":[{"role":"user","permission":DELETE}]}]}],
+    \\ "cron_triggers":[]}
+;
+
+const Parts = struct {
+    select: []const u8 = "{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}",
+    insert: []const u8 = "{\"columns\":[\"title\"],\"check\":{},\"set\":{\"user_id\":\"x-hasura-user-id\"}}",
+    update: []const u8 = "{\"columns\":[\"title\",\"done\"],\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}},\"check\":null}",
+    delete: []const u8 = "{\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}}",
+
+    fn text(self: Parts, arena: std.mem.Allocator) ![]const u8 {
+        var out: []const u8 = todo_template;
+        for ([_][2][]const u8{ .{ "SELECT", self.select }, .{ "INSERT", self.insert }, .{ "UPDATE", self.update }, .{ "DELETE", self.delete } }) |part|
+            out = try std.mem.replaceOwned(u8, arena, out, part[0], part[1]);
+        return out;
+    }
+};
+
+fn convertText(arena: std.mem.Allocator, text: []const u8) !conversion.Report {
+    var failure: load.Failure = .{};
+    return conversion.convert(arena, try load.parseJson(arena, text, &failure), catalog);
+}
+
+/// Every leaf of the input must lie at or beneath a classified path.
+fn expectAllClassified(arena: std.mem.Allocator, value: Value, path: []const u8, entries: []const conversion.Entry) !void {
+    for (entries) |entry| if (std.mem.eql(u8, entry.path, path)) return;
+    switch (value) {
+        .object => |object| if (object.count() != 0) {
+            for (object.keys(), object.values()) |key, item| {
+                const child = if (path.len == 0) key else try std.fmt.allocPrint(arena, "{s}.{s}", .{ path, key });
+                try expectAllClassified(arena, item, child, entries);
+            }
+            return;
+        },
+        .array => |list| if (list.items.len != 0) {
+            for (list.items, 0..) |item, index|
+                try expectAllClassified(arena, item, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, index }), entries);
+            return;
+        },
+        else => {},
+    }
+    std.debug.print("unclassified path: {s}\n", .{path});
+    return error.Unclassified;
+}
+
+fn expectBlocked(report: conversion.Report, path_end: []const u8) !void {
+    try std.testing.expect(report.metadata == null);
+    for (report.entries) |entry| if (entry.class == .blocked and std.mem.endsWith(u8, entry.path, path_end)) return;
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    return error.NotBlocked;
+}
+
+test "an owner-scoped project converts, with every path accounted for" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try (Parts{}).text(arena);
+    const report = try convertText(arena, text);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, text, .{}), "", report.entries);
+    try std.testing.expectEqualStrings("TODO_DATABASE_URL", report.environment[0]);
+
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    try std.testing.expectEqual(@as(usize, 2), metadata.tables.len);
+    // The engine derives `todo.user` and `account.todo_by_user_id`; only the other name is declared.
+    try std.testing.expectEqual(@as(usize, 1), metadata.relationships.len);
+    try std.testing.expectEqualStrings("todos", metadata.relationships[0].name);
+    const todo = metadata.roles[0].select[1];
+    try std.testing.expectEqualStrings("todo", todo.collection);
+    try std.testing.expectEqual(@as(usize, 1), todo.insert_columns.?.len);
+    try std.testing.expectEqualStrings("x-hasura-user-id", todo.insert_session_presets.map.get("user_id").?);
+    try std.testing.expect(todo.allow_delete and todo.allow_aggregates);
+    try std.testing.expectEqual(@as(u32, 50), metadata.roles[0].select[0].limit.?);
+    try std.testing.expectEqualStrings("x-hasura-user-id", todo.predicate.?.object.get("user_id").?.object.get("_eq").?.object.get("session").?.string);
+}
+
+test "anything the native grant cannot express exactly blocks the whole import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const owner = "\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}";
+    const cases = [_]struct { Parts, []const u8 }{
+        // Without the preset, a new row could belong to anyone.
+        .{ .{ .insert = "{\"columns\":[\"title\",\"user_id\"],\"check\":{}}" }, "insert_permissions[0].permission.check" },
+        .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{\"done\":{\"_eq\":false}},\"set\":{\"user_id\":\"X-Hasura-Org\"}}" }, "permission.check" },
+        .{ .{ .insert = "{\"columns\":\"*\",\"check\":{}}" }, "insert_permissions[0].permission.columns" },
+        .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{},\"set\":{\"user_id\":\"x-hasura-user-id\"},\"backend_only\":true}" }, "backend_only" },
+        // v2 would let this update give a row away.
+        .{ .{ .update = "{\"columns\":[\"user_id\"]," ++ owner ++ ",\"check\":null}" }, "update_permissions[0].permission" },
+        .{ .{ .update = "{\"columns\":[\"title\"],\"filter\":{},\"check\":null}" }, "update_permissions[0].permission.filter" },
+        .{ .{ .update = "{\"columns\":[\"title\"]," ++ owner ++ ",\"check\":{\"title\":{\"_neq\":\"\"}}}" }, "update_permissions[0].permission.check" },
+        .{ .{ .delete = "{\"filter\":{}}" }, "delete_permissions[0].permission.filter" },
+        .{ .{ .select = "{\"title\":{\"_like\":\"a%\"}}" }, "filter.title._like" },
+        .{ .{ .select = "{\"_exists\":{\"_table\":\"account\",\"_where\":{}}}" }, "filter._exists" },
+        .{ .{ .select = "{\"_or\":[]}" }, "filter._or" },
+        .{ .{ .select = "{\"user_id\":{\"_in\":\"X-Hasura-Allowed-Ids\"}}" }, "filter.user_id._in" },
+        // The filter reaches this table again, so a title change could leave it.
+        .{ .{
+            .select = "{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}}",
+            .update = "{\"columns\":[\"title\"],\"filter\":{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}},\"check\":null}",
+        }, "update_permissions[0].permission" },
+        .{ .{ .select = "{\"user_id\":{\"_eq\":\"X-Hasura-Role\"}}" }, "filter.user_id._eq" },
+        .{ .{ .select = "{\"missing\":{\"_eq\":1}}" }, "filter.missing" },
+    };
+    for (cases) |case| {
+        const report = try convertText(arena, try case[0].text(arena));
+        expectBlocked(report, case[1]) catch |err| {
+            std.debug.print("case {s}\n", .{case[1]});
+            return err;
+        };
+    }
+}
+
+test "unsupported features, unknown keys and partial projects are blocked by path" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const base = try (Parts{}).text(arena);
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "\"cron_triggers\":[]", "\"cron_triggers\":[{\"name\":\"nightly\"}]", "cron_triggers" },
+        .{ "\"cron_triggers\":[]", "\"actions\":[{\"name\":\"pay\"}]", "actions" },
+        .{ "\"cron_triggers\":[]", "\"future_feature\":{\"on\":true}", "future_feature" },
+        .{ "\"kind\":\"postgres\"", "\"kind\":\"mssql\"", "sources[0].kind" },
+        .{ "{\"from_env\":\"TODO_DATABASE_URL\"}", "\"postgres://app:hunter2@db/app\"", "database_url" },
+        .{ "\"kind\":\"postgres\"", "\"kind\":\"postgres\",\"customization\":{\"root_fields\":{\"namespace\":\"x\"}}", "customization" },
+        .{ "\"version\":3", "\"version\":2", "version" },
+        .{ "\"limit\":50", "\"limit\":50,\"allow_aggregations\":true", "permission.limit" },
+        .{ "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_by_pk\"]", "query_root_fields" },
+        .{ "\"object_relationships\"", "\"event_triggers\":[{\"name\":\"e\"}],\"object_relationships\"", "event_triggers" },
+        .{ "\"name\":\"account\"},", "\"name\":\"ghost\"},", "tables[0]" },
+        .{ "\"foreign_key_constraint_on\":\"user_id\"", "\"foreign_key_constraint_on\":\"title\"", "object_relationships[0]" },
+    };
+    for (cases) |case| {
+        const text = try std.mem.replaceOwned(u8, arena, base, case[0], case[1]);
+        try std.testing.expect(!std.mem.eql(u8, text, base));
+        const report = try convertText(arena, text);
+        expectBlocked(report, case[2]) catch |err| {
+            std.debug.print("case {s}\n", .{case[2]});
+            return err;
+        };
+        try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, text, .{}), "", report.entries);
+        // A secret in the source never reaches the report.
+        for (report.entries) |entry| try std.testing.expect(std.mem.indexOf(u8, entry.note, "hunter2") == null);
+    }
+}

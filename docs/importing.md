@@ -1,0 +1,68 @@
+# Importing Hasura v2 metadata
+
+The importer converts one project, once. It either writes metadata that the
+engine accepts, or it writes nothing and names every path that stopped it.
+
+```bash
+zig build
+```
+
+Write the catalog of the target database (the server exits after writing it):
+
+```bash
+PG_GQL_EXPORT_SCHEMA_FILE=catalog.json zig-out/bin/pg-gql-server
+```
+
+Convert a metadata directory or an exported `.json` file:
+
+```bash
+zig-out/bin/pg-gql-import hasura/metadata catalog.json metadata.json > report.json
+```
+
+Then serve with `PG_GQL_METADATA_FILE=metadata.json`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `metadata.json` was written |
+| 2 | Something is blocked; nothing was written |
+| 1 | The input could not be read |
+
+The report marks each path `converted`, `ignored` (with the reason) or
+`blocked`, and lists the environment variables the source reads. The importer
+never reads them and never copies a connection string.
+
+## Converted
+
+- One PostgreSQL source and its tables, with `custom_name`.
+- Object and array relationships, from foreign keys or manual mappings.
+- Select permissions: listed columns, row filters, limits, aggregations.
+- Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
+  `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables.
+- Insert, update and delete permissions with column presets.
+
+## Blocked
+
+A native grant has one row filter per role and table, and writes obey it.
+Rewrite these in the source, or move the operation into a
+[command](applications.md#commands).
+
+| Source | Why |
+|---|---|
+| Update or delete filter that differs from the select filter | One row filter |
+| Insert check that could admit a row outside the select filter | Same |
+| Update that v2 lets move a row outside the filter | The engine refuses it |
+| Writes without a select permission for the role | No row filter |
+| `columns: "*"` | New database columns would be granted |
+| Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
+| `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
+| Actions, remote schemas, event triggers, cron triggers, computed fields, functions, inherited roles, REST endpoints, allow lists, custom column or root field names, namespaces, backend-only permissions | Not supported |
+| Unknown keys and unreferenced files | Never guessed |
+
+## Not in metadata
+
+Set these on the server: the database connection, the admin secret, JWT, CORS
+and the anonymous role (`PG_GQL_UNAUTHORIZED_ROLE`).
+
+A converted project does not promise identical responses. Error bodies differ,
+`update_*_many` is absent, and [other known differences](../test/replay/expected.json)
+remain. Replay your client's operations before cutover.

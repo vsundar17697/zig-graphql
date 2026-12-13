@@ -1060,7 +1060,7 @@ const project = {
    "tasks": [
     {
      "id": "G2.01",
-     "state": "Planned",
+     "state": "Verified",
      "name": "v2 import · C1",
      "test": "Load JSON and split YAML. Classify every path. Block unsupported permissions and scheduled jobs.",
      "edge": "Include cycles, unknown keys, env references, partial import."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`pg-gql-import` converts JSON and split YAML, classifies every path and writes nothing if one is blocked. Against v2.50.3 an exported owner-scoped project agreed on 36 requests and final rows (`test/import/import_e2e.py`); include cycles, escapes, symlinks, env references, unknown keys and partial projects are tested. Planted bugs in the three safety rules fail tests. macOS ARM64; CI not run",
+   "lesson": "The comparison caught that v2 limits rows but not counts. Block what differs; do not approximate.",
+   "link": "../importing.md",
+   "id": "G2.01"
   },
   {
    "date": "2026-12-13",

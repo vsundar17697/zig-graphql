@@ -1,0 +1,248 @@
+"""Import what Hasura v2 exports, then compare the two engines (G2.01).
+
+A two-table owner-scoped project is applied to the pinned Hasura, exported,
+converted with pg-gql-import and served by pg-gql from its own copy of the
+database. Two users run the same reads and writes on both; responses and final
+rows must agree.
+
+    zig build && python3 test/import/import_e2e.py
+"""
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "test/replay"))
+from replay import FLAGS, HASURA, POSTGRES, docker, free_port, http_ok, port, post, wait  # noqa: E402
+
+SEED = """
+CREATE TABLE account (id integer PRIMARY KEY, name text NOT NULL);
+CREATE TABLE todo (id integer PRIMARY KEY, user_id integer NOT NULL REFERENCES account, title text NOT NULL,
+  done boolean NOT NULL DEFAULT false);
+INSERT INTO account VALUES (1, 'ada'), (2, 'bo');
+INSERT INTO todo VALUES (1, 1, 'ada first', false), (2, 2, 'bo first', false), (3, 1, 'ada second', true);
+CREATE TABLE note (id integer PRIMARY KEY, todo_id integer, body text NOT NULL);
+INSERT INTO note VALUES (1, 1, 'on ada'), (2, 2, 'on bo'), (3, NULL, 'loose'), (4, NULL, 'hidden'), (5, 3, 'ada again'),
+  (6, 1, 'ada third');
+CREATE TABLE shared (id integer PRIMARY KEY, body text NOT NULL);
+INSERT INTO shared VALUES (1, 'one');
+"""
+
+OWN = {"user_id": {"_eq": "X-Hasura-User-Id"}}
+
+
+def permission(role, body):
+    return {"role": role, "permission": body}
+
+
+SOURCE = {"version": 3, "sources": [{
+    "name": "default", "kind": "postgres",
+    "configuration": {"connection_info": {"database_url": {"from_env": "HASURA_GRAPHQL_DATABASE_URL"}}},
+    "tables": [
+        {"table": {"schema": "public", "name": "account"},
+         "array_relationships": [{"name": "todos", "using": {"foreign_key_constraint_on": {
+             "table": {"schema": "public", "name": "todo"}, "column": "user_id"}}}],
+         "select_permissions": [permission("user", {"columns": ["id", "name"],
+                                                    "filter": {"id": {"_eq": "X-Hasura-User-Id"}}})]},
+        {"table": {"schema": "public", "name": "todo"},
+         "object_relationships": [{"name": "owner", "using": {"foreign_key_constraint_on": "user_id"}}],
+         "select_permissions": [permission("user", {"columns": ["id", "user_id", "title", "done"], "filter": OWN,
+                                                    "allow_aggregations": True})],
+         "insert_permissions": [permission("user", {"columns": ["id", "title"], "check": {},
+                                                    "set": {"user_id": "x-hasura-user-id"}})],
+         "update_permissions": [permission("user", {"columns": ["title", "done"], "filter": OWN, "check": None})],
+         "delete_permissions": [permission("user", {"filter": OWN})]},
+        {"table": {"schema": "public", "name": "note"},
+         "object_relationships": [{"name": "todo", "using": {"manual_configuration": {
+             "remote_table": {"schema": "public", "name": "todo"}, "column_mapping": {"todo_id": "id"}}}}],
+         # A filter through a relationship, with every boolean operator.
+         "select_permissions": [permission("user", {"columns": ["id", "todo_id", "body"], "limit": 2,
+                                                    "filter": {"_or": [
+             {"todo": {"user_id": {"_eq": "X-Hasura-User-Id"}}},
+             {"_and": [{"todo_id": {"_is_null": True}}, {"_not": {"body": {"_in": ["hidden", "secret"]}}}]}]}})]},
+        # Writes under a filter that admits every row.
+        {"table": {"schema": "public", "name": "shared"},
+         "select_permissions": [permission("user", {"columns": ["id", "body"], "filter": {}})],
+         "insert_permissions": [permission("user", {"columns": ["id", "body"], "check": {}})],
+         "update_permissions": [permission("user", {"columns": ["body"], "filter": {}, "check": {}})],
+         "delete_permissions": [permission("user", {"filter": {}})]},
+    ]}]}
+
+CASES = [
+    "{ todo(order_by: {id: asc}) { id user_id title done } }",
+    "{ account { name todos(order_by: {id: asc}) { id title } } }",
+    "{ todo(order_by: {id: asc}) { id owner { name } } }",
+    "{ todo_by_pk(id: 2) { title } }",
+    "{ todo_aggregate { aggregate { count } } }",
+    "mutation { insert_todo_one(object: {id: ID, title: \"added\"}) { id user_id done } }",
+    "mutation { insert_todo_one(object: {id: 99, title: \"forged\", user_id: 2}) { id } }",
+    "mutation { update_todo(where: {id: {_in: [1, 2]}}, _set: {done: true}) { affected_rows } }",
+    "mutation { update_todo(where: {id: {_eq: 1}}, _set: {user_id: 2}) { affected_rows } }",
+    "mutation { delete_todo(where: {id: {_in: [2, 3]}}) { affected_rows returning { id } } }",
+    "{ todo(order_by: {id: asc}) { id title done } }",
+    "{ note(order_by: {id: asc}) { id body } }",
+    "{ todo_aggregate(where: {done: {_eq: false}}) { aggregate { count max { id } } nodes { id } } }",
+    "{ note(order_by: {id: desc}, limit: 5) { id todo { title } } }",
+    "mutation { insert_shared_one(object: {id: ID, body: \"new\"}) { id body } }",
+    "mutation { update_shared(where: {}, _set: {body: \"all\"}) { affected_rows } }",
+    "{ shared(order_by: {id: asc}) { id body } }",
+    "mutation { delete_shared(where: {id: {_eq: 1}}) { affected_rows } }",
+]
+
+
+def outcome(response):
+    """Both refuse, or both answer the same data."""
+    body = response["body"]
+    if not isinstance(body, dict) or "errors" in body:
+        return "refused"
+    return body["data"]
+
+
+def split(directory, metadata):
+    """The export as the CLI's directory of files; JSON is YAML flow syntax."""
+    source = dict(metadata["sources"][0])
+    tables = source.pop("tables")
+    source["tables"] = "!include default/tables/tables.yaml"
+    folder = directory / "databases/default/tables"
+    folder.mkdir(parents=True)
+    (directory / "version.yaml").write_text("version: 3\n")
+    (directory / "actions.graphql").write_text("")
+    (directory / "cron_triggers.yaml").write_text("[]\n")
+    (directory / "databases/databases.yaml").write_text(json.dumps([source]) + "\n")
+    names = []
+    for table in tables:
+        name = "{schema}_{name}.yaml".format(**table["table"])
+        (folder / name).write_text("".join(f"{key}: {json.dumps(value)}\n" for key, value in table.items()))
+        names.append(f'- "!include {name}"\n')
+    (folder / "tables.yaml").write_text("".join(names))
+
+
+def main():
+    key = secrets.token_hex(32)
+    with contextlib.ExitStack() as scope, tempfile.TemporaryDirectory() as directory:
+        net = "pg-gql-import-" + uuid.uuid4().hex
+        docker("network", "create", net)
+        scope.callback(docker, "network", "rm", net)
+
+        def start(*args):
+            cid = docker("run", "-d", "--network", net, *args)
+            scope.callback(docker, "rm", "-f", "-v", cid)
+            return cid
+
+        db = start("--network-alias", "fixture", "-p", "127.0.0.1::5432",
+                   "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + key, POSTGRES)
+        wait(lambda: subprocess.run(
+            ["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]
+        ).returncode == 0, "database startup")
+
+        def psql(database, sql):
+            return subprocess.run(
+                ["docker", "exec", "-i", db, "psql", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
+                 "-U", "pggql", "-d", database],
+                input=sql, text=True, check=True, capture_output=True, timeout=60).stdout.strip()
+
+        for database in ("hge", "zig"):
+            psql("pggql", f"CREATE DATABASE {database}")
+            psql(database, SEED)
+
+        env = dict(FLAGS, HASURA_GRAPHQL_ADMIN_SECRET=key,
+                   HASURA_GRAPHQL_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")
+        hge = start("-p", "127.0.0.1::8080",
+                    *[item for k, v in env.items() for item in ("-e", f"{k}={v}")], HASURA)
+        hasura_url = "http://127.0.0.1:" + port(hge, 8080)
+        wait(lambda: http_ok(hasura_url + "/healthz"), "Hasura startup")
+
+        def admin(kind, args, **extra):
+            response = post(hasura_url + "/v1/metadata", {"type": kind, "args": args, **extra},
+                            {"x-hasura-admin-secret": key})
+            if response["status"] != 200:
+                raise RuntimeError(f"Hasura {kind} failed: {response}")
+            return response["body"]
+
+        admin("replace_metadata", {"allow_inconsistent_metadata": False, "metadata": SOURCE})
+        exported = Path(directory) / "export.json"
+        exported.write_text(json.dumps(admin("export_metadata", {}, version=2)))
+
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
+        base = dict(clean, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME="zig",
+                    PG_GQL_ADMIN_SECRET=key, PG_GQL_LISTEN_HOST="127.0.0.1")
+        snapshot, native = Path(directory) / "catalog.json", Path(directory) / "metadata.json"
+        server = str(ROOT / "zig-out/bin/pg-gql-server")
+        subprocess.run([server], env=dict(base, PG_GQL_EXPORT_SCHEMA_FILE=str(snapshot)), check=True,
+                       stderr=subprocess.DEVNULL, timeout=60)
+        def convert(source, output):
+            return subprocess.run([str(ROOT / "zig-out/bin/pg-gql-import"), str(source), str(snapshot), str(output)],
+                                  capture_output=True, text=True, timeout=60)
+
+        imported = convert(exported, native)
+        if imported.returncode != 0:
+            sys.exit(f"import failed ({imported.returncode}):\n{imported.stdout}{imported.stderr}")
+
+        # The split YAML directory converts to the same project.
+        tree, again = Path(directory) / "tree", Path(directory) / "again.json"
+        split(tree, json.loads(exported.read_text())["metadata"])
+        from_tree = convert(tree, again)
+        assert from_tree.returncode == 0, from_tree.stdout + from_tree.stderr
+        assert again.read_text() == native.read_text(), "directory and JSON imports differ"
+
+        # A link out of the bundle is not followed.
+        (tree / "network.yaml").symlink_to(exported)
+        linked = convert(tree, Path(directory) / "linked.json")
+        assert linked.returncode == 1 and not (Path(directory) / "linked.json").exists(), linked.stdout
+
+        # A blocked project writes nothing.
+        broken = json.loads(exported.read_text())
+        broken["metadata"]["cron_triggers"] = [{"name": "nightly", "webhook": "http://x", "schedule": "* * * * *"}]
+        refused_input, refused_output = Path(directory) / "broken.json", Path(directory) / "refused.json"
+        refused_input.write_text(json.dumps(broken))
+        refused = convert(refused_input, refused_output)
+        assert refused.returncode == 2 and not refused_output.exists(), refused
+
+        # The two-source tenant corpus is outside what one server serves.
+        tenants = convert(ROOT / "test/corpus/tenants/v2-metadata.json", refused_output)
+        assert tenants.returncode == 2 and not refused_output.exists(), tenants
+        blocked = {e["path"] for e in json.loads(tenants.stdout)["entries"] if e["class"] == "blocked"}
+        assert "sources[1]" in blocked, sorted(blocked)
+
+        zig_port = free_port()
+        process = subprocess.Popen([server], env=dict(base, PG_GQL_METADATA_FILE=str(native), PG_GQL_LISTEN_PORT=zig_port),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        scope.callback(process.wait, timeout=10)
+        scope.callback(process.terminate)
+        zig_url = "http://127.0.0.1:" + zig_port
+        wait(lambda: process.poll() is None and http_ok(zig_url + "/readyz"), "pg-gql startup")
+
+        differences, run, refusals = [], 0, []
+        for user in (1, 2):
+            for case in CASES:
+                query = case.replace("ID", str(10 + user))
+                headers = {"x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": str(user)}
+                answers = [outcome(post(url + "/v1/graphql", {"query": query}, headers))
+                           for url in (hasura_url, zig_url)]
+                run += 1
+                if answers[0] == "refused":
+                    refusals.append((user, CASES.index(case)))
+                if answers[0] != answers[1]:
+                    differences.append((user, query, answers))
+        rows = [f"SELECT json_agg(t ORDER BY id) FROM {name} t" for name in ("account", "todo", "note", "shared")]
+        for query in rows:
+            if psql("hge", query) != psql("zig", query):
+                differences.append(("rows", query, [psql("hge", query), psql("zig", query)]))
+        for difference in differences:
+            print("DIFFERENT", difference)
+        if differences:
+            sys.exit(f"import e2e failed: {len(differences)} differences in {run} requests")
+        # Agreement means little if both refuse everything: only the forged owner is refused.
+        if refusals != [(user, case) for user in (1, 2) for case in (6, 8)]:
+            sys.exit(f"import e2e failed: unexpected refusals {refusals}")
+        print(f"import e2e passed: {run} requests and final rows agree")
+
+
+if __name__ == "__main__":
+    main()

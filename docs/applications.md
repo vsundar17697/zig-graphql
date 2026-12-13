@@ -112,6 +112,10 @@ process may run several, each with its own `Config.environment`.
 
 Non-scalar arguments, signal handling in `run`, and applying migrations. Apply them with your own tool.
 
+## Coming from Hasura v2
+
+[Import the metadata](importing.md).
+
 ## Gaps against the ownership contract
 
 Reviewed against [the foundation contract](production/foundation.md). The layout

@@ -108,6 +108,17 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const importer = b.addModule("importer", .{
+        .root_source_file = b.path("src/importer/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ndc_ir", .module = ndc_ir },
+            .{ .name = "schema", .module = schema },
+            .{ .name = "engine", .module = engine },
+        },
+    });
+
     // --- Public library: the package other Zig code depends on directly ---
 
     const pg_gql = b.addModule("pg_gql", .{
@@ -124,8 +135,21 @@ pub fn build(b: *std.Build) void {
             .{ .name = "executor", .module = executor },
             .{ .name = "graphql_schema", .module = graphql_schema },
             .{ .name = "engine", .module = engine },
+            .{ .name = "importer", .module = importer },
         },
     });
+
+    // --- Metadata import CLI ---
+
+    b.installArtifact(b.addExecutable(.{
+        .name = "pg-gql-import",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/importer/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},
+        }),
+    }));
 
     // --- C ABI shared library ---
 
@@ -181,7 +205,7 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run pure unit tests (no DB required)");
     const unit_test_modules = [_]*std.Build.Module{
-        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, engine, pg_gql, c_abi_mod, http_server_mod,
+        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, engine, importer, pg_gql, c_abi_mod, http_server_mod,
     };
     // Pin the LLVM backend for coverage instrumentation across CI targets.
     const fuzz_llvm = b.option(bool, "fuzz", "Use LLVM for coverage-guided fuzzing") orelse false;

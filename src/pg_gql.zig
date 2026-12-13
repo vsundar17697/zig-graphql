@@ -9,6 +9,7 @@ pub const query_builder = @import("query_builder");
 pub const executor = @import("executor");
 pub const graphql_schema = @import("graphql_schema");
 pub const engine = @import("engine");
+pub const importer = @import("importer");
 
 test {
     @import("std").testing.refAllDecls(@This());

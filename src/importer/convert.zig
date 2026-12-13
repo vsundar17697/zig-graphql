@@ -1,0 +1,889 @@
+//! Converts a Hasura v2 metadata export to native metadata for one catalog.
+//! Every input path is classified. Anything the native format cannot express
+//! exactly is blocked, and one blocked path means no output at all: a partial
+//! project could grant more than the source did.
+
+const std = @import("std");
+const schema = @import("schema");
+const engine = @import("engine");
+const load = @import("load.zig");
+
+const Value = std.json.Value;
+const ObjectMap = std.json.ObjectMap;
+const Allocator = std.mem.Allocator;
+const Grant = schema.metadata.SelectGrant;
+
+pub const Class = enum { converted, ignored, blocked };
+
+pub const Entry = struct { path: []const u8, class: Class, note: []const u8 = "" };
+
+pub const Report = struct {
+    /// Every path of the input is one of these or lies beneath one.
+    entries: []const Entry,
+    /// Environment variables the source reads. The deployment supplies them.
+    environment: []const []const u8,
+    /// Native metadata JSON. Null when anything is blocked.
+    metadata: ?[]const u8,
+
+    pub fn blocked(self: Report) usize {
+        var count: usize = 0;
+        for (self.entries) |entry| count += @intFromBool(entry.class == .blocked);
+        return count;
+    }
+};
+
+/// An object being read. Keys nobody takes are blocked by `finish`.
+const Fields = struct {
+    converter: *Converter,
+    path: []const u8,
+    map: ObjectMap,
+    taken: std.StringHashMapUnmanaged(void) = .empty,
+
+    fn at(self: *Fields, key: []const u8) Allocator.Error![]const u8 {
+        if (self.path.len == 0) return key;
+        return std.fmt.allocPrint(self.converter.arena, "{s}.{s}", .{ self.path, key });
+    }
+
+    fn take(self: *Fields, key: []const u8) Allocator.Error!?Value {
+        try self.taken.put(self.converter.arena, key, {});
+        return self.map.get(key);
+    }
+
+    fn mark(self: *Fields, key: []const u8, class: Class, note: []const u8) Allocator.Error!void {
+        if (self.map.contains(key)) try self.converter.mark(try self.at(key), class, note);
+    }
+
+    /// A feature that is fine to leave unused and blocks otherwise.
+    fn unused(self: *Fields, key: []const u8, note: []const u8) Allocator.Error!void {
+        const value = try self.take(key) orelse return;
+        try self.mark(key, if (isEmpty(value)) .ignored else .blocked, if (isEmpty(value)) "empty" else note);
+    }
+
+    fn ignore(self: *Fields, key: []const u8, note: []const u8) Allocator.Error!void {
+        _ = try self.take(key);
+        try self.mark(key, .ignored, note);
+    }
+
+    fn finish(self: *Fields) Allocator.Error!void {
+        for (self.map.keys()) |key| {
+            if (!self.taken.contains(key)) try self.converter.mark(try self.at(key), .blocked, "unknown key");
+        }
+    }
+};
+
+const Column = struct { name: []const u8, value: Value };
+
+/// What a permission on a table grants to one role.
+const Permission = struct { path: []const u8, body: Value };
+const Permissions = struct { select: ?Permission = null, insert: ?Permission = null, update: ?Permission = null, delete: ?Permission = null };
+
+const Relationship = struct {
+    /// The target table's index.
+    target: usize,
+    kind: @import("ndc_ir").RelationshipType,
+    columns: []const schema.metadata.Metadata.ColumnPair,
+};
+
+const Table = struct {
+    path: []const u8,
+    fields: Fields,
+    schema_name: []const u8,
+    name: []const u8,
+    /// How native metadata names the table: `t`, or `s.t` outside `public`.
+    tracked: []const u8,
+    /// The API name, which is v2's: `custom_name`, else the default.
+    collection: []const u8,
+    renamed: bool = false,
+    relationships: std.StringArrayHashMapUnmanaged(Relationship) = .empty,
+    roles: std.StringArrayHashMapUnmanaged(Permissions) = .empty,
+};
+
+/// What a row filter reads from the row being written.
+const Reads = struct {
+    /// The filtered table's index.
+    root: usize,
+    columns: std.StringHashMapUnmanaged(void) = .empty,
+    itself: bool = false,
+};
+
+const Converter = struct {
+    arena: Allocator,
+    catalog: schema.IntrospectionRows,
+    entries: std.ArrayListUnmanaged(Entry) = .empty,
+    environment: std.StringArrayHashMapUnmanaged(void) = .empty,
+    tables: std.ArrayListUnmanaged(Table) = .empty,
+    blocked: usize = 0,
+
+    fn mark(self: *Converter, path: []const u8, class: Class, note: []const u8) Allocator.Error!void {
+        self.blocked += @intFromBool(class == .blocked);
+        try self.entries.append(self.arena, .{ .path = path, .class = class, .note = note });
+    }
+
+    fn print(self: *Converter, comptime format: []const u8, args: anytype) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(self.arena, format, args);
+    }
+
+    fn fields(self: *Converter, value: Value, path: []const u8) Allocator.Error!?Fields {
+        if (value != .object) {
+            try self.mark(path, .blocked, "expected an object");
+            return null;
+        }
+        return .{ .converter = self, .path = path, .map = value.object };
+    }
+
+    fn items(self: *Converter, value: ?Value, path: []const u8) Allocator.Error![]const Value {
+        const present = value orelse return &.{};
+        if (present == .null) {
+            try self.mark(path, .ignored, "empty");
+            return &.{};
+        }
+        if (present != .array) {
+            try self.mark(path, .blocked, "expected a list");
+            return &.{};
+        }
+        if (present.array.items.len == 0) try self.mark(path, .ignored, "empty");
+        return present.array.items;
+    }
+
+    fn document(self: *Converter, root_value: Value) Allocator.Error!void {
+        var root = try self.fields(root_value, "") orelse return;
+        const version = try root.take("version") orelse .null;
+        if (version != .integer or version.integer != 3) {
+            try self.mark("version", .blocked, "only metadata version 3 is read");
+        } else try self.mark("version", .converted, "");
+
+        for ([_]struct { []const u8, []const u8 }{
+            .{ "cron_triggers", "scheduled jobs are not supported" },
+            .{ "actions", "actions are not imported" },
+            .{ "custom_types", "action types are not imported" },
+            .{ "action_types_sdl", "action types are not imported" },
+            .{ "remote_schemas", "remote schemas are not imported" },
+            .{ "inherited_roles", "inherited roles are not imported" },
+            .{ "query_collections", "query collections are not imported" },
+            .{ "allow_list", "allow lists are not imported" },
+            .{ "allowlist", "allow lists are not imported" },
+            .{ "rest_endpoints", "REST endpoints are not imported" },
+            .{ "api_limits", "API limits are deployment settings" },
+            .{ "network", "network settings are not imported" },
+            .{ "graphql_schema_introspection", "per-role introspection settings are not imported" },
+            .{ "metrics_config", "metrics settings are not imported" },
+            .{ "backend_configs", "backend settings are not imported" },
+            .{ "opentelemetry", "telemetry settings are not imported" },
+        }) |feature| try root.unused(feature[0], feature[1]);
+
+        const sources = try self.items(try root.take("sources"), "sources");
+        if (sources.len == 0) try self.mark("sources", .blocked, "no database source");
+        for (sources, 0..) |item, index| {
+            const path = try self.print("sources[{d}]", .{index});
+            if (index == 0) try self.source(item, path) else try self.mark(path, .blocked, "one database per server");
+        }
+        try root.finish();
+    }
+
+    fn source(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        try object.ignore("name", "the server has one database");
+        const kind = try object.take("kind") orelse .null;
+        const postgres = kind == .string and (std.mem.eql(u8, kind.string, "postgres") or std.mem.eql(u8, kind.string, "pg"));
+        try self.mark(try object.at("kind"), if (postgres) .converted else .blocked, if (postgres) "" else "only PostgreSQL sources are imported");
+        if (try object.take("configuration")) |configuration| try self.connection(configuration, try object.at("configuration"));
+        for ([_]struct { []const u8, []const u8 }{
+            .{ "customization", "root namespaces and name prefixes are not supported" },
+            .{ "functions", "tracked functions are not imported" },
+            .{ "native_queries", "native queries are not imported" },
+            .{ "logical_models", "logical models are not imported" },
+            .{ "stored_procedures", "stored procedures are not imported" },
+        }) |feature| try object.unused(feature[0], feature[1]);
+        const tables = try self.items(try object.take("tables"), try object.at("tables"));
+        for (tables, 0..) |table, index| try self.declare(table, try self.print("{s}.tables[{d}]", .{ path, index }));
+        try object.finish();
+    }
+
+    fn connection(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
+        var configuration = try self.fields(value, path) orelse return;
+        if (try configuration.take("connection_info")) |info_value| {
+            if (try self.fields(info_value, try configuration.at("connection_info"))) |found| {
+                var info = found;
+                if (try info.take("database_url")) |url| {
+                    const name = if (url == .object and url.object.count() == 1) url.object.get("from_env") else null;
+                    if (name != null and name.? == .string) {
+                        try self.environment.put(self.arena, name.?.string, {});
+                        try info.mark("database_url", .ignored, "set PG_GQL_DB_* from this environment variable");
+                    } else try info.mark("database_url", .blocked, "connection details are stored in metadata; use from_env");
+                }
+                const isolation = try info.take("isolation_level");
+                if (isolation) |level| {
+                    const committed = level == .string and std.mem.eql(u8, level.string, "read-committed");
+                    try info.mark("isolation_level", if (committed) .ignored else .blocked, if (committed) "the default" else "only read-committed is supported");
+                }
+                for ([_][]const u8{ "use_prepared_statements", "pool_settings", "ssl_configuration" }) |key|
+                    try info.ignore(key, "a deployment setting");
+                try info.finish();
+            }
+        }
+        for ([_][]const u8{ "read_replicas", "connection_template", "connection_set" }) |key|
+            try configuration.unused(key, "connection routing is not supported");
+        try configuration.finish();
+    }
+
+    /// First pass over one table: its names, without which nothing else resolves.
+    fn declare(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const identity = try object.take("table") orelse .null;
+        const named = tableName(identity) orelse return self.mark(path, .blocked, "expected table: {schema, name}");
+        const known = for (self.catalog.tables) |row| {
+            if (std.mem.eql(u8, row.schema_name, named.schema) and std.mem.eql(u8, row.table_name, named.name)) break true;
+        } else false;
+        if (!known) return self.mark(path, .blocked, "the table is not in the catalog");
+        if (self.find(named.schema, named.name) != null) return self.mark(path, .blocked, "the table is tracked twice");
+        try self.mark(try object.at("table"), .converted, "");
+
+        var table: Table = .{
+            .path = path,
+            .fields = object,
+            .schema_name = named.schema,
+            .name = named.name,
+            .tracked = if (std.mem.eql(u8, named.schema, "public")) named.name else try self.print("{s}.{s}", .{ named.schema, named.name }),
+            .collection = try schema.collectionName(self.arena, named.schema, named.name),
+        };
+        if (try table.fields.take("configuration")) |configuration| {
+            if (try self.fields(configuration, try table.fields.at("configuration"))) |found| {
+                var settings = found;
+                if (try settings.take("custom_name")) |custom| {
+                    if (custom == .string and custom.string.len != 0) {
+                        table.collection = custom.string;
+                        table.renamed = true;
+                        try settings.mark("custom_name", .converted, "");
+                    } else try settings.mark("custom_name", if (isEmpty(custom)) .ignored else .blocked, "expected a name");
+                }
+                for ([_][]const u8{ "custom_root_fields", "custom_column_names", "column_config" }) |key|
+                    try settings.unused(key, "custom field names are not supported");
+                try settings.ignore("comment", "descriptions are not published");
+                try settings.finish();
+            }
+        }
+        try self.tables.append(self.arena, table);
+    }
+
+    fn find(self: *Converter, schema_name: []const u8, name: []const u8) ?usize {
+        for (self.tables.items, 0..) |table, index| {
+            if (std.mem.eql(u8, table.schema_name, schema_name) and std.mem.eql(u8, table.name, name)) return index;
+        }
+        return null;
+    }
+
+    fn hasColumn(self: *Converter, table: *const Table, column: []const u8) bool {
+        for (self.catalog.columns) |row| {
+            if (std.mem.eql(u8, row.schema_name, table.schema_name) and std.mem.eql(u8, row.table_name, table.name) and
+                std.mem.eql(u8, row.column_name, column)) return true;
+        }
+        return false;
+    }
+
+    /// The foreign key of `from` on exactly these columns.
+    fn foreignKey(self: *Converter, from: *const Table, columns: []const []const u8) Allocator.Error!?struct {
+        schema_name: []const u8,
+        name: []const u8,
+        pairs: []const schema.metadata.Metadata.ColumnPair,
+    } {
+        for (self.catalog.foreign_keys) |candidate| {
+            if (!std.mem.eql(u8, candidate.schema_name, from.schema_name) or !std.mem.eql(u8, candidate.table_name, from.name)) continue;
+            var pairs: std.ArrayListUnmanaged(schema.metadata.Metadata.ColumnPair) = .empty;
+            var covered: usize = 0;
+            for (self.catalog.foreign_keys) |row| {
+                if (!std.mem.eql(u8, row.schema_name, from.schema_name) or !std.mem.eql(u8, row.table_name, from.name) or
+                    !std.mem.eql(u8, row.constraint_name, candidate.constraint_name)) continue;
+                try pairs.append(self.arena, .{ .source = row.column_name, .target = row.foreign_column_name });
+                covered += @intFromBool(contains(columns, row.column_name));
+            }
+            if (covered == columns.len and pairs.items.len == columns.len)
+                return .{ .schema_name = candidate.foreign_schema_name, .name = candidate.foreign_table_name, .pairs = pairs.items };
+        }
+        return null;
+    }
+
+    fn relationships(self: *Converter, index: usize) Allocator.Error!void {
+        const table = &self.tables.items[index];
+        for ([_]struct { []const u8, @import("ndc_ir").RelationshipType }{
+            .{ "object_relationships", .object }, .{ "array_relationships", .array },
+        }) |group| {
+            const list = try self.items(try table.fields.take(group[0]), try table.fields.at(group[0]));
+            for (list, 0..) |value, position| {
+                const path = try self.print("{s}.{s}[{d}]", .{ table.path, group[0], position });
+                var object = try self.fields(value, path) orelse continue;
+                const name = try object.take("name") orelse .null;
+                const using = try object.take("using") orelse .null;
+                try object.ignore("comment", "descriptions are not published");
+                try object.finish();
+                if (name != .string or table.relationships.contains(name.string)) {
+                    try self.mark(path, .blocked, "expected a unique name");
+                    continue;
+                }
+                const resolved = try self.join(index, group[1], using) orelse {
+                    try self.mark(path, .blocked, "the relationship does not resolve to a foreign key or mapping between tracked tables");
+                    continue;
+                };
+                try table.relationships.put(self.arena, name.string, resolved);
+                try self.mark(try object.at("name"), .converted, "");
+                try self.mark(try object.at("using"), .converted, "");
+            }
+        }
+    }
+
+    fn join(self: *Converter, index: usize, kind: @import("ndc_ir").RelationshipType, using: Value) Allocator.Error!?Relationship {
+        const table = &self.tables.items[index];
+        if (using != .object or using.object.count() != 1) return null;
+        if (using.object.get("manual_configuration")) |manual| {
+            if (manual != .object) return null;
+            for (manual.object.keys()) |key| {
+                if (!std.mem.eql(u8, key, "remote_table") and !std.mem.eql(u8, key, "column_mapping") and
+                    !(std.mem.eql(u8, key, "insertion_order") and manual.object.get(key).? == .null)) return null;
+            }
+            const named = tableName(manual.object.get("remote_table") orelse return null) orelse return null;
+            const target = self.find(named.schema, named.name) orelse return null;
+            const mapping = manual.object.get("column_mapping") orelse return null;
+            if (mapping != .object or mapping.object.count() == 0) return null;
+            var pairs: std.ArrayListUnmanaged(schema.metadata.Metadata.ColumnPair) = .empty;
+            for (mapping.object.keys(), mapping.object.values()) |from, to| {
+                if (to != .string or !self.hasColumn(table, from) or !self.hasColumn(&self.tables.items[target], to.string)) return null;
+                try pairs.append(self.arena, .{ .source = from, .target = to.string });
+            }
+            return .{ .target = target, .kind = kind, .columns = pairs.items };
+        }
+        const on = using.object.get("foreign_key_constraint_on") orelse return null;
+        // A column, or columns, of this table; or of another table pointing here.
+        if (on == .string or on == .array) {
+            if (kind != .object) return null;
+            const columns = try self.names(on) orelse return null;
+            const key = try self.foreignKey(table, columns) orelse return null;
+            const target = self.find(key.schema_name, key.name) orelse return null;
+            return .{ .target = target, .kind = kind, .columns = key.pairs };
+        }
+        if (on != .object or on.object.count() != 2) return null;
+        const named = tableName(on.object.get("table") orelse return null) orelse return null;
+        const target = self.find(named.schema, named.name) orelse return null;
+        const columns = try self.names(on.object.get("column") orelse on.object.get("columns") orelse return null) orelse return null;
+        const key = try self.foreignKey(&self.tables.items[target], columns) orelse return null;
+        if (!std.mem.eql(u8, key.schema_name, table.schema_name) or !std.mem.eql(u8, key.name, table.name)) return null;
+        const reversed = try self.arena.alloc(schema.metadata.Metadata.ColumnPair, key.pairs.len);
+        for (key.pairs, reversed) |pair, *out| out.* = .{ .source = pair.target, .target = pair.source };
+        return .{ .target = target, .kind = kind, .columns = reversed };
+    }
+
+    /// A string or a non-empty list of strings.
+    fn names(self: *Converter, value: Value) Allocator.Error!?[]const []const u8 {
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        switch (value) {
+            .string => |text| try out.append(self.arena, text),
+            .array => |list| for (list.items) |item| {
+                if (item != .string or contains(out.items, item.string)) return null;
+                try out.append(self.arena, item.string);
+            },
+            else => return null,
+        }
+        return if (out.items.len == 0) null else out.items;
+    }
+
+    fn permissions(self: *Converter, index: usize) Allocator.Error!void {
+        const table = &self.tables.items[index];
+        inline for (.{ "select", "insert", "update", "delete" }) |operation| {
+            const key = operation ++ "_permissions";
+            const list = try self.items(try table.fields.take(key), try table.fields.at(key));
+            for (list, 0..) |value, position| {
+                const path = try self.print("{s}.{s}[{d}]", .{ table.path, key, position });
+                var object = try self.fields(value, path) orelse continue;
+                const role = try object.take("role") orelse .null;
+                const body = try object.take("permission") orelse .null;
+                try object.ignore("comment", "descriptions are not published");
+                try object.finish();
+                if (role != .string or role.string.len == 0 or std.mem.eql(u8, role.string, "admin")) {
+                    try self.mark(path, .blocked, "expected a role other than admin");
+                    continue;
+                }
+                const entry = try table.roles.getOrPut(self.arena, role.string);
+                if (!entry.found_existing) entry.value_ptr.* = .{};
+                if (@field(entry.value_ptr, operation) != null) {
+                    try self.mark(path, .blocked, "the role has this permission twice");
+                    continue;
+                }
+                try self.mark(try object.at("role"), .converted, "");
+                @field(entry.value_ptr, operation) = .{ .path = try object.at("permission"), .body = body };
+            }
+        }
+    }
+
+    /// A v2 boolean expression as a native predicate, or null once blocked.
+    fn filter(self: *Converter, value: Value, index: usize, path: []const u8, depth: usize, reads: ?*Reads) Allocator.Error!?Value {
+        const table = &self.tables.items[index];
+        if (value != .object or depth >= 30) {
+            try self.mark(path, .blocked, "expected a filter object");
+            return null;
+        }
+        var out: ObjectMap = .empty;
+        var ok = true;
+        for (value.object.keys(), value.object.values()) |key, operand| {
+            const at = try self.print("{s}.{s}", .{ path, key });
+            if (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or")) {
+                if (operand != .array or operand.array.items.len == 0) {
+                    try self.mark(at, .blocked, "expected a non-empty list");
+                    ok = false;
+                    continue;
+                }
+                var terms = std.json.Array.init(self.arena);
+                for (operand.array.items, 0..) |term, position| {
+                    const child = try self.filter(term, index, try self.print("{s}[{d}]", .{ at, position }), depth + 1, reads);
+                    if (child) |converted| try terms.append(converted) else ok = false;
+                }
+                try out.put(self.arena, key, .{ .array = terms });
+            } else if (std.mem.eql(u8, key, "_not")) {
+                if (try self.filter(operand, index, at, depth + 1, reads)) |child| try out.put(self.arena, key, child) else ok = false;
+            } else if (self.hasColumn(table, key)) {
+                if (reads) |found| {
+                    if (index == found.root) try found.columns.put(self.arena, key, {});
+                }
+                if (try self.comparisons(operand, at)) |converted| try out.put(self.arena, key, converted) else ok = false;
+            } else if (table.relationships.get(key)) |relationship| {
+                if (reads) |found| {
+                    if (index == found.root) {
+                        for (relationship.columns) |pair| try found.columns.put(self.arena, pair.source, {});
+                    }
+                    // Another row of this table is read, possibly the one updated.
+                    found.itself = found.itself or relationship.target == found.root;
+                }
+                if (try self.filter(operand, relationship.target, at, depth + 1, reads)) |child| try out.put(self.arena, key, child) else ok = false;
+            } else {
+                try self.mark(at, .blocked, "not a column, relationship or supported operator");
+                ok = false;
+            }
+        }
+        return if (ok) .{ .object = out } else null;
+    }
+
+    fn comparisons(self: *Converter, value: Value, path: []const u8) Allocator.Error!?Value {
+        if (value != .object or value.object.count() == 0) {
+            try self.mark(path, .blocked, "expected operators");
+            return null;
+        }
+        var out: ObjectMap = .empty;
+        var ok = true;
+        for (value.object.keys(), value.object.values()) |operator, operand| {
+            const at = try self.print("{s}.{s}", .{ path, operator });
+            const converted: ?Value = if (std.mem.eql(u8, operator, "_is_null"))
+                if (operand == .bool) operand else null
+            else if (oneOf(operator, &.{ "_eq", "_neq", "_gt", "_gte", "_lt", "_lte" }))
+                try self.operandOf(operand)
+            else if (oneOf(operator, &.{ "_in", "_nin" })) blk: {
+                // v2 session lists are Postgres array literals; native claims are JSON.
+                if (operand != .array) break :blk null;
+                var list = std.json.Array.init(self.arena);
+                for (operand.array.items) |item| {
+                    const element = try self.operandOf(item) orelse break :blk null;
+                    if (element == .object) break :blk null;
+                    try list.append(element);
+                }
+                break :blk .{ .array = list };
+            } else null;
+            if (converted) |found| {
+                try out.put(self.arena, operator, found);
+            } else {
+                try self.mark(at, .blocked, "unsupported operator or value");
+                ok = false;
+            }
+        }
+        return if (ok) .{ .object = out } else null;
+    }
+
+    /// A literal, or `{"session": name}` for a session variable.
+    fn operandOf(self: *Converter, value: Value) Allocator.Error!?Value {
+        switch (value) {
+            .integer, .float, .bool => return value,
+            .string => |text| {
+                if (!isSession(text)) return value;
+                const claim = try std.ascii.allocLowerString(self.arena, text);
+                if (!schema.metadata.validSessionClaimName(claim)) return null;
+                var bound: ObjectMap = .empty;
+                try bound.put(self.arena, "session", .{ .string = claim });
+                return .{ .object = bound };
+            },
+            else => return null,
+        }
+    }
+
+    /// Explicit, existing columns. v2's `*` would grant columns added later.
+    fn columnList(self: *Converter, object: *Fields, index: usize) Allocator.Error!?[]const []const u8 {
+        const value = try object.take("columns") orelse .null;
+        const path = try object.at("columns");
+        if (value == .string and std.mem.eql(u8, value.string, "*")) {
+            try self.mark(path, .blocked, "wildcard columns; list them");
+            return null;
+        }
+        const list = try self.names(value) orelse {
+            try self.mark(path, .blocked, "expected a non-empty column list");
+            return null;
+        };
+        for (list) |column| if (!self.hasColumn(&self.tables.items[index], column)) {
+            try self.mark(path, .blocked, "a column is not in the catalog");
+            return null;
+        };
+        try self.mark(path, .converted, "");
+        return list;
+    }
+
+    const Presets = struct {
+        fixed: std.json.ArrayHashMap(Value) = .{},
+        session: std.json.ArrayHashMap([]const u8) = .{},
+        /// Column to converted operand.
+        all: ObjectMap = .empty,
+    };
+
+    fn presets(self: *Converter, object: *Fields, index: usize) Allocator.Error!?Presets {
+        var out: Presets = .{};
+        const value = try object.take("set") orelse return out;
+        const path = try object.at("set");
+        if (value == .null or (value == .object and value.object.count() == 0)) {
+            try self.mark(path, .ignored, "empty");
+            return out;
+        }
+        if (value != .object) {
+            try self.mark(path, .blocked, "expected column presets");
+            return null;
+        }
+        for (value.object.keys(), value.object.values()) |column, preset| {
+            const operand = try self.operandOf(preset) orelse {
+                try self.mark(path, .blocked, "unsupported preset value");
+                return null;
+            };
+            if (!self.hasColumn(&self.tables.items[index], column)) {
+                try self.mark(path, .blocked, "a preset column is not in the catalog");
+                return null;
+            }
+            try out.all.put(self.arena, column, operand);
+            if (operand == .object) {
+                try out.session.map.put(self.arena, column, operand.object.get("session").?.string);
+            } else try out.fixed.map.put(self.arena, column, operand);
+        }
+        try self.mark(path, .converted, "");
+        return out;
+    }
+
+    fn without(self: *Converter, columns: []const []const u8, preset: ObjectMap) Allocator.Error![]const []const u8 {
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (columns) |column| if (!preset.contains(column)) try out.append(self.arena, column);
+        return out.items;
+    }
+
+    fn backend(self: *Converter, object: *Fields) Allocator.Error!void {
+        const value = try object.take("backend_only") orelse return;
+        const off = value == .bool and !value.bool;
+        try self.mark(try object.at("backend_only"), if (off) .ignored else .blocked, if (off) "the default" else "backend-only permissions are not supported");
+    }
+
+    fn selectGrant(self: *Converter, index: usize, role: []const u8, permission: Permission, reads: *Reads) Allocator.Error!?struct { grant: Grant, filter: Value } {
+        const table = &self.tables.items[index];
+        var object = try self.fields(permission.body, permission.path) orelse return null;
+        const columns = try self.columnList(&object, index);
+        const condition = if (try object.take("filter")) |value|
+            try self.filter(value, index, try object.at("filter"), 0, reads)
+        else blk: {
+            try self.mark(permission.path, .blocked, "a select permission needs a filter");
+            break :blk null;
+        };
+        try object.mark("filter", .converted, "");
+        var grant: Grant = .{ .collection = table.collection, .columns = columns orelse &.{} };
+        if (try object.take("limit")) |limit| {
+            if (limit == .integer and limit.integer >= 0 and limit.integer <= std.math.maxInt(u32)) {
+                grant.limit = @intCast(limit.integer);
+                try object.mark("limit", .converted, "");
+            } else try object.mark("limit", if (limit == .null) .ignored else .blocked, "expected a row count");
+        }
+        if (try object.take("allow_aggregations")) |allow| {
+            grant.allow_aggregates = allow == .bool and allow.bool;
+            try object.mark("allow_aggregations", if (allow == .bool) .converted else .blocked, "");
+        }
+        // v2 limits returned rows only; the engine also limits what aggregates count.
+        if (grant.limit != null and (grant.allow_aggregates or grant.limit.? == 0))
+            try self.mark(try object.at("limit"), .blocked, "a row limit with aggregates, or of zero, behaves differently");
+        try object.unused("computed_fields", "computed fields are not supported");
+        try object.unused("query_root_fields", "restricting root fields is not supported; ignoring it would widen access");
+        try object.ignore("subscription_root_fields", "subscriptions are not provided");
+        try object.finish();
+
+        var allowed: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (table.relationships.keys(), table.relationships.values()) |name, relationship| {
+            const target = self.tables.items[relationship.target].roles.get(role) orelse continue;
+            if (target.select != null) try allowed.append(self.arena, name);
+        }
+        grant.relationships = allowed.items;
+        return .{ .grant = grant, .filter = condition orelse return null };
+    }
+
+    /// One role's grant on one table. The native format has one row scope, so
+    /// every v2 filter and check must reduce to the select filter.
+    fn grantFor(self: *Converter, index: usize, role: []const u8, granted: Permissions) Allocator.Error!?Grant {
+        const select = granted.select orelse {
+            for ([_]?Permission{ granted.insert, granted.update, granted.delete }) |write| {
+                if (write) |permission| try self.mark(permission.path, .blocked, "writes need a select permission for the same role");
+            }
+            return null;
+        };
+        var reads: Reads = .{ .root = index };
+        const selected = try self.selectGrant(index, role, select, &reads) orelse return null;
+        var grant = selected.grant;
+        const scope = selected.filter;
+        const writes = granted.insert != null or granted.update != null or granted.delete != null;
+        // Writes need a stated scope, even the one that admits every row.
+        if (writes or scope.object.count() != 0) grant.predicate = scope;
+
+        if (granted.insert) |permission| {
+            var object = try self.fields(permission.body, permission.path) orelse return null;
+            const columns = try self.columnList(&object, index);
+            const set = try self.presets(&object, index);
+            const check_value = try object.take("check") orelse .null;
+            const check = if (check_value == .null) Value{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
+            try self.backend(&object);
+            try object.finish();
+            if (columns != null and set != null and check != null) {
+                grant.insert_columns = try self.without(columns.?, set.?.all);
+                grant.insert_presets = set.?.fixed;
+                grant.insert_session_presets = set.?.session;
+                if (equal(check.?, scope)) {
+                    try object.mark("check", .converted, "");
+                } else if (try self.literals(check.?)) |fixed| {
+                    if (guaranteed(scope, set.?.all, fixed)) {
+                        grant.insert_check = fixed;
+                        try object.mark("check", .converted, "");
+                    } else try object.mark("check", .blocked, "rows the insert check admits could fall outside the select filter");
+                } else try object.mark("check", .blocked, "the insert check differs from the select filter");
+                if (grant.insert_columns.?.len == 0) try self.mark(permission.path, .blocked, "every insert column is preset");
+            }
+        }
+
+        if (granted.update) |permission| {
+            var object = try self.fields(permission.body, permission.path) orelse return null;
+            const columns = try self.columnList(&object, index);
+            const set = try self.presets(&object, index);
+            const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
+            const check_value = try object.take("check") orelse .null;
+            const check: ?Value = if (check_value == .null) .{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
+            try self.backend(&object);
+            try object.finish();
+            const same = condition != null and equal(condition.?, scope);
+            try object.mark("filter", if (same) .converted else .blocked, if (same) "" else "the update filter differs from the select filter");
+            if (columns != null and set != null and check != null) {
+                grant.update_columns = try self.without(columns.?, set.?.all);
+                grant.update_presets = set.?.fixed;
+                grant.update_session_presets = set.?.session;
+                // The engine requires updated rows to stay inside the scope.
+                const stays = keeps(scope, reads, grant.update_columns.?, set.?.all);
+                if (equal(check.?, scope) and scope.object.count() != 0) {
+                    try object.mark("check", .converted, "");
+                } else if (try self.literals(check.?)) |fixed| {
+                    if (stays) {
+                        grant.update_check = fixed;
+                        try object.mark("check", .converted, "");
+                    } else try self.mark(permission.path, .blocked, "v2 lets this update move a row outside the filter; the engine does not");
+                } else try object.mark("check", .blocked, "the update check differs from the select filter");
+                if (grant.update_columns.?.len == 0) try self.mark(permission.path, .blocked, "every update column is preset");
+            }
+        }
+
+        if (granted.delete) |permission| {
+            var object = try self.fields(permission.body, permission.path) orelse return null;
+            const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
+            try self.backend(&object);
+            try object.finish();
+            const same = condition != null and equal(condition.?, scope);
+            try object.mark("filter", if (same) .converted else .blocked, if (same) "" else "the delete filter differs from the select filter");
+            grant.allow_delete = same;
+        }
+        return grant;
+    }
+
+    /// `{column: {_eq: literal}, ...}` as fixed values, else null.
+    fn literals(self: *Converter, condition: Value) Allocator.Error!?std.json.ArrayHashMap(Value) {
+        var out: std.json.ArrayHashMap(Value) = .{};
+        for (condition.object.keys(), condition.object.values()) |column, comparison| {
+            if (comparison != .object or comparison.object.count() != 1) return null;
+            const value = comparison.object.get("_eq") orelse return null;
+            if (value == .object) return null;
+            try out.map.put(self.arena, column, value);
+        }
+        return out;
+    }
+
+    fn run(self: *Converter, bundle: load.Bundle) Allocator.Error!?[]const u8 {
+        for (bundle.unread) |file| try self.mark(file, .blocked, "the file is not part of the metadata");
+        try self.document(bundle.metadata);
+        for (0..self.tables.items.len) |index| try self.relationships(index);
+        for (0..self.tables.items.len) |index| try self.permissions(index);
+
+        var roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant)) = .empty;
+        for (0..self.tables.items.len) |index| {
+            const table = &self.tables.items[index];
+            for (table.roles.keys(), table.roles.values()) |role, granted| {
+                const grant = try self.grantFor(index, role, granted) orelse continue;
+                const entry = try roles.getOrPut(self.arena, role);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(self.arena, grant);
+            }
+            for ([_]struct { []const u8, []const u8 }{
+                .{ "event_triggers", "event triggers are not imported" },
+                .{ "computed_fields", "computed fields are not supported" },
+                .{ "remote_relationships", "remote relationships are not imported" },
+                .{ "apollo_federation_config", "federation is not supported" },
+                .{ "is_enum", "enum tables are not supported" },
+            }) |feature| try table.fields.unused(feature[0], feature[1]);
+            try table.fields.finish();
+        }
+        if (self.blocked != 0) return null;
+        return self.assemble(roles);
+    }
+
+    fn assemble(self: *Converter, roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant))) Allocator.Error!?[]const u8 {
+        var metadata: schema.metadata.Metadata = .{ .version = 1, .tables = &.{} };
+        const tracked = try self.arena.alloc([]const u8, self.tables.items.len);
+        for (self.tables.items, tracked) |table, *out| {
+            out.* = table.tracked;
+            if (table.renamed) try metadata.collection_names.map.put(self.arena, table.tracked, table.collection);
+        }
+        metadata.tables = tracked;
+        if (tracked.len == 0) {
+            try self.mark("sources", .blocked, "no tracked tables");
+            return null;
+        }
+
+        // Relationships the engine derives from foreign keys are not declared again.
+        const derived = schema.buildTrackedSchemaModel(self.arena, self.catalog, .{
+            .tables = tracked,
+            .collection_names = metadata.collection_names,
+        }) catch |err| {
+            try self.mark("sources[0].tables", .blocked, try self.print("the catalog cannot be compiled: {t}", .{err}));
+            return null;
+        };
+        var declared: std.ArrayListUnmanaged(schema.metadata.Metadata.Relationship) = .empty;
+        for (self.tables.items) |table| {
+            for (table.relationships.keys(), table.relationships.values()) |name, relationship| {
+                const target = self.tables.items[relationship.target].collection;
+                const existing = if (derived.relationships.get(table.collection)) |map| map.get(name) else null;
+                if (existing) |found| {
+                    var same = found.relationship_type == relationship.kind and std.mem.eql(u8, found.target_collection, target) and
+                        found.column_mapping.count() == relationship.columns.len;
+                    for (relationship.columns) |pair| {
+                        const mapped = found.column_mapping.get(pair.source) orelse "";
+                        same = same and std.mem.eql(u8, mapped, pair.target);
+                    }
+                    if (!same) try self.mark(table.path, .blocked, try self.print("relationship {s} differs from the one derived from a foreign key", .{name}));
+                    continue;
+                }
+                try declared.append(self.arena, .{ .source = table.collection, .name = name, .target = target, .kind = relationship.kind, .columns = relationship.columns });
+            }
+        }
+        metadata.relationships = declared.items;
+        const list = try self.arena.alloc(schema.metadata.Role, roles.count());
+        for (roles.keys(), roles.values(), list) |name, grants, *out| out.* = .{ .name = name, .select = grants.items };
+        metadata.roles = list;
+        if (self.blocked != 0) return null;
+
+        const json = try std.json.Stringify.valueAlloc(self.arena, metadata, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
+        // The engine has the last word, so nothing is written that would not start.
+        const parsed = schema.metadata.parse(self.arena, json) catch |err| return self.rejected(err);
+        _ = engine.compileProject(self.arena, self.catalog, null, parsed) catch |err| return self.rejected(err);
+        return json;
+    }
+
+    fn rejected(self: *Converter, err: anyerror) Allocator.Error!?[]const u8 {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        try self.mark("sources[0]", .blocked, try self.print("the engine rejects the converted project: {t}", .{err}));
+        return null;
+    }
+};
+
+fn tableName(value: Value) ?struct { schema: []const u8, name: []const u8 } {
+    if (value != .object or value.object.count() != 2) return null;
+    const namespace = value.object.get("schema") orelse return null;
+    const name = value.object.get("name") orelse return null;
+    if (namespace != .string or name != .string) return null;
+    return .{ .schema = namespace.string, .name = name.string };
+}
+
+/// Unset in every way v2 writes it.
+fn isEmpty(value: Value) bool {
+    return switch (value) {
+        .null => true,
+        .bool => |set| !set,
+        .string => |text| text.len == 0,
+        .array => |list| list.items.len == 0,
+        .object => |object| for (object.values()) |item| {
+            if (!isEmpty(item)) break false;
+        } else true,
+        else => false,
+    };
+}
+
+fn isSession(text: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(text, "x-hasura-");
+}
+
+fn oneOf(value: []const u8, allowed: []const []const u8) bool {
+    return contains(allowed, value);
+}
+
+fn contains(list: []const []const u8, value: []const u8) bool {
+    for (list) |item| if (std.mem.eql(u8, item, value)) return true;
+    return false;
+}
+
+fn equal(a: Value, b: Value) bool {
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+    return switch (a) {
+        .null => true,
+        .bool => |value| value == b.bool,
+        .integer => |value| value == b.integer,
+        .float => |value| value == b.float,
+        .number_string => |value| std.mem.eql(u8, value, b.number_string),
+        .string => |value| std.mem.eql(u8, value, b.string),
+        .array => |list| list.items.len == b.array.items.len and for (list.items, b.array.items) |x, y| {
+            if (!equal(x, y)) break false;
+        } else true,
+        .object => |object| object.count() == b.object.count() and for (object.keys(), object.values()) |key, x| {
+            if (!equal(x, b.object.get(key) orelse break false)) break false;
+        } else true,
+    };
+}
+
+/// Whether presets and fixed checks alone place a new row inside `scope`.
+fn guaranteed(scope: Value, preset: ObjectMap, fixed: std.json.ArrayHashMap(Value)) bool {
+    for (scope.object.keys(), scope.object.values()) |column, comparison| {
+        if (comparison != .object or comparison.object.count() != 1) return false;
+        const wanted = comparison.object.get("_eq") orelse return false;
+        const supplied = preset.get(column) orelse fixed.map.get(column) orelse return false;
+        if (!equal(wanted, supplied)) return false;
+    }
+    return true;
+}
+
+/// Whether an update of these columns cannot move a row out of `scope`.
+fn keeps(scope: Value, reads: Reads, writable: []const []const u8, preset: ObjectMap) bool {
+    if (reads.itself) return false;
+    var columns = reads.columns.keyIterator();
+    while (columns.next()) |column| {
+        if (contains(writable, column.*)) return false;
+        if (preset.get(column.*)) |supplied| {
+            const comparison = scope.object.get(column.*) orelse return false;
+            const wanted = if (comparison == .object) comparison.object.get("_eq") else null;
+            if (wanted == null or !equal(wanted.?, supplied)) return false;
+        }
+    }
+    return true;
+}
+
+/// `bundle` and `catalog` must outlive the report, which lives in `arena`.
+pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.IntrospectionRows) Allocator.Error!Report {
+    var converter: Converter = .{ .arena = arena, .catalog = catalog };
+    const metadata = try converter.run(bundle);
+    return .{
+        .entries = converter.entries.items,
+        .environment = converter.environment.keys(),
+        .metadata = if (converter.blocked == 0) metadata else null,
+    };
+}
