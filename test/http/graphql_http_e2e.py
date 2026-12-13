@@ -169,7 +169,7 @@ def main():
         assert len(send([first] * 10)[2]) == 10
 
         # Coercion and request errors keep their status per media type.
-        for accept, expected in ((JSON, 200), (GRAPHQL, 422)):
+        for accept, expected in ((JSON, 200), (GRAPHQL, 400)):
             status, headers, answer = send({"query": READ, "variables": {"id": "one"}}, headers={"Accept": accept})
             assert status == expected and answer["errors"] and "data" not in answer, (status, answer)
             assert headers.get_content_type() == accept, headers

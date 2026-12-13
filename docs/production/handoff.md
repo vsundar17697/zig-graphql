@@ -1,13 +1,13 @@
 # Execution handoff
 
-**2026-12-13 · G0/G2 · Next: G2 exit, then G3.01**
+**2026-12-13 · G0/G2 · Next: G3.02**
 
-**State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.07, G0.10, G1.01–G1.13, G2.01–G2.05, G2.07–G2.13. Partial: G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback.
+**State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.07, G0.10, G1.01–G1.13, G2.01–G2.05, G2.07–G2.13, G3.01. Partial: G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback.
 
 **Blockers.** Push not authorized (CI). G0.06, and with it G0.09, needs permission to fetch Todo (learn-graphql da7eeb0) and UW Flow (fa9f11d) sources.
 
-**Next action.** Rehearse the G2 exit on a substitute app (import twice, match digests, reject a stale revision, restore the old bundle); it stays open until Todo is available, as does G2.06 (G0.06). Then G3.01 GraphQL over HTTP.
+**Next action.** G3.02 GraphQL semantics: compare each role's introspection and validation with v2 (directives, variables, fragments, paths, null propagation). The G2 exit is rehearsed on substitutes and stays open until Todo (G0.06), as does G2.06.
 
-**Verify.** `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; `python3 test/replay/replay.py`; `python3 test/corpus/tenants.py`; `python3 test/import/import_e2e.py`; `python3 test/cli/cli_e2e.py`; `python3 test/cli/scaffold_e2e.py`; `python3 test/cli/isolation_e2e.py`; `python3 test/cli/standard_e2e.py`; `python3 test/cli/dev_e2e.py`.
+**Verify.** `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; `python3 test/replay/replay.py`; `python3 test/corpus/tenants.py`; `python3 test/import/import_e2e.py`; `python3 test/cli/cli_e2e.py`; `python3 test/cli/scaffold_e2e.py`; `python3 test/cli/isolation_e2e.py`; `python3 test/cli/standard_e2e.py`; `python3 test/cli/dev_e2e.py`; `python3 test/http/graphql_http_e2e.py`.
 
 **Jobs.** None. Return to [MISSION.md](../../MISSION.md) on resume.

@@ -247,7 +247,8 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     }
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const coerced = pg_gql.graphql_schema.resolveOperation(a, &document, operation_name, variables, inputs) catch |err| {
-        return respondRequestError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to resolve operation", err));
+        // GraphQL over HTTP asks for 400 when variables cannot be coerced.
+        return respondRequestError(reply, a, if (media != .legacy) .bad_request else .ok, try errMessage(a, "failed to resolve operation", err));
     };
 
     const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| {

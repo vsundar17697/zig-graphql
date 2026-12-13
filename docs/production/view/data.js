@@ -1162,7 +1162,7 @@ const project = {
    "tasks": [
     {
      "id": "G3.01",
-     "state": "Planned",
+     "state": "Verified",
      "name": "GraphQL HTTP · A1",
      "test": "Verify /v1/graphql methods, batching, persisted queries, headers, errors and compression. Reject legacy aliases.",
      "edge": "GET mutations, invalid media, partial batch, coercion status."
@@ -1622,6 +1622,14 @@ const project = {
    "lesson": "Substitute evidence does not close a pilot gate.",
    "link": "../../test/cli/cli_e2e.py",
    "id": "G2.13"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`/v1/graphql` is the only GraphQL path. Batches of up to 10 run in order with per-entry errors and a total response cap; declared documents run by SHA-256 and never by client registration; large answers gzip. `test/http/graphql_http_e2e.py`: GET mutation by text and hash, old path, malformed and oversized batch, partial batch, hash mismatch, ungranted declared document, coercion status, request encoding, cap before a write. `graphql-http` 1.22.4 audit: 60 ok, 0 warnings, run locally. No allowlist (G3.10), no rate limit. CI not run",
+   "lesson": "An alias kept for convenience is a second contract.",
+   "link": "../../test/http/graphql_http_e2e.py",
+   "id": "G3.01"
   },
   {
    "date": "2026-12-13",
