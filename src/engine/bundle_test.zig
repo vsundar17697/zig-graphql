@@ -66,7 +66,7 @@ test "order of maps, sets and catalog rows does not change the bundle" {
     try std.testing.expectEqualStrings(golden, &first.bundle);
 }
 
-const golden = "9df5b10d416d99ca2e3bb2daad67504deba549e3e09144a1a8f5554f812430e1";
+const golden = "cfb2ecf22ca807c762bda40ea14d76945fdeaea1b4406ab4a9480e3e73a00d3a";
 
 test "a change of meaning changes exactly the digests it touches" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -96,12 +96,20 @@ test "a change of meaning changes exactly the digests it touches" {
     try std.testing.expectEqualStrings(&before.roles[1].sdl, &after.roles[1].sdl);
     try std.testing.expect(!std.mem.eql(u8, &before.roles[1].policy, &after.roles[1].policy));
 
+    // A join no role uses still changes what the operator reads.
+    const trail =
+        \\{"version":1,"tables":["todo","account"],"relationships":[{"source":"account","name":"trail","target":"todo","kind":"array","columns":[{"source":"id","target":"user_id"}]}]}
+    ;
+    const unused = try manifest(arena, keyless, trail);
+    const redirected = try manifest(arena, keyless, try std.mem.replaceOwned(u8, arena, trail, "\"target\":\"user_id\"", "\"target\":\"id\""));
+    try std.testing.expect(!std.mem.eql(u8, &unused.bundle, &redirected.bundle));
+
     // A new column: the catalog moves, the role's view does not.
     var wider = rows;
     wider.columns = try std.mem.concat(arena, schema.ColumnRow, &.{ rows.columns, &.{.{ .table_name = "todo", .column_name = "secret", .pg_type = "text", .nullable = true }} });
     const grown = try manifest(arena, wider, project);
     try std.testing.expect(!std.mem.eql(u8, &base.catalog, &grown.catalog));
-    try std.testing.expect(!std.mem.eql(u8, &base.admin_sdl, &grown.admin_sdl));
+    try std.testing.expect(!std.mem.eql(u8, &base.admin, &grown.admin));
     try std.testing.expectEqualDeep(base.roles[1].sdl, grown.roles[1].sdl);
     try std.testing.expectEqualDeep(base.roles[1].policy, grown.roles[1].policy);
 }

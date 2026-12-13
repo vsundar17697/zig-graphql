@@ -1081,7 +1081,7 @@ const project = {
     },
     {
      "id": "G2.04",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Revision activation",
      "test": "Stale apply conflicts. Invalid candidate leaves prior generation active. Bound old generations.",
      "edge": "Concurrent publishers, slow reader, revoked role, drift."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`/revision` on the management listener swaps metadata by compare-and-swap. Stale and invalid candidates change nothing, a held request keeps its revision while new ones see the revoked column, a second swap is refused while it drains, one of two racing publishers loses, a restart serves what was activated, and drift reads additive or breaking. Removing request pinning or the revision check fails the test. Limits: per replica, drift on demand only, no revision history or revert (G2.05). macOS ARM64; CI not run",
+   "lesson": "Pin once, before routing, so one request never sees two revisions.",
+   "link": "../../src/engine/revision.zig",
+   "id": "G2.04"
   },
   {
    "date": "2026-12-13",

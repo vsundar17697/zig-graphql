@@ -1,0 +1,96 @@
+//! `GET` and `POST /revision` on the management listener: what is active, how
+//! far the database has moved from it, and activation of new metadata.
+//! Activation names the revision it replaces, so two publishers cannot both win.
+
+const std = @import("std");
+const pg_gql = @import("pg_gql");
+const routes = @import("routes.zig");
+const admin_auth = @import("admin_auth.zig");
+const Server = @import("server.zig").Server;
+
+const Generation = pg_gql.engine.revision.Generation;
+const Digest = pg_gql.engine.bundle.Digest;
+
+pub const max_body = 1024 * 1024 + 4096;
+
+/// How the database compares with what the active revision was compiled from.
+/// `additive` changes the catalog but no role's view, rules or operation.
+pub const Drift = enum { none, additive, breaking };
+
+fn sameContracts(a: pg_gql.engine.bundle.Manifest, b: pg_gql.engine.bundle.Manifest) bool {
+    if (a.roles.len != b.roles.len or a.operations.len != b.operations.len) return false;
+    for (a.roles, b.roles) |x, y| {
+        if (!std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, &x.sdl, &y.sdl) or
+            !std.mem.eql(u8, &x.policy, &y.policy)) return false;
+    }
+    for (a.operations, b.operations) |x, y| {
+        if (!std.mem.eql(u8, x.name, y.name) or !std.mem.eql(u8, &x.contract, &y.contract)) return false;
+    }
+    return true;
+}
+
+/// Recompiles the active metadata against the database as it is now.
+fn drift(server: *Server, io: std.Io, active: *Generation) Drift {
+    const candidate = server.compile(io, active.metadata) catch return .breaking;
+    defer candidate.destroy();
+    if (std.mem.eql(u8, &candidate.manifest.catalog, &active.manifest.catalog)) return .none;
+    return if (sameContracts(candidate.manifest, active.manifest)) .additive else .breaking;
+}
+
+fn reply(request: *std.http.Server.Request, status: std.http.Status, value: anytype) !void {
+    var buffer: [512]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try std.json.Stringify.value(value, .{}, &out);
+    return routes.respondJson(request, out.buffered(), status);
+}
+
+pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
+    routes.observed.route = .management;
+    const method = request.head.method;
+    var credentials: admin_auth.Credentials = .{};
+    var browser = false;
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| {
+        credentials.add(header);
+        browser = browser or std.ascii.eqlIgnoreCase(header.name, "origin");
+    }
+    // Without a secret there is no one to authorize, so there is no route.
+    const secret = server.context.admin_secret orelse return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
+    if (browser or credentials.authorization != null or !credentials.authenticate(secret) or
+        (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
+        return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
+
+    if (method == .GET) {
+        const active = server.revisions.pin(io);
+        defer server.revisions.unpin(io, active);
+        const status = server.revisions.status(io);
+        return reply(request, .ok, .{ .revision = status.revision, .draining = status.draining, .drift = drift(server, io, active) });
+    }
+    if (method != .POST) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET, POST");
+
+    const length = request.head.content_length orelse
+        return routes.respondJson(request, "{\"error\":\"Content-Length required\"}", .length_required);
+    if (length > max_body) return routes.respondJson(request, "{\"error\":\"request body too large\"}", .payload_too_large);
+    var arena = std.heap.ArenaAllocator.init(server.allocator);
+    defer arena.deinit();
+    var read_buffer: [4096]u8 = undefined;
+    const body = request.readerExpectNone(&read_buffer).readAlloc(arena.allocator(), @intCast(length)) catch
+        return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
+    const Body = struct { expected: []const u8, metadata: std.json.Value };
+    const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch
+        return routes.respondJson(request, "{\"error\":\"expected {\\\"expected\\\":revision,\\\"metadata\\\":{}}\"}", .bad_request);
+    const metadata = try std.json.Stringify.valueAlloc(arena.allocator(), parsed.metadata, .{ .whitespace = .indent_1 });
+
+    const revision = server.activate(io, parsed.expected, metadata) catch |err| switch (err) {
+        error.RevisionConflict, error.RevisionDraining, error.NotFileBacked => return reply(request, .conflict, .{
+            .@"error" = @errorName(err),
+            .revision = server.revisions.status(io).revision,
+        }),
+        // The candidate is at fault; what was active still is.
+        else => {
+            std.log.warn("rejected a candidate revision: {t}", .{err});
+            return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err) });
+        },
+    };
+    return reply(request, .ok, .{ .revision = revision, .draining = server.revisions.status(io).draining });
+}

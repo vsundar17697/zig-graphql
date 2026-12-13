@@ -447,3 +447,186 @@ test "telemetry: events correlate a failure, and a dead exporter costs only even
     running.stop();
     stopped = true;
 }
+
+/// Keeps its request open until released.
+const Hold = struct {
+    entered: std.atomic.Value(bool) = .init(false),
+    released: std.atomic.Value(bool) = .init(false),
+
+    fn run(ctx: *engine.Context) anyerror!void {
+        const self: *Hold = @ptrCast(@alignCast(ctx.state.?));
+        self.entered.store(true, .release);
+        while (!self.released.load(.acquire)) pause();
+        try ctx.set("done", .{ .bool = true });
+    }
+
+    fn pause() void {
+        _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 5 * std.time.ns_per_ms }, null);
+    }
+};
+
+fn sql(allocator: std.mem.Allocator, statement: []const u8) !void {
+    const connection = try pg_gql.pg_wire.Connection.connect(allocator, fixture.options());
+    defer connection.close();
+    var result = try connection.query(statement, &.{});
+    result.deinit();
+}
+
+fn probeMetadata(a: std.mem.Allocator, roles: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(a, "{{\"version\":1,\"tables\":[\"revision_probe\"],\"roles\":[{s}]}}", .{roles});
+}
+
+const reader_both = "{\"name\":\"reader\",\"select\":[{\"collection\":\"revision_probe\",\"columns\":[\"id\",\"name\"]}]}";
+const reader_id = "{\"name\":\"reader\",\"select\":[{\"collection\":\"revision_probe\",\"columns\":[\"id\"]}]}";
+
+fn revisionOf(response: []const u8) ![]const u8 {
+    const marker = "\"revision\":\"";
+    const start = (std.mem.indexOf(u8, response, marker) orelse return error.NoRevision) + marker.len;
+    return response[start..][0..64];
+}
+
+fn publishRequest(a: std.mem.Allocator, io: std.Io, port: u16, expected: []const u8, metadata: []const u8) ![]u8 {
+    const body = try std.fmt.allocPrint(a, "{{\"expected\":\"{s}\",\"metadata\":{s}}}", .{ expected, metadata });
+    return send(a, io, port, "POST", "/revision", body);
+}
+
+const Racer = struct {
+    running: *server.Server,
+    io: std.Io,
+    expected: []const u8,
+    metadata: []const u8,
+    outcome: anyerror!void = {},
+
+    fn publish(self: *Racer) void {
+        if (self.running.activate(self.io, self.expected, self.metadata)) |_| {} else |err| self.outcome = err;
+    }
+};
+
+test "revisions: activation is compare-and-swap, atomic and bounded" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    try sql(allocator, "DROP TABLE IF EXISTS revision_probe");
+    try sql(allocator, "CREATE TABLE revision_probe (id integer PRIMARY KEY, name text)");
+    defer sql(allocator, "DROP TABLE IF EXISTS revision_probe") catch {};
+    try sql(allocator, "INSERT INTO revision_probe VALUES (1, 'kept')");
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "metadata.json", .data = try probeMetadata(a, reader_both) });
+    var env = try environment(a, "0");
+    _ = env.swapRemove("PG_GQL_TRACKED_TABLES");
+    try env.put(a, "PG_GQL_METADATA_FILE", try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/metadata.json", .{tmp.sub_path}));
+    try env.put(a, "PG_GQL_MANAGEMENT_PORT", "0");
+
+    var hold: Hold = .{};
+    const modules: []const engine.Module = &.{.{ .id = "holding", .commands = &.{.{
+        .name = "hold",
+        .kind = .query,
+        .result = &.{.{ .name = "done", .type = .Boolean }},
+        .state = &hold,
+        .run = Hold.run,
+    }} }};
+    const running = (try server.Server.start(allocator, .{ .environment = &env, .modules = modules })).?;
+    defer running.stop();
+    // A failed assertion must not leave the held request running.
+    defer hold.released.store(true, .release);
+    const port = portOf(running);
+    const manage = running.management_listener.?.socket.address.getPort();
+    const reader = "x-hasura-admin-secret: app-secret\r\nx-hasura-role: reader\r\n";
+    const names = "{\"query\":\"{revision_probe{id name}}\"}";
+    const ids = "{\"query\":\"{revision_probe{id}}\"}";
+
+    // Only the operator sees revisions, and only on the management listener.
+    try expectContains(try send(a, io, port, "GET", "/revision", ""), "404 Not Found");
+    try expectContains(try exchange(a, io, manage, "GET", "/revision", "", ""), "401 Unauthorized");
+    try expectContains(try exchange(a, io, manage, "GET", "/revision", reader, ""), "401 Unauthorized");
+    const first = try send(a, io, manage, "GET", "/revision", "");
+    try expectContains(first, "\"drift\":\"none\"");
+    const one = try revisionOf(first);
+
+    // A stale or broken candidate changes nothing.
+    try expectContains(try publishRequest(a, io, manage, &@as([64]u8, @splat('0')), try probeMetadata(a, reader_id)), "RevisionConflict");
+    const broken = "{\"name\":\"reader\",\"select\":[{\"collection\":\"revision_probe\",\"columns\":[\"absent\"]}]}";
+    try expectContains(try publishRequest(a, io, manage, one, try probeMetadata(a, broken)), "InvalidGrant");
+    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, names), "\"name\":\"kept\"");
+    try expectContains(try send(a, io, manage, "GET", "/revision", ""), one);
+
+    // A slow request keeps the revision it started under.
+    const Slow = struct {
+        fn run(shared_io: std.Io, public: u16, response: *[512]u8, length: *usize) void {
+            var own = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer own.deinit();
+            const text = send(own.allocator(), shared_io, public, "POST", "/graphql", "{\"query\":\"{hold{done}}\"}") catch return;
+            length.* = @min(text.len, response.len);
+            @memcpy(response[0..length.*], text[0..length.*]);
+        }
+    };
+    var held: [512]u8 = undefined;
+    var held_length: usize = 0;
+    const slow_request = try std.Thread.spawn(.{}, Slow.run, .{ io, port, &held, &held_length });
+    var joined = false;
+    defer if (!joined) {
+        hold.released.store(true, .release);
+        slow_request.join();
+    };
+    while (!hold.entered.load(.acquire)) Hold.pause();
+
+    const narrowed = try publishRequest(a, io, manage, one, try probeMetadata(a, reader_id));
+    try expectContains(narrowed, "\"draining\":true");
+    const two = try revisionOf(narrowed);
+    // New requests see the narrowed role at once.
+    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, names), "\"errors\"");
+    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, ids), "\"id\":1");
+    // Old revisions do not pile up behind a slow request.
+    try expectContains(try publishRequest(a, io, manage, two, try probeMetadata(a, reader_both)), "RevisionDraining");
+    hold.released.store(true, .release);
+    slow_request.join();
+    joined = true;
+    try expectContains(held[0..held_length], "\"done\":true");
+    // The reply precedes the release of the pin by a moment.
+    var attempts: usize = 0;
+    while (running.revisions.status(io).draining and attempts < 400) : (attempts += 1) Hold.pause();
+    try expectContains(try send(a, io, manage, "GET", "/revision", ""), "\"draining\":false");
+
+    // Revoking the role takes effect with the activation.
+    const revoked = try publishRequest(a, io, manage, two, try probeMetadata(a, ""));
+    const three = try revisionOf(revoked);
+    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, ids), "403 Forbidden");
+
+    // What was activated is what a restart serves.
+    const restarted = (try server.Server.start(allocator, .{ .environment = &env, .modules = modules })).?;
+    try std.testing.expectEqualStrings(three, &restarted.revisions.status(io).revision);
+    restarted.stop();
+
+    // Two publishers of the same revision: one wins.
+    var racers = [_]Racer{
+        .{ .running = running, .io = io, .expected = three, .metadata = try probeMetadata(a, reader_both) },
+        .{ .running = running, .io = io, .expected = three, .metadata = try probeMetadata(a, reader_id) },
+    };
+    const threads = [_]std.Thread{
+        try std.Thread.spawn(.{}, Racer.publish, .{&racers[0]}),
+        try std.Thread.spawn(.{}, Racer.publish, .{&racers[1]}),
+    };
+    for (threads) |thread| thread.join();
+    var lost: usize = 0;
+    for (racers) |racer| racer.outcome catch |err| {
+        try std.testing.expectEqual(error.RevisionConflict, err);
+        lost += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), lost);
+
+    // The database can move underneath an active revision.
+    const four = try publishRequest(a, io, manage, &running.revisions.status(io).revision, try probeMetadata(a, reader_both));
+    _ = try revisionOf(four);
+    try sql(allocator, "ALTER TABLE revision_probe ADD COLUMN note text");
+    try expectContains(try send(a, io, manage, "GET", "/revision", ""), "\"drift\":\"additive\"");
+    try sql(allocator, "ALTER TABLE revision_probe DROP COLUMN name");
+    try expectContains(try send(a, io, manage, "GET", "/revision", ""), "\"drift\":\"breaking\"");
+    try expectContains(try publishRequest(a, io, manage, try revisionOf(four), try probeMetadata(a, reader_both)), "InvalidGrant");
+}

@@ -1,7 +1,7 @@
 """Import what Hasura v2 exports, then compare the two engines (G2.01).
 
 A two-table owner-scoped project is applied to the pinned Hasura, exported,
-converted with pg-gql-import and served by pg-gql from its own copy of the
+converted with `pg-gql import` and served by pg-gql from its own copy of the
 database. Two users run the same reads and writes on both; responses and final
 rows must agree.
 

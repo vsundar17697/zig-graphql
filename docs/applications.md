@@ -112,6 +112,31 @@ process may run several, each with its own `Config.environment`.
 
 Non-scalar arguments, signal handling in `run`, and applying migrations. Apply them with your own tool.
 
+## Activating metadata
+
+With `PG_GQL_METADATA_FILE`, a management listener and an admin secret, new
+metadata replaces the old without a restart. Read the active revision:
+
+```bash
+curl -H "x-hasura-admin-secret: $PG_GQL_ADMIN_SECRET" http://127.0.0.1:$PG_GQL_MANAGEMENT_PORT/revision
+```
+
+`POST /revision` with `{"expected": "<revision>", "metadata": {...}}` compiles
+the metadata against the database as it is now. It activates it only if
+`expected` still names the active revision.
+
+| Answer | Meaning |
+|---|---|
+| 200 | Active for new requests, and written to the metadata file |
+| 409 `RevisionConflict` | Someone else published first; review again |
+| 409 `RevisionDraining` | Requests still run under an earlier revision |
+| 422 | The candidate is invalid; nothing changed |
+
+A request finishes under the revision it started with. Wait for
+`"draining": false` before treating a revoked permission as gone. `drift` is
+`none`, `additive` or `breaking`, and is computed when you ask. It does not
+affect readiness. Each replica is activated separately.
+
 ## Coming from Hasura v2
 
 [Import the metadata](importing.md).

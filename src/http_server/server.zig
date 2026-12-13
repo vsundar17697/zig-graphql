@@ -104,11 +104,17 @@ fn jwtConfig(app: Config) !?@import("jwt.zig").Config {
 pub const Server = struct {
     allocator: std.mem.Allocator,
     config: Config,
-    /// Startup settings and the compiled schema.
+    /// Startup settings. Each revision owns its own schema.
     arena: std.heap.ArenaAllocator,
     threaded: std.Io.Threaded,
     pool: pg_gql.pg_wire.Pool,
-    project: pg_gql.engine.Project = undefined,
+    revisions: pg_gql.engine.revision.Active = undefined,
+    /// Held across activation, so the file and the pointer change together.
+    publishing: std.Io.Mutex = .init,
+    tracked_tables: ?[]const []const u8 = null,
+    metadata_path: []const u8 = "",
+    snapshot_path: []const u8 = "",
+    has_tenancy: bool = false,
     metrics: @import("metrics.zig").Metrics = .{},
     tenancy: pg_gql.engine.Tenancy = undefined,
     context: routes.ServerContext = undefined,
@@ -245,44 +251,34 @@ pub const Server = struct {
         errdefer self.pool.deinit();
         self.pool.acquire_timeout_ms = try app.positive(u32, "PG_GQL_POOL_WAIT_MS", 5_000);
 
-        const metadata = if (metadata_path.len > 0) try loadMetadata(allocator, a, io, metadata_path) else null;
-        const tables = if (metadata) |config| config.tables else tracked_tables;
-        const rows = if (snapshot_path.len != 0) blk: {
-            const json = try std.Io.Dir.cwd().readFileAlloc(io, snapshot_path, a, .limited(pg_gql.schema.snapshot.max_bytes));
-            break :blk try pg_gql.schema.snapshot.parse(a, json);
-        } else blk: {
-            var lease = try self.pool.acquire(io);
-            defer lease.release(io);
-            break :blk try pg_gql.executor.introspectRowsWithScope(a, lease.conn, tables != null);
-        };
-        const declarations = if (metadata) |config| config.roles else &.{};
-        if (declarations.len > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
-        // Built once at startup, never per request (see
-        // docs/decisions/0013-graphql-type-system.md). Embedded hosts use the same call.
-        self.project = try pg_gql.engine.compileProject(a, rows, tracked_tables, metadata);
-        try self.project.publishCommands(a, app.modules);
-        const roles = self.project.roles;
-        // Two replicas with the same digest serve the same contract.
-        std.log.info("bundle {s}", .{(try pg_gql.engine.bundle.manifest(a, &self.project, rows)).bundle});
-        std.log.info("loaded {d} collection(s) from {s}", .{ self.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
-
-        const anonymous_role = if (anonymous_role_name) |name| blk: {
-            const role = roles.getPtr(name) orelse return error.UnknownAnonymousRole;
-            if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
-            break :blk role;
-        } else null;
+        self.tracked_tables = tracked_tables;
+        self.metadata_path = metadata_path;
+        self.snapshot_path = snapshot_path;
         const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
             const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1024 * 1024));
             break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);
         } else null;
         if (tenancy) |value| {
             if (jwt == null) return error.TenancyRequiresJwt;
-            if (anonymous_role != null) return error.TenancyRefusesAnonymous;
+            if (anonymous_role_name != null) return error.TenancyRefusesAnonymous;
             self.tenancy = value;
-            self.project.model.requires_tenant = true;
+            self.has_tenancy = true;
         }
+        // Embedded hosts compile with the same calls.
+        const metadata = if (metadata_path.len != 0)
+            try std.Io.Dir.cwd().readFileAlloc(io, metadata_path, a, .limited(1024 * 1024))
+        else
+            null;
+        const generation = try self.compile(io, metadata);
+        var published = false;
+        defer if (!published) generation.destroy();
+        if (generation.project.roles.count() > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
+        // Two replicas with the same digest serve the same contract.
+        std.log.info("bundle {s}", .{generation.manifest.bundle});
+        std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
-            const json = try pg_gql.schema.snapshot.serialize(a, rows, &self.project.model);
+            const rows = try self.catalog(io, a, metadata != null or tracked_tables != null);
+            const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
             try file.file.writeStreamingAll(io, json);
@@ -295,20 +291,21 @@ pub const Server = struct {
         self.context = .{
             .metrics = &self.metrics,
             .pool = &self.pool,
-            .schema_model = &self.project.model,
-            .type_system = &self.project.types,
+            // Each request binds the revision it pinned.
+            .schema_model = undefined,
+            .type_system = undefined,
             .admin_secret = admin_secret,
-            .roles = roles,
-            .commands = self.project.commands,
             .routes = app.routes,
             .tenancy = if (tenancy != null) &self.tenancy else null,
             .graphql = app.graphql,
-            .anonymous_role = anonymous_role,
             .jwt = jwt,
             .cors_origins = cors_origins,
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             .dev_mode = dev_mode,
         };
+        self.revisions = .{ .current = generation };
+        published = true;
+        errdefer self.revisions.deinit();
         self.management_context = self.context;
         self.management_context.surface = .management;
         self.management_context.open_metrics = management_loopback;
@@ -363,11 +360,70 @@ pub const Server = struct {
         return true;
     }
 
+    fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool) !pg_gql.schema.IntrospectionRows {
+        if (self.snapshot_path.len != 0) {
+            const json = try std.Io.Dir.cwd().readFileAlloc(io, self.snapshot_path, arena, .limited(pg_gql.schema.snapshot.max_bytes));
+            return pg_gql.schema.snapshot.parse(arena, json);
+        }
+        var lease = try self.pool.acquire(io);
+        defer lease.release(io);
+        return pg_gql.executor.introspectRowsWithScope(arena, lease.conn, tracked);
+    }
+
+    /// Everything a revision needs, checked against the database as it is now.
+    /// The caller owns the result until it publishes it.
+    pub fn compile(self: *Server, io: std.Io, metadata: ?[]const u8) !*pg_gql.engine.revision.Generation {
+        const generation = try pg_gql.engine.revision.Generation.create(self.allocator);
+        errdefer generation.destroy();
+        const arena = generation.arena.allocator();
+        generation.metadata = if (metadata) |text| try arena.dupe(u8, text) else null;
+        const config = if (generation.metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
+        const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null);
+        generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
+        try generation.project.publishCommands(arena, self.config.modules);
+        generation.project.model.requires_tenant = self.has_tenancy;
+        generation.manifest = try pg_gql.engine.bundle.manifest(arena, &generation.project, rows);
+        if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
+            const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
+            if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
+            generation.anonymous = role;
+        }
+        return generation;
+    }
+
+    /// Replaces the active revision, or leaves it untouched. `expected` is the
+    /// revision the caller reviewed. The metadata file is rewritten first, so a
+    /// restart serves what was activated.
+    pub fn activate(self: *Server, io: std.Io, expected: []const u8, metadata: []const u8) !pg_gql.engine.bundle.Digest {
+        if (self.metadata_path.len == 0) return error.NotFileBacked;
+        self.publishing.lockUncancelable(io);
+        defer self.publishing.unlock(io);
+        const status = self.revisions.status(io);
+        if (!std.mem.eql(u8, &status.revision, expected)) return error.RevisionConflict;
+        if (status.draining) return error.RevisionDraining;
+
+        const candidate = try self.compile(io, metadata);
+        var published = false;
+        defer if (!published) candidate.destroy();
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, self.metadata_path, .{ .replace = true });
+        defer file.deinit(io);
+        try file.file.writeStreamingAll(io, metadata);
+        try file.file.sync(io);
+        const revision = candidate.manifest.bundle;
+        try file.replace(io);
+        // Only activation publishes, and it holds `publishing`.
+        self.revisions.publish(io, candidate, expected) catch unreachable;
+        published = true;
+        std.log.info("bundle {s}", .{revision});
+        return revision;
+    }
+
     /// Stops admitting, finishes the requests in progress, then stops services
     /// and frees the server.
     pub fn stop(self: *Server) void {
         self.drain();
         self.stopServices();
+        self.revisions.deinit();
         self.pool.deinit();
         self.threaded.deinit();
         self.arena.deinit();
@@ -571,7 +627,7 @@ fn handleConnection(
             request.head.keep_alive = false;
             return routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
         }
-        routes.handle(self.allocator, io, &request, ctx) catch |err| {
+        serveRequest(self, io, &request, ctx) catch |err| {
             if (stream_writer.timed_out) {
                 _ = ctx.metrics.write_timeouts.fetchAdd(1, .monotonic);
                 return;
@@ -581,6 +637,22 @@ fn handleConnection(
         if (DeadlineReader.timedOut(&stream_reader.interface)) _ = ctx.metrics.read_timeouts.fetchAdd(1, .monotonic);
         if (!request.head.keep_alive or http_server.reader.state != .ready) return;
     }
+}
+
+/// One request sees one revision, from routing to the last byte.
+fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ctx: *const routes.ServerContext) !void {
+    // Pins for itself: activation must not wait for its own request.
+    if (ctx.surface == .management and std.mem.eql(u8, request.head.target, "/revision"))
+        return @import("revision_route.zig").handle(self, io, request);
+    const generation = self.revisions.pin(io);
+    defer self.revisions.unpin(io, generation);
+    var pinned = ctx.*;
+    pinned.schema_model = &generation.project.model;
+    pinned.type_system = &generation.project.types;
+    pinned.roles = generation.project.roles;
+    pinned.commands = generation.project.commands;
+    pinned.anonymous_role = generation.anonymous;
+    return routes.handle(self.allocator, io, request, &pinned);
 }
 
 // `run`'s body (where `routes` is actually referenced) isn't analyzed by

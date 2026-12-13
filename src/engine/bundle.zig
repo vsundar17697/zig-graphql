@@ -26,8 +26,8 @@ pub const Manifest = struct {
     compiler: []const u8 = compiler,
     /// Tracked tables as the database describes them.
     catalog: Digest,
-    /// Names and joins the operator sees, then each role's view and rules.
-    admin_sdl: Digest,
+    /// Names and joins the operator sees.
+    admin: Digest,
     roles: []const RoleDigest,
     operations: []const OperationDigest,
     /// Over everything above.
@@ -211,6 +211,19 @@ fn operationDigest(arena: Allocator, command: *const commands.Command) !Digest {
     }));
 }
 
+fn adminDigest(arena: Allocator, project: *const engine.Project) !Digest {
+    var used: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var collections = project.model.relationships.iterator();
+    while (collections.next()) |entry| {
+        var names = entry.value_ptr.keyIterator();
+        while (names.next()) |name| _ = try joins(arena, &project.model, &used, entry.key_ptr.*, name.*);
+    }
+    return digest(try canonical(arena, .{
+        .sdl = try sdlDigest(arena, &project.types),
+        .joins = try sorted(arena, used.keys()),
+    }));
+}
+
 /// `rows` is the catalog `project` was compiled from. Borrows from `arena`.
 pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.IntrospectionRows) !Manifest {
     const model = &project.model;
@@ -239,7 +252,7 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
             .primary_keys = try rowSet(arena, schema.PrimaryKeyRow, rows.primary_keys, model),
             .conflict_constraints = try rowSet(arena, schema.ConflictConstraintRow, rows.conflict_constraints, model),
         })),
-        .admin_sdl = try sdlDigest(arena, &project.types),
+        .admin = try adminDigest(arena, project),
         .roles = roles.items,
         .operations = operations.items,
     };
@@ -247,7 +260,7 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .format = out.format,
         .compiler = out.compiler,
         .catalog = out.catalog,
-        .admin_sdl = out.admin_sdl,
+        .admin = out.admin,
         .roles = out.roles,
         .operations = out.operations,
     }));

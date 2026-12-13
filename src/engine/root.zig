@@ -40,6 +40,7 @@ pub const Project = struct {
 
 pub const tenancy = @import("tenancy.zig");
 pub const bundle = @import("bundle.zig");
+pub const revision = @import("revision.zig");
 pub const Tenancy = tenancy.Tenancy;
 
 fn admit(model: *const schema.SchemaModel, session: ?Session) error{TenantRequired}!void {
@@ -175,4 +176,5 @@ test {
 test {
     _ = @import("drift_test.zig");
     _ = @import("bundle_test.zig");
+    _ = revision;
 }
