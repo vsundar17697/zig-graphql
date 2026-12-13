@@ -7,6 +7,9 @@
 //!   describe <metadata> <catalog> [--role r] [--after token] [--limit n]
 //!   plan     <current metadata> <candidate metadata> <catalog>
 //!   test     <metadata> <catalog> <cases.json>
+//! An application that owns its feature source:
+//!   new      <dir> --engine <engine checkout>
+//!   upgrade  <dir> [--engine <engine checkout>]
 //! Against a management listener, with PG_GQL_ADMIN_SECRET:
 //!   status   <url>
 //!   export   <url> [revision]
@@ -20,6 +23,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const importer = pg_gql.importer;
 const project = @import("project.zig");
+const scaffold = @import("scaffold.zig");
 const Remote = @import("remote.zig").Remote;
 
 const usage =
@@ -28,6 +32,8 @@ const usage =
     \\       pg-gql describe <metadata> <catalog> [--role r] [--after token] [--limit n]
     \\       pg-gql plan <current> <candidate> <catalog>
     \\       pg-gql test <metadata> <catalog> <cases.json>
+    \\       pg-gql new <dir> --engine <path>
+    \\       pg-gql upgrade <dir> [--engine <path>]
     \\       pg-gql status|export <url> [revision]
     \\       pg-gql apply <url> <metadata> --expect <revision>
     \\       pg-gql revert <url> <revision> --expect <revision>
@@ -95,6 +101,15 @@ const Cli = struct {
             // No cases prove nothing.
             return if (failed == 0 and outcomes.len != 0) 0 else 2;
         }
+        if (eql(u8, command, "new") and args.len == 1) if (options.get("engine")) |engine| {
+            try self.print(try scaffold.create(self.arena, self.io, args[0], engine));
+            return 0;
+        };
+        if (eql(u8, command, "upgrade") and args.len == 1) {
+            const report = try scaffold.upgrade(self.arena, self.io, args[0], options.get("engine"));
+            try self.print(report);
+            return if (report.conflicts == 0) 0 else 2;
+        }
         if (eql(u8, command, "status") and args.len == 1)
             return self.answer(try (try self.remote(args[0])).send("/revision", null));
         if (eql(u8, command, "export") and (args.len == 1 or args.len == 2)) {
@@ -151,7 +166,7 @@ pub fn main(init: std.process.Init) !u8 {
     while (index < arguments.len) : (index += 1) {
         const argument: []const u8 = arguments[index];
         if (std.mem.startsWith(u8, argument, "--")) {
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {
@@ -171,7 +186,7 @@ pub fn main(init: std.process.Init) !u8 {
         // A diagnostic a program can read, not a trace.
         try cli.print(.{ .@"error" = @errorName(err) });
         return switch (err) {
-            error.StalePageToken, error.UnknownRole => 2,
+            error.StalePageToken, error.UnknownRole, error.DirectoryNotEmpty, error.UnknownScaffold, error.EnginePinNotFound => 2,
             else => 1,
         };
     };

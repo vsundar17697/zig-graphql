@@ -9,7 +9,7 @@ const rules = @import("rules.zig");
 const engine = pg_gql.engine;
 const QueryParam = pg_gql.executor.QueryParam;
 
-pub const module: engine.Module = .{ .id = "reservations", .commands = &.{ .{
+pub const module: engine.Module = .{ .id = "reservations", .api = 1, .commands = &.{ .{
     .name = "reserveSeat",
     .arguments = &.{ .{ .name = "seat_id", .type = .Int }, .{ .name = "quantity", .type = .Int } },
     .result = &.{.{ .name = "reservation_id", .type = .Int }},

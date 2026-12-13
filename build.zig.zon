@@ -10,5 +10,10 @@
         "src",
         "test",
         "README.md",
+        "examples/reservations/build.zig",
+        "examples/reservations/build.zig.zon",
+        "examples/reservations/migrations",
+        "examples/reservations/project",
+        "examples/reservations/src",
     },
 }

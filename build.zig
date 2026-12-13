@@ -1,5 +1,17 @@
 const std = @import("std");
 
+/// The feature source an application owns. Each is also listed in
+/// src/cli/scaffold.zig and published by build.zig.zon.
+const starter_files = [_][]const u8{
+    "build.zig",
+    "build.zig.zon",
+    "migrations/0001_reservations.sql",
+    "project/metadata.json",
+    "src/main.zig",
+    "src/features/reservations/module.zig",
+    "src/features/reservations/rules.zig",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -139,17 +151,21 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    // --- Project CLI: import and bundle ---
+    // --- Project CLI ---
 
-    b.installArtifact(b.addExecutable(.{
-        .name = "pg-gql",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/cli/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},
-        }),
-    }));
+    const cli = b.createModule(.{
+        .root_source_file = b.path("src/cli/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},
+    });
+    // `pg-gql new` copies the example application.
+    for (starter_files) |file| {
+        cli.addAnonymousImport(b.fmt("starter/{s}", .{file}), .{
+            .root_source_file = b.path(b.fmt("examples/reservations/{s}", .{file})),
+        });
+    }
+    b.installArtifact(b.addExecutable(.{ .name = "pg-gql", .root_module = cli }));
 
     // --- C ABI shared library ---
 

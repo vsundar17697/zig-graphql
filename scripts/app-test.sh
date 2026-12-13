@@ -14,7 +14,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/engine" "$work/app"
 paths="$(sed -n '/\.paths = \.{/,/}/s/^ *"\(.*\)",$/\1/p' build.zig.zon)"
-for path in $paths; do cp -R "$path" "$work/engine/$path"; done
+for path in $paths; do mkdir -p "$work/engine/$(dirname "$path")"; cp -R "$path" "$work/engine/$path"; done
 for path in build.zig build.zig.zon src project migrations; do cp -R "examples/reservations/$path" "$work/app/$path"; done
 sed 's|\.path = "\.\./\.\."|.path = "../engine"|' examples/reservations/build.zig.zon >"$work/app/build.zig.zon"
 (cd "$work/app" && zig build test && zig build)

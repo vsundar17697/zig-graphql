@@ -1102,7 +1102,7 @@ const project = {
     },
     {
      "id": "G2.07",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Editable feature source",
      "test": "Scaffold an app, add a feature, edit it and upgrade the pinned engine without overwrites.",
      "edge": "Reinstall, dirty files, incompatible descriptor."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`pg-gql new` copies the starter with a digest record; the result builds and tests. `upgrade` leaves edited, deleted and doubly-changed files alone, offers the new file beside them, repins only the engine path, and refuses a newer record or a non-empty directory. Modules declare `api`; another contract is refused. The engine pin is a path: a release URL and hash need publication. macOS ARM64; CI not run",
+   "lesson": "Record what was offered, not what is on disk, so an edit is always detectable.",
+   "link": "../../test/cli/scaffold_e2e.py",
+   "id": "G2.07"
   },
   {
    "date": "2026-12-13",

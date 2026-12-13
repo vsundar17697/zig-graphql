@@ -52,8 +52,13 @@ pub const Command = struct {
     run: *const fn (*Context) anyerror!void,
 };
 
+/// Bumped when a module written for the previous shape would misbehave.
+pub const module_api = 1;
+
 pub const Module = struct {
     id: []const u8,
+    /// The contract the module was written for.
+    api: u32 = 1,
     /// Ids of modules that must also be registered.
     requires: []const []const u8 = &.{},
     commands: []const Command = &.{},
@@ -175,6 +180,8 @@ pub const Commands = struct {
 
 pub const PublishError = std.mem.Allocator.Error || error{
     DuplicateModule,
+    /// Written for another module contract.
+    IncompatibleModule,
     MissingModule,
     DependencyCycle,
     InvalidCommand,
@@ -211,6 +218,7 @@ fn checkDependencies(modules: []const Module, marks: []Mark, index: usize) Publi
 fn checkModules(arena: std.mem.Allocator, modules: []const Module) PublishError!void {
     for (modules, 0..) |module, index| {
         if (findModule(modules, module.id) != index) return error.DuplicateModule;
+        if (module.api != module_api) return error.IncompatibleModule;
     }
     const marks = try arena.alloc(Mark, modules.len);
     @memset(marks, .unvisited);
@@ -495,6 +503,7 @@ test "commands: missing modules, cycles, collisions and unknown roles are refuse
     const Case = struct { modules: []const Module, expected: PublishError };
     const cases = [_]Case{
         .{ .modules = &.{ .{ .id = "a" }, .{ .id = "a" } }, .expected = error.DuplicateModule },
+        .{ .modules = &.{.{ .id = "a", .api = module_api + 1 }}, .expected = error.IncompatibleModule },
         .{ .modules = &.{.{ .id = "a", .requires = &.{"b"} }}, .expected = error.MissingModule },
         .{ .modules = &.{ .{ .id = "a", .requires = &.{"b"} }, .{ .id = "b", .requires = &.{"a"} } }, .expected = error.DependencyCycle },
         .{ .modules = &.{ .{ .id = "a", .commands = &.{good} }, .{ .id = "b", .commands = &.{good} } }, .expected = error.SchemaCollision },

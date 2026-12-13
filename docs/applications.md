@@ -37,6 +37,24 @@ Grant a role no generated write on the tables a command guards, so the command
 is the only way in. Keep rules that need no I/O in their own files and test
 them with `zig test`.
 
+## Starting an app
+
+```bash
+pg-gql new my-app --engine path/to/pg-gql
+```
+
+The app owns every file it gets. Later:
+
+```bash
+pg-gql upgrade my-app
+```
+
+`upgrade` replaces only files you have not edited. Where both you and the
+starter changed a file, yours stays, the new one is written under
+`my-app/.pg-gql/upgrade/`, and the command exits 2 until they match. `--engine`
+repins the engine. Keep `.pg-gql/scaffold.json` in version control. A module
+declares `.api`; the server refuses one written for another contract.
+
 ## REST and Zig bindings
 
 Set `Command.rest` to bind the same operation to `POST` or `GET` under
@@ -178,8 +196,6 @@ and boundary hold. These parts of the contract are not met:
 
 | Contract | Today | Gate |
 |---|---|---|
-| Modules declare a version; incompatible versions are rejected | Id, dependencies and commands only | G2.07 |
-| Starter copied once with origin and digest; upgrade diffs | Copy the example by hand | G2.07 |
-| Fixtures live in the app | The example's database test is in the engine's `test/app/` | G2.07 |
+| Fixtures live in the app | The example's database test is in the engine's `test/app/` | G2.08 |
 | One command provisions, migrates and starts | Apply `migrations/` with `psql` | G2.08, G3.12 |
 | Deploy and roll back an app with its bundle | No bundle or release manifest | G2.04, G3 |
