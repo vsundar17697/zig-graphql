@@ -183,7 +183,7 @@ test "inline arguments follow generated inputs and reject the retired insert arg
     }
     for ([_][]const u8{
         "{album(where:{artist_id:{_in:1}}){title}}",
-        "{album_aggregate{count(column:\"artist_id\",distinct:true)}}",
+        "{album_aggregate{aggregate{count(column:\"artist_id\",distinct:true)}}}",
         "mutation {insert_album(objects:{title:\"x\",artist_id:1}){returning{title}}}",
     }) |source| {
         const doc = try pg_gql.graphql_parser.parse(a, source);

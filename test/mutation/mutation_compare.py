@@ -21,13 +21,27 @@ CREATE TABLE author (id serial PRIMARY KEY, name text NOT NULL UNIQUE, rating in
 CREATE TABLE book (id serial PRIMARY KEY, author_id int NOT NULL REFERENCES author ON DELETE CASCADE,
                    title text NOT NULL, price int, UNIQUE (author_id, title));
 CREATE TABLE review (id serial PRIMARY KEY, book_id int NOT NULL REFERENCES book ON DELETE CASCADE, body text);
+CREATE TABLE audit (id serial PRIMARY KEY, entry text NOT NULL);
+CREATE FUNCTION book_triggers() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_WHEN = 'AFTER' THEN
+        INSERT INTO audit (entry) VALUES (TG_OP || ' ' || NEW.title);
+    ELSIF NEW.title = 'skip' THEN
+        RETURN NULL;
+    ELSIF NEW.title LIKE 'trg%' THEN
+        NEW.title := upper(NEW.title);
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER rewrite BEFORE INSERT OR UPDATE ON book FOR EACH ROW EXECUTE FUNCTION book_triggers();
+CREATE TRIGGER record AFTER INSERT OR UPDATE ON book FOR EACH ROW EXECUTE FUNCTION book_triggers();
 INSERT INTO author (name, rating, owner, meta) VALUES
     ('Ann', 5, 'u1', '{"tags": ["a", "b"], "n": {"x": 1}}'), ('bob', NULL, 'u2', '[1, 2, 3]');
 INSERT INTO book (author_id, title, price) VALUES (1, 'Alpha', 10), (1, 'Beta', 20), (2, 'Gamma', 30);
 """
 METADATA = {
     "version": 1,
-    "tables": ["author", "book", "review"],
+    "tables": ["author", "book", "review", "audit"],
     "relationships": [
         {"source": "author", "name": "books", "target": "book", "kind": "array",
          "columns": [{"source": "id", "target": "author_id"}]},
@@ -123,7 +137,7 @@ def writer(name, body, user="u1"):
 
 def state(after):
     q(f"state after {after}", "{ author(order_by: {id: asc}) { id name rating note owner meta } "
-      "book(order_by: {id: asc}) { id author_id title price } review(order_by: {id: asc}) { id book_id body } }")
+      "book(order_by: {id: asc}) { id author_id title price } review(order_by: {id: asc}) { id book_id body } audit(order_by: {id: asc}) { entry } }")
 
 
 AUTHOR = "id name rating note owner"
@@ -141,6 +155,13 @@ m("returning relationships", 'insert_book(objects: [{author_id: 1, title: "Delta
 state("inserts")
 m("update where jsonb path", 'update_author(where: {meta: {_jsonb_path_exists: "$.tags"}}, _set: {note: "tagged"}) { affected_rows }')
 m("delete where jsonb cast", 'delete_book(where: {writer: {meta: {_cast: {String: {_like: "%zzz%"}}}}}) { affected_rows }')
+m("trigger rewrites and records", 'insert_book(objects: [{author_id: 2, title: "trg one"}, {author_id: 2, title: "skip"}]) '
+  "{ affected_rows returning { title writer { name } } }")
+m("trigger suppresses a row", 'insert_book_one(object: {author_id: 2, title: "skip"}) { id }')
+m("trigger suppresses a nested child", 'insert_author_one(object: {name: "Skp", books: {data: [{title: "skip"}, '
+  '{title: "kept"}]}}) { books { title } }')
+m("trigger suppresses a parent row with children", 'insert_book_one(object: {author_id: 2, title: "skip", '
+  "reviews: {data: [{body: \"x\"}]}}) { id }")
 # Upserts.
 m("upsert updates", 'insert_author(objects: [{name: "Ann", rating: 9}, {name: "Fay", rating: 1}], '
   "on_conflict: {constraint: author_name_key, update_columns: [rating]}) { affected_rows returning { %s } }" % AUTHOR)

@@ -1956,11 +1956,14 @@
    "match": false,
    "zig": {
     "body": {
-     "data": {
-      "album_aggregate": {
-       "count": 3
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: UnknownOutputField"
       }
-     }
+     ]
     },
     "media": "application/json",
     "status": 200

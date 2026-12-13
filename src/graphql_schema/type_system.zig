@@ -504,7 +504,6 @@ fn buildAggregateTypes(allocator: std.mem.Allocator, ts: *TypeSystem, collection
 
     const wrapper_name = try concatName(allocator, "{s}_aggregate", .{collection_name});
     var wrapper_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
-    try wrapper_fields.appendSlice(allocator, summary_fields);
     try wrapper_fields.append(allocator, .{ .name = "aggregate", .type = named(aggregate_fields_type_name) });
     try wrapper_fields.append(allocator, .{
         .name = "nodes",

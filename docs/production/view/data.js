@@ -1169,7 +1169,7 @@ const project = {
     },
     {
      "id": "G3.02",
-     "state": "Partial",
+     "state": "Verified",
      "name": "GraphQL semantics · A2",
      "test": "Match role introspection, validation, directives, variables, fragments, paths and null propagation.",
      "edge": "Omitted vs null, unused fragments, aliases, non-null root failure."
@@ -1190,7 +1190,7 @@ const project = {
     },
     {
      "id": "G3.05",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Mutation compiler · A5",
      "test": "Match nested inserts, upserts, update-many, JSONB operators, deletes and returning. Compare final DB state.",
      "edge": "Split insert/update checks, zero matches, default omission, last-root failure."
@@ -2102,6 +2102,30 @@ const project = {
    "lesson": "Array column operators wait for array types (G3.06); numerics still answer as strings (G3.06, G4 clients)",
    "link": "phases.md",
    "id": "G3.04"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "Against v2 there were no nested inserts, `update_many` or relationships in `returning`; an empty update and a role's ignored conflict were refused; `delete_by_pk` took a second key form; a declared object relationship was typed non-null",
+   "lesson": "Compare mutations by their responses and the rows they leave, then diff whole role schemas",
+   "link": "architecture.md",
+   "id": "G3.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "The `jsonb` operators `_cast`, `_jsonb_path_exists` and `_jsonb_path_match` were missing after G3.04 was marked Verified",
+   "lesson": "A case list proves only what it names; diff the published schema too",
+   "link": "../../test/mutation/surface_compare.py",
+   "id": "G3.04"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "G3.02 and G3.05 Verified: `mutation_compare.py` matches v2 on 111 writes, table states and role schema types (22 refused by both), covering nested inserts, split insert and update checks, triggers, zero matches, defaults and last-root failure; `surface_compare.py` compares 142 admin and 40 role types; `schema_compare.py` includes nested inserts through renamed columns. `verify-clean` and every end-to-end suite pass, macOS ARM64",
+   "lesson": "Native commands cannot use nested inserts, `update_many` or relationship `returning`; scalar names differ until G3.06; four documented strictnesses in importing.md; CI not run",
+   "link": "phases.md",
+   "id": "G3.05"
   }
  ],
  "reference": [

@@ -199,6 +199,15 @@ CASES += [
          'editNodes(where: {id: {_eq: 5}}, _set: {name: "E"}) { returning { name } } }'),
     case("renamed root delete", "mutation { removeNode(id: 4) { name } }"),
     case("generated root name is gone", "{ node { id } }"),
+    case("renamed nested children", 'mutation { insert_account_one(object: {id: 7, fullName: "Gus", ownedBy: "u7", '
+         "entries: {data: [{id: 10, amount: 1}, {id: 11, amount: 2}]}}) "
+         "{ fullName entries(order_by: {id: asc}) { id accountId amount account { ownedBy } } } }"),
+    case("renamed nested parent", 'mutation { insert_entry(objects: [{id: 12, amount: 3, account: {data: '
+         '{id: 8, fullName: "Hy", ownedBy: "u8"}}}]) { affected_rows returning { id accountId account { fullName } } } }'),
+    case("renamed nested self", 'mutation { addNode(object: {id: 6, name: "f", parent: {data: {id: 7, name: "g"}}}) '
+         "{ id parentId parent { name } } }"),
+    case("composite nested", 'mutation { insert_flight_one(object: {carrier: "yy", number: 9, '
+         "seats: {data: [{id: 4, holder: 1}]}}) { seats { id carrier number flight { number } } } }"),
     case("delete by pk", "mutation { delete_account_by_pk(id: 5) { id fullName a } }"),
     case("state afterwards", ALL),
 ]
