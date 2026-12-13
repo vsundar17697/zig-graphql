@@ -59,16 +59,16 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",              "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS",       "DB_HOST",
-        "DB_NAME",                   "DB_PASSWORD",               "DB_PORT",                          "DB_SSLMODE",
-        "DB_SSLROOTCERT",            "DB_STATEMENT_TIMEOUT_MS",   "DB_USER",                          "DEV_MODE",
-        "EXPORT_SCHEMA_FILE",        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",
-        "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",              "HTTP_WRITE_TIMEOUT_SECONDS",       "JWT_AUDIENCE",
-        "JWT_HS256_KEY",             "JWT_ISSUER",                "LISTEN_HOST",                      "LISTEN_PORT",
-        "MANAGEMENT_HOST",           "MANAGEMENT_PORT",           "MAX_RESULT_BYTES",                 "MAX_ROWS",
-        "METADATA_FILE",             "POOL_SIZE",                 "POOL_WAIT_MS",                     "REQUEST_TIMEOUT_MS",
-        "SCHEMA_FILE",               "TELEMETRY_QUEUE",           "TENANCY_PATH",                     "TRACKED_TABLES",
-        "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",        "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",             "DB_PASSWORD",               "DB_PORT",                    "DB_SSLMODE",
+        "DB_SSLROOTCERT",      "DB_STATEMENT_TIMEOUT_MS",   "DB_USER",                    "DEV_MODE",
+        "EXPORT_ENUM_TABLES",  "EXPORT_SCHEMA_FILE",        "HTTP_IDLE_TIMEOUT_SECONDS",  "HTTP_MAX_REQUESTS_PER_CONNECTION",
+        "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
+        "JWT_AUDIENCE",        "JWT_HS256_KEY",             "JWT_ISSUER",                 "LISTEN_HOST",
+        "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",            "MAX_RESULT_BYTES",
+        "MAX_ROWS",            "METADATA_FILE",             "POOL_SIZE",                  "POOL_WAIT_MS",
+        "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",            "TENANCY_PATH",
+        "TRACKED_TABLES",      "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -152,6 +152,7 @@ pub const Server = struct {
     /// Held across activation, so the file and the pointer change together.
     publishing: std.Io.Mutex = .init,
     tracked_tables: ?[]const []const u8 = null,
+    export_enum_tables: []const []const u8 = &.{},
     metadata_path: []const u8 = "",
     snapshot_path: []const u8 = "",
     has_tenancy: bool = false,
@@ -293,6 +294,7 @@ pub const Server = struct {
         self.pool.acquire_timeout_ms = try app.positive(u32, "PG_GQL_POOL_WAIT_MS", 5_000);
 
         self.tracked_tables = tracked_tables;
+        self.export_enum_tables = (try trackedTables(a, app.getOr("PG_GQL_EXPORT_ENUM_TABLES", ""))) orelse &.{};
         self.metadata_path = metadata_path;
         self.snapshot_path = snapshot_path;
         if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
@@ -326,7 +328,8 @@ pub const Server = struct {
         std.log.info("bundle {s}", .{generation.manifest.bundle});
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
-            const rows = try self.catalog(io, a, metadata != null or tracked_tables != null);
+            const enum_tables = if (try self.configured(a, metadata)) |value| value.enum_tables else &.{};
+            const rows = try self.catalog(io, a, metadata != null or tracked_tables != null, enum_tables);
             const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
@@ -413,14 +416,16 @@ pub const Server = struct {
         return true;
     }
 
-    fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool) !pg_gql.schema.IntrospectionRows {
+    fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, enum_tables: []const []const u8) !pg_gql.schema.IntrospectionRows {
         if (self.snapshot_path.len != 0) {
             const json = try std.Io.Dir.cwd().readFileAlloc(io, self.snapshot_path, arena, .limited(pg_gql.schema.snapshot.max_bytes));
             return pg_gql.schema.snapshot.parse(arena, json);
         }
         var lease = try self.pool.acquire(io);
         defer lease.release(io);
-        return pg_gql.executor.introspectRowsWithScope(arena, lease.conn, tracked);
+        // An export may also name the tables an import will find marked `is_enum`.
+        const enums = try std.mem.concat(arena, []const u8, &.{ enum_tables, self.export_enum_tables });
+        return pg_gql.executor.introspectCatalog(arena, lease.conn, tracked, enums);
     }
 
     /// Everything a revision needs, checked against the database as it is now.
@@ -444,18 +449,21 @@ pub const Server = struct {
         return true;
     }
 
+    /// The stored metadata stays logical; this tenant's tables are bound here.
+    fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8) !?pg_gql.schema.metadata.Metadata {
+        const config = if (metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
+        if (!self.has_tenancy or self.tenancy.schema.len == 0) return config;
+        return try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
+    }
+
     /// The caller owns the result until it publishes it.
     pub fn compile(self: *Server, io: std.Io, metadata: ?[]const u8) !*pg_gql.engine.revision.Generation {
         const generation = try pg_gql.engine.revision.Generation.create(self.allocator);
         errdefer generation.destroy();
         const arena = generation.arena.allocator();
         generation.metadata = if (metadata) |text| try arena.dupe(u8, text) else null;
-        var config = if (generation.metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
-        if (self.has_tenancy and self.tenancy.schema.len != 0) {
-            // The stored metadata stays logical; this tenant's tables are bound here.
-            config = try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
-        }
-        const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null);
+        const config = try self.configured(arena, generation.metadata);
+        const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null, if (config) |value| value.enum_tables else &.{});
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
         generation.project.model.requires_tenant = self.has_tenancy;

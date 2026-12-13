@@ -114,6 +114,11 @@ pub fn introspectRows(allocator: std.mem.Allocator, connection: *pg_wire.Connect
 }
 
 pub fn introspectRowsWithScope(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {
+    return introspectCatalog(allocator, connection, include_other_schemas, &.{});
+}
+
+/// `enum_tables` are the only tables whose rows are read.
+pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8) Error!schema.IntrospectionRows {
     var begin = try connection.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", &.{});
     begin.deinit();
     errdefer {
@@ -122,7 +127,8 @@ pub fn introspectRowsWithScope(allocator: std.mem.Allocator, connection: *pg_wir
             rollback.deinit();
         } else |_| {}
     }
-    const rows = try readRows(allocator, connection, include_other_schemas);
+    var rows = try readRows(allocator, connection, include_other_schemas);
+    rows.enum_values = try readEnumValues(allocator, connection, rows, enum_tables);
     var commit = try connection.query("COMMIT", &.{});
     commit.deinit();
     return rows;
@@ -203,6 +209,50 @@ fn readRows(allocator: std.mem.Allocator, connection: *pg_wire.Connection, inclu
         .conflict_constraints = conflict_constraints,
     };
 }
+
+/// The keys of each enum table that has the shape of one; the schema compiler
+/// refuses the others.
+fn readEnumValues(allocator: std.mem.Allocator, connection: *pg_wire.Connection, rows: schema.IntrospectionRows, enum_tables: []const []const u8) Error![]const schema.EnumValueRow {
+    var values: std.ArrayListUnmanaged(schema.EnumValueRow) = .empty;
+    for (rows.tables) |table| {
+        for (enum_tables) |name| {
+            if (schema.matchesTracking(name, table)) break;
+        } else continue;
+        var key: ?[]const u8 = null;
+        var width: usize = 0;
+        for (rows.primary_keys) |primary| {
+            if (!std.mem.eql(u8, primary.schema_name, table.schema_name) or !std.mem.eql(u8, primary.table_name, table.table_name)) continue;
+            key = primary.column_name;
+            width += 1;
+        }
+        if (width != 1) continue;
+        // One row over the limit, so that too many are seen.
+        const sql = try std.fmt.allocPrintSentinel(allocator, "SELECT {f}::text FROM {f}.{f} ORDER BY 1 LIMIT {d}", .{
+            Quoted{ .name = key.? }, Quoted{ .name = table.schema_name }, Quoted{ .name = table.table_name }, schema.max_enum_values + 1,
+        }, 0);
+        var result = try connection.query(sql, &.{});
+        defer result.deinit();
+        for (result.rows) |row| try values.append(allocator, .{
+            .schema_name = table.schema_name,
+            .table_name = table.table_name,
+            .value = try allocator.dupe(u8, row.columns[0].?),
+        });
+    }
+    return values.toOwnedSlice(allocator);
+}
+
+const Quoted = struct {
+    name: []const u8,
+
+    pub fn format(self: Quoted, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.writeByte('"');
+        for (self.name) |byte| {
+            if (byte == '"') try writer.writeByte('"');
+            try writer.writeByte(byte);
+        }
+        try writer.writeByte('"');
+    }
+};
 
 pub fn reportUnsupported(table: schema.TableRow, column: schema.ColumnRow) void {
     std.log.warn("unsupported PostgreSQL type {s} at {s}.{s}.{s}", .{

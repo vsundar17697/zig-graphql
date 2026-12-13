@@ -293,6 +293,11 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .endpoints = out.endpoints,
     }));
     // Folded in only when there are some, so other projects keep their digests.
+    const enum_values = try rowSet(arena, schema.EnumValueRow, rows.enum_values, model);
+    if (enum_values.len != 0) {
+        out.catalog = digest(try canonical(arena, .{ .base = out.catalog, .enum_values = enum_values }));
+        out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .catalog = out.catalog }));
+    }
     if (project.documents.count() != 0) {
         const documents = try sorted(arena, project.documents.keys());
         out.contract = digest(try canonical(arena, .{ .base = out.contract, .documents = documents }));

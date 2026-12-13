@@ -29,6 +29,10 @@ CREATE TABLE seat (id int PRIMARY KEY, carrier text, number int,
     FOREIGN KEY (carrier, number) REFERENCES flight (carrier, number));
 CREATE TYPE other.flight AS ENUM ('x');
 CREATE TABLE tagged (id int PRIMARY KEY, tag other.flight);
+CREATE TABLE colour (name text PRIMARY KEY, comment text);
+INSERT INTO colour VALUES ('red', 'warm'), ('blue', NULL);
+CREATE TABLE car (id int PRIMARY KEY, colour text NOT NULL REFERENCES colour (name), spare text REFERENCES colour (name));
+INSERT INTO car VALUES (1, 'red', NULL), (2, 'blue', 'red');
 CREATE VIEW adult AS SELECT id, nick, upper(nick) AS shout FROM person;
 CREATE VIEW person_count AS SELECT count(*) AS total FROM person;
 CREATE MATERIALIZED VIEW person_cache AS SELECT id, mood FROM person;
@@ -40,7 +44,8 @@ INSERT INTO seat VALUES (1, 'zz', 1), (2, NULL, 1), (3, 'zz', NULL);
 """
 METADATA = {
     "version": 1,
-    "tables": ["person", "other.person", "flight", "seat", "adult", "person_count", "person_cache"],
+    "enum_tables": ["colour"],
+    "tables": ["colour", "car", "person", "other.person", "flight", "seat", "adult", "person_count", "person_cache"],
     "relationships": [
         {"source": "seat", "name": "flight", "target": "flight", "kind": "object",
          "columns": [{"source": "carrier", "target": "carrier"}, {"source": "number", "target": "number"}]},
@@ -138,6 +143,19 @@ def main():
         assert len(data("{ person { id } }", role="chosen", **{"x-hasura-moods": '["happy"]'})["person"]) == 2
         assert ask("{ person { id } }", role="chosen", **{"x-hasura-moods": '["angry"]'}).get("errors")
 
+        # An enum table's keys are the values of an enum its referrers take.
+        assert types["colour_enum"]["kind"] == "ENUM"
+        assert [v["name"] for v in types["colour_enum"]["enumValues"]] == ["blue", "red"]
+        assert data("{ car(where: {colour: {_eq: red}}) { id colour spare } }") == {
+            "car": [{"id": 1, "colour": "red", "spare": None}]}
+        assert data("query($c: [colour_enum!]!) { car(where: {spare: {_in: $c}}) { id } }", {"c": ["red"]}) == {"car": [{"id": 2}]}
+        assert data("{ colour(order_by: {name: asc}) { name comment } }")["colour"][0] == {"name": "blue", "comment": None}
+        for wrong in ('{ car(where: {colour: {_eq: "red"}}) { id } }', "{ car(where: {colour: {_eq: green}}) { id } }",
+                      "{ car(where: {colour: {_gt: red}}) { id } }"):
+            assert ask(wrong).get("errors"), wrong
+        assert data("mutation { insert_car_one(object: {id: 3, colour: blue}) { colour } }") == {
+            "insert_car_one": {"colour": "blue"}}
+
         # One name in two schemas gives two collections.
         assert data("{ other_person { note } }") == {"other_person": [{"note": "elsewhere"}]}
 
@@ -160,6 +178,23 @@ def main():
         # An enum and a table that would take one GraphQL name.
         url, log = start(dict(METADATA, tables=METADATA["tables"] + ["tagged"]))
         assert url is None and "DuplicateGraphQLTypeName" in log.read_text(), log.read_text()
+        # An export reads enum rows only from the tables it is told about, and
+        # the server then starts from it alone.
+        for index, (extra, expected) in enumerate((({}, []), ({"PG_GQL_EXPORT_ENUM_TABLES": "colour"}, ["blue", "red"]))):
+            catalog = directory / f"catalog-{index}.json"
+            done = subprocess.run([server], env=dict(base, PG_GQL_EXPORT_SCHEMA_FILE=str(catalog), PG_GQL_TRACKED_TABLES="colour,car", **extra),
+                                  capture_output=True, text=True, timeout=60)
+            assert done.returncode == 0, done.stderr
+            exported = json.loads(catalog.read_text())["rows"]["enum_values"]
+            assert [row["value"] for row in exported] == expected, exported
+
+        # Refusals: a table that is not an enum table, and one that is empty.
+        url, log = start(dict(METADATA, enum_tables=["car"]))
+        assert url is None and "InvalidEnumTable" in log.read_text(), log.read_text()
+        subprocess.run(["docker", "exec", db, "psql", "-q", "-U", "pggql", "-c", "DELETE FROM car; DELETE FROM colour"],
+                       check=True, capture_output=True, timeout=60)
+        url, log = start(METADATA)
+        assert url is None and "InvalidEnumTable" in log.read_text(), log.read_text()
     print("schema e2e passed")
 
 

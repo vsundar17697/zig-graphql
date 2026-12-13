@@ -159,6 +159,7 @@ jobs:
       - run: python3 test/cli/cli_e2e.py
       - run: python3 test/http/graphql_http_e2e.py
       - run: python3 test/schema/schema_e2e.py
+      - run: python3 test/schema/schema_compare.py
       - run: python3 test/cli/isolation_e2e.py
       - run: python3 test/cli/standard_e2e.py
 

@@ -62,6 +62,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     var model = try schema.buildTrackedSchemaModel(arena, rows, .{
         .tables = if (metadata) |config| config.tables else tables,
         .collection_names = if (metadata) |config| config.collection_names else .{},
+        .enum_tables = if (metadata) |config| config.enum_tables else &.{},
         .report_unsupported = executor.reportUnsupported,
     });
     if (metadata) |config| try schema.metadata.compileRelationships(arena, &model, config);

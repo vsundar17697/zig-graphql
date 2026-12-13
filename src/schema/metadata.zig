@@ -55,6 +55,8 @@ pub const Metadata = struct {
     version: u32,
     tables: []const []const u8,
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
+    /// Tracked tables whose rows are an enum's values, as v2's `is_enum`.
+    enum_tables: []const []const u8 = &.{},
     relationships: []const Relationship = &.{},
     roles: []const Role = &.{},
     endpoints: []const Endpoint = &.{},
@@ -90,6 +92,14 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
             if (std.mem.eql(u8, table, tracked)) break;
         } else return error.UnknownCollectionNameTarget;
     }
+    for (metadata.enum_tables, 0..) |table, index| {
+        for (metadata.enum_tables[0..index]) |previous| {
+            if (std.mem.eql(u8, table, previous)) return error.DuplicateTrackedTable;
+        }
+        for (metadata.tables) |tracked| {
+            if (std.mem.eql(u8, table, tracked)) break;
+        } else return error.UnknownTrackedTable;
+    }
     return metadata;
 }
 
@@ -117,13 +127,18 @@ pub fn compileRelationships(arena: std.mem.Allocator, schema: *model.SchemaModel
         for (declaration.columns) |pair| {
             const from = source.fields.get(pair.source) orelse return error.UnknownRelationshipColumn;
             const to = target.fields.get(pair.target) orelse return error.UnknownRelationshipColumn;
-            if (!comparable(from.scalar_type, to.scalar_type)) return error.IncompatibleRelationshipColumns;
+            if (!comparable(stored(schema, from.scalar_type), stored(schema, to.scalar_type))) return error.IncompatibleRelationshipColumns;
             const mapping = try relationship.column_mapping.getOrPut(arena, pair.source);
             if (mapping.found_existing) return error.DuplicateRelationshipColumn;
             mapping.value_ptr.* = pair.target;
         }
         try relationships.value_ptr.put(arena, declaration.name, relationship);
     }
+}
+
+/// An enum table's values are text to PostgreSQL.
+fn stored(schema: *const model.SchemaModel, scalar: []const u8) []const u8 {
+    return if (schema.enum_types.contains(scalar)) "String" else scalar;
 }
 
 /// Whether PostgreSQL can join the two without a cast.

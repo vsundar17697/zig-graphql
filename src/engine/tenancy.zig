@@ -86,7 +86,12 @@ pub fn place(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, tenan
         const name = metadata.collection_names.map.get(table) orelse table;
         if (!std.mem.eql(u8, name, placed.*)) try names.map.put(arena, placed.*, name);
     }
+    const enums = try arena.alloc([]const u8, metadata.enum_tables.len);
+    for (metadata.enum_tables, enums) |table, *placed| {
+        placed.* = if (public) table else try std.fmt.allocPrint(arena, "{s}.{s}", .{ tenant_schema, table });
+    }
     var out = metadata;
+    out.enum_tables = enums;
     out.tables = tables;
     out.collection_names = names;
     return out;

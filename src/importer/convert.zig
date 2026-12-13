@@ -96,6 +96,7 @@ const Table = struct {
     /// The API name, which is v2's: `custom_name`, else the default.
     collection: []const u8,
     renamed: bool = false,
+    is_enum: bool = false,
     relationships: std.StringArrayHashMapUnmanaged(Relationship) = .empty,
     roles: std.StringArrayHashMapUnmanaged(Permissions) = .empty,
 };
@@ -348,6 +349,15 @@ const Converter = struct {
                 try settings.ignore("comment", "descriptions are not published");
                 try settings.finish();
             }
+        }
+        if (try table.fields.take("is_enum")) |flag| {
+            table.is_enum = flag == .bool and flag.bool;
+            const listed = for (self.catalog.enum_values) |row| {
+                if (std.mem.eql(u8, row.schema_name, named.schema) and std.mem.eql(u8, row.table_name, named.name)) break true;
+            } else false;
+            if (table.is_enum and !listed) {
+                try table.fields.mark("is_enum", .blocked, try self.print("export the catalog with PG_GQL_EXPORT_ENUM_TABLES={s}", .{table.tracked}));
+            } else try table.fields.mark("is_enum", if (table.is_enum) .converted else .ignored, "");
         }
         try self.tables.append(self.arena, table);
     }
@@ -824,7 +834,6 @@ const Converter = struct {
                 .{ "computed_fields", "computed fields are not supported" },
                 .{ "remote_relationships", "remote relationships are not imported" },
                 .{ "apollo_federation_config", "federation is not supported" },
-                .{ "is_enum", "enum tables are not supported" },
             }) |feature| try table.fields.unused(feature[0], feature[1]);
             try table.fields.finish();
         }
@@ -840,6 +849,9 @@ const Converter = struct {
             if (table.renamed) try metadata.collection_names.map.put(self.arena, table.tracked, table.collection);
         }
         metadata.tables = tracked;
+        var enums: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (self.tables.items) |table| if (table.is_enum) try enums.append(self.arena, table.tracked);
+        metadata.enum_tables = enums.items;
         if (tracked.len == 0) {
             try self.mark("sources", .blocked, "no tracked tables");
             return null;
@@ -849,6 +861,7 @@ const Converter = struct {
         const derived = schema.buildTrackedSchemaModel(self.arena, self.catalog, .{
             .tables = tracked,
             .collection_names = metadata.collection_names,
+            .enum_tables = metadata.enum_tables,
         }) catch |err| {
             try self.mark("sources[0].tables", .blocked, try self.print("the catalog cannot be compiled: {t}", .{err}));
             return null;

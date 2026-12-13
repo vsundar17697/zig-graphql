@@ -13,6 +13,9 @@ Write the catalog of the target database (the server exits after writing it):
 PG_GQL_EXPORT_SCHEMA_FILE=catalog.json zig-out/bin/pg-gql-server
 ```
 
+The export holds no table rows, except for enum tables: name any table marked
+`is_enum` in `PG_GQL_EXPORT_ENUM_TABLES` (comma separated).
+
 Convert a metadata directory or an exported `.json` file:
 
 ```bash

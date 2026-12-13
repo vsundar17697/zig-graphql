@@ -179,3 +179,27 @@ test "unsupported features, unknown keys and partial projects are blocked by pat
         for (report.entries) |entry| try std.testing.expect(std.mem.indexOf(u8, entry.note, "hunter2") == null);
     }
 }
+
+test "an enum table converts only when the catalog holds its values" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text =
+        \\{"version":3,"sources":[{"name":"default","kind":"postgres",
+        \\ "configuration":{"connection_info":{"database_url":{"from_env":"DATABASE_URL"}}},
+        \\ "tables":[{"table":{"schema":"public","name":"colour"},"is_enum":true}]}]}
+    ;
+    var colours: schema.IntrospectionRows = .{
+        .tables = &.{.{ .schema_name = "public", .table_name = "colour" }},
+        .columns = &.{.{ .table_name = "colour", .column_name = "name", .pg_type = "text", .nullable = false }},
+        .primary_keys = &.{.{ .table_name = "colour", .column_name = "name" }},
+    };
+    var failure: load.Failure = .{};
+    const bundle = try load.parseJson(arena, text, &failure);
+    try expectBlocked(try conversion.convert(arena, bundle, colours), "is_enum");
+
+    colours.enum_values = &.{.{ .table_name = "colour", .value = "red" }};
+    const report = try conversion.convert(arena, bundle, colours);
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    try std.testing.expectEqualStrings("colour", metadata.enum_tables[0]);
+}

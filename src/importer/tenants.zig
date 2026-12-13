@@ -206,6 +206,12 @@ fn logical(arena: Allocator, json: []const u8, tenant_schema: []const u8) !schem
     }
     std.mem.sort([]const u8, tables, {}, lessString);
     metadata.tables = tables;
+    const enums = try arena.alloc([]const u8, metadata.enum_tables.len);
+    for (metadata.enum_tables, enums) |name, *out| {
+        out.* = if (std.mem.startsWith(u8, name, qualifier)) name[qualifier.len..] else name;
+    }
+    std.mem.sort([]const u8, enums, {}, lessString);
+    metadata.enum_tables = enums;
     metadata.collection_names = names;
 
     const Relationship = schema.metadata.Metadata.Relationship;

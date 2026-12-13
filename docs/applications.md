@@ -85,6 +85,20 @@ pg-gql call my-app reserveSeat --args '{"seat_id":7,"quantity":1}' --role member
 `my-app/.pg-gql/dev.json`, which the starter's `.gitignore` excludes. This is a
 development runner, not a migration tool for production.
 
+## Tables, views and enums
+
+- Tables, views and materialized views are tracked by name. A relation that
+  PostgreSQL cannot write through offers no mutations, and a write grant on it
+  stops startup. In a writable view, computed columns take no input.
+- A PostgreSQL enum column is a scalar named for its type.
+- `"enum_tables": ["colour"]` reads that table's text primary key at startup.
+  Every column referencing it becomes the enum `colour_enum`. A changed value
+  takes effect on reload, and is part of the bundle digest. A table that is
+  empty, or whose keys are not GraphQL names, stops startup.
+- Names follow the database: a table outside `public` is `schema_table`, and
+  `collection_names` renames a tracked table. Two tables or types that would
+  take one name stop startup.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

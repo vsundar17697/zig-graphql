@@ -13,6 +13,7 @@ pub const runWithVariables = run_mod.runWithVariables;
 pub const Error = run_mod.Error;
 pub const introspectLive = introspect_mod.introspectLive;
 pub const introspectRows = introspect_mod.introspectRows;
+pub const introspectCatalog = introspect_mod.introspectCatalog;
 pub const introspectRowsWithScope = @import("introspect.zig").introspectRowsWithScope;
 pub const reportUnsupported = introspect_mod.reportUnsupported;
 pub const introspectTrackedLive = introspect_mod.introspectTrackedLive;

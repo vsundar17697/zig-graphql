@@ -126,6 +126,8 @@ pub const SchemaModel = struct {
     /// Plans and commands are refused without a session pinned to a tenant.
     requires_tenant: bool = false,
     scalar_types: std.StringHashMapUnmanaged(ScalarType) = .{},
+    /// Scalars taken from enum tables, with their values. PostgreSQL stores them as text.
+    enum_types: std.StringHashMapUnmanaged([]const []const u8) = .{},
     object_types: std.StringHashMapUnmanaged(ObjectType) = .{},
     collections: std.StringHashMapUnmanaged(Collection) = .{},
     /// Catalog identity to API collection name, populated by the schema compiler.

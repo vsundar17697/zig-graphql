@@ -52,15 +52,26 @@ pub const ConflictConstraintRow = struct {
     name: []const u8,
 };
 
+/// A row of an enum table: one value its referring columns may take.
+pub const EnumValueRow = struct {
+    schema_name: []const u8 = "public",
+    table_name: []const u8,
+    value: []const u8,
+};
+
+/// What one enum table may hold.
+pub const max_enum_values = 1000;
+
 pub const IntrospectionRows = struct {
     tables: []const TableRow,
     columns: []const ColumnRow,
     foreign_keys: []const ForeignKeyRow = &.{},
     primary_keys: []const PrimaryKeyRow = &.{},
     conflict_constraints: []const ConflictConstraintRow = &.{},
+    enum_values: []const EnumValueRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable } || std.mem.Allocator.Error;
 
 const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
@@ -121,6 +132,8 @@ pub const Tracking = struct {
     /// Null exposes the supplied catalog scope. Live discovery defaults to public.
     tables: ?[]const []const u8 = null,
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
+    /// Tracked tables whose rows name an enum's values, as `tables` names them.
+    enum_tables: []const []const u8 = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
 };
 
@@ -129,7 +142,7 @@ pub fn collectionName(allocator: std.mem.Allocator, namespace: []const u8, table
     return std.fmt.allocPrint(allocator, "{s}_{s}", .{ namespace, table });
 }
 
-fn matchesTracking(name: []const u8, table: TableRow) bool {
+pub fn matchesTracking(name: []const u8, table: TableRow) bool {
     const separator = std.mem.indexOfScalar(u8, name, '.') orelse
         return std.mem.eql(u8, table.schema_name, "public") and std.mem.eql(u8, name, table.table_name);
     return std.mem.eql(u8, name[0..separator], table.schema_name) and
@@ -139,6 +152,62 @@ fn matchesTracking(name: []const u8, table: TableRow) bool {
 pub fn findCollection(schema: *const model.SchemaModel, namespace: []const u8, table: []const u8) ?[]const u8 {
     const tables = schema.catalog_collections.getPtr(namespace) orelse return null;
     return tables.get(table);
+}
+
+const ENUM_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .in, .nin };
+
+fn isEnumValueName(value: []const u8) bool {
+    if (value.len == 0 or std.mem.startsWith(u8, value, "__")) return false;
+    for ([_][]const u8{ "true", "false", "null" }) |reserved| if (std.mem.eql(u8, value, reserved)) return false;
+    for (value, 0..) |byte, index| {
+        if (byte != '_' and !std.ascii.isAlphabetic(byte) and (index == 0 or !std.ascii.isDigit(byte))) return false;
+    }
+    return true;
+}
+
+/// As v2: every column referencing the table's text key takes the enum
+/// `<collection>_enum`, whose values are the keys. The table itself stays
+/// queryable, with its key a String.
+fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, entry: []const u8) Error!void {
+    const table = for (rows.tables) |table| {
+        if (matchesTracking(entry, table)) break table;
+    } else return Error.InvalidEnumTable;
+    const name = findCollection(schema, table.schema_name, table.table_name) orelse return Error.InvalidEnumTable;
+    const collection = schema.collections.get(name).?;
+    if (collection.primary_key.len != 1) return Error.InvalidEnumTable;
+    const key = collection.primary_key[0];
+    const key_field = schema.object_types.get(collection.object_type).?.fields.get(key) orelse return Error.InvalidEnumTable;
+    if (!std.mem.eql(u8, key_field.scalar_type, "String")) return Error.InvalidEnumTable;
+
+    var values: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (rows.enum_values) |row| {
+        if (!std.mem.eql(u8, row.schema_name, table.schema_name) or !std.mem.eql(u8, row.table_name, table.table_name)) continue;
+        if (!isEnumValueName(row.value) or values.items.len == max_enum_values) return Error.InvalidEnumTable;
+        try values.append(allocator, row.value);
+    }
+    if (values.items.len == 0) return Error.InvalidEnumTable;
+
+    const scalar = try std.fmt.allocPrint(allocator, "{s}_enum", .{name});
+    if (schema.scalar_types.contains(scalar)) return Error.DuplicateCollectionName;
+    try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ENUM_OPERATORS });
+    try schema.enum_types.put(allocator, scalar, values.items);
+
+    for (rows.foreign_keys) |reference| {
+        if (!std.mem.eql(u8, reference.foreign_schema_name, table.schema_name) or
+            !std.mem.eql(u8, reference.foreign_table_name, table.table_name) or
+            !std.mem.eql(u8, reference.foreign_column_name, key)) continue;
+        // A column of a composite key is not an enum on its own.
+        var width: usize = 0;
+        for (rows.foreign_keys) |other| {
+            if (std.mem.eql(u8, other.schema_name, reference.schema_name) and std.mem.eql(u8, other.table_name, reference.table_name) and
+                std.mem.eql(u8, other.constraint_name, reference.constraint_name)) width += 1;
+        }
+        if (width != 1) continue;
+        const source = findCollection(schema, reference.schema_name, reference.table_name) orelse continue;
+        const object = schema.object_types.getPtr(schema.collections.get(source).?.object_type).?;
+        const field = object.fields.getPtr(reference.column_name) orelse continue;
+        field.scalar_type = scalar;
+    }
 }
 
 pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, tracking: Tracking) Error!model.SchemaModel {
@@ -246,6 +315,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     const pending = try buildPendingRelationships(allocator, grouped);
     try addRelationships(allocator, &schema, pending);
 
+    for (tracking.enum_tables) |entry| try applyEnumTable(allocator, &schema, rows, entry);
     return schema;
 }
 

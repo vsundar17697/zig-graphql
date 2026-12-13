@@ -109,7 +109,8 @@ def permissions_to_hasura(metadata, admin):
                     "allow_aggregations": grant.get("allow_aggregates", False)}}})
 
 
-def run_engines(cases, metadata, seed):
+def run_engines(cases, metadata, seed, configure=None):
+    """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`."""
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
         net = "pg-gql-replay-" + uuid.uuid4().hex
@@ -151,7 +152,7 @@ def run_engines(cases, metadata, seed):
             if response["status"] != 200:
                 raise RuntimeError(f"Hasura metadata rejected: {response}")
 
-        permissions_to_hasura(metadata, admin)
+        (configure or permissions_to_hasura)(metadata, admin)
 
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
             json.dump(metadata, handle)

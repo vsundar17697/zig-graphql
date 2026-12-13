@@ -151,6 +151,17 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
         &ndc_ir.BinaryOperator.jsonb_operators
     else
         &.{};
+    // Enum values have no order that a client may rely on.
+    if (ts.get(scalar_name)) |definition| if (definition == .enum_) {
+        const equality = try allocator.dupe(InputField, &.{
+            .{ .name = "_eq", .type = scalar_ref },
+            .{ .name = "_neq", .type = scalar_ref },
+            .{ .name = "_in", .type = list_ref },
+            .{ .name = "_nin", .type = list_ref },
+            .{ .name = "_is_null", .type = named("Boolean") },
+        });
+        return ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = equality } });
+    };
     const fields = try allocator.alloc(InputField, 9 + extra_operators.len);
     fields[0] = .{ .name = "_eq", .type = scalar_ref };
     fields[1] = .{ .name = "_neq", .type = scalar_ref };
@@ -723,7 +734,10 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
 
     var scalar_it = schema_model.scalar_types.keyIterator();
     while (scalar_it.next()) |name| {
-        try ts.register(allocator, name.*, .{ .scalar = name.* });
+        try ts.register(allocator, name.*, if (schema_model.enum_types.get(name.*)) |values|
+            .{ .enum_ = .{ .name = name.*, .values = values } }
+        else
+            .{ .scalar = name.* });
     }
     try ts.register(allocator, "order_by", .{ .enum_ = .{ .name = "order_by", .values = std.meta.fieldNames(ndc_ir.OrderDirection) } });
 
