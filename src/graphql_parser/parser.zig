@@ -6,14 +6,12 @@ const Lexer = lexer_mod.Lexer;
 const Token = lexer_mod.Token;
 const TokenType = lexer_mod.TokenType;
 
-pub const Error = lexer_mod.Error || error{ UnexpectedToken, ExpectedValue, InlineFragmentsNotSupported };
+pub const Error = lexer_mod.Error || error{ UnexpectedToken, ExpectedValue, InvalidDirectiveLocation, UnknownDirective, DuplicateDirective };
 
 /// Recursive-descent parser for the full GraphQL document grammar this engine
 /// supports: one or more operations (named or the anonymous shorthand),
 /// fragment definitions (spread anywhere a selection is expected, forward
 /// references allowed), directives, and variable definitions/references.
-/// Inline fragments (`... on Type { }`) are rejected -- see
-/// `ast.FragmentSpread`'s doc comment for why they're never needed here.
 ///
 /// The parser's output (`ast.Document`) is *raw*: fragment spreads are not
 /// yet expanded, directives are not yet evaluated, and `$variable`
@@ -84,7 +82,7 @@ pub const Parser = struct {
             else
                 &.{};
 
-            _ = try self.parseDirectivesOpt(); // operation-level directives: parsed, not semantically used
+            if (self.current.type == .at) return Error.InvalidDirectiveLocation;
 
             try operations.append(self.allocator, .{
                 .operation_type = operation_type,
@@ -104,7 +102,7 @@ pub const Parser = struct {
         const name = (try self.expect(.name)).text;
         try self.expectKeyword("on");
         const type_condition = (try self.expect(.name)).text;
-        _ = try self.parseDirectivesOpt();
+        if (self.current.type == .at) return Error.InvalidDirectiveLocation;
         return .{ .name = name, .type_condition = type_condition, .selection_set = try self.parseSelectionSet() };
     }
 
@@ -123,6 +121,7 @@ pub const Parser = struct {
                 default_value = try self.parseValue();
             }
 
+            if (self.current.type == .at) return Error.InvalidDirectiveLocation;
             try defs.append(self.allocator, .{ .name = name, .type_name = type_name, .default_value = default_value });
         }
         _ = try self.expect(.paren_r);
@@ -130,8 +129,7 @@ pub const Parser = struct {
     }
 
     /// Reconstructs a canonical textual type reference (`Int`, `[String!]!`,
-    /// ...) -- kept as text since nothing here type-checks a variable's
-    /// declared type against its supplied value.
+    /// ...) for variable coercion and validation after parsing.
     fn parseTypeText(self: *Parser) Error![]const u8 {
         if (self.current.type == .bracket_l) {
             try self.advance();
@@ -157,6 +155,13 @@ pub const Parser = struct {
         while (self.current.type == .at) {
             try self.advance();
             const name = (try self.expect(.name)).text;
+            if (std.mem.eql(u8, name, "deprecated") or std.mem.eql(u8, name, "specifiedBy"))
+                return Error.InvalidDirectiveLocation;
+            if (!std.mem.eql(u8, name, "skip") and !std.mem.eql(u8, name, "include"))
+                return Error.UnknownDirective;
+            for (directives.items) |directive| {
+                if (std.mem.eql(u8, directive.name, name)) return Error.DuplicateDirective;
+            }
             const arguments = if (self.current.type == .paren_l) try self.parseArguments() else &.{};
             try directives.append(self.allocator, .{ .name = name, .arguments = arguments });
         }
@@ -176,8 +181,18 @@ pub const Parser = struct {
     fn parseSelection(self: *Parser) Error!ast.Selection {
         if (self.current.type == .spread) {
             try self.advance();
-            if (self.current.type == .name and std.mem.eql(u8, self.current.text, "on")) {
-                return Error.InlineFragmentsNotSupported;
+            const has_type = self.current.type == .name and std.mem.eql(u8, self.current.text, "on");
+            if (has_type or self.current.type == .at or self.current.type == .brace_l) {
+                const type_condition = if (has_type) blk: {
+                    try self.advance();
+                    break :blk (try self.expect(.name)).text;
+                } else null;
+                const directives = try self.parseDirectivesOpt();
+                return .{ .inline_fragment = .{
+                    .type_condition = type_condition,
+                    .directives = directives,
+                    .selection_set = try self.parseSelectionSet(),
+                } };
             }
             const name = (try self.expect(.name)).text;
             const directives = try self.parseDirectivesOpt();
@@ -360,7 +375,7 @@ test "parses a mutation document with a single root field" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const doc = try parse(arena.allocator(),
-        \\mutation { insert_album(object: {title: "Highway to Hell", artist_id: 1}) { album_id title } }
+        \\mutation { insert_album(objects: {title: "Highway to Hell", artist_id: 1}) { affected_rows returning { album_id title } } }
     );
 
     try std.testing.expectEqual(@as(usize, 1), doc.operations.len);
@@ -370,7 +385,7 @@ test "parses a mutation document with a single root field" {
     const root = op.selection_set[0].field;
     try std.testing.expectEqualStrings("insert_album", root.name);
     try std.testing.expectEqual(@as(usize, 1), root.arguments.len);
-    try std.testing.expectEqualStrings("object", root.arguments[0].name);
+    try std.testing.expectEqualStrings("objects", root.arguments[0].name);
     try std.testing.expectEqual(@as(usize, 2), root.selection_set.len);
 }
 
@@ -379,7 +394,7 @@ test "parses a mutation document with multiple root fields, one per operation" {
     defer arena.deinit();
     const doc = try parse(arena.allocator(),
         \\mutation {
-        \\  first: insert_album(object: {title: "A", artist_id: 1}) { album_id }
+        \\  first: insert_album(objects: {title: "A", artist_id: 1}) { returning { album_id } }
         \\  second: delete_album_by_pk(pk_columns: {album_id: 1}) { album_id }
         \\}
     );
@@ -473,13 +488,13 @@ test "parses a fragment spread and a fragment definition, in either order" {
     try std.testing.expectEqual(@as(usize, 2), fragment.selection_set.len);
 }
 
-test "rejects an inline fragment" {
+test "parses inline fragments" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try std.testing.expectError(
-        Error.InlineFragmentsNotSupported,
-        parse(arena.allocator(), "{ album { ... on Album { title } } }"),
-    );
+    const doc = try parse(arena.allocator(), "{ album { ... on album { title } ... @include(if:true) { album_id } } }");
+    const fields = doc.operations[0].selection_set[0].field.selection_set;
+    try std.testing.expectEqualStrings("album", fields[0].inline_fragment.type_condition.?);
+    try std.testing.expect(fields[1].inline_fragment.type_condition == null);
 }
 
 // Coverage-guided fuzz target (roadmap-v1.md milestone 5): the parser sits on
@@ -491,7 +506,7 @@ test "fuzz: parse never crashes on arbitrary input" {
     try std.testing.fuzz({}, fuzzParse, .{ .corpus = &.{
         "{ album(limit: 5) { title artist { name } } }",
         "query Q($n: Int) { album(where: {album_id: {_in: [1, 2]}}) @skip(if: false) { ...f } } fragment f on album { title }",
-        "mutation { insert_album(object: {title: \"x\", artist_id: 1}) { affected_rows returning { title } } }",
+        "mutation { insert_album(objects: {title: \"x\", artist_id: 1}) { affected_rows returning { title } } }",
         "{ album_aggregate { count max(column: \"album_id\") } }",
     } });
 }

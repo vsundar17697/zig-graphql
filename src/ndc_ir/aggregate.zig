@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const AggregateFunction = enum { min, max, sum, avg };
+pub const AggregateFunction = enum { min, max, sum, avg, stddev, stddev_pop, stddev_samp, variance, var_pop, var_samp };
 
 /// NDC's three aggregate shapes: `star_count` needs no column, `column_count`
 /// counts non-null (or distinct) values of one column, `single_column` applies
@@ -9,6 +9,8 @@ pub const AggregateFunction = enum { min, max, sum, avg };
 pub const Aggregate = union(enum) {
     star_count,
     column_count: struct { column: []const u8, distinct: bool },
+    // GraphQL's multi-column count uses PostgreSQL composite row semantics.
+    composite_count: struct { columns: []const []const u8, distinct: bool },
     single_column: struct { column: []const u8, function: AggregateFunction },
 };
 

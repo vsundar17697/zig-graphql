@@ -16,6 +16,10 @@ pub const Value = union(enum) {
     float: f64,
     text: []const u8,
     variable_ref: []const u8,
+    typed_variable_ref: struct {
+        name: []const u8,
+        encoding: enum { jsonb, jsonb_array, text, text_array },
+    },
     /// A named query variable bound in *array* position (the right-hand side
     /// of `= ANY($N)`, see `AnyExpr`). Distinct from `variable_ref` so the
     /// executor knows to demand a JSON array and encode it as one Postgres
@@ -29,13 +33,14 @@ pub const ColumnRef = struct {
     column: []const u8,
 };
 
-pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte };
+pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all };
 
 /// A binary comparison's right-hand side is either a bindable value (the common
 /// case: a WHERE-clause literal from GraphQL/query-builder input) or another
 /// column (needed for relationship join conditions, which compare two columns
 /// and carry no user-supplied value at all).
 pub const BinaryRhs = union(enum) {
+    text_array: []const Value,
     value: Value,
     column: ColumnRef,
 };
@@ -49,6 +54,7 @@ pub const BinaryExpr = struct {
 pub const InExpr = struct {
     column: ColumnRef,
     values: []const Value,
+    negated: bool = false,
 };
 
 /// Rendered as `col = ANY($N)` with the whole array bound as one parameter --
@@ -60,6 +66,7 @@ pub const AnyExpr = struct {
     /// Always `.array_variable_ref` today; typed as `Value` (not a bare name)
     /// so a literal-array binding can reuse this node later without reshaping.
     param: Value,
+    negated: bool = false,
 };
 
 pub const SqlExpr = union(enum) {
@@ -77,10 +84,27 @@ pub const SqlExpr = union(enum) {
     exists: *const Select,
 };
 
-pub const OrderDirection = enum { asc, desc };
+pub const OrderDirection = enum { asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, desc_nulls_last };
+
+pub const OrderValue = union(enum) {
+    column: ColumnRef,
+    related: *const RelatedOrder,
+    aggregate: struct {
+        function: @import("ndc_ir").OrderAggregate,
+        column: ?ColumnRef,
+        distinct: bool = false,
+    },
+};
+
+pub const RelatedOrder = struct {
+    from: TableRef,
+    where: SqlExpr,
+    value: OrderValue,
+    aggregate_limit: ?u32 = null,
+};
 
 pub const OrderByItem = struct {
-    column: ColumnRef,
+    value: OrderValue,
     direction: OrderDirection,
 };
 
@@ -91,6 +115,7 @@ pub const TableRef = struct {
 };
 
 pub const ColumnItem = struct {
+    stringify: bool = false,
     column: ColumnRef,
     alias: []const u8,
 };
@@ -118,11 +143,12 @@ pub const Select = struct {
     from: TableRef,
     where: ?SqlExpr = null,
     order_by: []const OrderByItem = &.{},
+    distinct_on: []const ColumnRef = &.{},
     limit: ?u32 = null,
     offset: ?u32 = null,
 };
 
-pub const AggregateFunction = enum { min, max, sum, avg };
+pub const AggregateFunction = @import("ndc_ir").AggregateFunction;
 
 /// Every aggregate is computed against the row-set wrapper render.zig builds
 /// around `Select` (the alias it calls "t"), never against the base table
@@ -132,10 +158,12 @@ pub const AggregateFunction = enum { min, max, sum, avg };
 pub const AggregateExpr = union(enum) {
     star_count,
     column_count: struct { column_alias: []const u8, distinct: bool },
+    composite_count: struct { column_aliases: []const []const u8, distinct: bool },
     single_column: struct { column_alias: []const u8, function: AggregateFunction },
 };
 
 pub const AggregateItem = struct {
+    stringify: bool = false,
     alias: []const u8,
     expr: AggregateExpr,
 };
@@ -152,6 +180,7 @@ pub const RowSetQuery = struct {
     /// expose under 'rows'. Null (the common case, no such extra columns)
     /// skips the re-projection this would otherwise require entirely.
     row_field_aliases: ?[]const []const u8 = null,
+    include_empty_rows: bool = false,
     aggregates: []const AggregateItem = &.{},
 };
 
@@ -163,21 +192,43 @@ pub const RowSetQuery = struct {
 pub const InsertStatement = struct {
     table: TableRef,
     columns: []const []const u8,
-    values: []const Value,
+    rows: []const []const ?Value, // null slot means DEFAULT, .null_ means SQL NULL
+    conflict: ?InsertConflict = null,
+};
+
+pub const insert_target_alias = "pg_gql_insert_target";
+
+pub const InsertConflict = struct {
+    constraint: []const u8,
+    update_columns: []const []const u8,
+    presets: []const ConflictAssignment = &.{},
+    predicate: ?SqlExpr = null,
+};
+
+pub const ConflictAssignment = struct {
+    column: []const u8,
+    value: Value,
+};
+
+pub const UpdateAssignment = struct {
+    column: []const u8,
+    rhs: BinaryRhs,
+    operator: @import("ndc_ir").UpdateOperator = ._set,
 };
 
 pub const UpdateStatement = struct {
     table: TableRef,
-    set_columns: []const []const u8,
-    set_values: []const Value,
-    pk_columns: []const []const u8,
-    pk_values: []const Value,
+    assignments: []const UpdateAssignment,
+    pk_columns: []const []const u8 = &.{},
+    pk_values: []const Value = &.{},
+    predicate: ?SqlExpr = null,
 };
 
 pub const DeleteStatement = struct {
     table: TableRef,
-    pk_columns: []const []const u8,
-    pk_values: []const Value,
+    pk_columns: []const []const u8 = &.{},
+    pk_values: []const Value = &.{},
+    predicate: ?SqlExpr = null,
 };
 
 pub const MutationOp = union(enum) {
@@ -199,6 +250,7 @@ pub const MutationOp = union(enum) {
 pub const MutationStatement = struct {
     op: MutationOp,
     returning: ?[]const ColumnItem = null,
+    post_check: ?SqlExpr = null,
 };
 
 test "ast types are plain data, no behavior to test directly" {

@@ -5,8 +5,8 @@ const pg_wire = @import("pg_wire");
 pub const Error = pg_wire.Error || schema.Error || std.mem.Allocator.Error || std.fmt.ParseIntError;
 
 const tables_query =
-    \\SELECT table_name FROM information_schema.tables
-    \\WHERE table_schema = 'public' AND table_type IN ('BASE TABLE', 'VIEW')
+    \\SELECT table_name, table_schema FROM information_schema.tables
+    \\WHERE (table_schema = 'public' OR ($1::boolean AND table_schema <> 'information_schema' AND left(table_schema, 3) <> 'pg_')) AND table_type IN ('BASE TABLE', 'VIEW')
 ;
 
 /// `has_default`/`is_generated` feed `schema.ColumnRow` -- see
@@ -17,9 +17,13 @@ const tables_query =
 const columns_query =
     \\SELECT table_name, column_name, data_type, is_nullable,
     \\  (column_default IS NOT NULL OR is_identity = 'YES') AS has_default,
-    \\  (is_generated = 'ALWAYS') AS is_generated
-    \\FROM information_schema.columns
-    \\WHERE table_schema = 'public'
+    \\  (is_generated = 'ALWAYS') AS is_generated,
+    \\  pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_display, c.table_schema
+    \\FROM information_schema.columns c
+    \\JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
+    \\JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = c.table_name
+    \\JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attname = c.column_name AND NOT a.attisdropped
+    \\WHERE (c.table_schema = 'public' OR ($1::boolean AND c.table_schema <> 'information_schema' AND left(c.table_schema, 3) <> 'pg_'))
 ;
 
 /// Moved to `pg_catalog` (unlike the other introspection queries, still on
@@ -33,24 +37,38 @@ const columns_query =
 /// composite key's column order in `schema/introspect.zig`. See
 /// docs/decisions/0012-permanent-relationship-naming.md.
 const foreign_keys_query =
-    \\SELECT con.conname, child.relname, child_att.attname, parent.relname, parent_att.attname, cols.ord
+    \\SELECT con.conname, child.relname, child_att.attname, parent.relname, parent_att.attname, cols.ord, ns.nspname, parent_ns.nspname
     \\FROM pg_constraint con
     \\JOIN pg_class child ON child.oid = con.conrelid
     \\JOIN pg_class parent ON parent.oid = con.confrelid
     \\JOIN pg_namespace ns ON ns.oid = child.relnamespace
+    \\JOIN pg_namespace parent_ns ON parent_ns.oid = parent.relnamespace
     \\CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(child_attnum, parent_attnum, ord)
     \\JOIN pg_attribute child_att ON child_att.attrelid = child.oid AND child_att.attnum = cols.child_attnum
     \\JOIN pg_attribute parent_att ON parent_att.attrelid = parent.oid AND parent_att.attnum = cols.parent_attnum
-    \\WHERE con.contype = 'f' AND ns.nspname = 'public'
-    \\ORDER BY con.conname, cols.ord
+    \\WHERE con.contype = 'f' AND (ns.nspname = 'public' OR ($1::boolean AND ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_')) AND (parent_ns.nspname = 'public' OR ($1::boolean AND parent_ns.nspname <> 'information_schema' AND left(parent_ns.nspname, 3) <> 'pg_'))
+    \\ORDER BY ns.nspname, child.relname, con.conname, cols.ord
 ;
 
 const primary_keys_query =
-    \\SELECT tc.table_name, kcu.column_name
+    \\SELECT tc.table_name, kcu.column_name, tc.table_schema
     \\FROM information_schema.table_constraints tc
     \\JOIN information_schema.key_column_usage kcu
     \\  ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-    \\WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = 'public'
+    \\ AND tc.table_name = kcu.table_name
+    \\WHERE tc.constraint_type = 'PRIMARY KEY' AND (tc.table_schema = 'public' OR ($1::boolean AND tc.table_schema <> 'information_schema' AND left(tc.table_schema, 3) <> 'pg_'))
+    \\ORDER BY tc.table_schema, tc.table_name, kcu.ordinal_position
+;
+
+const conflict_constraints_query =
+    \\SELECT relation.relname, con.conname, ns.nspname
+    \\FROM pg_catalog.pg_constraint con
+    \\JOIN pg_catalog.pg_class relation ON relation.oid = con.conrelid
+    \\JOIN pg_catalog.pg_namespace ns ON ns.oid = relation.relnamespace
+    \\JOIN pg_catalog.pg_index idx ON idx.indexrelid = con.conindid
+    \\WHERE (ns.nspname = 'public' OR ($1::boolean AND ns.nspname <> 'information_schema' AND left(ns.nspname, 3) <> 'pg_')) AND con.contype IN ('p', 'u')
+    \\  AND NOT con.condeferrable AND idx.indisvalid
+    \\ORDER BY relation.relname, con.conname
 ;
 
 /// Runs milestone 1's introspection SQL (single `public` schema, tables/views
@@ -61,17 +79,52 @@ const primary_keys_query =
 /// itself) -- each intermediate QueryResult is freed before this returns, so
 /// every string is copied into `allocator` rather than borrowed.
 pub fn introspectLive(allocator: std.mem.Allocator, connection: *pg_wire.Connection) Error!schema.SchemaModel {
-    var tables_result = try connection.query(tables_query, &.{});
+    return introspectTrackedLive(allocator, connection, null);
+}
+
+pub fn introspectTrackedLive(
+    allocator: std.mem.Allocator,
+    connection: *pg_wire.Connection,
+    tables_to_track: ?[]const []const u8,
+) Error!schema.SchemaModel {
+    const rows = try introspectRowsWithScope(allocator, connection, tables_to_track != null);
+    return schema.buildTrackedSchemaModel(allocator, rows, .{ .tables = tables_to_track, .report_unsupported = reportUnsupported });
+}
+
+/// Fetches the catalog in one transaction so concurrent DDL cannot produce a
+/// snapshot with columns and constraints from different schema versions.
+pub fn introspectRows(allocator: std.mem.Allocator, connection: *pg_wire.Connection) Error!schema.IntrospectionRows {
+    return introspectRowsWithScope(allocator, connection, false);
+}
+
+pub fn introspectRowsWithScope(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {
+    var begin = try connection.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", &.{});
+    begin.deinit();
+    errdefer {
+        if (connection.query("ROLLBACK", &.{})) |result| {
+            var rollback = result;
+            rollback.deinit();
+        } else |_| {}
+    }
+    const rows = try readRows(allocator, connection, include_other_schemas);
+    var commit = try connection.query("COMMIT", &.{});
+    commit.deinit();
+    return rows;
+}
+
+fn readRows(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {
+    const params = [_]pg_wire.QueryParam{.{ .text = if (include_other_schemas) "true" else "false" }};
+    var tables_result = try connection.query(tables_query, &params);
     defer tables_result.deinit();
     const tables = try allocator.alloc(schema.TableRow, tables_result.rows.len);
     for (tables_result.rows, tables) |row, *out| {
         out.* = .{
-            .schema_name = "public",
+            .schema_name = try allocator.dupe(u8, row.columns[1].?),
             .table_name = try allocator.dupe(u8, row.columns[0].?),
         };
     }
 
-    var columns_result = try connection.query(columns_query, &.{});
+    var columns_result = try connection.query(columns_query, &params);
     defer columns_result.deinit();
     const columns = try allocator.alloc(schema.ColumnRow, columns_result.rows.len);
     for (columns_result.rows, columns) |row, *out| {
@@ -83,10 +136,12 @@ pub fn introspectLive(allocator: std.mem.Allocator, connection: *pg_wire.Connect
             // Postgres's text format for boolean is "t"/"f".
             .has_default = std.mem.eql(u8, row.columns[4].?, "t"),
             .is_generated = std.mem.eql(u8, row.columns[5].?, "t"),
+            .type_display = try allocator.dupe(u8, row.columns[6].?),
+            .schema_name = try allocator.dupe(u8, row.columns[7].?),
         };
     }
 
-    var fk_result = try connection.query(foreign_keys_query, &.{});
+    var fk_result = try connection.query(foreign_keys_query, &params);
     defer fk_result.deinit();
     const foreign_keys = try allocator.alloc(schema.ForeignKeyRow, fk_result.rows.len);
     for (fk_result.rows, foreign_keys) |row, *out| {
@@ -97,23 +152,44 @@ pub fn introspectLive(allocator: std.mem.Allocator, connection: *pg_wire.Connect
             .foreign_table_name = try allocator.dupe(u8, row.columns[3].?),
             .foreign_column_name = try allocator.dupe(u8, row.columns[4].?),
             .ordinal = try std.fmt.parseInt(u32, row.columns[5].?, 10),
+            .schema_name = try allocator.dupe(u8, row.columns[6].?),
+            .foreign_schema_name = try allocator.dupe(u8, row.columns[7].?),
         };
     }
 
-    var pk_result = try connection.query(primary_keys_query, &.{});
+    var pk_result = try connection.query(primary_keys_query, &params);
     defer pk_result.deinit();
     const primary_keys = try allocator.alloc(schema.PrimaryKeyRow, pk_result.rows.len);
     for (pk_result.rows, primary_keys) |row, *out| {
         out.* = .{
             .table_name = try allocator.dupe(u8, row.columns[0].?),
             .column_name = try allocator.dupe(u8, row.columns[1].?),
+            .schema_name = try allocator.dupe(u8, row.columns[2].?),
         };
     }
 
-    return schema.buildSchemaModel(allocator, .{
+    var constraint_result = try connection.query(conflict_constraints_query, &params);
+    defer constraint_result.deinit();
+    const conflict_constraints = try allocator.alloc(schema.ConflictConstraintRow, constraint_result.rows.len);
+    for (constraint_result.rows, conflict_constraints) |row, *out| {
+        out.* = .{
+            .table_name = try allocator.dupe(u8, row.columns[0].?),
+            .name = try allocator.dupe(u8, row.columns[1].?),
+            .schema_name = try allocator.dupe(u8, row.columns[2].?),
+        };
+    }
+
+    return .{
         .tables = tables,
         .columns = columns,
         .foreign_keys = foreign_keys,
         .primary_keys = primary_keys,
+        .conflict_constraints = conflict_constraints,
+    };
+}
+
+pub fn reportUnsupported(table: schema.TableRow, column: schema.ColumnRow) void {
+    std.log.warn("unsupported PostgreSQL type {s} at {s}.{s}.{s}", .{
+        column.type_display orelse column.pg_type, table.schema_name, table.table_name, column.column_name,
     });
 }

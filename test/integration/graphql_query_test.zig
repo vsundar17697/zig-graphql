@@ -144,3 +144,38 @@ test "album_aggregate returns count and max(album_id) over the filtered row set"
     // serial PK; the higher of AC/DC's two albums' ids.
     try std.testing.expect(aggregates.get("max.highest").?.integer > 0);
 }
+
+test "PostgreSQL text patterns, negated membership, and null filters execute through GraphQL" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const conn = try fixture.connect(allocator);
+    defer conn.close();
+    const model = try pg_gql.executor.introspectLive(a, conn);
+
+    const cases = [_]struct { filter: []const u8, count: usize }{
+        .{ .filter = "{title:{_like:\"Let%\"}}", .count = 1 },
+        .{ .filter = "{title:{_nlike:\"Let%\"}}", .count = 2 },
+        .{ .filter = "{title:{_ilike:\"let%\"}}", .count = 1 },
+        .{ .filter = "{title:{_nilike:\"let%\"}}", .count = 2 },
+        .{ .filter = "{title:{_regex:\"^Let\"}}", .count = 1 },
+        .{ .filter = "{title:{_nregex:\"^Let\"}}", .count = 2 },
+        .{ .filter = "{title:{_iregex:\"^let\"}}", .count = 1 },
+        .{ .filter = "{title:{_niregex:\"^let\"}}", .count = 2 },
+        .{ .filter = "{title:{_similar:\"(Let|Balls)%\"}}", .count = 2 },
+        .{ .filter = "{title:{_nsimilar:\"(Let|Balls)%\"}}", .count = 1 },
+        .{ .filter = "{artist_id:{_nin:[1]}}", .count = 1 },
+        .{ .filter = "{artist_id:{_nin:[]}}", .count = 3 },
+        .{ .filter = "{title:{_is_null:false}}", .count = 3 },
+    };
+    for (cases) |case| {
+        const source = try std.fmt.allocPrint(a, "{{album(where:{s}){{title}}}}", .{case.filter});
+        const query = try pg_gql.graphql_parser.parseToIr(a, source, &model);
+        var result = try pg_gql.executor.run(allocator, conn, &query, &model);
+        defer result.deinit();
+        try std.testing.expectEqual(case.count, result.value.array.items[0].object.get("rows").?.array.items.len);
+    }
+    const invalid = try pg_gql.graphql_parser.parseToIr(a, "{album(where:{artist_id:{_like:\"1%\"}}){title}}", &model);
+    try std.testing.expectError(error.UnsupportedTextPattern, pg_gql.executor.run(allocator, conn, &invalid, &model));
+}

@@ -2,18 +2,6 @@ const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 
-fn operatorJsonName(op: ndc_ir.BinaryOperator) []const u8 {
-    return switch (op) {
-        .eq => "_eq",
-        .neq => "_neq",
-        .gt => "_gt",
-        .gte => "_gte",
-        .lt => "_lt",
-        .lte => "_lte",
-        .in => "_in",
-    };
-}
-
 fn emptyObject() std.json.Value {
     return .{ .object = std.json.ObjectMap.empty };
 }
@@ -33,7 +21,7 @@ pub fn toJson(allocator: std.mem.Allocator, schema_model: *const schema.SchemaMo
     while (st_it.next()) |entry| {
         var comparison_operators: std.json.ObjectMap = .empty;
         for (entry.value_ptr.comparison_operators) |op| {
-            try comparison_operators.put(allocator, operatorJsonName(op), emptyObject());
+            try comparison_operators.put(allocator, try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), emptyObject());
         }
         if (entry.value_ptr.supports_is_null) {
             try comparison_operators.put(allocator, "is_null", emptyObject());

@@ -1,0 +1,29 @@
+# Project journal
+
+## 2026-12-13
+
+| Type | Finding | Lesson | Link | Work |
+|---|---|---|---|---|
+| Decision | CRUD first, workflows on the horizon | Build on app-owned commands. Include functional tests for transitions, guards, failures and recovery. | horizon.md | G1.10 |
+| Decision | Keep streaming and analytics independent | Exclude live queries, subscriptions, warehouses and OLAP. Flag dependencies during import. | parity.md | G4.09 |
+| Decision | One standard for every project | Convert external projects once. Enforce the same rules for all callers. No runtime compatibility flags. | standards.md | G2.12 |
+| Decision | Isolation is permanent per project | Select once at setup. Derive migration targets from the locked model. Reject changes even on restore. | tenancy.md | G2.11 |
+| Decision | Public names stay stable across tenants | Pin storage from verified membership. Translate source roots during migration. | tenancy.md | G1.13 |
+| Decision | REST and GraphQL share operations | Bind either API to a typed handler. Convert v2 REST routes once. | api.md | G1.12 |
+| Decision | Migrate Relay clients | Share IDs and cursor pages. Check existing clients for schema dependencies before cutover. | api.md | G4.04 |
+| Decision | The application owns the executable | Copy editable feature source. Pin the engine. Test business logic in process. | foundation.md | G1.09 |
+| Evidence | Three reads matched Hasura | Compare errors and schemas too. Four other probes differed. | review.md | G0.03 |
+| Evidence | Zig 0.17.1 builds on both ARM64 hosts | The stock runner works. Test the packaged source to catch missing files. | review.md | G0.01 |
+| Evidence | All 56 PostgreSQL tests passed | The fixture runs elevated. Repeat under least privilege before release. | review.md | G0.02 |
+| Evidence | HTTP audit raised one warning | Pin v2 and GraphQL-over-HTTP status expectations separately. | review.md | G0.05 |
+| Evidence | A fixture key appeared in a DB log | Record SQLSTATE and trace ID. Drop raw database details. | review.md | G1.05 |
+| Evidence | Signed Todo CRUD works in pilot replays | Keep source operations as fixtures. Limit certification to transactional operations. | ../hasura-todo-pilot.md | G4.06 |
+| Evidence | Explicit tracking unblocked UW Flow | A reduced query misses full-text search and tracked functions. | ../hasura-uwflow-pilot.md | G3.07 |
+| Decision | Use Hasura v2 as a capability baseline | Migrate metadata and client contracts. Build native tools. Skip DDN. | parity.md | G2.01 |
+| Decision | PostgreSQL first | Keep libpq behind a Zig adapter. Extract new abstractions with a second backend. | ../decisions/0016-adopt-libpq.md | G7.01 |
+| Decision | Keep database events | Exclude cron and one-off scheduling. Report every excluded import path. | parity.md | G5.04 |
+| Decision | Agents use the same controls | Expose typed commands and compact diffs. Developers choose authority. | architecture.md | G2.05 |
+| Principle | One planner for every caller | Bind identity, revision and policy before taking a database lease. | architecture.md | G1.02 |
+| Principle | Bound work before allocating | Cap expansion, memory, DB time and output independently. | architecture.md | G1.04 |
+| Principle | Make faults reproducible | Inject time and I/O. Save the seed. Verify recovery with real PostgreSQL. | architecture.md | G1.07 |
+| Principle | Treat uncertain commits explicitly | Never retry a write just because its response was lost. | architecture.md | G1.03 |

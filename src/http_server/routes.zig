@@ -3,6 +3,8 @@ const pg_gql = @import("pg_gql");
 const ndc_request = @import("ndc_request.zig");
 const schema_json = @import("schema_json.zig");
 const graphql_route = @import("graphql_route.zig");
+const admin_auth = @import("admin_auth.zig");
+const jwt = @import("jwt.zig");
 
 pub const ServerContext = graphql_route.ServerContext;
 
@@ -23,11 +25,55 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     // Sandbox) fail their very first request. Handled generically for every
     // path, not just /graphql, since it's harmless for the NDC endpoints too.
     if (method == .OPTIONS) {
-        try request.respond("", .{
+        try respond(request, "", .{
             .status = .no_content,
             .extra_headers = corsHeaders(),
         });
         return;
+    }
+
+    if (method == .GET and std.mem.eql(u8, target, "/healthz")) {
+        return respondJson(request, "{\"status\":\"ok\"}", .ok);
+    }
+    if (method == .GET and std.mem.eql(u8, target, "/readyz")) {
+        return handleReadiness(io, request, ctx);
+    }
+
+    var credentials: admin_auth.Credentials = .{};
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| credentials.add(header);
+    const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+    const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
+    if (graphql and method != .GET and method != .POST)
+        return methodNotAllowed(request, "{\"errors\":[{\"message\":\"unsupported GraphQL HTTP method\"}]}", "GET, POST, OPTIONS");
+    if (credentials.authorization) |authorization| {
+        if (!graphql) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to GraphQL\"}]}", .forbidden);
+        return handleBearer(allocator, io, request, ctx, credentials, authorization);
+    }
+    if (!credentials.authenticate(ctx.admin_secret)) {
+        if (graphql and credentials.secret == null and credentials.role == null and !credentials.duplicate) {
+            if (ctx.anonymous_role) |role| {
+                return graphql_route.handle(allocator, io, request, ctx, .{ .role = role, .signed_claims = .{} });
+            }
+        }
+        return respondJson(request, "{\"errors\":[{\"message\":\"admin authentication required\"}]}", .unauthorized);
+    }
+    if (credentials.role) |name| {
+        if (!std.mem.eql(u8, name, "admin")) {
+            if (graphql and ctx.admin_secret != null) {
+                if (ctx.roles.getPtr(name)) |role| return graphql_route.handle(allocator, io, request, ctx, .{ .role = role });
+            }
+            return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
+        }
+    }
+
+    if (method == .GET and std.mem.eql(u8, target, "/metrics") and ctx.admin_secret != null) {
+        const rendered = try ctx.metrics.render(allocator, try ctx.pool.stats(io));
+        defer allocator.free(rendered);
+        return respond(request, rendered, .{ .extra_headers = &.{
+            .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
+            .{ .name = "cache-control", .value = "no-store" },
+        } });
     }
 
     if (method == .GET and std.mem.eql(u8, target, "/capabilities")) {
@@ -54,11 +100,51 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return handleMutation(allocator, io, request, ctx);
     }
 
-    if (method == .POST and std.mem.eql(u8, target, "/graphql")) {
-        return graphql_route.handle(allocator, io, request, ctx);
+    if (graphql) {
+        return graphql_route.handle(allocator, io, request, ctx, null);
     }
 
     return respondJson(request, "{\"error\":\"not found\"}", .not_found);
+}
+
+fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
+    const unavailable = "{\"status\":\"unavailable\"}";
+    const available = ctx.pool.acquireIfAvailable(io) catch
+        return respondJson(request, unavailable, .service_unavailable);
+    var lease = available orelse return respondJson(request, unavailable, .service_unavailable);
+    defer lease.release(io);
+    if (!lease.conn.ping()) {
+        lease.broken = true;
+        return respondJson(request, unavailable, .service_unavailable);
+    }
+    return respondJson(request, "{\"status\":\"ok\"}", .ok);
+}
+
+fn handleBearer(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    request: *std.http.Server.Request,
+    ctx: *const ServerContext,
+    credentials: admin_auth.Credentials,
+    authorization: []const u8,
+) !void {
+    const unauthorized = "{\"errors\":[{\"message\":\"invalid bearer credentials\"}]}";
+    const forbidden = "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}";
+    const config = ctx.jwt orelse return respondJson(request, unauthorized, .unauthorized);
+    if (credentials.duplicate or credentials.secret != null or authorization.len <= 7 or
+        !std.ascii.eqlIgnoreCase(authorization[0..7], "Bearer "))
+        return respondJson(request, unauthorized, .unauthorized);
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const now = std.Io.Clock.real.now(io).toSeconds();
+    const session = jwt.verify(arena.allocator(), config, authorization[7..], credentials.role, now) catch |err| switch (err) {
+        error.InvalidToken => return respondJson(request, unauthorized, .unauthorized),
+        error.InvalidRole => return respondJson(request, forbidden, .forbidden),
+        error.OutOfMemory => return err,
+    };
+    const role = ctx.roles.getPtr(session.role) orelse return respondJson(request, forbidden, .forbidden);
+    return graphql_route.handle(allocator, io, request, ctx, .{ .role = role, .signed_claims = session.claims });
 }
 
 /// Reads the request body into `arena`, requiring Content-Length -- the
@@ -79,11 +165,15 @@ pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request)
     }
     const body_reader = request.readerExpectNone(&body_buf);
     const body_text = body_reader.take(@intCast(content_length)) catch {
+        if (@import("deadline_reader.zig").timedOut(request.server.reader.in)) {
+            try respondJson(request, "{\"error\":\"request body read deadline exceeded\"}", .request_timeout);
+            return null;
+        }
         try respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
         return null;
     };
 
-    return std.json.parseFromSlice(std.json.Value, arena, body_text, .{}) catch {
+    return std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always }) catch {
         try respondJson(request, "{\"error\":\"invalid JSON\"}", .bad_request);
         return null;
     };
@@ -170,17 +260,51 @@ fn corsHeaders() []const std.http.Header {
     return &.{
         .{ .name = "access-control-allow-origin", .value = "*" },
         .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" },
-        .{ .name = "access-control-allow-headers", .value = "content-type" },
+        .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role" },
     };
+}
+
+/// An early response must not drain an unread request body or interpret its
+/// remaining bytes as the next HTTP request.
+pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std.http.Server.Request.RespondOptions) !void {
+    const reusable = switch (request.server.reader.state) {
+        .ready => true,
+        .received_head => !request.head.method.requestHasBody() and
+            request.head.transfer_encoding == .none and (request.head.content_length orelse 0) == 0,
+        else => false,
+    };
+    if (!reusable) {
+        request.head.keep_alive = false;
+        request.head.expect = null;
+    }
+    return request.respond(body, options);
+}
+
+pub fn methodNotAllowed(request: *std.http.Server.Request, body: []const u8, allow: []const u8) !void {
+    return respond(request, body, .{
+        .status = .method_not_allowed,
+        .extra_headers = &.{
+            .{ .name = "allow", .value = allow },
+            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "cache-control", .value = "no-store" },
+            .{ .name = "access-control-allow-origin", .value = "*" },
+        },
+    });
 }
 
 /// `pub` since `graphql_route.zig` reuses it for the `/graphql` responses.
 pub fn respondJson(request: *std.http.Server.Request, body: []const u8, status: std.http.Status) !void {
-    try request.respond(body, .{
+    try respond(request, body, .{
         .status = status,
         .extra_headers = &.{
             .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "cache-control", .value = "no-store" },
             .{ .name = "access-control-allow-origin", .value = "*" },
         },
     });
+}
+
+test {
+    _ = admin_auth;
+    _ = jwt;
 }

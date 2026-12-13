@@ -109,14 +109,14 @@ function CollectionGrid({ collection }: { collection: CollectionModel }) {
 
   const returning = collection.pkColumns[0]?.name ?? collection.columns[0]?.name ?? "__typename"
 
-  const insertRow = (values: Record<string, unknown>) =>
-    runMutation(
-      `inserted into ${collection.name}`,
-      `mutation Insert($object: ${collection.typeName}_insert_input!) {
-  ${collection.insert!.mutation}(object: $object) { ${returning} }
-}`,
-      { object: values },
-    )
+  const insertRow = (values: Record<string, unknown>) => {
+    const insert = collection.insert!
+    const input = `${collection.typeName}_insert_input`
+    const document = `mutation Insert($objects: [${input}!]!) {
+  ${insert.mutation}(objects: $objects) { affected_rows }
+}`
+    return runMutation(`inserted into ${collection.name}`, document, { objects: [values] })
+  }
 
   const updateRow = (row: Row, values: Record<string, unknown>) =>
     runMutation(

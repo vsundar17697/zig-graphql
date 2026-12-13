@@ -39,10 +39,16 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    const bindings = b.addTranslateC(.{
+        .root_source_file = b.path("src/pg_wire/libpq.h"),
+        .target = target,
+        .optimize = optimize,
+    });
     if (libpq) |paths| {
-        pg_wire.addIncludePath(.{ .cwd_relative = paths.include });
+        bindings.addIncludePath(.{ .cwd_relative = paths.include });
         pg_wire.addLibraryPath(.{ .cwd_relative = paths.lib });
     }
+    pg_wire.addImport("libpq", bindings.createModule());
     pg_wire.linkSystemLibrary("pq", .{});
 
     const graphql_parser = b.addModule("graphql_parser", .{
@@ -128,6 +134,7 @@ pub fn build(b: *std.Build) void {
         .root_module = c_abi_mod,
     });
     b.installArtifact(c_abi_lib);
+    b.installFile("src/c_abi/pg_gql.h", "include/pg_gql.h");
 
     // --- HTTP server binary ---
 
@@ -154,31 +161,12 @@ pub fn build(b: *std.Build) void {
     const unit_test_modules = [_]*std.Build.Module{
         ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, pg_gql, c_abi_mod, http_server_mod,
     };
-    // Vendored test runner: identical to the compiler's default except for a
-    // one-line fix that unbreaks `zig build test --fuzz` on Zig 0.16.0 (see
-    // build_support/test_runner.zig for the details and removal condition).
-    const test_runner: std.Build.Step.Compile.TestRunner = .{
-        .path = b.path("build_support/test_runner.zig"),
-        .mode = .server,
-    };
-
-    // Pass -Dfuzz alongside `--fuzz`: the self-hosted x86_64 backend (the
-    // Debug-mode default on x86_64) miscompiles fuzz coverage instrumentation
-    // (ziglang/zig#30655 on codeberg; upstream is moving fuzz builds to LLVM
-    // by default), which surfaces as "corrupted coverage file: pcs_len was
-    // zero" after the run. build.zig cannot see whether --fuzz was passed, so
-    // this has to be an explicit option. Drop once upstream forces LLVM for
-    // fuzz builds.
-    const fuzz_llvm = b.option(
-        bool,
-        "fuzz",
-        "Build test binaries with the LLVM backend (required for --fuzz on x86_64)",
-    ) orelse false;
+    // Pin the LLVM backend for coverage instrumentation across CI targets.
+    const fuzz_llvm = b.option(bool, "fuzz", "Use LLVM for coverage-guided fuzzing") orelse false;
 
     for (unit_test_modules) |mod| {
         const t = b.addTest(.{
             .root_module = mod,
-            .test_runner = test_runner,
             .use_llvm = if (fuzz_llvm) true else null,
         });
         test_step.dependOn(&b.addRunArtifact(t).step);

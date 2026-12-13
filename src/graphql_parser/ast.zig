@@ -45,8 +45,16 @@ pub const Field = struct {
     alias: ?[]const u8 = null,
     name: []const u8,
     arguments: []const Argument = &.{},
+    original_arguments: []const Argument = &.{},
+    included: bool = true,
+    selected_children: bool = false,
+    fragment_types: []const []const u8 = &.{},
     /// Empty means a scalar leaf field; non-empty means an object/relationship field.
     selection_set: []const Field = &.{},
+
+    pub fn hasSelection(self: Field) bool {
+        return self.selected_children or self.selection_set.len != 0;
+    }
 
     pub fn responseKey(self: Field) []const u8 {
         return self.alias orelse self.name;
@@ -68,11 +76,6 @@ pub const RawField = struct {
     }
 };
 
-/// `...FragmentName @directive` -- inline fragments (`... on Type { }`) are
-/// not supported (see docs/roadmap.md): every collection/object type in this
-/// engine's generated schema is a concrete type, never an interface or union,
-/// so real GraphQL documents (including the standard introspection query)
-/// never need one here.
 pub const FragmentSpread = struct {
     name: []const u8,
     directives: []const Directive = &.{},
@@ -81,6 +84,11 @@ pub const FragmentSpread = struct {
 pub const Selection = union(enum) {
     field: RawField,
     fragment_spread: FragmentSpread,
+    inline_fragment: struct {
+        type_condition: ?[]const u8,
+        directives: []const Directive,
+        selection_set: []const Selection,
+    },
 };
 
 pub const FragmentDefinition = struct {
@@ -89,11 +97,7 @@ pub const FragmentDefinition = struct {
     selection_set: []const Selection,
 };
 
-/// `type_name` is kept as raw source text (e.g. `"Int"`, `"[String!]!"`)
-/// rather than parsed into a structured type reference -- this engine never
-/// type-checks a variable's declared type against its supplied value (Postgres
-/// will reject an ill-typed value at execution time regardless), so there is
-/// nothing a structured representation would be used for.
+/// `type_name` is stored as compact GraphQL type text, such as `[String!]!`.
 pub const VariableDefinition = struct {
     name: []const u8,
     type_name: []const u8,

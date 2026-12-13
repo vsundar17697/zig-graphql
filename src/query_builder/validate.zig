@@ -2,7 +2,7 @@ const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 
-pub const Error = error{ UnknownCollection, UnknownColumn, UnknownRelationship };
+pub const Error = error{ UnknownCollection, UnknownColumn, UnknownRelationship, InvalidDistinctOrder };
 
 /// Checks every collection/column/relationship a query_builder-constructed
 /// Query references against the live introspected SchemaModel, failing fast
@@ -14,6 +14,10 @@ pub fn validate(query: *const ndc_ir.Query, schema_model: *const schema.SchemaMo
     const collection = schema_model.collections.get(query.collection) orelse return Error.UnknownCollection;
     const object_type = schema_model.object_types.get(collection.object_type) orelse return Error.UnknownCollection;
 
+    if (!query.distinctOrderMatches()) return Error.InvalidDistinctOrder;
+    for (query.distinct_on) |column| {
+        if (!object_type.fields.contains(column)) return Error.UnknownColumn;
+    }
     var it = query.fields.iterator();
     while (it.next()) |entry| {
         switch (entry.value_ptr.*) {

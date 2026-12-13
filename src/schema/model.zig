@@ -9,6 +9,19 @@ pub const ScalarType = struct {
     supports_is_null: bool = true,
 };
 
+pub fn isIntegerScalar(name: []const u8) bool {
+    return std.mem.eql(u8, name, "Int") or std.mem.eql(u8, name, "bigint");
+}
+
+pub fn isUuid(value: []const u8) bool {
+    if (value.len != 36) return false;
+    for (value, 0..) |byte, i| switch (i) {
+        8, 13, 18, 23 => if (byte != '-') return false,
+        else => if (!std.ascii.isHex(byte)) return false,
+    };
+    return true;
+}
+
 pub const ObjectField = struct {
     /// Key into SchemaModel.scalar_types.
     scalar_type: []const u8,
@@ -22,6 +35,50 @@ pub const ObjectField = struct {
     /// rejects writes to these outright, so `insert_<t>`/`update_<t>_by_pk`
     /// must exclude them entirely, not just mark them optional.
     is_generated: bool = false,
+
+    pub const NumericKind = enum { integer, float, decimal };
+
+    pub fn isExactDecimal(self: ObjectField) bool {
+        return std.mem.eql(u8, self.scalar_type, "numeric");
+    }
+
+    pub fn incrementKind(self: ObjectField) ?NumericKind {
+        return if (self.is_generated) null else self.numericKind();
+    }
+
+    fn numericKind(self: ObjectField) ?NumericKind {
+        if (self.isExactDecimal()) return .decimal;
+        if (isIntegerScalar(self.scalar_type)) return .integer;
+        if (std.mem.eql(u8, self.scalar_type, "Float")) return .float;
+        return null;
+    }
+
+    /// PostgreSQL widens integral sums and computes integral averages as numeric.
+    pub fn aggregateResultScalar(self: ObjectField, function: ndc_ir.AggregateFunction) ?[]const u8 {
+        const kind = self.numericKind();
+        switch (function) {
+            .min, .max => {
+                if (kind != null or std.mem.eql(u8, self.scalar_type, "String") or
+                    std.mem.eql(u8, self.scalar_type, "Timestamp")) return self.scalar_type;
+                return null;
+            },
+            .sum, .avg, .stddev, .stddev_pop, .stddev_samp, .variance, .var_pop, .var_samp => return switch (kind orelse return null) {
+                .decimal => "numeric",
+                .float => "Float",
+                .integer => if (function == .sum and std.mem.eql(u8, self.scalar_type, "Int"))
+                    "bigint"
+                else
+                    "numeric",
+            },
+        }
+    }
+
+    pub fn supportsAggregateOrder(self: ObjectField, function: ndc_ir.OrderAggregate) bool {
+        return switch (function) {
+            .count, .column_count => true,
+            else => self.aggregateResultScalar(std.meta.stringToEnum(ndc_ir.AggregateFunction, @tagName(function)).?) != null,
+        };
+    }
 };
 
 /// Preserves insertion order so field order is deterministic (matches the
@@ -39,6 +96,15 @@ pub const Collection = struct {
     /// milestone can introduce renaming without changing this type's shape.
     object_type: []const u8,
     primary_key: []const []const u8 = &.{},
+    conflict_constraints: std.StringHashMapUnmanaged(void) = .{},
+
+    pub fn hasVisiblePrimaryKey(self: Collection, object: ObjectType) bool {
+        if (self.primary_key.len == 0) return false;
+        for (self.primary_key) |column| {
+            if (!object.fields.contains(column)) return false;
+        }
+        return true;
+    }
 };
 
 /// A schema, once built, is treated as immutable and is expected to be owned
@@ -50,12 +116,27 @@ pub const SchemaModel = struct {
     scalar_types: std.StringHashMapUnmanaged(ScalarType) = .{},
     object_types: std.StringHashMapUnmanaged(ObjectType) = .{},
     collections: std.StringHashMapUnmanaged(Collection) = .{},
+    /// Catalog identity to API collection name, populated by the schema compiler.
+    catalog_collections: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged([]const u8)) = .{},
     /// Per-collection relationship maps: collection name -> (relationship name -> Relationship).
     /// Reuses ndc_ir.Relationship/RelationshipMap rather than inventing a parallel type,
     /// since a schema-derived relationship and a query's relationship reference are the
     /// same shape (target collection + join columns).
     relationships: std.StringHashMapUnmanaged(ndc_ir.RelationshipMap) = .{},
 };
+
+pub const by_pk_suffix = "_by_pk";
+
+/// Resolve a generated root only when an actual collection does not own the name.
+pub fn primaryKeyCollection(schema: *const SchemaModel, root: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, root, by_pk_suffix) or schema.collections.contains(root))
+        return null;
+    const name = root[0 .. root.len - by_pk_suffix.len];
+    const collection = schema.collections.get(name) orelse return null;
+    const object = schema.object_types.get(collection.object_type) orelse return null;
+    if (!collection.hasVisiblePrimaryKey(object)) return null;
+    return name;
+}
 
 test "SchemaModel default-initializes to empty maps" {
     const s = SchemaModel{};

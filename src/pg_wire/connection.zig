@@ -3,10 +3,7 @@
 
 const std = @import("std");
 
-const c = @cImport({
-    @cInclude("libpq-fe.h");
-    @cInclude("time.h");
-});
+const c = @import("libpq");
 
 /// Milliseconds on the system monotonic clock, via libc (this module links
 /// libc for libpq already). Zig 0.16 put clocks behind `std.Io`, which this
@@ -109,6 +106,13 @@ pub const Connection = struct {
             verify_ca,
             verify_full,
 
+            pub fn parse(value: []const u8) ?SslMode {
+                inline for (std.enums.values(SslMode)) |mode| {
+                    if (std.mem.eql(u8, value, mode.keyword())) return mode;
+                }
+                return null;
+            }
+
             /// libpq spells these with hyphens; Zig identifiers can't.
             fn keyword(mode: SslMode) [:0]const u8 {
                 return switch (mode) {
@@ -132,15 +136,15 @@ pub const Connection = struct {
         var values: std.ArrayListUnmanaged([*c]const u8) = .empty;
         // libpq wants NUL-terminated C strings; everything lands in scratch.
         try keywords.append(a, "host");
-        try values.append(a, (try a.dupeZ(u8, options.host)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.host, 0)).ptr);
         try keywords.append(a, "port");
         try values.append(a, (try std.fmt.allocPrintSentinel(a, "{d}", .{options.port}, 0)).ptr);
         try keywords.append(a, "user");
-        try values.append(a, (try a.dupeZ(u8, options.user)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.user, 0)).ptr);
         try keywords.append(a, "password");
-        try values.append(a, (try a.dupeZ(u8, options.password)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.password, 0)).ptr);
         try keywords.append(a, "dbname");
-        try values.append(a, (try a.dupeZ(u8, options.database)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.database, 0)).ptr);
         try keywords.append(a, "connect_timeout");
         try values.append(a, (try std.fmt.allocPrintSentinel(a, "{d}", .{options.connect_timeout_s}, 0)).ptr);
         if (options.statement_timeout_ms) |ms| {
@@ -151,7 +155,7 @@ pub const Connection = struct {
         try values.append(a, options.ssl_mode.keyword().ptr);
         if (options.ssl_root_cert) |path| {
             try keywords.append(a, "sslrootcert");
-            try values.append(a, (try a.dupeZ(u8, path)).ptr);
+            try values.append(a, (try a.dupeSentinel(u8, path, 0)).ptr);
         }
         try keywords.append(a, null);
         try values.append(a, null);
@@ -201,7 +205,7 @@ pub const Connection = struct {
         defer scratch.deinit();
         const sa = scratch.allocator();
 
-        const sql_z = try sa.dupeZ(u8, sql);
+        const sql_z = try sa.dupeSentinel(u8, sql, 0);
         const values = try encodeParams(sa, params);
 
         return self.collectResult(c.PQexecParams(
@@ -225,7 +229,7 @@ pub const Connection = struct {
     /// a documented contract, chosen over named statements because it needs
     /// no cache keying, no DEALLOCATE cleanup, and no invalidation policy.
     pub fn prepare(self: *Connection, sql: []const u8) Error!Prepared {
-        const sql_z = try self.allocator.dupeZ(u8, sql);
+        const sql_z = try self.allocator.dupeSentinel(u8, sql, 0);
         defer self.allocator.free(sql_z);
 
         const maybe_res: ?*c.PGresult = c.PQprepare(self.pg, "", sql_z.ptr, 0, null);
@@ -385,7 +389,7 @@ fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) std.mem.
     for (params, 0..) |param, i| {
         values[i] = switch (param) {
             .null_ => null,
-            .text => |text| (try scratch.dupeZ(u8, text)).ptr,
+            .text => |text| (try scratch.dupeSentinel(u8, text, 0)).ptr,
         };
     }
     return values;

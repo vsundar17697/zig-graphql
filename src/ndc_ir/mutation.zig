@@ -12,6 +12,8 @@ pub const FieldSelection = query_mod.FieldSelection;
 /// in schema/procedures.zig + sql_gen, not here.
 pub const ArgumentMap = std.StringArrayHashMapUnmanaged(std.json.Value);
 
+pub const UpdateOperator = enum { _set, _inc, _append, _prepend, _delete_key, _delete_elem, _delete_at_path };
+
 /// One call to an auto-derived procedure. `name` (e.g. "insert_album") is
 /// resolved against the schema by `schema/procedures.zig`, not here -- ndc_ir
 /// stays schema-agnostic, exactly like Query/Expression (see
@@ -19,12 +21,29 @@ pub const ArgumentMap = std.StringArrayHashMapUnmanaged(std.json.Value);
 pub const MutationOperation = struct {
     name: []const u8,
     arguments: ArgumentMap = .{},
+    /// Arena-owned filter for predicate-based writes, or an additional
+    /// ownership condition alongside a primary key.
+    predicate: ?@import("expression.zig").Expression = null,
+    /// Arena-owned filter evaluated on the existing row of an upsert.
+    conflict_predicate: ?@import("expression.zig").Expression = null,
+    /// Trusted assignments for the conflict-update branch, owned by the policy arena.
+    conflict_presets: std.json.ObjectMap = .{},
+    /// Trusted, arena-owned check evaluated on every row produced by a write.
+    post_check: ?@import("expression.zig").Expression = null,
     /// RETURNING selection. Reuses the read-side FieldSelection/Field union so
     /// producers don't need a second field-selection type; only `Field.column`
     /// is meaningful in milestone 3 -- relationship fields inside `returning`
     /// are deferred (see docs/roadmap.md). `null` means the caller requested no
     /// returning data at all (only `affected_rows`).
     fields: ?FieldSelection = null,
+
+    pub fn updateValues(self: *const MutationOperation, operator: UpdateOperator) error{UnexpectedArgumentShape}!std.json.ObjectMap {
+        return switch (self.arguments.get(@tagName(operator)) orelse .null) {
+            .object => |values| values,
+            .null => .empty,
+            else => error.UnexpectedArgumentShape,
+        };
+    }
 
     /// Frees the containers this type itself allocates (the arguments map,
     /// the fields map) -- like ndc_ir.Expression's deinit, it does not

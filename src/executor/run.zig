@@ -21,7 +21,7 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
         .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
         .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
         .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref => Error.UnboundVariable,
+        .variable_ref, .array_variable_ref, .typed_variable_ref => Error.UnboundVariable,
     };
 }
 
@@ -52,6 +52,27 @@ fn resolveQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value, var
         .variable_ref => |name| blk: {
             const json_value = variables.get(name) orelse return Error.UnboundVariable;
             const text = (try jsonScalarText(allocator, json_value)) orelse break :blk .null_;
+            break :blk .{ .text = text };
+        },
+        .typed_variable_ref => |ref| blk: {
+            const json = variables.get(ref.name) orelse return Error.UnboundVariable;
+            const text = switch (ref.encoding) {
+                .jsonb => if (json == .null) break :blk .null_ else try std.json.Stringify.valueAlloc(allocator, json, .{}),
+                .text => if (json == .string) json.string else return Error.UnsupportedVariableValue,
+                .text_array, .jsonb_array => inner: {
+                    if (json != .array) return Error.UnsupportedVariableValue;
+                    const elements = try allocator.alloc(?[]const u8, json.array.items.len);
+                    for (json.array.items, elements) |item, *element| {
+                        element.* = if (ref.encoding == .jsonb_array)
+                            if (item == .null) null else try std.json.Stringify.valueAlloc(allocator, item, .{})
+                        else if (item == .string)
+                            item.string
+                        else
+                            return Error.UnsupportedVariableValue;
+                    }
+                    break :inner try pg_array.encodeLiteral(allocator, elements);
+                },
+            };
             break :blk .{ .text = text };
         },
         .array_variable_ref => |name| blk: {
@@ -271,4 +292,22 @@ test "resolveQueryParam rejects nested arrays inside an array variable" {
 test "toQueryParam rejects an unresolved array_variable_ref" {
     const result = toQueryParam(std.testing.allocator, .{ .array_variable_ref = "x" });
     try std.testing.expectError(Error.UnboundVariable, result);
+}
+
+test "typed JSONB variables preserve JSON strings and reject invalid key lists" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var vars: ndc_ir.VariableSet = .{};
+    try vars.put(a, "input", .{ .string = "plain text" });
+    const scalar = try resolveQueryParam(a, .{ .typed_variable_ref = .{ .name = "input", .encoding = .jsonb } }, &vars);
+    try std.testing.expectEqualStrings("\"plain text\"", scalar.text);
+
+    const array = try std.json.parseFromSliceLeaky(std.json.Value, a, "[\"plain text\",{\"tag\":true}]", .{});
+    try vars.put(a, "input", array);
+    const jsonb_array = try resolveQueryParam(a, .{ .typed_variable_ref = .{ .name = "input", .encoding = .jsonb_array } }, &vars);
+    try std.testing.expectEqualStrings(
+        \\{"\"plain text\"","{\"tag\":true}"}
+    , jsonb_array.text);
+    try std.testing.expectError(Error.UnsupportedVariableValue, resolveQueryParam(a, .{ .typed_variable_ref = .{ .name = "input", .encoding = .text_array } }, &vars));
 }

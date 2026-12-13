@@ -36,18 +36,10 @@ fn populate() void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     const a = arena.allocator(); // never freed; see file doc comment
 
-    const ssl_mode: Options.SslMode = if (env(a, "PGGQL_TEST_SSLMODE")) |raw| mode: {
-        inline for (@typeInfo(Options.SslMode).@"enum".fields) |field| {
-            // Env spelling uses libpq's hyphens ("verify-full"); field names
-            // use underscores.
-            var buf: [16]u8 = undefined;
-            const libpq_name = buf[0..field.name.len];
-            _ = std.mem.replace(u8, field.name, "_", "-", libpq_name);
-            if (std.mem.eql(u8, raw, libpq_name))
-                break :mode @field(Options.SslMode, field.name);
-        }
-        std.debug.panic("PGGQL_TEST_SSLMODE has unknown value '{s}'", .{raw});
-    } else .prefer;
+    const ssl_mode: Options.SslMode = if (env(a, "PGGQL_TEST_SSLMODE")) |raw|
+        Options.SslMode.parse(raw) orelse std.debug.panic("PGGQL_TEST_SSLMODE has unknown value '{s}'", .{raw})
+    else
+        .prefer;
 
     cached = .{
         .host = env(a, "PGGQL_TEST_HOST") orelse "127.0.0.1",

@@ -100,6 +100,7 @@ test "graphql_parser and query_builder produce equivalent queries: identical ren
             .null_ => {},
             .variable_ref => try std.testing.expectEqualStrings(gp.variable_ref, bp.variable_ref),
             .array_variable_ref => try std.testing.expectEqualStrings(gp.array_variable_ref, bp.array_variable_ref),
+            .typed_variable_ref => try std.testing.expectEqualDeep(gp.typed_variable_ref, bp.typed_variable_ref),
         }
     }
 }
@@ -119,8 +120,8 @@ test "graphql_parser and MutationBuilder produce equivalent insert_album mutatio
 
     const graphql_request = try graphql_parser.parseToMutationIr(
         a,
-        \\mutation { insert_album(object: {title: "Highway to Hell", artist_id: 1}) { album_id title } }
-    ,
+        \\mutation { insert_album(objects: {title: "Highway to Hell", artist_id: 1}) { affected_rows returning { album_id title } } }
+        ,
     );
 
     const mutations = query_builder.MutationBuilder.init(a);

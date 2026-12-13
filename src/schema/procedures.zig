@@ -1,7 +1,7 @@
 const std = @import("std");
 const model = @import("model.zig");
 
-pub const ProcedureKind = enum { insert, update_by_pk, delete_by_pk };
+pub const ProcedureKind = enum { insert, update_by_pk, delete_by_pk, update_where, delete_where };
 
 pub const Procedure = struct {
     kind: ProcedureKind,
@@ -29,17 +29,30 @@ pub fn resolveProcedure(schema_model: *const model.SchemaModel, name: []const u8
     }
     if (std.mem.startsWith(u8, name, "update_") and std.mem.endsWith(u8, name, "_by_pk")) {
         const collection_name = name["update_".len .. name.len - "_by_pk".len];
-        const collection = schema_model.collections.get(collection_name) orelse return Error.UnknownProcedure;
-        if (collection.primary_key.len == 0) return Error.UnknownProcedure;
-        return .{ .kind = .update_by_pk, .collection = collection_name };
+        if (hasPrimaryKey(schema_model, collection_name)) {
+            return .{ .kind = .update_by_pk, .collection = collection_name };
+        }
     }
     if (std.mem.startsWith(u8, name, "delete_") and std.mem.endsWith(u8, name, "_by_pk")) {
         const collection_name = name["delete_".len .. name.len - "_by_pk".len];
-        const collection = schema_model.collections.get(collection_name) orelse return Error.UnknownProcedure;
-        if (collection.primary_key.len == 0) return Error.UnknownProcedure;
-        return .{ .kind = .delete_by_pk, .collection = collection_name };
+        if (hasPrimaryKey(schema_model, collection_name)) {
+            return .{ .kind = .delete_by_pk, .collection = collection_name };
+        }
+    }
+    for ([_]struct { prefix: []const u8, kind: ProcedureKind }{
+        .{ .prefix = "update_", .kind = .update_where },
+        .{ .prefix = "delete_", .kind = .delete_where },
+    }) |entry| {
+        if (!std.mem.startsWith(u8, name, entry.prefix)) continue;
+        const collection = name[entry.prefix.len..];
+        if (schema_model.collections.contains(collection)) return .{ .kind = entry.kind, .collection = collection };
     }
     return Error.UnknownProcedure;
+}
+
+fn hasPrimaryKey(schema: *const model.SchemaModel, name: []const u8) bool {
+    const collection = schema.collections.get(name) orelse return false;
+    return collection.primary_key.len > 0;
 }
 
 /// Enumerates every procedure name the schema exposes -- `insert_<t>` for

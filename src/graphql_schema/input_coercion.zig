@@ -1,0 +1,259 @@
+const std = @import("std");
+const parser = @import("graphql_parser");
+const schema = @import("type_system.zig");
+const isUuid = @import("schema").isUuid;
+
+const Error = parser.RequestError;
+
+pub fn resolveOperation(
+    allocator: std.mem.Allocator,
+    document: *const parser.Document,
+    operation_name: ?[]const u8,
+    variables: ?std.json.Value,
+    types: *const schema.TypeSystem,
+) Error!parser.ResolvedOperation {
+    return parser.resolveOperationWithInputs(allocator, document, operation_name, variables, .{
+        .context = types,
+        .coerceNamed = coerceNamed,
+    });
+}
+
+pub const ArgumentError = Error || error{ InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType };
+
+/// Validates resolved arguments against the generated schema and applies input
+/// coercion before lowering. Introspection has its own execution schema.
+pub fn validateArguments(
+    allocator: std.mem.Allocator,
+    operation: parser.ResolvedOperation,
+    types: *const schema.TypeSystem,
+) ArgumentError!parser.ResolvedOperation {
+    const root = switch (operation.operation_type) {
+        .query => types.query_type_name,
+        .mutation => types.mutation_type_name orelse return error.UnknownOutputField,
+    };
+    if (operation.validation_fields) |fields| {
+        _ = try validateFields(allocator, types, root, fields, operation.variable_definitions, 0);
+    }
+    var validated = operation;
+    validated.root_fields = try validateFields(allocator, types, root, operation.root_fields, operation.variable_definitions, 0);
+    return validated;
+}
+
+fn validateFields(
+    allocator: std.mem.Allocator,
+    types: *const schema.TypeSystem,
+    type_name: []const u8,
+    fields: []const parser.Field,
+    variables: []const parser.VariableDefinition,
+    depth: usize,
+) ArgumentError![]const parser.Field {
+    if (depth >= 64) return error.InvalidFieldArgument;
+    const definition = types.get(type_name) orelse return error.UnknownOutputField;
+    if (definition != .object) return error.UnknownOutputField;
+    const out = try allocator.dupe(parser.Field, fields);
+    for (out) |*field| {
+        for (field.fragment_types) |condition| {
+            if (!std.mem.eql(u8, condition, type_name)) return error.InvalidFragmentType;
+        }
+        if (std.mem.eql(u8, field.name, "__typename")) {
+            if (field.arguments.len != 0 or field.hasSelection()) return error.InvalidFieldArgument;
+            continue;
+        }
+        if (depth == 0 and std.mem.eql(u8, type_name, types.query_type_name) and
+            (std.mem.eql(u8, field.name, "__schema") or std.mem.eql(u8, field.name, "__type"))) continue;
+        const declared = for (definition.object.fields) |candidate| {
+            if (std.mem.eql(u8, candidate.name, field.name)) break candidate;
+        } else return error.UnknownOutputField;
+        const args = try allocator.dupe(parser.Argument, field.arguments);
+        for (args, 0..) |*arg, i| {
+            for (args[0..i]) |previous| {
+                if (std.mem.eql(u8, previous.name, arg.name)) return error.InvalidFieldArgument;
+            }
+            const ref = for (declared.arguments) |parameter| {
+                if (std.mem.eql(u8, parameter.name, arg.name)) break parameter.type;
+            } else if (std.mem.eql(u8, field.name, "count") and std.mem.eql(u8, arg.name, "column") and
+                (std.mem.endsWith(u8, type_name, "_aggregate") or std.mem.endsWith(u8, type_name, "_aggregate_fields")))
+                schema.TypeRef{ .named = "String" }
+            else
+                return error.InvalidFieldArgument;
+
+            if (i < field.original_arguments.len) {
+                try validateVariablePosition(types, variables, ref, field.original_arguments[i].value, 0);
+            }
+            arg.value = coerce(allocator, types, ref, arg.value, 0, false) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidFieldArgument,
+            };
+        }
+        for (declared.arguments) |parameter| {
+            if (parameter.type != .non_null) continue;
+            for (args) |arg| {
+                if (std.mem.eql(u8, arg.name, parameter.name)) break;
+            } else return error.InvalidFieldArgument;
+        }
+        field.arguments = args;
+        if (field.hasSelection()) {
+            const child = namedType(declared.type);
+            field.selection_set = try validateFields(allocator, types, child, field.selection_set, variables, depth + 1);
+        }
+    }
+    return out;
+}
+
+fn validateVariablePosition(types: *const schema.TypeSystem, variables: []const parser.VariableDefinition, expected: schema.TypeRef, value: parser.Value, depth: usize) ArgumentError!void {
+    if (depth >= 64) return error.InvalidFieldArgument;
+    if (value == .variable) {
+        for (variables) |def| {
+            if (!std.mem.eql(u8, def.name, value.variable)) continue;
+            const non_null_default = if (def.default_value) |default| default != .null_ else false;
+            if (!variableTypeMatches(def.type_name, expected, non_null_default)) return error.InvalidVariablePosition;
+            return;
+        }
+        return error.UndefinedVariable;
+    }
+    switch (expected) {
+        .non_null => |inner| try validateVariablePosition(types, variables, inner.*, value, depth + 1),
+        .list => |inner| {
+            if (value == .list) {
+                for (value.list) |item| try validateVariablePosition(types, variables, inner.*, item, depth + 1);
+            } else {
+                try validateVariablePosition(types, variables, inner.*, value, depth + 1);
+            }
+        },
+        .named => |name| {
+            if (value != .object) return;
+            const definition = types.get(name) orelse return;
+            if (definition != .input_object) return;
+            for (value.object, 0..) |entry, i| {
+                for (value.object[0..i]) |previous| {
+                    if (std.mem.eql(u8, previous.name, entry.name)) return error.InvalidFieldArgument;
+                }
+                for (definition.input_object.fields) |field| {
+                    if (!std.mem.eql(u8, field.name, entry.name)) continue;
+                    try validateVariablePosition(types, variables, field.type, entry.value, depth + 1);
+                    break;
+                } else return error.InvalidFieldArgument;
+            }
+        },
+    }
+}
+
+fn variableTypeMatches(declaration: []const u8, expected: schema.TypeRef, non_null_default: bool) bool {
+    const required = std.mem.endsWith(u8, declaration, "!");
+    const bare = if (required) declaration[0 .. declaration.len - 1] else declaration;
+    return switch (expected) {
+        .non_null => |inner| (required or non_null_default) and variableTypeMatches(bare, inner.*, false),
+        .list => |inner| bare.len >= 3 and bare[0] == '[' and bare[bare.len - 1] == ']' and
+            variableTypeMatches(bare[1 .. bare.len - 1], inner.*, false),
+        .named => |name| std.mem.eql(u8, bare, name),
+    };
+}
+
+fn namedType(ref: schema.TypeRef) []const u8 {
+    return switch (ref) {
+        .named => |name| name,
+        .list, .non_null => |inner| namedType(inner.*),
+    };
+}
+
+fn coerceNamed(context: *const anyopaque, allocator: std.mem.Allocator, name: []const u8, value: parser.Value) Error!parser.Value {
+    const types: *const schema.TypeSystem = @ptrCast(@alignCast(context));
+    return coerce(allocator, types, .{ .named = name }, value, 0, true);
+}
+
+fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: schema.TypeRef, value: parser.Value, depth: usize, enum_from_json: bool) Error!parser.Value {
+    if (depth >= 64) return Error.InvalidVariableValue;
+    switch (ref) {
+        .non_null => |inner| {
+            if (value == .null_) return Error.InvalidVariableValue;
+            return coerce(allocator, types, inner.*, value, depth + 1, enum_from_json);
+        },
+        .list => |inner| {
+            if (value == .null_) return value;
+            const items = if (value == .list) value.list else &.{value};
+            const out = try allocator.alloc(parser.Value, items.len);
+            for (items, out) |item, *dest| dest.* = try coerce(allocator, types, inner.*, item, depth + 1, enum_from_json);
+            return .{ .list = out };
+        },
+        .named => |name| {
+            if (try parser.coerceBuiltinInput(name, value)) |builtin| return builtin;
+            const definition = types.get(name) orelse return Error.InvalidVariableValue;
+            if (definition == .object) return Error.InvalidVariableValue;
+            if (value == .null_) return value;
+            switch (definition) {
+                .object => unreachable,
+                .scalar => |scalar| {
+                    if (std.mem.eql(u8, scalar, "numeric")) return switch (value) {
+                        .int => value,
+                        .string => |text| blk: {
+                            if (text.len == 0 or !(text[0] == '-' or std.ascii.isDigit(text[0])) or
+                                !(try std.json.validate(allocator, text))) return Error.InvalidVariableValue;
+                            break :blk value;
+                        },
+                        else => Error.InvalidVariableValue,
+                    };
+                    if (std.mem.eql(u8, scalar, "bigint")) return switch (value) {
+                        .int => value,
+                        .string => |text| .{ .int = std.fmt.parseInt(i64, text, 10) catch return Error.InvalidVariableValue },
+                        else => Error.InvalidVariableValue,
+                    };
+                    if (std.mem.eql(u8, scalar, "Timestamp") and value != .string) return Error.InvalidVariableValue;
+                    if (std.mem.eql(u8, scalar, "uuid") and (value != .string or !isUuid(value.string))) return Error.InvalidVariableValue;
+                    return value;
+                },
+                .enum_ => |enum_type| {
+                    const candidate = switch (value) {
+                        .enum_ => |text| text,
+                        .string => |text| if (enum_from_json) text else return Error.InvalidVariableValue,
+                        else => return Error.InvalidVariableValue,
+                    };
+                    for (enum_type.values) |allowed| {
+                        if (std.mem.eql(u8, allowed, candidate)) return .{ .enum_ = allowed };
+                    }
+                    return Error.InvalidVariableValue;
+                },
+                .input_object => |input| return coerceObject(allocator, types, input, value, depth + 1, enum_from_json),
+            }
+        },
+    }
+}
+
+fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, input: schema.InputObjectTypeDef, value: parser.Value, depth: usize, enum_from_json: bool) Error!parser.Value {
+    if (value != .object) return Error.InvalidVariableValue;
+    const out = try allocator.alloc(parser.ObjectField, value.object.len);
+    for (value.object, out, 0..) |provided, *dest, i| {
+        for (out[0..i]) |previous| {
+            if (std.mem.eql(u8, previous.name, provided.name)) return Error.InvalidVariableValue;
+        }
+        const type_ref = for (input.fields) |field| {
+            if (std.mem.eql(u8, field.name, provided.name)) break field.type;
+        } else return Error.InvalidVariableValue;
+        dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, type_ref, provided.value, depth, enum_from_json) };
+    }
+    for (input.fields) |field| {
+        if (field.type != .non_null) continue;
+        for (out) |provided| {
+            if (std.mem.eql(u8, field.name, provided.name)) break;
+        } else return Error.InvalidVariableValue;
+    }
+    return .{ .object = out };
+}
+
+test "schema variable coercion validates nested fields, required keys, and enums" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var types: schema.TypeSystem = .{};
+    try types.types.put(a, "direction", .{ .enum_ = .{ .name = "direction", .values = &.{"asc"} } });
+    try types.types.put(a, "Options", .{ .input_object = .{ .name = "Options", .fields = &.{
+        .{ .name = "order", .type = .{ .non_null = &.{ .list = &.{ .named = "direction" } } } },
+    } } });
+    const doc = try parser.parse(a, "query($opts: Options!) { album(opts: $opts) { id } }");
+    for ([_][]const u8{ "{\"opts\":{}}", "{\"opts\":{\"order\":\"desc\"}}", "{\"opts\":{\"order\":\"asc\",\"extra\":true}}" }) |json| {
+        const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+        try std.testing.expectError(Error.InvalidVariableValue, resolveOperation(a, &doc, null, vars, &types));
+    }
+    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"opts\":{\"order\":\"asc\"}}", .{});
+    const resolved = try resolveOperation(a, &doc, null, vars, &types);
+    try std.testing.expectEqualStrings("asc", resolved.root_fields[0].arguments[0].value.object[0].value.list[0].enum_);
+}

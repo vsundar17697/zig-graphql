@@ -5,19 +5,28 @@
 const model = @import("model.zig");
 const introspect = @import("introspect.zig");
 const procedures = @import("procedures.zig");
+pub const snapshot = @import("snapshot.zig");
+pub const metadata = @import("metadata.zig");
 
 pub const SchemaModel = model.SchemaModel;
 pub const ScalarType = model.ScalarType;
 pub const ObjectField = model.ObjectField;
+pub const isIntegerScalar = @import("model.zig").isIntegerScalar;
+pub const isUuid = model.isUuid;
 pub const ObjectType = model.ObjectType;
 pub const Collection = model.Collection;
+pub const by_pk_suffix = model.by_pk_suffix;
+pub const primaryKeyCollection = model.primaryKeyCollection;
 
 pub const TableRow = introspect.TableRow;
 pub const ColumnRow = introspect.ColumnRow;
 pub const ForeignKeyRow = introspect.ForeignKeyRow;
 pub const PrimaryKeyRow = introspect.PrimaryKeyRow;
+pub const ConflictConstraintRow = introspect.ConflictConstraintRow;
 pub const IntrospectionRows = introspect.IntrospectionRows;
 pub const buildSchemaModel = introspect.build;
+pub const buildTrackedSchemaModel = introspect.buildTracked;
+pub const Tracking = introspect.Tracking;
 pub const Error = introspect.Error;
 
 pub const ProcedureKind = procedures.ProcedureKind;

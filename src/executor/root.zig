@@ -5,10 +5,17 @@ const run_mod = @import("run.zig");
 const introspect_mod = @import("introspect.zig");
 const mutation_mod = @import("mutation.zig");
 
+pub const select_policy = @import("select_policy.zig");
+pub const write_policy = @import("write_policy.zig");
+pub const insert_policy = write_policy;
 pub const run = run_mod.run;
 pub const runWithVariables = run_mod.runWithVariables;
 pub const Error = run_mod.Error;
 pub const introspectLive = introspect_mod.introspectLive;
+pub const introspectRows = introspect_mod.introspectRows;
+pub const introspectRowsWithScope = @import("introspect.zig").introspectRowsWithScope;
+pub const reportUnsupported = introspect_mod.reportUnsupported;
+pub const introspectTrackedLive = introspect_mod.introspectTrackedLive;
 pub const runMutation = mutation_mod.runMutation;
 pub const MutationError = mutation_mod.Error;
 

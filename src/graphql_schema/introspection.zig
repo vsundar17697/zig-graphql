@@ -80,7 +80,7 @@ fn resolveSchema(allocator: std.mem.Allocator, ts: *const TypeSystem, selection_
             }
             try obj.put(allocator, f.responseKey(), .{ .array = arr });
         } else if (std.mem.eql(u8, f.name, "directives")) {
-            try obj.put(allocator, f.responseKey(), try resolveDirectives(allocator, f.selection_set));
+            try obj.put(allocator, f.responseKey(), try resolveDirectives(allocator, ts, f.selection_set));
         } else if (std.mem.eql(u8, f.name, "description")) {
             try obj.put(allocator, f.responseKey(), .null);
         } else if (std.mem.eql(u8, f.name, "__typename")) {
@@ -174,7 +174,7 @@ fn resolveFieldIntrospection(allocator: std.mem.Allocator, ts: *const TypeSystem
             try obj.put(allocator, f.responseKey(), .null);
         } else if (std.mem.eql(u8, f.name, "args")) {
             var args_arr = std.json.Array.init(allocator);
-            for (field.arguments) |arg| try args_arr.append(try resolveInputValue(allocator, ts, arg.name, arg.type, f.selection_set));
+            for (field.arguments) |arg| try args_arr.append(try resolveInputValue(allocator, ts, arg.name, arg.type, null, f.selection_set));
             try obj.put(allocator, f.responseKey(), .{ .array = args_arr });
         } else if (std.mem.eql(u8, f.name, "type")) {
             try obj.put(allocator, f.responseKey(), try resolveTypeRef(allocator, ts, field.type, f.selection_set));
@@ -187,7 +187,7 @@ fn resolveFieldIntrospection(allocator: std.mem.Allocator, ts: *const TypeSystem
     return .{ .object = obj };
 }
 
-fn resolveInputValue(allocator: std.mem.Allocator, ts: *const TypeSystem, name: []const u8, type_ref: TypeRef, selection_set: []const ast.Field) Error!std.json.Value {
+fn resolveInputValue(allocator: std.mem.Allocator, ts: *const TypeSystem, name: []const u8, type_ref: TypeRef, default_value: ?[]const u8, selection_set: []const ast.Field) Error!std.json.Value {
     var obj: std.json.ObjectMap = .empty;
     for (selection_set) |f| {
         if (std.mem.eql(u8, f.name, "name")) {
@@ -197,7 +197,7 @@ fn resolveInputValue(allocator: std.mem.Allocator, ts: *const TypeSystem, name: 
         } else if (std.mem.eql(u8, f.name, "type")) {
             try obj.put(allocator, f.responseKey(), try resolveTypeRef(allocator, ts, type_ref, f.selection_set));
         } else if (std.mem.eql(u8, f.name, "defaultValue")) {
-            try obj.put(allocator, f.responseKey(), .null);
+            try obj.put(allocator, f.responseKey(), if (default_value) |value| .{ .string = value } else .null);
         }
     }
     return .{ .object = obj };
@@ -213,7 +213,7 @@ fn resolveInputFieldsList(allocator: std.mem.Allocator, ts: *const TypeSystem, r
         else => return .null,
     };
     var arr = std.json.Array.init(allocator);
-    for (input_def.fields) |field| try arr.append(try resolveInputValue(allocator, ts, field.name, field.type, selection_set));
+    for (input_def.fields) |field| try arr.append(try resolveInputValue(allocator, ts, field.name, field.type, null, selection_set));
     return .{ .array = arr };
 }
 
@@ -245,25 +245,39 @@ fn resolveEnumValuesList(allocator: std.mem.Allocator, ts: *const TypeSystem, re
     return .{ .array = arr };
 }
 
-/// Emits the three directives every GraphQL schema must report
-/// (`skip`/`include`/`deprecated`) -- their `args`/`locations` are answered
-/// with empty placeholders rather than full fidelity, a deliberate scope cut
-/// since no client validates a connector's own directive introspection this
-/// closely to load a schema.
-fn resolveDirectives(allocator: std.mem.Allocator, selection_set: []const ast.Field) Error!std.json.Value {
+fn resolveDirectives(allocator: std.mem.Allocator, ts: *const TypeSystem, selection_set: []const ast.Field) Error!std.json.Value {
+    const boolean_type: TypeRef = .{ .named = "Boolean" };
+    const string_type: TypeRef = .{ .named = "String" };
+    const selection_locations = &.{ "FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT" };
+    const Directive = struct {
+        name: []const u8,
+        locations: []const []const u8,
+        argument: []const u8,
+        argument_type: TypeRef,
+        default_value: ?[]const u8 = null,
+    };
+    const directives = [_]Directive{
+        .{ .name = "skip", .locations = selection_locations, .argument = "if", .argument_type = .{ .non_null = &boolean_type } },
+        .{ .name = "include", .locations = selection_locations, .argument = "if", .argument_type = .{ .non_null = &boolean_type } },
+        .{ .name = "deprecated", .locations = &.{ "FIELD_DEFINITION", "ARGUMENT_DEFINITION", "INPUT_FIELD_DEFINITION", "ENUM_VALUE" }, .argument = "reason", .argument_type = string_type, .default_value = "\"No longer supported\"" },
+        .{ .name = "specifiedBy", .locations = &.{"SCALAR"}, .argument = "url", .argument_type = .{ .non_null = &string_type } },
+    };
     var arr = std.json.Array.init(allocator);
-    const directive_names = [_][]const u8{ "skip", "include", "deprecated" };
-    for (directive_names) |directive_name| {
+    for (directives) |directive| {
         var obj: std.json.ObjectMap = .empty;
         for (selection_set) |f| {
             if (std.mem.eql(u8, f.name, "name")) {
-                try obj.put(allocator, f.responseKey(), .{ .string = directive_name });
+                try obj.put(allocator, f.responseKey(), .{ .string = directive.name });
             } else if (std.mem.eql(u8, f.name, "description")) {
                 try obj.put(allocator, f.responseKey(), .null);
             } else if (std.mem.eql(u8, f.name, "locations")) {
-                try obj.put(allocator, f.responseKey(), .{ .array = std.json.Array.init(allocator) });
+                var locations = std.json.Array.init(allocator);
+                for (directive.locations) |location| try locations.append(.{ .string = location });
+                try obj.put(allocator, f.responseKey(), .{ .array = locations });
             } else if (std.mem.eql(u8, f.name, "args")) {
-                try obj.put(allocator, f.responseKey(), .{ .array = std.json.Array.init(allocator) });
+                var arguments = std.json.Array.init(allocator);
+                try arguments.append(try resolveInputValue(allocator, ts, directive.argument, directive.argument_type, directive.default_value, f.selection_set));
+                try obj.put(allocator, f.responseKey(), .{ .array = arguments });
             } else if (std.mem.eql(u8, f.name, "isRepeatable")) {
                 try obj.put(allocator, f.responseKey(), .{ .bool = false });
             }

@@ -39,6 +39,26 @@ pub const Pool = struct {
     cond: std.Io.Condition = .init,
     idle: std.ArrayListUnmanaged(Idle) = .empty,
     open_count: usize = 0,
+    waiting: usize = 0,
+
+    pub const Stats = struct {
+        capacity: usize,
+        idle: usize,
+        reserved: usize,
+        waiting: usize,
+    };
+
+    /// Counts checked-out connections and in-progress connection setup as reserved.
+    pub fn stats(self: *Pool, io: std.Io) std.Io.Cancelable!Stats {
+        try self.mutex.lock(io);
+        defer self.mutex.unlock(io);
+        return .{
+            .capacity = self.max,
+            .idle = self.idle.items.len,
+            .reserved = self.open_count - self.idle.items.len,
+            .waiting = self.waiting,
+        };
+    }
 
     const Idle = struct {
         conn: *Connection,
@@ -96,15 +116,25 @@ pub const Pool = struct {
     /// `open_count < max`, a new one is dialed; otherwise this waits on
     /// `cond` for a release.
     pub fn acquire(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error)!Lease {
+        return (try self.acquireInternal(io, true)).?;
+    }
+
+    /// Returns null when all slots are in use. A reserved slot can still
+    /// require connection validation or a new connection.
+    pub fn acquireIfAvailable(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error)!?Lease {
+        return self.acquireInternal(io, false);
+    }
+
+    fn acquireInternal(self: *Pool, io: std.Io, wait: bool) (std.Io.Cancelable || connection_mod.Error)!?Lease {
         try self.mutex.lock(io);
         while (true) {
             if (self.idle.pop()) |entry| {
                 self.mutex.unlock(io);
-                if (self.validateOutsideLock(entry)) return .{ .pool = self, .conn = entry.conn };
+                if (self.validateOutsideLock(entry)) return Lease{ .pool = self, .conn = entry.conn };
                 // Stale or dead: already closed; give back its capacity and
                 // go around again (this thread will typically consume that
                 // capacity itself by dialing fresh).
-                try self.mutex.lock(io);
+                self.mutex.lockUncancelable(io);
                 self.open_count -= 1;
                 continue;
             }
@@ -112,14 +142,25 @@ pub const Pool = struct {
                 self.open_count += 1;
                 self.mutex.unlock(io);
                 const conn = Connection.connect(self.allocator, self.options) catch |err| {
-                    try self.mutex.lock(io);
+                    self.mutex.lockUncancelable(io);
                     self.open_count -= 1;
+                    self.cond.signal(io);
                     self.mutex.unlock(io);
                     return err;
                 };
-                return .{ .pool = self, .conn = conn };
+                return Lease{ .pool = self, .conn = conn };
             }
-            try self.cond.wait(io, &self.mutex);
+            if (!wait) {
+                self.mutex.unlock(io);
+                return null;
+            }
+            self.waiting += 1;
+            const result = self.cond.wait(io, &self.mutex);
+            self.waiting -= 1;
+            result catch |err| {
+                self.mutex.unlock(io);
+                return err;
+            };
         }
     }
 
@@ -136,7 +177,7 @@ pub const Pool = struct {
     }
 
     fn releaseConnection(self: *Pool, io: std.Io, conn: *Connection, broken: bool) void {
-        self.mutex.lock(io) catch return; // canceled -- nothing sensible to do but leak the lease; matches this codebase's no-cancellation-support elsewhere
+        self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 
         if (broken) {

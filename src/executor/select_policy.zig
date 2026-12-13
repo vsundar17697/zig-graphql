@@ -1,0 +1,536 @@
+//! Compile a select grant into a query before SQL generation.
+//! The caller supplies policy configuration and verified session claims.
+const std = @import("std");
+const ndc_ir = @import("ndc_ir");
+const schema = @import("schema");
+const pg_wire = @import("pg_wire");
+const executor = @import("run.zig");
+
+pub const Grant = schema.metadata.SelectGrant;
+
+pub const Error = std.mem.Allocator.Error || error{
+    SelectDenied,
+    ColumnDenied,
+    AggregateDenied,
+    UnsupportedPolicyQuery,
+    MissingSessionClaim,
+    InvalidSessionClaim,
+    InvalidGrant,
+};
+
+pub const GrantMap = std.StringHashMapUnmanaged(Grant);
+
+pub const SessionClaims = union(enum) {
+    values: *const std.json.ObjectMap,
+    headers: std.StringHashMapUnmanaged([]const u8),
+
+    signed: std.json.ObjectMap,
+
+    pub fn scalarValue(self: SessionClaims, scalar: []const u8, name: []const u8) Error!std.json.Value {
+        const raw = try self.rawValue(name);
+        return coerceScalar(scalar, raw, self != .values);
+    }
+
+    fn listValue(self: SessionClaims, arena: std.mem.Allocator, scalar: []const u8, name: []const u8) Error!std.json.Value {
+        const raw = try self.rawValue(name);
+        const list = if (raw == .string and self != .values)
+            std.json.parseFromSliceLeaky(std.json.Value, arena, raw.string, .{}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return Error.InvalidSessionClaim,
+            }
+        else
+            raw;
+        if (list != .array) return Error.InvalidSessionClaim;
+        var values = try std.json.Array.initCapacity(arena, list.array.items.len);
+        for (list.array.items) |item| {
+            values.appendAssumeCapacity(try coerceScalar(scalar, item, self != .values));
+        }
+        return .{ .array = values };
+    }
+
+    fn rawValue(self: SessionClaims, name: []const u8) Error!std.json.Value {
+        return switch (self) {
+            .values => |values| values.get(name) orelse Error.MissingSessionClaim,
+            .signed => |values| values.get(name) orelse Error.MissingSessionClaim,
+            .headers => |headers| if (headers.get(name)) |value| .{ .string = value } else Error.MissingSessionClaim,
+        };
+    }
+
+    fn coerceScalar(scalar: []const u8, raw: std.json.Value, coerce_strings: bool) Error!std.json.Value {
+        const value = if (coerce_strings and raw == .string) blk: {
+            if (raw.string.len == 0) return Error.InvalidSessionClaim;
+            if (schema.isIntegerScalar(scalar))
+                break :blk std.json.Value{ .integer = std.fmt.parseInt(i64, raw.string, 10) catch return Error.InvalidSessionClaim };
+            if (std.mem.eql(u8, scalar, "Boolean")) {
+                if (std.mem.eql(u8, raw.string, "true")) break :blk std.json.Value{ .bool = true };
+                if (std.mem.eql(u8, raw.string, "false")) break :blk std.json.Value{ .bool = false };
+                return Error.InvalidSessionClaim;
+            }
+            break :blk raw;
+        } else raw;
+        if (!validOwnerValue(scalar, value)) return Error.InvalidSessionClaim;
+        return value;
+    }
+};
+
+/// Produces an arena-scoped query borrowing from the original input and
+/// verified claims. Free the arena as a unit after execution.
+pub fn apply(
+    arena: std.mem.Allocator,
+    input: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    grant: Grant,
+    claims: *const std.json.ObjectMap,
+) Error!ndc_ir.Query {
+    var grants: GrantMap = .{};
+    try grants.put(arena, grant.collection, grant);
+    return applyRole(arena, input, schema_model, grants, .{ .values = claims });
+}
+
+pub fn applyRole(
+    arena: std.mem.Allocator,
+    input: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    grants: GrantMap,
+    claims: SessionClaims,
+) Error!ndc_ir.Query {
+    return (Planner{ .arena = arena, .schema_model = schema_model, .grants = grants, .claims = claims }).query(input, 0);
+}
+
+pub fn scopeCallerPredicate(
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    grants: GrantMap,
+    claims: SessionClaims,
+    grant: Grant,
+    predicate: ndc_ir.Expression,
+) Error!ndc_ir.Expression {
+    const planner: Planner = .{ .arena = arena, .schema_model = model, .grants = grants, .claims = claims };
+    return planner.predicate(grant, predicate, 0);
+}
+
+const Planner = struct {
+    arena: std.mem.Allocator,
+    schema_model: *const schema.SchemaModel,
+    grants: GrantMap,
+    claims: SessionClaims,
+
+    fn query(self: Planner, input: *const ndc_ir.Query, depth: usize) Error!ndc_ir.Query {
+        if (depth >= 64) return Error.UnsupportedPolicyQuery;
+        const grant = self.grants.get(input.collection) orelse return Error.SelectDenied;
+        const object = try self.objectFor(grant);
+        for (grant.columns) |column| {
+            if (!object.fields.contains(column)) return Error.InvalidGrant;
+        }
+
+        var authorized = input.*;
+        authorized.fields = .{};
+        authorized.relationships = .{}; // Only the server schema defines joins.
+        for (input.fields.keys(), input.fields.values()) |alias, field| {
+            const scoped: ndc_ir.Field = switch (field) {
+                .column => |projection| blk: {
+                    try requireColumn(grant, projection.column);
+                    break :blk field;
+                },
+                .relationship => |rel| blk: {
+                    const target = try self.relationshipTarget(grant, rel.relationship);
+                    if (!std.mem.eql(u8, target.collection, rel.query.collection)) return Error.UnsupportedPolicyQuery;
+                    const child = try self.arena.create(ndc_ir.Query);
+                    child.* = try self.query(rel.query, depth + 1);
+                    break :blk .{ .relationship = .{ .relationship = rel.relationship, .query = child } };
+                },
+            };
+            try authorized.fields.put(self.arena, alias, scoped);
+        }
+        authorized.order_by = try self.orderBy(grant, input.order_by);
+        for (input.distinct_on) |column| try requireColumn(grant, column);
+        if ((input.requires_aggregate_permission or input.aggregates.count() != 0) and !grant.allow_aggregates) return Error.AggregateDenied;
+        for (input.aggregates.values()) |aggregate| switch (aggregate) {
+            .star_count => {},
+            .column_count => |count| try requireColumn(grant, count.column),
+            .composite_count => |count| for (count.columns) |column| try requireColumn(grant, column),
+            .single_column => |item| try requireColumn(grant, item.column),
+        };
+
+        if (grant.limit) |limit| authorized.limit = @min(input.limit orelse limit, limit);
+        authorized.predicate = try self.scanPredicate(grant, input.predicate, depth);
+        return authorized;
+    }
+
+    fn orderBy(self: Planner, root: Grant, input: []const ndc_ir.OrderByElement) Error![]ndc_ir.OrderByElement {
+        const orders = try self.arena.dupe(ndc_ir.OrderByElement, input);
+        for (orders) |*order| {
+            if (order.target.path.len >= 64 or (order.path_predicates.len != 0 and order.path_predicates.len != order.target.path.len) or order.aggregate_limit != null or
+                (order.aggregate != null and order.target.path.len == 0)) return Error.UnsupportedPolicyQuery;
+            var grant = root;
+            const filters = try self.arena.alloc(?ndc_ir.Expression, order.target.path.len);
+            for (order.target.path, filters, 0..) |name, *filter, i| {
+                const target = try self.relationshipTarget(grant, name);
+                const relationship = self.schema_model.relationships.get(grant.collection).?.get(name).?;
+                const is_aggregate_target = order.aggregate != null and i + 1 == filters.len;
+                const expected: @TypeOf(relationship.relationship_type) = if (is_aggregate_target) .array else .object;
+                if (relationship.relationship_type != expected) return Error.UnsupportedPolicyQuery;
+                grant = target;
+                const caller_filter = if (order.path_predicates.len == 0) null else order.path_predicates[i];
+                const scoped_filter = try self.scanPredicate(grant, caller_filter, 0);
+                filter.* = if (grant.limit == 0) .{ .or_ = &.{} } else scoped_filter;
+            }
+            if (order.aggregate != null) {
+                if (!grant.allow_aggregates) return Error.AggregateDenied;
+                order.aggregate_limit = grant.limit;
+            }
+            if (order.aggregate != .count) try requireColumn(grant, order.target.name);
+            order.path_predicates = filters;
+        }
+        return orders;
+    }
+
+    fn objectFor(self: Planner, grant: Grant) Error!schema.ObjectType {
+        const collection = self.schema_model.collections.get(grant.collection) orelse return Error.InvalidGrant;
+        return self.schema_model.object_types.get(collection.object_type) orelse Error.InvalidGrant;
+    }
+
+    fn relationshipTarget(self: Planner, grant: Grant, name: []const u8) Error!Grant {
+        for (grant.relationships) |allowed| {
+            if (std.mem.eql(u8, allowed, name)) break;
+        } else return Error.UnsupportedPolicyQuery;
+        const relationships = self.schema_model.relationships.get(grant.collection) orelse return Error.InvalidGrant;
+        const rel = relationships.get(name) orelse return Error.InvalidGrant;
+        if (rel.column_mapping.count() == 0) return Error.InvalidGrant;
+        return self.grants.get(rel.target_collection) orelse Error.SelectDenied;
+    }
+
+    fn scanPredicate(self: Planner, grant: Grant, input: ?ndc_ir.Expression, depth: usize) Error!?ndc_ir.Expression {
+        const scoped = if (input) |value| try self.predicate(grant, value, depth) else null;
+        return rowCondition(self.arena, self.schema_model, try self.objectFor(grant), grant, self.claims, scoped);
+    }
+
+    fn predicate(self: Planner, grant: Grant, expr: ndc_ir.Expression, depth: usize) Error!ndc_ir.Expression {
+        if (depth >= 64) return Error.UnsupportedPolicyQuery;
+        return switch (expr) {
+            .and_, .or_ => |terms| blk: {
+                const scoped = try self.arena.alloc(ndc_ir.Expression, terms.len);
+                for (terms, scoped) |term, *out| out.* = try self.predicate(grant, term, depth + 1);
+                break :blk if (expr == .and_) .{ .and_ = scoped } else .{ .or_ = scoped };
+            },
+            .not_ => |term| blk: {
+                const child = try self.arena.create(ndc_ir.Expression);
+                child.* = try self.predicate(grant, term.*, depth + 1);
+                break :blk .{ .not_ = child };
+            },
+            .binary_op => |term| blk: {
+                try requireTarget(grant, term.column);
+                break :blk expr;
+            },
+            .unary_op => |term| blk: {
+                try requireTarget(grant, term.column);
+                break :blk expr;
+            },
+            .exists => |exists| blk: {
+                const name = switch (exists.in_collection) {
+                    .related => |rel| rel.relationship,
+                    .unrelated => return Error.UnsupportedPolicyQuery,
+                };
+                const target = try self.relationshipTarget(grant, name);
+                var scoped = try self.scanPredicate(target, if (exists.predicate) |value| value.* else null, depth + 1);
+                if (target.limit == 0) scoped = .{ .or_ = &.{} };
+                const child = if (scoped) |value| inner: {
+                    const ptr = try self.arena.create(ndc_ir.Expression);
+                    ptr.* = value;
+                    break :inner ptr;
+                } else null;
+                break :blk .{ .exists = .{ .in_collection = exists.in_collection, .predicate = child } };
+            },
+        };
+    }
+};
+
+fn requireColumn(grant: Grant, name: []const u8) Error!void {
+    for (grant.columns) |column| {
+        if (std.mem.eql(u8, column, name)) return;
+    }
+    return Error.ColumnDenied;
+}
+
+fn requireTarget(grant: Grant, target: ndc_ir.ComparisonTarget) Error!void {
+    if (target.path.len != 0) return Error.UnsupportedPolicyQuery;
+    try requireColumn(grant, target.name);
+}
+
+pub fn validateCallerPredicate(grant: Grant, predicate: ndc_ir.Expression) Error!void {
+    return validatePredicate(grant, predicate, 0);
+}
+
+fn validatePredicate(grant: Grant, predicate: ndc_ir.Expression, depth: usize) Error!void {
+    if (depth >= 64) return Error.UnsupportedPolicyQuery;
+    switch (predicate) {
+        .and_, .or_ => |terms| for (terms) |term| {
+            try validatePredicate(grant, term, depth + 1);
+        },
+        .not_ => |term| try validatePredicate(grant, term.*, depth + 1),
+        .binary_op => |term| try requireTarget(grant, term.column),
+        .unary_op => |term| try requireTarget(grant, term.column),
+        .exists => return Error.UnsupportedPolicyQuery,
+    }
+}
+
+pub fn ownerCondition(
+    object: schema.ObjectType,
+    column: []const u8,
+    claim: []const u8,
+    claims: *const std.json.ObjectMap,
+) Error!ndc_ir.Expression {
+    return ownerConditionForSession(object, column, claim, .{ .values = claims });
+}
+
+pub fn ownerConditionForSession(
+    object: schema.ObjectType,
+    column: []const u8,
+    claim: []const u8,
+    session: SessionClaims,
+) Error!ndc_ir.Expression {
+    const field = object.fields.get(column) orelse return Error.InvalidGrant;
+    return equality(column, try session.scalarValue(field.scalar_type, claim));
+}
+
+pub fn validateRowFilter(object: schema.ObjectType, filter: schema.metadata.FixedRowFilter) Error!void {
+    for (filter.map.keys(), filter.map.values()) |column, value| {
+        const field = object.fields.get(column) orelse return Error.InvalidGrant;
+        if (value != .null and !validOwnerValue(field.scalar_type, value)) return Error.InvalidGrant;
+    }
+}
+
+/// Applies configured conditions to the physical row, including columns
+/// hidden from the role's public schema.
+pub fn rowCondition(
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    object: schema.ObjectType,
+    grant: Grant,
+    session: SessionClaims,
+    caller: ?ndc_ir.Expression,
+) Error!?ndc_ir.Expression {
+    const owner = if (grant.owner) |constraint|
+        try ownerConditionForSession(object, constraint.column, constraint.claim, session)
+    else
+        null;
+    return grantConditionWithOwner(arena, model, object, grant, session, owner, caller);
+}
+
+pub fn grantConditionWithOwner(
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    object: schema.ObjectType,
+    grant: Grant,
+    session: SessionClaims,
+    owner: ?ndc_ir.Expression,
+    caller: ?ndc_ir.Expression,
+) Error!?ndc_ir.Expression {
+    const fixed = try combineRowFilter(arena, object, grant.row_filter, owner, caller);
+    const raw = grant.predicate orelse return fixed;
+    const configured = try compilePredicate(arena, .{ .model = model, .collection = grant.collection, .object = object }, raw, .{ .session = session }, 0);
+    return combineRowFilter(arena, object, .{}, configured, fixed);
+}
+
+const ClaimBindings = union(enum) {
+    validate: *std.StringHashMapUnmanaged(void),
+    session: SessionClaims,
+};
+
+pub fn validateGrantPredicate(
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    object: schema.ObjectType,
+    grant: Grant,
+    claims: *std.StringHashMapUnmanaged(void),
+) Error!void {
+    if (grant.predicate) |predicate|
+        _ = try compilePredicate(arena, .{ .model = model, .collection = grant.collection, .object = object }, predicate, .{ .validate = claims }, 0);
+}
+
+const PolicyTarget = struct {
+    model: *const schema.SchemaModel,
+    collection: []const u8,
+    object: schema.ObjectType,
+
+    fn relationship(self: PolicyTarget, name: []const u8) Error!PolicyTarget {
+        const relationships = self.model.relationships.get(self.collection) orelse return Error.InvalidGrant;
+        const rel = relationships.get(name) orelse return Error.InvalidGrant;
+        if (rel.column_mapping.count() == 0) return Error.InvalidGrant;
+        const target = self.model.collections.get(rel.target_collection) orelse return Error.InvalidGrant;
+        const object = self.model.object_types.get(target.object_type) orelse return Error.InvalidGrant;
+        return .{ .model = self.model, .collection = rel.target_collection, .object = object };
+    }
+};
+
+fn compilePredicate(
+    arena: std.mem.Allocator,
+    target: PolicyTarget,
+    raw: std.json.Value,
+    bindings: ClaimBindings,
+    depth: usize,
+) Error!ndc_ir.Expression {
+    if (depth >= 32 or raw != .object) return Error.InvalidGrant;
+    const terms = try arena.alloc(ndc_ir.Expression, raw.object.count());
+    for (raw.object.keys(), raw.object.values(), terms) |key, value, *term| {
+        if (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or")) {
+            if (value != .array) return Error.InvalidGrant;
+            const children = try arena.alloc(ndc_ir.Expression, value.array.items.len);
+            for (value.array.items, children) |child, *out| {
+                out.* = try compilePredicate(arena, target, child, bindings, depth + 1);
+            }
+            term.* = if (std.mem.eql(u8, key, "_and")) .{ .and_ = children } else .{ .or_ = children };
+        } else if (std.mem.eql(u8, key, "_not")) {
+            const child = try arena.create(ndc_ir.Expression);
+            child.* = try compilePredicate(arena, target, value, bindings, depth + 1);
+            term.* = .{ .not_ = child };
+        } else if (target.object.fields.get(key)) |field| {
+            if (value != .object or value.object.count() == 0) return Error.InvalidGrant;
+            const comparisons = try arena.alloc(ndc_ir.Expression, value.object.count());
+            for (value.object.keys(), value.object.values(), comparisons) |operator, operand, *comparison| {
+                comparison.* = try compilePolicyComparison(arena, key, field.scalar_type, operator, operand, bindings);
+            }
+            term.* = if (comparisons.len == 1) comparisons[0] else .{ .and_ = comparisons };
+        } else {
+            const related = try target.relationship(key);
+            const child = try arena.create(ndc_ir.Expression);
+            child.* = try compilePredicate(arena, related, value, bindings, depth + 1);
+            term.* = .{ .exists = .{ .in_collection = .{ .related = .{ .relationship = key } }, .predicate = child } };
+        }
+    }
+    return if (terms.len == 1) terms[0] else .{ .and_ = terms };
+}
+
+fn compilePolicyComparison(
+    arena: std.mem.Allocator,
+    column: []const u8,
+    scalar: []const u8,
+    operator: []const u8,
+    operand: std.json.Value,
+    bindings: ClaimBindings,
+) Error!ndc_ir.Expression {
+    if (std.mem.eql(u8, operator, "_is_null")) {
+        if (operand != .bool) return Error.InvalidGrant;
+        const condition: ndc_ir.Expression = .{ .unary_op = .{ .column = .{ .name = column }, .operator = .is_null } };
+        if (operand.bool) return condition;
+        const boxed = try arena.create(ndc_ir.Expression);
+        boxed.* = condition;
+        return .{ .not_ = boxed };
+    }
+    const op = ndc_ir.binaryOperatorFromName(operator) orelse return Error.InvalidGrant;
+    const value: std.json.Value = switch (op) {
+        .eq, .neq, .gt, .gte, .lt, .lte => try bindPolicyOperand(arena, scalar, operand, bindings),
+        .in, .nin => blk: {
+            if (!supportsSessionScalar(scalar)) return Error.InvalidGrant;
+            if (operand == .object) break :blk try bindPolicyClaim(arena, scalar, operand, bindings, true);
+            if (operand != .array) return Error.InvalidGrant;
+            var values = try std.json.Array.initCapacity(arena, operand.array.items.len);
+            for (operand.array.items) |item| {
+                values.appendAssumeCapacity(try bindPolicyOperand(arena, scalar, item, bindings));
+            }
+            break :blk .{ .array = values };
+        },
+        else => return Error.InvalidGrant,
+    };
+    return .{ .binary_op = .{ .column = .{ .name = column }, .operator = op, .value = .{ .scalar = value } } };
+}
+
+fn bindPolicyOperand(
+    arena: std.mem.Allocator,
+    scalar: []const u8,
+    operand: std.json.Value,
+    bindings: ClaimBindings,
+) Error!std.json.Value {
+    if (operand != .object) {
+        if (!validOwnerValue(scalar, operand)) return Error.InvalidGrant;
+        return operand;
+    }
+    return bindPolicyClaim(arena, scalar, operand, bindings, false);
+}
+
+fn bindPolicyClaim(
+    arena: std.mem.Allocator,
+    scalar: []const u8,
+    operand: std.json.Value,
+    bindings: ClaimBindings,
+    list: bool,
+) Error!std.json.Value {
+    if (operand.object.count() != 1) return Error.InvalidGrant;
+    const claim = operand.object.get("session") orelse return Error.InvalidGrant;
+    if (claim != .string or !schema.metadata.validSessionClaimName(claim.string) or
+        !supportsSessionScalar(scalar)) return Error.InvalidGrant;
+    return switch (bindings) {
+        .session => |session| if (list)
+            try session.listValue(arena, scalar, claim.string)
+        else
+            try session.scalarValue(scalar, claim.string),
+        .validate => |claims| blk: {
+            try claims.put(arena, claim.string, {});
+            break :blk .null;
+        },
+    };
+}
+
+pub fn combineRowFilter(
+    arena: std.mem.Allocator,
+    object: schema.ObjectType,
+    filter: schema.metadata.FixedRowFilter,
+    owner: ?ndc_ir.Expression,
+    caller: ?ndc_ir.Expression,
+) Error!?ndc_ir.Expression {
+    try validateRowFilter(object, filter);
+
+    var terms: std.ArrayListUnmanaged(ndc_ir.Expression) = .empty;
+    const count = filter.map.count() + @as(usize, @intFromBool(owner != null)) + @as(usize, @intFromBool(caller != null));
+    if (count == 0) return null;
+    if (filter.map.count() == 0 and count == 1) return owner orelse caller;
+    try terms.ensureTotalCapacity(arena, count);
+    if (owner) |term| terms.appendAssumeCapacity(term);
+    for (filter.map.keys(), filter.map.values()) |column, value| {
+        terms.appendAssumeCapacity(if (value == .null)
+            .{ .unary_op = .{ .column = .{ .name = column }, .operator = .is_null } }
+        else
+            equality(column, value));
+    }
+    if (caller) |term| terms.appendAssumeCapacity(term);
+    return if (terms.items.len == 1) terms.items[0] else .{ .and_ = terms.items };
+}
+
+fn equality(column: []const u8, value: std.json.Value) ndc_ir.Expression {
+    return .{ .binary_op = .{
+        .column = .{ .name = column },
+        .operator = .eq,
+        .value = .{ .scalar = value },
+    } };
+}
+
+pub fn supportsSessionScalar(scalar: []const u8) bool {
+    return schema.isIntegerScalar(scalar) or std.mem.eql(u8, scalar, "String") or
+        std.mem.eql(u8, scalar, "uuid") or std.mem.eql(u8, scalar, "Boolean");
+}
+
+fn validOwnerValue(scalar: []const u8, value: std.json.Value) bool {
+    return switch (value) {
+        .string => |text| std.mem.eql(u8, scalar, "String") or (std.mem.eql(u8, scalar, "uuid") and schema.isUuid(text)),
+        .integer => |number| if (std.mem.eql(u8, scalar, "Int"))
+            std.math.cast(i32, number) != null
+        else
+            std.mem.eql(u8, scalar, "bigint"),
+        .bool => std.mem.eql(u8, scalar, "Boolean"),
+        else => false,
+    };
+}
+
+pub fn run(
+    allocator: std.mem.Allocator,
+    connection: *pg_wire.Connection,
+    input: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    grant: Grant,
+    claims: *const std.json.ObjectMap,
+) (Error || executor.Error)!std.json.Parsed(std.json.Value) {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const scoped = try apply(arena.allocator(), input, schema_model, grant, claims);
+    return executor.run(allocator, connection, &scoped, schema_model);
+}

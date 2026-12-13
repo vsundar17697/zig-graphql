@@ -33,6 +33,7 @@ pub const binaryOperatorFromName = expression.binaryOperatorFromName;
 pub const ExistsExpression = expression.ExistsExpression;
 pub const ExistsInCollection = expression.ExistsInCollection;
 
+pub const OrderAggregate = order_by.OrderAggregate;
 pub const OrderByElement = order_by.OrderByElement;
 pub const OrderDirection = order_by.OrderDirection;
 
@@ -41,6 +42,7 @@ pub const RelationshipType = relationship.RelationshipType;
 pub const RelationshipColumnMapping = relationship.ColumnMapping;
 
 pub const MutationOperation = mutation.MutationOperation;
+pub const UpdateOperator = mutation.UpdateOperator;
 pub const MutationRequest = mutation.MutationRequest;
 pub const ArgumentMap = mutation.ArgumentMap;
 

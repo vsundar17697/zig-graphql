@@ -20,12 +20,20 @@ pub const InputObjectTypeDef = type_system.InputObjectTypeDef;
 pub const EnumTypeDef = type_system.EnumTypeDef;
 pub const FieldArgument = type_system.FieldArgument;
 pub const buildTypeSystem = type_system.build;
+pub const buildReadOnlyTypeSystem = type_system.buildReadOnly;
+pub const buildScopedTypeSystem = type_system.buildScoped;
+pub const ScopedWrites = type_system.ScopedWrites;
 pub const Error = type_system.Error;
+
+const input_coercion = @import("input_coercion.zig");
+pub const resolveOperation = input_coercion.resolveOperation;
+pub const validateArguments = input_coercion.validateArguments;
 
 pub const renderSdl = sdl.render;
 pub const executeIntrospection = introspection.execute;
 pub const IntrospectionError = introspection.Error;
 pub const FieldOutcome = envelope.FieldOutcome;
+pub const projectMutationRow = envelope.projectMutationRow;
 pub const buildQueryEnvelope = envelope.buildQueryEnvelope;
 pub const buildRequestErrorEnvelope = envelope.buildRequestErrorEnvelope;
 

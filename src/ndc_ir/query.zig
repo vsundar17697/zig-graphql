@@ -68,6 +68,7 @@ pub const Query = struct {
     fields: FieldSelection = .{},
     predicate: ?Expression = null,
     order_by: []OrderByElement = &.{},
+    distinct_on: []const []const u8 = &.{},
     limit: ?u32 = null,
     offset: ?u32 = null,
     relationships: RelationshipMap = .{},
@@ -75,6 +76,26 @@ pub const Query = struct {
     /// aggregates only required this field plus a new sql_gen node kind, no
     /// change to Expression or the field-selection machinery.
     aggregates: AggregateSelection = .{},
+    requires_aggregate_permission: bool = false,
+    include_empty_rows: bool = false,
+
+    pub fn distinctOrderMatches(self: *const Query) bool {
+        if (self.distinct_on.len == 0 or self.order_by.len == 0) return true;
+        if (self.order_by.len < self.distinct_on.len) return false;
+        const prefix = self.order_by[0..self.distinct_on.len];
+        for (prefix) |order| {
+            if (order.target.path.len != 0) return false;
+            for (self.distinct_on) |column| {
+                if (std.mem.eql(u8, column, order.target.name)) break;
+            } else return false;
+        }
+        for (self.distinct_on) |column| {
+            for (prefix) |order| {
+                if (std.mem.eql(u8, column, order.target.name)) break;
+            } else return false;
+        }
+        return true;
+    }
 
     pub fn deinit(self: *Query, allocator: std.mem.Allocator) void {
         var field_it = self.fields.iterator();
@@ -86,6 +107,7 @@ pub const Query = struct {
         if (self.predicate) |*p| p.deinit(allocator);
 
         allocator.free(self.order_by);
+        allocator.free(self.distinct_on);
 
         var rel_it = self.relationships.valueIterator();
         while (rel_it.next()) |rel| {
@@ -93,6 +115,10 @@ pub const Query = struct {
         }
         self.relationships.deinit(allocator);
 
+        for (self.aggregates.values()) |metric| switch (metric) {
+            .composite_count => |count| allocator.free(count.columns),
+            else => {},
+        };
         self.aggregates.deinit(allocator);
 
         self.* = undefined;

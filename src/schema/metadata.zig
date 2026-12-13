@@ -1,0 +1,137 @@
+const std = @import("std");
+const ndc_ir = @import("ndc_ir");
+const model = @import("model.zig");
+
+pub const FixedRowFilter = std.json.ArrayHashMap(std.json.Value);
+
+pub const SelectGrant = struct {
+    collection: []const u8,
+    columns: []const []const u8,
+    relationships: []const []const u8 = &.{},
+    allow_aggregates: bool = false,
+    /// Writable inputs for ownership-scoped inserts. null denies insertion.
+    insert_columns: ?[]const []const u8 = null,
+    allow_explicit_owner: bool = false,
+    update_columns: ?[]const []const u8 = null,
+    allow_delete: bool = false,
+    limit: ?u32 = null,
+    row_filter: FixedRowFilter = .{},
+    predicate: ?std.json.Value = null,
+    insert_check: FixedRowFilter = .{},
+    insert_presets: std.json.ArrayHashMap(std.json.Value) = .{},
+    insert_session_presets: std.json.ArrayHashMap([]const u8) = .{},
+    update_check: FixedRowFilter = .{},
+    update_presets: std.json.ArrayHashMap(std.json.Value) = .{},
+    update_session_presets: std.json.ArrayHashMap([]const u8) = .{},
+    owner: ?struct {
+        column: []const u8,
+        claim: []const u8,
+    } = null,
+};
+
+pub fn validSessionClaimName(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "x-hasura-") and name.len > "x-hasura-".len and
+        !std.ascii.eqlIgnoreCase(name, "x-hasura-admin-secret") and
+        !std.ascii.eqlIgnoreCase(name, "x-hasura-role");
+}
+
+pub const Role = struct {
+    name: []const u8,
+    select: []const SelectGrant,
+};
+
+pub const Metadata = struct {
+    version: u32,
+    tables: []const []const u8,
+    collection_names: std.json.ArrayHashMap([]const u8) = .{},
+    relationships: []const Relationship = &.{},
+    roles: []const Role = &.{},
+
+    pub const Relationship = struct {
+        source: []const u8,
+        name: []const u8,
+        target: []const u8,
+        kind: ndc_ir.RelationshipType,
+        columns: []const ColumnPair,
+    };
+
+    pub const ColumnPair = struct {
+        source: []const u8,
+        target: []const u8,
+    };
+};
+
+/// Parse into the arena that will own the resulting schema. Copy strings so
+/// callers can release the file buffer before compiling the schema.
+pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
+    const metadata = try std.json.parseFromSliceLeaky(Metadata, arena, json, .{ .allocate = .alloc_always });
+    if (metadata.version != 1) return error.UnsupportedMetadataVersion;
+    if (metadata.tables.len == 0) return error.NoTrackedTables;
+    for (metadata.tables) |table| {
+        if (table.len == 0) return error.EmptyTrackedTable;
+    }
+    for (metadata.collection_names.map.keys(), metadata.collection_names.map.values()) |table, name| {
+        if (!validGraphQLName(name)) return error.InvalidCollectionName;
+        for (metadata.tables) |tracked| {
+            if (std.mem.eql(u8, table, tracked)) break;
+        } else return error.UnknownCollectionNameTarget;
+    }
+    return metadata;
+}
+
+/// Add validated relationship declarations to a candidate schema before it is
+/// published. If compilation fails, discard the candidate's owning arena.
+pub fn compileRelationships(arena: std.mem.Allocator, schema: *model.SchemaModel, metadata: Metadata) !void {
+    for (metadata.relationships) |declaration| {
+        const source_collection = schema.collections.get(declaration.source) orelse return error.UnknownRelationshipSource;
+        const target_collection = schema.collections.get(declaration.target) orelse return error.UnknownRelationshipTarget;
+        const source = schema.object_types.get(source_collection.object_type) orelse return error.UnknownRelationshipSource;
+        const target = schema.object_types.get(target_collection.object_type) orelse return error.UnknownRelationshipTarget;
+
+        if (!validGraphQLName(declaration.name)) return error.InvalidRelationshipName;
+        const relationships = try schema.relationships.getOrPut(arena, declaration.source);
+        if (!relationships.found_existing) relationships.value_ptr.* = .{};
+        if (source.fields.contains(declaration.name) or relationships.value_ptr.contains(declaration.name)) {
+            return error.DuplicateRelationshipName;
+        }
+        if (declaration.columns.len == 0) return error.EmptyRelationshipMapping;
+
+        var relationship: ndc_ir.Relationship = .{
+            .target_collection = declaration.target,
+            .relationship_type = declaration.kind,
+        };
+        for (declaration.columns) |pair| {
+            if (!source.fields.contains(pair.source) or !target.fields.contains(pair.target)) {
+                return error.UnknownRelationshipColumn;
+            }
+            const mapping = try relationship.column_mapping.getOrPut(arena, pair.source);
+            if (mapping.found_existing) return error.DuplicateRelationshipColumn;
+            mapping.value_ptr.* = pair.target;
+        }
+        try relationships.value_ptr.put(arena, declaration.name, relationship);
+    }
+}
+
+fn validGraphQLName(name: []const u8) bool {
+    if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
+    for (name, 0..) |byte, index| {
+        if (byte == '_' or std.ascii.isAlphabetic(byte)) continue;
+        if (index == 0 or !std.ascii.isDigit(byte)) return false;
+    }
+    return true;
+}
+
+test "metadata requires a supported version and explicit tracking" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.UnsupportedMetadataVersion, parse(a,
+        \\{"version":2,"tables":["course"]}
+    ));
+    try std.testing.expectError(error.NoTrackedTables, parse(a,
+        \\{"version":1,"tables":[]}
+    ));
+    try std.testing.expectError(error.UnknownField, parse(a,
+        \\{"version":1,"tables":["course"],"permissions":[]}
+    ));
+}

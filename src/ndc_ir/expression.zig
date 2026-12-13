@@ -1,27 +1,40 @@
 const std = @import("std");
 
-/// Milestone 1's comparison operator subset (see docs/roadmap.md).
-pub const BinaryOperator = enum { eq, neq, gt, gte, lt, lte, in };
+pub const BinaryOperator = enum {
+    eq,
+    neq,
+    gt,
+    gte,
+    lt,
+    lte,
+    in,
+    nin,
+    like,
+    nlike,
+    ilike,
+    nilike,
+    regex,
+    nregex,
+    iregex,
+    niregex,
+    similar,
+    nsimilar,
+    contains,
+    contained_in,
+    has_key,
+    has_keys_any,
+    has_keys_all,
+
+    pub const jsonb_operators = [_]BinaryOperator{ .contains, .contained_in, .has_key, .has_keys_any, .has_keys_all };
+
+    pub const text_patterns = [_]BinaryOperator{ .like, .nlike, .ilike, .nilike, .regex, .nregex, .iregex, .niregex, .similar, .nsimilar };
+};
 pub const UnaryOperator = enum { is_null };
 
-/// Shared `_eq`/`_gt`/etc name mapping, used by every producer that lowers
-/// GraphQL-style or NDC-wire-style operator names into BinaryOperator
-/// (graphql_parser/to_ir.zig and http_server/ndc_request.zig) so the mapping
-/// exists in exactly one place.
+/// Both GraphQL and the NDC wire format use underscore-prefixed operator names.
 pub fn binaryOperatorFromName(name: []const u8) ?BinaryOperator {
-    const table = .{
-        .{ "_eq", BinaryOperator.eq },
-        .{ "_neq", BinaryOperator.neq },
-        .{ "_gt", BinaryOperator.gt },
-        .{ "_gte", BinaryOperator.gte },
-        .{ "_lt", BinaryOperator.lt },
-        .{ "_lte", BinaryOperator.lte },
-        .{ "_in", BinaryOperator.in },
-    };
-    inline for (table) |entry| {
-        if (std.mem.eql(u8, name, entry[0])) return entry[1];
-    }
-    return null;
+    if (name.len < 2 or name[0] != '_') return null;
+    return std.meta.stringToEnum(BinaryOperator, name[1..]);
 }
 
 test "binaryOperatorFromName maps known names and rejects unknown ones" {

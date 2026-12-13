@@ -2,25 +2,20 @@ const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
 
-/// Raw row shapes mirror what `information_schema` returns for milestone 1's
-/// introspection scope (single `public` schema, tables/views only, FK-derived
-/// relationships only — see docs/roadmap.md). Kept separate from the actual SQL
-/// so `build` below is a pure function, testable with hand-built fixture rows
-/// and no live Postgres connection.
-///
-/// The thin wrapper that runs the introspection SQL via pg_wire.Connection and
-/// feeds real rows into `build` lands once pg_wire exists (task #4) — its shape
-/// doesn't affect `build`'s design, which is the point of this split.
+/// Raw catalog rows are shared by live introspection and saved snapshots.
 pub const TableRow = struct {
     schema_name: []const u8,
     table_name: []const u8,
 };
 
 pub const ColumnRow = struct {
+    schema_name: []const u8 = "public",
     table_name: []const u8,
     column_name: []const u8,
     /// Postgres type name as reported by information_schema.columns.data_type.
     pg_type: []const u8,
+    /// Catalog spelling for diagnostics, including enum and array names.
+    type_display: ?[]const u8 = null,
     nullable: bool,
     /// From information_schema.columns.column_default IS NOT NULL, OR'd with
     /// is_identity = 'YES' -- see model.ObjectField.has_default.
@@ -33,20 +28,28 @@ pub const ColumnRow = struct {
 /// One column of one foreign key constraint -- a composite (multi-column) FK
 /// is represented as several rows sharing `constraint_name`, distinguished by
 /// `ordinal` (1-based position within the constraint). `constraint_name` is
-/// what `build` groups rows by; Postgres constraint names are unique within
-/// one schema, so grouping by name alone (not name+table) is sufficient.
+/// grouped together with the source table identity.
 pub const ForeignKeyRow = struct {
+    schema_name: []const u8 = "public",
     constraint_name: []const u8,
     table_name: []const u8,
     column_name: []const u8,
+    foreign_schema_name: []const u8 = "public",
     foreign_table_name: []const u8,
     foreign_column_name: []const u8,
     ordinal: u32 = 1,
 };
 
 pub const PrimaryKeyRow = struct {
+    schema_name: []const u8 = "public",
     table_name: []const u8,
     column_name: []const u8,
+};
+
+pub const ConflictConstraintRow = struct {
+    schema_name: []const u8 = "public",
+    table_name: []const u8,
+    name: []const u8,
 };
 
 pub const IntrospectionRows = struct {
@@ -54,25 +57,34 @@ pub const IntrospectionRows = struct {
     columns: []const ColumnRow,
     foreign_keys: []const ForeignKeyRow = &.{},
     primary_keys: []const PrimaryKeyRow = &.{},
+    conflict_constraints: []const ConflictConstraintRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName } || std.mem.Allocator.Error;
 
-const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in };
+const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
 /// Fixed operator set applied to every scalar type in milestone 1 (see
 /// docs/roadmap.md) rather than discovered per-type from pg_operator.
 const SCALAR_TYPES = [_]model.ScalarType{
     .{ .name = "Int", .comparison_operators = &ALL_OPERATORS },
+    .{ .name = "numeric", .comparison_operators = &ALL_OPERATORS },
+    .{ .name = "bigint", .comparison_operators = &ALL_OPERATORS },
     .{ .name = "Float", .comparison_operators = &ALL_OPERATORS },
-    .{ .name = "String", .comparison_operators = &ALL_OPERATORS },
+    .{ .name = "String", .comparison_operators = &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.text_patterns) },
     .{ .name = "Boolean", .comparison_operators = &ALL_OPERATORS },
     .{ .name = "Timestamp", .comparison_operators = &ALL_OPERATORS },
+    .{ .name = "uuid", .comparison_operators = &ALL_OPERATORS },
+    .{ .name = "jsonb", .comparison_operators = &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.jsonb_operators) },
 };
 
 fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
-    const int_types = [_][]const u8{ "smallint", "integer", "bigint" };
-    const float_types = [_][]const u8{ "real", "double precision", "numeric" };
+    if (std.mem.eql(u8, pg_type, "uuid")) return "uuid";
+    if (std.mem.eql(u8, pg_type, "jsonb")) return "jsonb";
+    if (std.mem.eql(u8, pg_type, "bigint")) return "bigint";
+    const int_types = [_][]const u8{ "smallint", "integer" };
+    if (std.mem.eql(u8, pg_type, "numeric")) return "numeric";
+    const float_types = [_][]const u8{ "real", "double precision" };
     const string_types = [_][]const u8{ "text", "character varying", "character" };
     const bool_types = [_][]const u8{"boolean"};
     const timestamp_types = [_][]const u8{ "timestamp without time zone", "timestamp with time zone", "date" };
@@ -90,24 +102,85 @@ fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
 /// to free wholesale) since SchemaModel does not provide fine-grained `deinit`
 /// (see the doc comment on `model.SchemaModel`).
 pub fn build(allocator: std.mem.Allocator, rows: IntrospectionRows) Error!model.SchemaModel {
+    return buildTracked(allocator, rows, .{});
+}
+
+pub const Tracking = struct {
+    /// Bare names address public tables. Use schema.table for other schemas.
+    /// Null exposes the supplied catalog scope. Live discovery defaults to public.
+    tables: ?[]const []const u8 = null,
+    collection_names: std.json.ArrayHashMap([]const u8) = .{},
+    report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
+};
+
+pub fn collectionName(allocator: std.mem.Allocator, namespace: []const u8, table: []const u8) std.mem.Allocator.Error![]const u8 {
+    if (std.mem.eql(u8, namespace, "public") or std.mem.eql(u8, namespace, "pg_temp")) return table;
+    return std.fmt.allocPrint(allocator, "{s}_{s}", .{ namespace, table });
+}
+
+fn matchesTracking(name: []const u8, table: TableRow) bool {
+    const separator = std.mem.indexOfScalar(u8, name, '.') orelse
+        return std.mem.eql(u8, table.schema_name, "public") and std.mem.eql(u8, name, table.table_name);
+    return std.mem.eql(u8, name[0..separator], table.schema_name) and
+        std.mem.eql(u8, name[separator + 1 ..], table.table_name);
+}
+
+pub fn findCollection(schema: *const model.SchemaModel, namespace: []const u8, table: []const u8) ?[]const u8 {
+    const tables = schema.catalog_collections.getPtr(namespace) orelse return null;
+    return tables.get(table);
+}
+
+pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, tracking: Tracking) Error!model.SchemaModel {
     var schema = model.SchemaModel{};
 
     for (SCALAR_TYPES) |scalar_type| {
         try schema.scalar_types.put(allocator, scalar_type.name, scalar_type);
     }
 
-    for (rows.tables) |table| {
-        try schema.collections.put(allocator, table.table_name, .{
-            .db_schema = table.schema_name,
-            .db_table = table.table_name,
-            .object_type = table.table_name,
-        });
-        try schema.object_types.put(allocator, table.table_name, .{});
+    if (tracking.tables) |names| {
+        for (names, 0..) |name, index| {
+            for (names[0..index]) |previous| {
+                if (std.mem.eql(u8, name, previous)) return Error.DuplicateTrackedTable;
+            }
+        }
     }
 
+    for (rows.tables) |table| {
+        const name = if (tracking.tables) |names| blk: {
+            const tracked = for (names) |entry| {
+                if (matchesTracking(entry, table)) break entry;
+            } else continue;
+            break :blk tracking.collection_names.map.get(tracked) orelse
+                try collectionName(allocator, table.schema_name, table.table_name);
+        } else try collectionName(allocator, table.schema_name, table.table_name);
+        if (schema.collections.contains(name)) return Error.DuplicateCollectionName;
+        try schema.collections.put(allocator, name, .{
+            .db_schema = table.schema_name,
+            .db_table = table.table_name,
+            .object_type = name,
+        });
+        try schema.object_types.put(allocator, name, .{});
+        const catalog = try schema.catalog_collections.getOrPut(allocator, table.schema_name);
+        if (!catalog.found_existing) catalog.value_ptr.* = .{};
+        try catalog.value_ptr.put(allocator, table.table_name, name);
+    }
+
+    if (tracking.tables) |names| {
+        if (schema.collections.count() != names.len) return Error.UnknownTrackedTable;
+    }
+
+    var unsupported = false;
     for (rows.columns) |col| {
-        const scalar_name = pgTypeToScalarName(col.pg_type) orelse return Error.UnknownPgType;
-        const object_type = schema.object_types.getPtr(col.table_name) orelse continue;
+        const name = (findCollection(&schema, col.schema_name, col.table_name)) orelse continue;
+        const object_type = schema.object_types.getPtr(name).?;
+        const scalar_name = pgTypeToScalarName(col.pg_type) orelse {
+            if (tracking.report_unsupported) |report| {
+                const collection = schema.collections.get(name).?;
+                report(.{ .schema_name = collection.db_schema, .table_name = collection.db_table }, col);
+            }
+            unsupported = true;
+            continue;
+        };
         try object_type.fields.put(allocator, col.column_name, .{
             .scalar_type = scalar_name,
             .nullable = col.nullable,
@@ -116,10 +189,13 @@ pub fn build(allocator: std.mem.Allocator, rows: IntrospectionRows) Error!model.
         });
     }
 
+    if (unsupported) return Error.UnknownPgType;
+
     if (rows.primary_keys.len > 0) {
         var pk_columns: std.StringHashMapUnmanaged(std.ArrayListUnmanaged([]const u8)) = .{};
         for (rows.primary_keys) |pk| {
-            const gop = try pk_columns.getOrPut(allocator, pk.table_name);
+            const name = (findCollection(&schema, pk.schema_name, pk.table_name)) orelse continue;
+            const gop = try pk_columns.getOrPut(allocator, name);
             if (!gop.found_existing) gop.value_ptr.* = .empty;
             try gop.value_ptr.append(allocator, pk.column_name);
         }
@@ -131,7 +207,21 @@ pub fn build(allocator: std.mem.Allocator, rows: IntrospectionRows) Error!model.
         }
     }
 
-    const grouped = try groupForeignKeys(allocator, rows.foreign_keys);
+    for (rows.conflict_constraints) |constraint| {
+        if (schema.collections.getPtr((findCollection(&schema, constraint.schema_name, constraint.table_name)) orelse continue)) |collection| {
+            try collection.conflict_constraints.put(allocator, constraint.name, {});
+        }
+    }
+
+    var exposed_keys: std.ArrayListUnmanaged(ForeignKeyRow) = .empty;
+    defer exposed_keys.deinit(allocator);
+    for (rows.foreign_keys) |key| {
+        var exposed = key;
+        exposed.table_name = (findCollection(&schema, key.schema_name, key.table_name)) orelse continue;
+        exposed.foreign_table_name = (findCollection(&schema, key.foreign_schema_name, key.foreign_table_name)) orelse continue;
+        try exposed_keys.append(allocator, exposed);
+    }
+    const grouped = try groupForeignKeys(allocator, exposed_keys.items);
     const pending = try buildPendingRelationships(allocator, grouped);
     try addRelationships(allocator, &schema, pending);
 
@@ -167,7 +257,8 @@ fn groupForeignKeys(allocator: std.mem.Allocator, rows: []const ForeignKeyRow) E
     var by_constraint: std.StringArrayHashMapUnmanaged(Entry) = .{};
 
     for (rows) |row| {
-        const gop = try by_constraint.getOrPut(allocator, row.constraint_name);
+        const identity = try std.fmt.allocPrint(allocator, "{s}\x00{s}", .{ row.table_name, row.constraint_name });
+        const gop = try by_constraint.getOrPut(allocator, identity);
         if (!gop.found_existing) {
             gop.value_ptr.* = .{ .table_name = row.table_name, .foreign_table_name = row.foreign_table_name };
         }
@@ -175,7 +266,7 @@ fn groupForeignKeys(allocator: std.mem.Allocator, rows: []const ForeignKeyRow) E
     }
 
     const out = try allocator.alloc(GroupedForeignKey, by_constraint.count());
-    for (by_constraint.keys(), by_constraint.values(), out) |constraint_name, *entry, *dst| {
+    for (by_constraint.values(), out) |*entry, *dst| {
         std.mem.sort(ForeignKeyRow, entry.rows.items, {}, struct {
             fn lessThan(_: void, a: ForeignKeyRow, b: ForeignKeyRow) bool {
                 return a.ordinal < b.ordinal;
@@ -185,7 +276,7 @@ fn groupForeignKeys(allocator: std.mem.Allocator, rows: []const ForeignKeyRow) E
         const columns = try allocator.alloc(ColumnPair, entry.rows.items.len);
         for (entry.rows.items, columns) |row, *pair| pair.* = .{ .source = row.column_name, .target = row.foreign_column_name };
 
-        dst.* = .{ .constraint_name = constraint_name, .table_name = entry.table_name, .foreign_table_name = entry.foreign_table_name, .columns = columns };
+        dst.* = .{ .constraint_name = entry.rows.items[0].constraint_name, .table_name = entry.table_name, .foreign_table_name = entry.foreign_table_name, .columns = columns };
     }
     return out;
 }
@@ -327,7 +418,7 @@ test "build populates the fixed scalar type registry" {
 
     const schema = try build(arena.allocator(), .{ .tables = &.{}, .columns = &.{} });
 
-    try std.testing.expectEqual(@as(usize, 5), schema.scalar_types.count());
+    try std.testing.expectEqual(@as(usize, 9), schema.scalar_types.count());
     try std.testing.expect(schema.scalar_types.contains("Int"));
     try std.testing.expect(schema.scalar_types.contains("Timestamp"));
 }
@@ -565,9 +656,28 @@ test "build rejects an unrecognized Postgres type" {
     const result = build(arena.allocator(), .{
         .tables = &.{.{ .schema_name = "public", .table_name = "widget" }},
         .columns = &.{
-            .{ .table_name = "widget", .column_name = "payload", .pg_type = "jsonb", .nullable = true },
+            .{ .table_name = "widget", .column_name = "payload", .pg_type = "tsvector", .nullable = true },
         },
     });
 
     try std.testing.expectError(Error.UnknownPgType, result);
+}
+
+test "unsupported columns only fail discovery when their table is tracked" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rows: IntrospectionRows = .{
+        .tables = &.{
+            .{ .schema_name = "public", .table_name = "course" },
+            .{ .schema_name = "public", .table_name = "search_index" },
+        },
+        .columns = &.{
+            .{ .table_name = "course", .column_name = "code", .pg_type = "text", .nullable = false },
+            .{ .table_name = "search_index", .column_name = "document", .pg_type = "tsvector", .nullable = false },
+        },
+    };
+    const tracked = try buildTracked(arena.allocator(), rows, .{ .tables = &.{"course"} });
+    try std.testing.expect(tracked.object_types.get("course").?.fields.contains("code"));
+    try std.testing.expect(!tracked.collections.contains("search_index"));
+    try std.testing.expectError(error.UnknownPgType, buildTracked(arena.allocator(), rows, .{ .tables = &.{"search_index"} }));
 }

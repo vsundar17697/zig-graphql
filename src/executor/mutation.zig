@@ -5,7 +5,7 @@ const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
 
 pub const Error = sql_gen.MutationError || pg_wire.Error || std.mem.Allocator.Error ||
-    std.json.ParseError(std.json.Scanner) || error{UnexpectedResultShape};
+    std.json.ParseError(std.json.Scanner) || error{ UnexpectedResultShape, WriteCheckFailed };
 
 /// Mutation operations never produce a `variable_ref`/`array_variable_ref`
 /// param -- `mutation_to_sql.zig`'s argument translation only ever emits
@@ -19,7 +19,7 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
         .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
         .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
         .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref => unreachable,
+        .variable_ref, .array_variable_ref, .typed_variable_ref => unreachable,
     };
 }
 
@@ -48,7 +48,12 @@ fn executeOperations(
         if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
         const json_text = result.rows[0].columns[0] orelse return Error.UnexpectedResultShape;
 
-        const decoded = try std.json.parseFromSliceLeaky(std.json.Value, ha, json_text, .{});
+        var decoded = try std.json.parseFromSliceLeaky(std.json.Value, ha, json_text, .{});
+        if (operation.post_check != null) {
+            if (decoded != .object) return Error.UnexpectedResultShape;
+            const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
+            if (checked.value != .bool or !checked.value.bool) return Error.WriteCheckFailed;
+        }
         try results.append(decoded);
     }
     return results;

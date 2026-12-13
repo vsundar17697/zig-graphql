@@ -71,7 +71,6 @@ test "generate renders _in with a variable as `= ANY($N)` bound to one array par
     try std.testing.expectEqualStrings("titles", rendered.params[0].array_variable_ref);
 }
 
-
 test {
     std.testing.refAllDecls(@This());
 }

@@ -65,6 +65,7 @@ export function deriveCollections(schema: SchemaModel): CollectionModel[] {
       const setFields = inputFields(schema, `${typeName}_set_input`)
 
       const insertName = `insert_${typeName}`
+      const insertMutation = schema.mutationFields.find((field) => field.name === insertName)
       const updateName = `update_${typeName}_by_pk`
       const deleteName = `delete_${typeName}_by_pk`
 
@@ -75,8 +76,11 @@ export function deriveCollections(schema: SchemaModel): CollectionModel[] {
         aggregateField: queryFieldNames.has(`${f.name}_aggregate`) ? `${f.name}_aggregate` : null,
         pkColumns,
         insert:
-          mutationNames.has(insertName) && insertFields.length > 0
-            ? { mutation: insertName, fields: insertFields }
+          insertMutation?.args.some((arg) => arg.name === "objects") && insertFields.length > 0
+            ? {
+                mutation: insertName,
+                fields: insertFields,
+              }
             : null,
         update:
           mutationNames.has(updateName) && pkColumns.length > 0 && setFields.length > 0
