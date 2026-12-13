@@ -34,8 +34,10 @@ pub fn compare(found: Record, wanted: Record) Refusal!void {
 /// Whether a server may serve a database holding `record`.
 pub fn admit(record: ?Record, pinned: ?*const tenancy.Tenancy) (Refusal || error{ MissingIsolation, TenancyRequired, SharedRowsNotSupported })!void {
     const serving = pinned orelse {
-        // Without membership checks only a database of one tenant is safe.
-        if (record) |found| if (found.model != .database) return error.TenancyRequired;
+        // The choice is made even with one tenant. Without membership checks
+        // only a database of one tenant is safe.
+        const found = record orelse return error.ProjectNotSetUp;
+        if (found.model != .database) return error.TenancyRequired;
         return;
     };
     const model = serving.isolation orelse return error.MissingIsolation;
@@ -129,7 +131,7 @@ pub const Migration = struct {
 /// Which of `wanted`, in name order, `scope` still lacks. Refuses a ledger
 /// these cannot account for, before anything changes.
 pub fn pending(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, wanted: []const Migration) ![]const Migration {
-    var applied = try connection.query("SELECT name, sha256 FROM " ++ control_schema ++ ".ledger WHERE scope = $1", &.{text(scope)});
+    var applied = try connection.query("SELECT name, sha256 FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name LIKE '%.sql'", &.{text(scope)});
     defer applied.deinit();
     var recorded: std.StringHashMapUnmanaged([]const u8) = .empty;
     var last: []const u8 = "";
@@ -171,7 +173,11 @@ pub fn apply(arena: std.mem.Allocator, connection: *Connection, scope: []const u
         return false;
     }
     if (scope.len != 0) try connection.script(try std.fmt.allocPrint(arena, "CREATE SCHEMA IF NOT EXISTS \"{s}\"; SET LOCAL search_path TO \"{s}\"", .{ scope, scope }));
-    try connection.script(migration.sql);
+    connection.script(migration.sql) catch |err| {
+        // The operator wrote this SQL and has to fix it.
+        std.log.warn("{s}: {s}", .{ migration.name, connection.lastMessage() });
+        return err;
+    };
     // A script that committed for itself may be half applied; say so.
     if (!connection.inTransaction()) return error.NontransactionalMigration;
     try run(connection, "INSERT INTO " ++ control_schema ++ ".ledger (scope, name, sha256) VALUES ($1, $2, $3)", &.{ text(scope), text(migration.name), text(&sha256) });
@@ -186,6 +192,7 @@ test "a server serves only what the database is bound to" {
     try std.testing.expectError(error.ProjectNotSetUp, admit(null, &serving));
     try std.testing.expectError(error.TenancyRequired, admit(north, null));
     try admit(.{ .project = "shop", .model = .database, .target = "db" }, null);
+    try std.testing.expectError(error.ProjectNotSetUp, admit(null, null));
     serving.project = "other";
     try std.testing.expectError(error.ProjectMismatch, admit(north, &serving));
     serving.project = "shop";

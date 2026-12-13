@@ -100,8 +100,8 @@ pub const Connection = struct {
         /// Server-side cap on any single statement's execution time, set for
         /// the connection's whole lifetime. A statement exceeding it fails
         /// with SQLSTATE 57014 -> `error.ServerError`, and the connection
-        /// stays reusable. Null means no cap.
-        statement_timeout_ms: ?u32 = null,
+        /// stays reusable. Null means no cap, and has to be asked for.
+        statement_timeout_ms: ?u32 = 30_000,
         /// TLS negotiation policy (libpq `sslmode`). `.prefer` is libpq's
         /// own default: TLS if the server offers it, plaintext otherwise.
         /// Against a network-reachable Postgres use `.verify_full` plus
@@ -255,6 +255,12 @@ pub const Connection = struct {
         defer c.PQclear(res);
         const status = c.PQresultStatus(res);
         if (status != c.PGRES_COMMAND_OK and status != c.PGRES_TUPLES_OK) return self.resultFailure(res);
+    }
+
+    /// PostgreSQL's words for the last failure. They can quote row values, so
+    /// they are for an operator's own migration, never a request's.
+    pub fn lastMessage(self: *Connection) []const u8 {
+        return std.mem.trim(u8, std.mem.span(c.PQerrorMessage(self.pg)), " \r\n");
     }
 
     pub fn inTransaction(self: *Connection) bool {

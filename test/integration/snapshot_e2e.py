@@ -19,6 +19,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bind import bind  # noqa: E402
+
 
 JWT_KEY = "snapshot-e2e-local-signing-key-only"
 ADMIN_HEADERS = {"x-hasura-admin-secret": "snapshot-e2e-admin"}
@@ -54,6 +57,7 @@ def temporary_database():
     name = f"snapshot_e2e_{uuid4().hex}"
     sql(db, f'CREATE DATABASE "{name}"')
     try:
+        bind(name)
         yield dict(db, DATABASE=name)
     finally:
         sql(db, f'DROP DATABASE "{name}"')
@@ -1187,8 +1191,8 @@ def main():
                 "__type": {"fields": [
                     {"name": "id", "type": {"name": "numeric"}},
                     {"name": "project_id", "type": {"name": "numeric"}},
-                    {"name": "created_by", "type": {"name": "numeric"}},
                     {"name": "budget", "type": {"name": "numeric"}},
+                    {"name": "created_by", "type": {"name": "numeric"}},
                     {"name": "priority", "type": {"name": "bigint"}},
                 ]},
             })

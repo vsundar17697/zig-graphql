@@ -12,7 +12,7 @@
 //!   setup    <tenancy.json> <targets.json>
 //!   migrate  <tenancy.json> <targets.json> <migrations dir>
 //! An application that owns its feature source:
-//!   new      <dir> --engine <engine checkout>
+//!   new      <dir> --engine <engine checkout> --isolation database|schema|shared
 //!   upgrade  <dir> [--engine <engine checkout>]
 //! Local development, with Docker:
 //!   dev      <app> [--port n] [--management-port n] [--reset]
@@ -45,7 +45,7 @@ const usage =
     \\       pg-gql test <metadata> <catalog> <cases.json>
     \\       pg-gql setup <tenancy> <targets>
     \\       pg-gql migrate <tenancy> <targets> <migrations dir>
-    \\       pg-gql new <dir> --engine <path>
+    \\       pg-gql new <dir> --engine <path> --isolation database|schema|shared
     \\       pg-gql upgrade <dir> [--engine <path>]
     \\       pg-gql dev <app> [--port n] [--management-port n] [--reset]
     \\       pg-gql ops <app>
@@ -133,7 +133,9 @@ const Cli = struct {
             return if (failed == 0 and outcomes.len != 0) 0 else 2;
         }
         if (eql(u8, command, "new") and args.len == 1) if (options.get("engine")) |engine| {
-            try self.print(try scaffold.create(self.arena, self.io, args[0], engine));
+            const chosen = options.get("isolation") orelse return error.MissingIsolation;
+            const model = std.meta.stringToEnum(pg_gql.engine.isolation.Model, chosen) orelse return error.UnknownIsolation;
+            try self.print(try scaffold.create(self.arena, self.io, args[0], engine, model));
             return 0;
         };
         if (eql(u8, command, "upgrade") and args.len == 1) {
@@ -229,7 +231,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, "reset", "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {
@@ -237,7 +239,13 @@ pub fn main(init: std.process.Init) !u8 {
                 return 1;
             }
             index += 1;
-            try options.put(a, argument[2..], arguments[index]);
+            // Two values for one setting: neither is chosen for the caller.
+            const slot = try options.getOrPut(a, argument[2..]);
+            if (slot.found_existing) {
+                std.log.err("{s} is given twice", .{argument});
+                return 1;
+            }
+            slot.value_ptr.* = arguments[index];
         } else try positional.append(a, argument);
     }
 
@@ -262,6 +270,8 @@ pub fn main(init: std.process.Init) !u8 {
             error.InvalidArguments,
             error.InvalidSession,
             error.MissingIsolation,
+            error.UnknownIsolation,
+            error.UnsupportedDevIsolation,
             error.ProjectNotSetUp,
             error.ProjectMismatch,
             error.IsolationMismatch,

@@ -11,6 +11,9 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bind import bind  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "examples/reservations"
 SECRET = "app-test-admin"
@@ -221,6 +224,7 @@ def main():
     try:
         for migration in sorted((APP / "migrations").glob("*.sql")):
             psql(DATABASE, "-f", str(migration))
+        bind(DATABASE, HOST, PORT, "pggql", "pggql")
         with open(os.devnull, "w") as log:
             app, port = serve(binary, log, PG_GQL_POOL_SIZE="2")
             single, single_port = serve(binary, log, PG_GQL_POOL_SIZE="1")

@@ -85,3 +85,13 @@ pub fn connect(allocator: std.mem.Allocator) !*pg_gql.pg_wire.Connection {
         return err;
     };
 }
+
+/// Sets the fixture database up as one project's, once. A server serves no
+/// database that is not.
+pub fn bind(allocator: std.mem.Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const connection = try connect(allocator);
+    defer connection.close();
+    _ = try pg_gql.engine.isolation.lock(arena.allocator(), connection, .{ .project = "fixture", .model = .database, .target = "main" });
+}

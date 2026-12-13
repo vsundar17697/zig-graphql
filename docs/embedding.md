@@ -31,7 +31,9 @@ are independent engines, even when they name the same role differently.
 
 ## Failures and bounds
 
-A C connection has a 30 second statement timeout and the server's default row
+The C library loads only a database that `pg-gql setup` has bound to a project.
+Every connection has a 30 second statement timeout unless a Zig host asks for
+none. A C connection also has the server's default row
 and byte limits. It has no whole-call deadline: run a timer and cancel. Zig
 hosts may set `deadline_ms` on a leased connection.
 

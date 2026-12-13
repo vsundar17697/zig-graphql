@@ -51,6 +51,7 @@ fn expectRows(a: std.mem.Allocator, expected: std.json.Value, case: Case, actual
 }
 
 test "session: HTTP, Zig and C agree on rows and denials for one role" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -117,6 +118,7 @@ const writer_metadata =
 const rename = "mutation{update_artist(where:{},_set:{name:\"Bound\"}){affected_rows returning{artist_id name}}}";
 
 test "session: Zig and C bound writes change the same rows and refuse the same documents" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(allocator);

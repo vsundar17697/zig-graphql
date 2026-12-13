@@ -83,8 +83,8 @@ pub fn setup(arena: Allocator, manifest_json: []const u8, databases_json: []cons
 }
 
 /// The `.sql` files of `directory`, in name order.
-fn migrations(arena: Allocator, io: Io, directory: []const u8) ![]const isolation.Migration {
-    var opened = try Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });
+pub fn migrations(arena: Allocator, io: Io, parent: Io.Dir, directory: []const u8) ![]const isolation.Migration {
+    var opened = try parent.openDir(io, directory, .{ .iterate = true });
     defer opened.close(io);
     var out: std.ArrayListUnmanaged(isolation.Migration) = .empty;
     var entries = opened.iterate();
@@ -102,7 +102,7 @@ fn migrations(arena: Allocator, io: Io, directory: []const u8) ![]const isolatio
 }
 
 pub fn migrate(arena: Allocator, io: Io, manifest_json: []const u8, databases_json: []const u8, password: []const u8, directory: []const u8) !Report {
-    const release = try migrations(arena, io, directory);
+    const release = try migrations(arena, io, Io.Dir.cwd(), directory);
     var project = try open(arena, manifest_json, databases_json, password);
     defer project.close();
     // No target is migrated unless all of them can be.

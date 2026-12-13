@@ -40,8 +40,12 @@ them with `zig test`.
 ## Starting an app
 
 ```bash
-pg-gql new my-app --engine path/to/pg-gql
+pg-gql new my-app --engine path/to/pg-gql --isolation database
 ```
+
+The choice is written to `project/tenancy.json` with the project's name. With
+the domain in `project/metadata.json` and the deployment's settings, that is all
+a project declares.
 
 The app owns every file it gets. Later:
 
@@ -57,7 +61,7 @@ declares `.api`; the server refuses one written for another contract.
 
 ## Local development
 
-With Docker and Zig installed:
+With Docker and Zig installed, for a `database` project:
 
 ```bash
 pg-gql dev my-app
@@ -185,12 +189,19 @@ there with its checksum. It changes nothing unless every target agrees with the
 lock and the files. Each file runs in one transaction; one that commits for
 itself is reported and needs inspection. PostgreSQL 14 or later.
 
-The server refuses to start when the database has no lock under tenancy, when
-project, model or target differ, or when a `schema` project runs without
-tenancy. A server started from a schema snapshot while the database is away
+The server refuses to start on a database with no lock, when project, model or
+target differ, or when a `schema` project runs without tenancy. A server started from a schema snapshot while the database is away
 checks each connection before using it. Shared rows can be set up and migrated but not served: mandatory tenant
-predicates are not built. Embedded hosts that skip `server.Server` call
-`engine.isolation.read` and `admit` themselves.
+predicates are not built. The C library loads only a set-up database, and binds
+tenants only in `database` projects. Zig hosts that use the engine without
+`server.Server` call `engine.isolation.read` and `admit` themselves.
+
+### Settings
+
+Deployment comes from `PG_GQL_*` variables. The prefix is reserved: a name the
+server does not know stops it, as do two sources for the same thing (tracked
+tables and metadata, or `Config.tenancy` and `PG_GQL_TENANCY_PATH`). No setting
+turns a check off.
 
 An embedded host calls `engine.tenancy.pin` and sets
 `project.model.requires_tenant`; C uses `pg_gql_require_tenancy`. A manifest is

@@ -54,6 +54,8 @@ void pg_gql_close(PgGqlConnection *connection);
  * between statements, so to stop a call, repeat until the call returns. */
 void pg_gql_cancel(PgGqlConnection *connection);
 
+/* A database must be set up (`pg-gql setup`) before either of these loads it.
+ * Where it holds several tenants, nothing runs until pg_gql_require_tenancy. */
 /* Introspects the live Postgres schema (see docs/roadmap.md for scope: a
  * single "public" schema, tables/views, foreign-key-derived relationships). */
 PgGqlSchema *pg_gql_introspect_schema(PgGqlConnection *connection);

@@ -17,6 +17,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
 from replay import POSTGRES, docker, free_port, http_ok, port, wait  # noqa: E402
+sys.path.insert(0, str(ROOT / "test"))
+from bind import bind  # noqa: E402
 
 
 def project(*columns):
@@ -38,6 +40,7 @@ def main():
         subprocess.run(["docker", "exec", "-i", db, "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "pggql"],
                        input="CREATE TABLE todo (id integer PRIMARY KEY, user_id integer NOT NULL, title text, done boolean);",
                        text=True, check=True, timeout=60)
+        bind("pggql", "127.0.0.1", port(db, 5432), "pggql", key)
 
         def write(name, value):
             path = directory / name

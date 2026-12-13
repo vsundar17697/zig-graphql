@@ -54,7 +54,7 @@ class Dev:
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         app = Path(temporary) / "app"
-        cli("new", app, "--engine", ROOT)
+        cli("new", app, "--engine", ROOT, "--isolation", "database")
         subprocess.run(["git", "init", "-q"], cwd=app, check=True)
         port, management = free_port(), free_port()
         assert cli("ops", app, expect=1) == {"error": "DevNotStarted"}

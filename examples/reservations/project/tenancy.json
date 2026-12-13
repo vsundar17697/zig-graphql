@@ -1,0 +1,5 @@
+{
+ "project": "reservations",
+ "isolation": "database",
+ "tenants": [{"id": "main", "target": "main", "epoch": 1}]
+}

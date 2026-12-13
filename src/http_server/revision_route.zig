@@ -133,8 +133,11 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     const body = request.readerExpectNone(&read_buffer).readAlloc(arena.allocator(), @intCast(length)) catch
         return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
     const Body = struct { expected: []const u8, metadata: std.json.Value };
-    const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch
+    const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch |err| {
+        // A declaration that says one thing twice is refused as it is elsewhere.
+        if (err == error.DuplicateField) return reply(request, .bad_request, .{ .@"error" = @errorName(err) });
         return routes.respondJson(request, "{\"error\":\"expected {\\\"expected\\\":revision,\\\"metadata\\\":{}}\"}", .bad_request);
+    };
     const metadata = try std.json.Stringify.valueAlloc(arena.allocator(), parsed.metadata, .{ .whitespace = .indent_1 });
 
     const revision = server.activate(io, parsed.expected, metadata) catch |err| switch (err) {

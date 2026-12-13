@@ -119,6 +119,8 @@ pub const PgGqlSchema = struct {
     model: schema.SchemaModel,
     roles: engine.Registry = .{},
     types: ?graphql_schema.TypeSystem = null,
+    /// What the database is bound to; null for a schema never loaded from one.
+    record: ?engine.isolation.Record = null,
 };
 
 pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
@@ -128,13 +130,21 @@ pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
         return null;
     };
     schema_handle.* = .{ .arena = std.heap.ArenaAllocator.init(allocator), .model = .{} };
-    schema_handle.model = executor.introspectLive(schema_handle.arena.allocator(), handle.conn) catch |err| {
+    introspect(schema_handle, handle) catch |err| {
         setLastError("schema introspection failed: {t}", .{err});
         schema_handle.arena.deinit();
         allocator.destroy(schema_handle);
         return null;
     };
     return schema_handle;
+}
+
+fn introspect(schema_handle: *PgGqlSchema, handle: *PgGqlConnection) !void {
+    const a = schema_handle.arena.allocator();
+    const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
+    schema_handle.model = try executor.introspectLive(a, handle.conn);
+    schema_handle.model.requires_tenant = record.model != .database;
+    schema_handle.record = record;
 }
 
 pub export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
@@ -158,10 +168,14 @@ fn loadProject(handle: *PgGqlConnection, json: []const u8) !*PgGqlSchema {
     errdefer schema_handle.arena.deinit();
     const a = schema_handle.arena.allocator();
 
+    const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
     const config = try schema.metadata.parse(a, json);
     const rows = try executor.introspectRowsWithScope(a, handle.conn, true);
     const project = try engine.compileProject(a, rows, null, config);
     schema_handle.model = project.model;
+    // Where one database holds several tenants, nothing runs unpinned.
+    schema_handle.model.requires_tenant = record.model != .database;
+    schema_handle.record = record;
     schema_handle.roles = project.roles;
     schema_handle.types = project.types;
     return schema_handle;
@@ -171,12 +185,21 @@ fn loadProject(handle: *PgGqlConnection, json: []const u8) !*PgGqlSchema {
 /// carry the verified `iss` and `sub`, and is pinned to the manifest's served
 /// tenant before it is planned. Returns 0, or -1 with the schema unchanged.
 pub export fn pg_gql_require_tenancy(schema_handle: *PgGqlSchema, manifest_json: [*:0]const u8) c_int {
-    schema_handle.tenancy = engine.tenancy.Manifest.parse(schema_handle.arena.allocator(), std.mem.span(manifest_json)) catch |err| {
+    const tenancy = loadTenancy(schema_handle, std.mem.span(manifest_json)) catch |err| {
         setLastError("loading tenancy failed: {t}", .{err});
         return -1;
     };
+    schema_handle.tenancy = tenancy;
     schema_handle.model.requires_tenant = true;
     return 0;
+}
+
+fn loadTenancy(handle: *PgGqlSchema, json: []const u8) !engine.Tenancy {
+    const tenancy = try engine.tenancy.Manifest.parse(handle.arena.allocator(), json);
+    // This library does not bind metadata to a tenant's schema.
+    if (tenancy.schema.len != 0) return error.UnsupportedIsolation;
+    try engine.isolation.admit(handle.record, &tenancy);
+    return tenancy;
 }
 
 pub const PgGqlQueryResult = struct {

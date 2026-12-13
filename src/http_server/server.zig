@@ -56,6 +56,46 @@ pub const Config = struct {
         return std.mem.span(std.c.getenv(name) orelse return null);
     }
 
+    /// Every setting the server reads. The prefix is reserved: a misspelled or
+    /// retired name is refused rather than silently ignored.
+    const settings = [_][]const u8{
+        "ADMIN_SECRET",              "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS",       "DB_HOST",
+        "DB_NAME",                   "DB_PASSWORD",               "DB_PORT",                          "DB_SSLMODE",
+        "DB_SSLROOTCERT",            "DB_STATEMENT_TIMEOUT_MS",   "DB_USER",                          "DEV_MODE",
+        "EXPORT_SCHEMA_FILE",        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",
+        "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",              "HTTP_WRITE_TIMEOUT_SECONDS",       "JWT_AUDIENCE",
+        "JWT_HS256_KEY",             "JWT_ISSUER",                "LISTEN_HOST",                      "LISTEN_PORT",
+        "MANAGEMENT_HOST",           "MANAGEMENT_PORT",           "MAX_RESULT_BYTES",                 "MAX_ROWS",
+        "METADATA_FILE",             "POOL_SIZE",                 "POOL_WAIT_MS",                     "REQUEST_TIMEOUT_MS",
+        "SCHEMA_FILE",               "TELEMETRY_QUEUE",           "TENANCY_PATH",                     "TRACKED_TABLES",
+        "UNAUTHORIZED_ROLE",
+    };
+
+    fn known(name: []const u8) bool {
+        const prefix = "PG_GQL_";
+        if (!std.mem.startsWith(u8, name, prefix)) return true;
+        for (settings) |setting| if (std.mem.eql(u8, name[prefix.len..], setting)) return true;
+        return false;
+    }
+
+    fn refuseUnknown(self: Config) error{UnknownSetting}!void {
+        if (self.environment) |map| {
+            for (map.keys()) |name| if (!known(name)) return refused(name);
+            return;
+        }
+        var index: usize = 0;
+        while (std.c.environ[index]) |entry| : (index += 1) {
+            const pair = std.mem.span(entry);
+            const name = pair[0 .. std.mem.indexOfScalar(u8, pair, '=') orelse pair.len];
+            if (!known(name)) return refused(name);
+        }
+    }
+
+    fn refused(name: []const u8) error{UnknownSetting} {
+        std.log.warn("unknown setting {s}", .{name});
+        return error.UnknownSetting;
+    }
+
     fn getOr(self: Config, name: [:0]const u8, default: []const u8) []const u8 {
         return self.get(name) orelse default;
     }
@@ -185,6 +225,7 @@ pub const Server = struct {
         const export_path = app.getOr("PG_GQL_EXPORT_SCHEMA_FILE", "");
         if (snapshot_path.len != 0 and export_path.len != 0) return error.ConflictingSchemaMode;
 
+        try app.refuseUnknown();
         const bind_host = app.getOr("PG_GQL_LISTEN_HOST", "127.0.0.1");
         const admin_secret = if (app.get("PG_GQL_ADMIN_SECRET")) |secret| blk: {
             if (secret.len == 0) return error.EmptyAdminSecret;
@@ -254,6 +295,7 @@ pub const Server = struct {
         self.tracked_tables = tracked_tables;
         self.metadata_path = metadata_path;
         self.snapshot_path = snapshot_path;
+        if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
         const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
             const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1024 * 1024));
             break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);

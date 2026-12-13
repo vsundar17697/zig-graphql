@@ -3,6 +3,12 @@
 //! is an error, never silently skipped. `ops` and `call` use the running app.
 
 const std = @import("std");
+const pg_gql = @import("pg_gql");
+const scaffold = @import("scaffold.zig");
+const setup = @import("setup.zig");
+
+const isolation = pg_gql.engine.isolation;
+const Manifest = pg_gql.engine.tenancy.Manifest;
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -10,7 +16,6 @@ const Value = std.json.Value;
 
 const image = "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54";
 const state_path = ".pg-gql/dev.json";
-const ledger = "pg_gql_dev_ledger";
 
 pub const State = struct {
     container: []const u8,
@@ -49,17 +54,6 @@ const Runner = struct {
     fn docker(self: Runner, argv: []const []const u8) !Result {
         return self.capture(try std.mem.concat(self.arena, []const u8, &.{ &.{"docker"}, argv }), null);
     }
-
-    fn psql(self: Runner, container: []const u8, sql: []const u8) ![]const u8 {
-        // Several statements in one `-c` are one transaction.
-        const argv = [_][]const u8{ "docker", "exec", container, "psql", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-U", "pggql", "-d", "pggql", "-c", sql };
-        const result = try std.process.run(self.arena, self.io, .{ .argv = &argv });
-        if (!result.term.success()) {
-            std.log.err("{s}", .{std.mem.trim(u8, result.stderr, " \r\n")});
-            return error.SqlFailed;
-        }
-        return std.mem.trim(u8, result.stdout, " \r\n");
-    }
 };
 
 fn hex(arena: Allocator, bytes: []const u8) ![]const u8 {
@@ -86,64 +80,33 @@ fn listening(io: Io, port: u16) !bool {
     return true;
 }
 
-/// Migrations in name order, then the seed.
-fn steps(arena: Allocator, io: Io, directory: Io.Dir) ![]const struct { name: []const u8, sql: []const u8 } {
-    const Step = @typeInfo(@typeInfo(@TypeOf(steps)).@"fn".return_type.?).error_union.payload;
-    var out: std.ArrayListUnmanaged(std.meta.Child(Step)) = .empty;
-    var migrations = try directory.openDir(io, "migrations", .{ .iterate = true });
-    defer migrations.close(io);
-    var entries = migrations.iterate();
-    while (try entries.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".sql")) continue;
-        for (entry.name) |byte| {
-            if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "._-", byte) == null) return error.InvalidMigrationName;
-        }
-        const name = try arena.dupe(u8, entry.name);
-        try out.append(arena, .{ .name = name, .sql = try migrations.readFileAlloc(io, name, arena, .limited(1024 * 1024)) });
-    }
-    std.mem.sort(std.meta.Child(Step), out.items, {}, struct {
-        fn less(_: void, a: std.meta.Child(Step), b: std.meta.Child(Step)) bool {
-            return std.mem.lessThan(u8, a.name, b.name);
-        }
-    }.less);
-    if (directory.readFileAlloc(io, "dev/seed.sql", arena, .limited(1024 * 1024))) |sql| {
-        try out.append(arena, .{ .name = "seed", .sql = sql });
-    } else |err| if (err != error.FileNotFound) return err;
-    return out.items;
+fn sqlFailure(err: anyerror) anyerror {
+    return if (err == error.ServerError) error.SqlFailed else err;
 }
 
-fn apply(runner: Runner, directory: Io.Dir, container: []const u8) !void {
-    const arena = runner.arena;
-    _ = try runner.psql(container, "CREATE TABLE IF NOT EXISTS " ++ ledger ++ " (name text PRIMARY KEY, sha256 text NOT NULL)");
-    const applied = try runner.psql(container, "SELECT name || ' ' || sha256 FROM " ++ ledger ++ " ORDER BY name");
-    var recorded: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
-    var lines = std.mem.tokenizeScalar(u8, applied, '\n');
-    var last_migration: []const u8 = "";
-    while (lines.next()) |line| {
-        const space = std.mem.indexOfScalar(u8, line, ' ') orelse return error.StaleFixture;
-        try recorded.put(arena, line[0..space], line[space + 1 ..]);
-        if (!std.mem.eql(u8, line[0..space], "seed") and std.mem.lessThan(u8, last_migration, line[0..space]))
-            last_migration = line[0..space];
-    }
+/// Binds the database to the app's declaration and runs what it lacks, with the
+/// lock and ledger `setup` and `migrate` use. The seed runs once.
+fn apply(arena: Allocator, io: Io, directory: Io.Dir, manifest: Manifest, port: u16, password: []const u8) !void {
+    const connection = try pg_gql.pg_wire.Connection.connect(arena, .{ .host = "127.0.0.1", .port = port, .user = "pggql", .password = password, .database = "pggql" });
+    defer connection.close();
+    _ = try isolation.lock(arena, connection, .{ .project = manifest.project, .model = .database, .target = manifest.tenants[0].target });
 
-    const wanted = try steps(arena, runner.io, directory);
-    // Everything is checked before anything more is applied.
-    var found: usize = 0;
-    for (wanted) |step| {
-        if (recorded.get(step.name)) |digest| {
-            if (!std.mem.eql(u8, digest, try hex(arena, step.sql))) return error.StaleFixture;
-            found += 1;
-        } else if (!std.mem.eql(u8, step.name, "seed") and std.mem.lessThan(u8, step.name, last_migration)) {
-            return error.StaleFixture;
-        }
+    const migrations = try setup.migrations(arena, io, directory, "migrations");
+    const missing = isolation.pending(arena, connection, "", migrations) catch |err| switch (err) {
+        error.ChecksumMismatch, error.OutOfOrderMigration, error.OlderRelease => return error.StaleFixture,
+        else => return err,
+    };
+    for (missing) |migration| {
+        _ = isolation.apply(arena, connection, "", migration) catch |err| return sqlFailure(err);
+        std.log.info("applied {s}", .{migration.name});
     }
-    if (found != recorded.count()) return error.StaleFixture;
-
-    for (wanted) |step| {
-        if (recorded.contains(step.name)) continue;
-        _ = try runner.psql(container, try std.fmt.allocPrint(arena, "{s}\n;INSERT INTO {s} VALUES ('{s}', '{s}')", .{ step.sql, ledger, step.name, try hex(arena, step.sql) }));
-        std.log.info("applied {s}", .{step.name});
-    }
+    if (directory.readFileAlloc(io, "dev/seed.sql", arena, .limited(1024 * 1024))) |sql| {
+        const applied = isolation.apply(arena, connection, "", .{ .name = "seed", .sql = sql }) catch |err| switch (err) {
+            error.ChecksumMismatch => return error.StaleFixture,
+            else => return sqlFailure(err),
+        };
+        if (applied) std.log.info("applied seed", .{});
+    } else |err| if (err != error.FileNotFound) return err;
 }
 
 pub const Options = struct { port: u16 = 8080, management_port: u16 = 9000, reset: bool = false };
@@ -156,6 +119,13 @@ pub fn run(arena: Allocator, io: Io, environment: *const std.process.Environ.Map
     directory.access(io, "build.zig.zon", .{}) catch return error.NotAnApp;
     var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const absolute = path_buffer[0..try directory.realPath(io, &path_buffer)];
+    const declared = directory.readFileAlloc(io, scaffold.declaration, arena, .limited(64 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return error.MissingIsolation,
+        else => return err,
+    };
+    const manifest = try Manifest.decode(arena, declared);
+    // One local database, with no tenants to tell apart.
+    if (manifest.isolation.? != .database) return error.UnsupportedDevIsolation;
     // One database per app directory.
     const container = try std.fmt.allocPrint(arena, "pg-gql-dev-{s}", .{(try hex(arena, absolute))[0..12]});
 
@@ -200,7 +170,7 @@ pub fn run(arena: Allocator, io: Io, environment: *const std.process.Environ.Map
     }
     const mapping = try runner.docker(&.{ "port", container, "5432/tcp" });
     const database_port = mapping.out[(std.mem.lastIndexOfScalar(u8, mapping.out, ':') orelse return error.DockerFailed) + 1 ..];
-    try apply(runner, directory, container);
+    try apply(arena, io, directory, manifest, try std.fmt.parseInt(u16, database_port, 10), state.password);
 
     var build = try std.process.spawn(io, .{ .argv = &.{ "zig", "build" }, .cwd = .{ .path = absolute } });
     if (!(try build.wait(io)).success()) return error.BuildFailed;

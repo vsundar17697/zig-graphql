@@ -35,6 +35,7 @@ Choose one isolation model at setup. It permanently defines migration scope. CLI
 ```sh
 docker compose up -d --wait
 zig build
+python3 test/bind.py pggql   # once: a server serves only a set-up database
 PG_GQL_DEV_MODE=true PG_GQL_MANAGEMENT_PORT=8081 ./zig-out/bin/pg-gql-server &
 curl -X POST http://127.0.0.1:8080/graphql -H 'Content-Type: application/json' \
   -d '{"query": "{ album(limit: 5) { title } }"}'
@@ -45,6 +46,9 @@ curl -X POST http://127.0.0.1:8081/query -H 'Content-Type: application/json' -d 
   "arguments": {}, "collection_relationships": {}
 }'
 ```
+
+A real project runs `pg-gql setup` with its own declaration instead; see
+[Isolation](docs/applications.md#isolation).
 
 The server fails closed. It starts only with `PG_GQL_ADMIN_SECRET`, or with
 `PG_GQL_DEV_MODE=true` on a loopback listener. It listens on `127.0.0.1`

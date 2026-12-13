@@ -108,6 +108,7 @@ fn cCalls(_: void, allocator: std.mem.Allocator) !void {
 }
 
 test "ownership: every allocation failure behind the C ABI releases every handle" {
+    try fixture.bind(std.testing.allocator);
     // The C ABI takes no TLS settings, so it only reaches a plaintext fixture.
     if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
     try sweep({}, cCalls);

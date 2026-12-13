@@ -7,6 +7,7 @@ pub const Error = pg_wire.Error || schema.Error || std.mem.Allocator.Error || st
 const tables_query =
     \\SELECT table_name, table_schema FROM information_schema.tables
     \\WHERE (table_schema = 'public' OR ($1::boolean AND table_schema <> 'information_schema' AND left(table_schema, 3) <> 'pg_')) AND table_type IN ('BASE TABLE', 'VIEW')
+    \\ORDER BY table_schema, table_name
 ;
 
 /// `has_default`/`is_generated` feed `schema.ColumnRow` -- see
@@ -24,6 +25,7 @@ const columns_query =
     \\JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = c.table_name
     \\JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attname = c.column_name AND NOT a.attisdropped
     \\WHERE (c.table_schema = 'public' OR ($1::boolean AND c.table_schema <> 'information_schema' AND left(c.table_schema, 3) <> 'pg_'))
+    \\ORDER BY c.table_schema, c.table_name, c.ordinal_position
 ;
 
 /// Moved to `pg_catalog` (unlike the other introspection queries, still on

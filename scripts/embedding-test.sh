@@ -12,6 +12,7 @@ export PGUSER=pggql PGPASSWORD=pggql PGDATABASE=pggql
 sql() { psql -q -X -v ON_ERROR_STOP=1 -f "$1" >/dev/null; }
 
 zig build
+python3 test/bind.py pggql
 out="$(mktemp -d)"
 trap 'sql test/embed/teardown.sql || true; rm -rf "$out"' EXIT
 

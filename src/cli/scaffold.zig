@@ -14,6 +14,8 @@ const engine_version = pg_gql.engine.bundle.compiler;
 const record_path = ".pg-gql/scaffold.json";
 /// The app's own package file: it holds the engine pin and is never upgraded.
 const package = "build.zig.zon";
+/// Isolation, project identity and where its tenants are.
+pub const declaration = "project/tenancy.json";
 
 const File = struct { path: []const u8, content: []const u8 };
 
@@ -104,7 +106,7 @@ fn packageFile(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
     return std.mem.replaceOwned(u8, arena, numbered, ".path = \"../..\"", try std.fmt.allocPrint(arena, ".path = {s}", .{quoted}));
 }
 
-pub fn create(arena: Allocator, io: Io, destination: []const u8, engine: []const u8) !Report {
+pub fn create(arena: Allocator, io: Io, destination: []const u8, engine: []const u8, model: pg_gql.engine.isolation.Model) !Report {
     try Io.Dir.cwd().createDirPath(io, destination);
     var directory = try Io.Dir.cwd().openDir(io, destination, .{ .iterate = true });
     defer directory.close(io);
@@ -120,6 +122,15 @@ pub fn create(arena: Allocator, io: Io, destination: []const u8, engine: []const
         try record.files.map.put(arena, file.path, try digest(arena, file.content));
         try report.append(arena, .{ .path = file.path, .status = .created });
     }
+    // The project's own choice: written once, never upgraded.
+    var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const absolute = path_buffer[0..try directory.realPath(io, &path_buffer)];
+    try write(io, directory, declaration, try std.json.Stringify.valueAlloc(arena, .{
+        .project = std.fs.path.basename(absolute),
+        .isolation = model,
+        .tenants = &.{.{ .id = "main", .target = "main", .epoch = 1, .schema = if (model == .schema) "main" else "" }},
+    }, .{ .whitespace = .indent_1 }));
+    try report.append(arena, .{ .path = declaration, .status = .created });
     try save(arena, io, directory, record);
     return .{ .files = report.items, .conflicts = 0 };
 }

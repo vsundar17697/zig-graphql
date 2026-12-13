@@ -19,7 +19,8 @@ Convert a metadata directory or an exported `.json` file:
 zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json > report.json
 ```
 
-Then serve with `PG_GQL_METADATA_FILE=metadata.json`.
+Then set the database up once ([Isolation](applications.md#isolation)) and
+serve with `PG_GQL_METADATA_FILE=metadata.json`.
 
 | Exit | Meaning |
 |---|---|

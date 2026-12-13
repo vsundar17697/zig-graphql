@@ -116,6 +116,7 @@ fn expectContains(response: []const u8, wanted: []const u8) !void {
 }
 
 test "lifecycle: two applications in one process share nothing" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -160,6 +161,7 @@ test "lifecycle: two applications in one process share nothing" {
 }
 
 test "lifecycle: a failed start stops what started, in reverse order" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -194,6 +196,7 @@ test "lifecycle: a failed start stops what started, in reverse order" {
 }
 
 test "lifecycle: stopping finishes the request in progress before its services" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -224,6 +227,7 @@ test "lifecycle: stopping finishes the request in progress before its services" 
 }
 
 test "lifecycle: a REST-only application opens no GraphQL endpoint" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -317,7 +321,7 @@ test "tenancy: only a pinned member reaches a connection, over every HTTP bindin
     try env.put(a, "PG_GQL_POOL_WAIT_MS", "100");
 
     var tenancy = try engine.tenancy.Manifest.parse(a,
-        \\{"project":"shop","isolation":"database","serves":"north","tenants":[{"id":"north","target":"db-n","epoch":1}],
+        \\{"project":"fixture","isolation":"database","serves":"north","tenants":[{"id":"north","target":"main","epoch":1}],
         \\ "members":[{"issuer":"idp","subject":"ann","tenant":"north","roles":["member"]},
         \\            {"issuer":"idp","subject":"sus","tenant":"north","roles":["member"],"suspended":true}]}
     );
@@ -332,9 +336,17 @@ test "tenancy: only a pinned member reaches a connection, over every HTTP bindin
     const database = try fixture.connect(allocator);
     defer database.close();
     try database.script("DROP SCHEMA IF EXISTS pggql_control CASCADE");
-    defer database.script("DROP SCHEMA IF EXISTS pggql_control CASCADE") catch {};
     try std.testing.expectError(error.ProjectNotSetUp, server.Server.start(allocator, .{ .environment = &env, .tenancy = tenancy }));
-    try std.testing.expect(try engine.isolation.lock(a, database, .{ .project = "shop", .model = .database, .target = "db-n" }));
+    var untenanted = try environment(a, "0");
+    try std.testing.expectError(error.ProjectNotSetUp, server.Server.start(allocator, .{ .environment = &untenanted }));
+    try fixture.bind(allocator);
+    // A misspelled setting or a second source of membership is not ignored.
+    try env.put(a, "PG_GQL_STATEMENT_TIMEOUT", "0");
+    try std.testing.expectError(error.UnknownSetting, server.Server.start(allocator, .{ .environment = &env, .tenancy = tenancy }));
+    _ = env.swapRemove("PG_GQL_STATEMENT_TIMEOUT");
+    try env.put(a, "PG_GQL_TENANCY_PATH", "other.json");
+    try std.testing.expectError(error.ConflictingTenancyConfiguration, server.Server.start(allocator, .{ .environment = &env, .tenancy = tenancy }));
+    _ = env.swapRemove("PG_GQL_TENANCY_PATH");
 
     const running = (try server.Server.start(allocator, .{
         .environment = &env,
@@ -408,6 +420,7 @@ fn divide(ctx: *engine.Context) anyerror!void {
 }
 
 test "telemetry: events correlate a failure, and a dead exporter costs only events" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -511,6 +524,7 @@ const Racer = struct {
 };
 
 test "revisions: activation is compare-and-swap, atomic and bounded" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -640,6 +654,7 @@ test "revisions: activation is compare-and-swap, atomic and bounded" {
 }
 
 test "endpoints: a stored operation behind a path is planned and authorized for its caller" {
+    try fixture.bind(std.testing.allocator);
     const allocator = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();

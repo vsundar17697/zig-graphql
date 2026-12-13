@@ -1137,7 +1137,7 @@ const project = {
     },
     {
      "id": "G2.12",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Mandatory standard",
      "test": "A fresh project needs only isolation, domain declarations and deployment inputs. One validator for CLI, console, embedded and server activation.",
      "edge": "Unknown key, flag override, duplicate config, weaker library defaults."
@@ -1598,6 +1598,22 @@ const project = {
    "lesson": "The database, not configuration, remembers the choice.",
    "link": "../../test/cli/isolation_e2e.py",
    "id": "G2.11"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "A project declares isolation (`new --isolation`), metadata and `PG_GQL_*` deployment settings. Every server and the C library now require a set-up database, even with one tenant; `dev` uses the same lock and ledger as `migrate`; unknown `PG_GQL_*` names and two tenancy sources stop startup; library connections default to a 30 s statement limit. `test/cli/standard_e2e.py`: unknown and duplicate keys, other format, wildcard and unscoped grants and the control table are refused by one name by CLI, startup, activation and C; setting overrides refused. Limits: C hosts cannot bind a schema per tenant; `dev` runs `database` projects only; Zig hosts using the engine alone apply the lock check themselves; the console has no separate activation path. Naming and `/api/v1` conventions of the standard are G3 and G4 work. macOS ARM64, CI not run",
+   "lesson": "One declaration, one compiler, and a database that knows its project.",
+   "link": "../../test/cli/standard_e2e.py",
+   "id": "G2.12"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "The table and column catalog queries had no `ORDER BY`, so GraphQL field order followed the query plan and changed when unrelated tables appeared. Columns now come in declaration order, tables by name; the snapshot test expected the accidental order and was corrected. The bundle digest was already order-independent",
+   "lesson": "A passing order-sensitive test is not proof of a defined order.",
+   "link": "../../src/executor/introspect.zig",
+   "id": "G2.03"
   },
   {
    "date": "2026-12-13",

@@ -25,6 +25,8 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "test"))
+from bind import bind  # noqa: E402
 EXPECTED = HERE / "expected.json"
 POSTGRES = "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54"
 HASURA = "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168"
@@ -135,6 +137,7 @@ def run_engines(cases, metadata, seed):
         for database in ("hge", "zig"):
             psql("pggql", f"CREATE DATABASE {database}")
             psql(database, seed)
+        bind("zig", "127.0.0.1", port(db, 5432), "pggql", key)
 
         env_flags = dict(FLAGS, HASURA_GRAPHQL_ADMIN_SECRET=key,
                          HASURA_GRAPHQL_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")

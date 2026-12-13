@@ -23,6 +23,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
 from replay import FLAGS, HASURA, POSTGRES, docker, free_port, http_ok, port, post, wait  # noqa: E402
+sys.path.insert(0, str(ROOT / "test"))
+from bind import bind  # noqa: E402
 
 SEED = """
 CREATE TABLE account (id integer PRIMARY KEY, name text NOT NULL);
@@ -241,6 +243,7 @@ def main():
         for database in ("hge", "zig"):
             psql("pggql", f"CREATE DATABASE {database}")
             psql(database, SEED)
+        bind("zig", "127.0.0.1", port(db, 5432), "pggql", key)
 
         env = dict(FLAGS, HASURA_GRAPHQL_ADMIN_SECRET=key,
                    HASURA_GRAPHQL_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")
@@ -330,6 +333,7 @@ def main():
         psql("pggql", "CREATE DATABASE other")
         psql("other", "CREATE TYPE filler AS (a integer); CREATE TABLE unrelated (id serial); DROP TABLE unrelated;")
         psql("other", SEED)
+        bind("other", "127.0.0.1", port(db, 5432), "pggql", key)
         rotated = dict(served, PG_GQL_DB_NAME="other", PG_GQL_ADMIN_SECRET=secrets.token_hex(32))
         _, again_digest = serve("second pg-gql", rotated, Path(directory) / "other.log")
         manifest = bundle(native, snapshot)

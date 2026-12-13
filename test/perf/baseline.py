@@ -27,6 +27,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "test/replay"))
 from replay import FLAGS, HASURA, POSTGRES, docker, free_port, http_ok, port, post, wait  # noqa: E402
+sys.path.insert(0, str(ROOT / "test"))
+from bind import bind  # noqa: E402
 
 PGBENCH = "/opt/homebrew/opt/libpq/bin/pgbench" if os.path.exists("/opt/homebrew/opt/libpq/bin/pgbench") else "pgbench"
 TENANTS = 100
@@ -221,6 +223,7 @@ def main():
 
         psql(SEED)
         db_port = port(db, 5432)
+        bind("pggql", "127.0.0.1", db_port, "pggql", key)
         sql_env = dict(os.environ, PGHOST="127.0.0.1", PGPORT=db_port, PGUSER="pggql",
                        PGPASSWORD=key, PGDATABASE="pggql")
         headers = {"Content-Type": "application/json", "x-hasura-admin-secret": key}

@@ -34,12 +34,22 @@ def digest(text):
 def main():
     with tempfile.TemporaryDirectory() as temporary:
         app = Path(temporary) / "app"
-        cli("new", app, "--engine", ROOT)
+        # The choice is part of creating an app, and only once.
+        assert cli("new", app, "--engine", ROOT, expect=2) == {"error": "MissingIsolation"}
+        assert cli("new", app, "--engine", ROOT, "--isolation", "rows", expect=2) == {"error": "UnknownIsolation"}
+        done = subprocess.run([str(ROOT / "zig-out/bin/pg-gql"), "new", str(app), "--engine", str(ROOT),
+                               "--isolation", "database", "--isolation", "schema"], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 1 and "given twice" in done.stderr and not app.exists(), done.stderr
+        cli("new", app, "--engine", ROOT, "--isolation", "database")
+        declared = app / "project/tenancy.json"
+        assert json.loads(declared.read_text())["isolation"] == "database"
+        declared.write_text(declared.read_text().replace('"main"', '"home"'))
         record_path = app / ".pg-gql/scaffold.json"
         for command in (["zig", "build", "test"], ["zig", "build"]):
             subprocess.run(command, cwd=app, check=True, timeout=600)
-        assert cli("new", app, "--engine", ROOT, expect=2) == {"error": "DirectoryNotEmpty"}
+        assert cli("new", app, "--engine", ROOT, "--isolation", "schema", expect=2) == {"error": "DirectoryNotEmpty"}
         assert set(statuses(cli("upgrade", app)).values()) == {"unchanged"}
+        assert '"home"' in declared.read_text()
 
         def record():
             return json.loads(record_path.read_text())
