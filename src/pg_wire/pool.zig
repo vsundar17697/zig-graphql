@@ -35,6 +35,8 @@ pub const Pool = struct {
     /// this; fresher connections are handed out unpinged. Overridable
     /// after `init`.
     validate_after_idle_ms: i64 = 30 * std.time.ms_per_s,
+    /// Longest a caller waits for a slot before `error.PoolTimeout`.
+    acquire_timeout_ms: i64 = 5 * std.time.ms_per_s,
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     idle: std.ArrayListUnmanaged(Idle) = .empty,
@@ -102,7 +104,7 @@ pub const Pool = struct {
         /// once broken, stays broken regardless of what a later, unrelated
         /// operation on the same lease reports.
         pub fn markBrokenUnless(self: *Lease, err: anyerror) void {
-            self.broken = self.broken or (err != error.ServerError);
+            self.broken = self.broken or (err != error.ServerError and err != error.ResultTooLarge);
         }
 
         pub fn release(self: *Lease, io: std.Io) void {
@@ -115,17 +117,21 @@ pub const Pool = struct {
     /// after passing the staleness policy above -- otherwise, if
     /// `open_count < max`, a new one is dialed; otherwise this waits on
     /// `cond` for a release.
-    pub fn acquire(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error)!Lease {
+    pub fn acquire(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!Lease {
         return (try self.acquireInternal(io, true)).?;
     }
 
     /// Returns null when all slots are in use. A reserved slot can still
     /// require connection validation or a new connection.
-    pub fn acquireIfAvailable(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error)!?Lease {
+    pub fn acquireIfAvailable(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
         return self.acquireInternal(io, false);
     }
 
-    fn acquireInternal(self: *Pool, io: std.Io, wait: bool) (std.Io.Cancelable || connection_mod.Error)!?Lease {
+    fn acquireInternal(self: *Pool, io: std.Io, wait: bool) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
+        const deadline = (std.Io.Timeout{ .duration = .{
+            .raw = .fromMilliseconds(self.acquire_timeout_ms),
+            .clock = .awake,
+        } }).toDeadline(io);
         try self.mutex.lock(io);
         while (true) {
             if (self.idle.pop()) |entry| {
@@ -155,11 +161,14 @@ pub const Pool = struct {
                 return null;
             }
             self.waiting += 1;
-            const result = self.cond.wait(io, &self.mutex);
+            const result = self.cond.waitTimeout(io, &self.mutex, deadline);
             self.waiting -= 1;
             result catch |err| {
                 self.mutex.unlock(io);
-                return err;
+                return switch (err) {
+                    error.Timeout => error.PoolTimeout,
+                    error.Canceled => error.Canceled,
+                };
             };
         }
     }

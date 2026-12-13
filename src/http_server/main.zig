@@ -163,14 +163,14 @@ pub fn main() !void {
         .connect_timeout_s = db_connect_timeout,
         .ssl_mode = ssl_mode,
         .ssl_root_cert = ssl_root_cert,
-        .statement_timeout_ms = if (std.c.getenv("PG_GQL_DB_STATEMENT_TIMEOUT_MS")) |value|
-            try std.fmt.parseInt(u32, std.mem.span(value), 10)
-        else
-            null,
+        // Always bounded: there is no "no timeout" setting.
+        .statement_timeout_ms = try positiveEnv(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
+        .max_result_bytes = try positiveEnv(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
     };
 
     var pool = pg_gql.pg_wire.Pool.init(allocator, db_options, pool_size);
     defer pool.deinit();
+    pool.acquire_timeout_ms = try positiveEnv(u32, "PG_GQL_POOL_WAIT_MS", 5_000);
 
     var threaded: std.Io.Threaded = .init(allocator, .{});
     const io = threaded.io();

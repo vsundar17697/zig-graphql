@@ -6,7 +6,11 @@ const Lexer = lexer_mod.Lexer;
 const Token = lexer_mod.Token;
 const TokenType = lexer_mod.TokenType;
 
-pub const Error = lexer_mod.Error || error{ UnexpectedToken, ExpectedValue, InvalidDirectiveLocation, UnknownDirective, DuplicateDirective };
+pub const Error = lexer_mod.Error || error{ UnexpectedToken, ExpectedValue, InvalidDirectiveLocation, UnknownDirective, DuplicateDirective, DocumentTooDeep };
+
+/// Bounds recursion over selection sets, values and type references, so a
+/// small hostile document cannot exhaust the stack.
+pub const max_depth = 64;
 
 /// Recursive-descent parser for the full GraphQL document grammar this engine
 /// supports: one or more operations (named or the anonymous shorthand),
@@ -22,6 +26,12 @@ pub const Parser = struct {
     lexer: Lexer,
     current: Token,
     allocator: std.mem.Allocator,
+    depth: usize = 0,
+
+    fn enter(self: *Parser) Error!void {
+        if (self.depth == max_depth) return Error.DocumentTooDeep;
+        self.depth += 1;
+    }
 
     pub fn init(allocator: std.mem.Allocator, src: []const u8) Error!Parser {
         var lex = Lexer.init(allocator, src);
@@ -131,6 +141,8 @@ pub const Parser = struct {
     /// Reconstructs a canonical textual type reference (`Int`, `[String!]!`,
     /// ...) for variable coercion and validation after parsing.
     fn parseTypeText(self: *Parser) Error![]const u8 {
+        try self.enter();
+        defer self.depth -= 1;
         if (self.current.type == .bracket_l) {
             try self.advance();
             const inner = try self.parseTypeText();
@@ -169,6 +181,8 @@ pub const Parser = struct {
     }
 
     fn parseSelectionSet(self: *Parser) Error![]const ast.Selection {
+        try self.enter();
+        defer self.depth -= 1;
         _ = try self.expect(.brace_l);
         var selections: std.ArrayListUnmanaged(ast.Selection) = .empty;
         while (self.current.type != .brace_r) {
@@ -232,6 +246,8 @@ pub const Parser = struct {
     }
 
     fn parseValue(self: *Parser) Error!ast.Value {
+        try self.enter();
+        defer self.depth -= 1;
         switch (self.current.type) {
             .dollar => {
                 try self.advance();
@@ -294,6 +310,24 @@ pub const Parser = struct {
 pub fn parse(allocator: std.mem.Allocator, src: []const u8) Error!ast.Document {
     var parser = try Parser.init(allocator, src);
     return parser.parseDocument();
+}
+
+test "nesting limit: the deepest allowed value parses, one more is rejected" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The selection set is one level; each bracket adds one.
+    for ([_]usize{ max_depth - 1, max_depth }, [_]bool{ true, false }) |brackets, allowed| {
+        var source: std.ArrayListUnmanaged(u8) = .empty;
+        try source.appendSlice(a, "{a(v:");
+        try source.appendNTimes(a, '[', brackets);
+        try source.appendNTimes(a, ']', brackets);
+        try source.appendSlice(a, ")}");
+        if (allowed) _ = try parse(a, source.items) else try std.testing.expectError(Error.DocumentTooDeep, parse(a, source.items));
+    }
+    var hostile: std.ArrayListUnmanaged(u8) = .empty;
+    try hostile.appendNTimes(a, '{', 30_000);
+    try std.testing.expect(std.meta.isError(parse(a, hostile.items)));
 }
 
 test "parses a scalar-only selection set" {

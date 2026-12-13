@@ -13,7 +13,14 @@ pub const Error = field_merge.Error || error{
     FragmentCycle,
     MissingDirectiveArgument,
     InvalidDirectiveArgumentType,
+    DocumentTooComplex,
 };
+
+/// Selections after fragment expansion. Nested spreads grow exponentially, so
+/// the text size alone bounds nothing.
+pub const max_expanded_selections = 5000;
+/// Each root field costs at least one statement.
+pub const max_root_fields = 64;
 
 pub const ResolvedOperation = struct {
     operation_type: ast.OperationType,
@@ -91,6 +98,7 @@ pub fn resolveOperationWithInputs(
         try field_merge.merge(allocator, try pruneSelections(allocator, fields), 0)
     else
         all_fields;
+    if (active.len > max_root_fields) return Error.DocumentTooComplex;
     return .{
         .operation_type = operation.operation_type,
         .root_fields = active,
@@ -128,6 +136,7 @@ const Resolver = struct {
     definitions: []const ast.VariableDefinition,
     has_excluded_fields: bool = false,
     has_fragment_types: bool = false,
+    remaining: usize = max_expanded_selections,
 
     /// `visiting` tracks fragment names being expanded on the current path,
     /// for cycle detection -- without it a self-referential fragment would
@@ -136,6 +145,8 @@ const Resolver = struct {
         if (depth >= 64) return Error.SelectionTooDeep;
         var fields: std.ArrayListUnmanaged(ast.Field) = .empty;
         for (selections) |selection| {
+            if (self.remaining == 0) return Error.DocumentTooComplex;
+            self.remaining -= 1;
             switch (selection) {
                 .field => |raw| {
                     const included = try self.directivesAllow(raw.directives);
@@ -543,4 +554,23 @@ test "omitted variables leave input fields unset while explicit null keeps the f
     const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"label\":null}", .{});
     const explicit = try resolveOperation(a, &doc, null, variables);
     try std.testing.expect(explicit.root_fields[0].arguments[1].value.object[0].value == .null_);
+}
+
+test "expansion budget rejects an exponential fragment chain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var source: std.ArrayListUnmanaged(u8) = .empty;
+    try source.appendSlice(a, "{ album { ...F0 } }");
+    for (0..30) |i| try source.print(a, " fragment F{d} on album {{ ...F{d} ...F{d} }}", .{ i, i + 1, i + 1 });
+    try source.appendSlice(a, " fragment F30 on album { id }");
+    const document = try parser.parse(a, source.items);
+    try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &document, null, null));
+
+    var roots: std.ArrayListUnmanaged(u8) = .empty;
+    try roots.appendSlice(a, "{");
+    for (0..max_root_fields + 1) |i| try roots.print(a, " r{d}: album {{ id }}", .{i});
+    try roots.appendSlice(a, "}");
+    const wide = try parser.parse(a, roots.items);
+    try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &wide, null, null));
 }

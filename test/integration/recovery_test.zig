@@ -194,3 +194,29 @@ test "recovery: one invalid operation stops the whole request before any stateme
     defer sequence.deinit();
     try std.testing.expectEqualStrings("f", sequence.rows[0].columns[0].?);
 }
+
+test "limits: pool wait and result bytes are bounded and the next request succeeds" {
+    const allocator = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var options = fixture.options();
+    options.max_result_bytes = 1024;
+    var pool = pg_gql.pg_wire.Pool.init(allocator, options, 1);
+    defer pool.deinit();
+    pool.acquire_timeout_ms = 100;
+
+    var lease = try pool.acquire(io);
+    try std.testing.expectError(error.PoolTimeout, pool.acquire(io));
+    try std.testing.expectError(error.ResultTooLarge, lease.conn.query("SELECT repeat('x', 1025)", &.{}));
+    lease.markBrokenUnless(error.ResultTooLarge);
+    const borrowed = lease.conn;
+    lease.release(io);
+
+    var next = try pool.acquire(io);
+    defer next.release(io);
+    try std.testing.expectEqual(borrowed, next.conn);
+    var exact = try next.conn.query("SELECT repeat('x', 1024)", &.{});
+    defer exact.deinit();
+    try std.testing.expectEqual(@as(usize, 1024), exact.rows[0].columns[0].?.len);
+}

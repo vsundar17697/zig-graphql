@@ -126,6 +126,7 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
             verify_ndc_access(management)
             verify_isolation(port, management)
             verify_origins(port)
+            verify_limits(port)
             verify_get(port)
             verify_post_transport(port)
             verify_anonymous(port)
@@ -632,6 +633,19 @@ def verify_redaction(env, snapshot, db, log_path):
     assert f"graphql request failed trace={trace}" in text, text
     for secret in (marker, "909090909", "424242", "snapshot-e2e-admin", "Key ("):
         assert secret not in text, (secret, text)
+
+
+def verify_limits(port):
+    """Hostile but small documents are refused, and the next request succeeds."""
+    bomb = "{ task { ...F0 } } " + " ".join(
+        f"fragment F{i} on task {{ ...F{i + 1} ...F{i + 1} }}" for i in range(30)
+    ) + " fragment F30 on task { id }"
+    for query in (bomb, "{" * 30_000, "{ task(where: " + "[" * 30_000,
+                  "{ " + " ".join(f"r{i}: task {{ id }}" for i in range(65)) + " }"):
+        started = time.monotonic()
+        response = request(port, "/graphql", {"query": query}, ADMIN_HEADERS)
+        assert response["errors"] and time.monotonic() - started < 2, response
+        assert request(port, "/graphql", {"query": "{ __typename }"}, ADMIN_HEADERS)["data"]
 
 
 def verify_analyst(graphql):

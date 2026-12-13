@@ -979,7 +979,7 @@ const project = {
     },
     {
      "id": "G1.04",
-     "state": "P0",
+     "state": "Partial",
      "name": "End-to-end limits",
      "test": "Enforce parser, expansion, plan, row, byte, pool and time budgets. Next request succeeds.",
      "edge": "Limit ±1, tiny nested input, large cell, late cancellation."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Nesting, expansion, root-field, pool-wait, statement-time and result-byte limits pass with the next request succeeding. Open: row budget, one request-wide deadline, and libpq buffers a result before the byte check",
+   "lesson": "Count expanded selections, not document bytes.",
+   "link": "../../test/integration/snapshot_e2e.py",
+   "id": "G1.04"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

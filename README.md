@@ -205,6 +205,12 @@ and waiting requests. Reserved slots include connections being established or
 validated. Loopback scrapes need no credential. A non-loopback management
 listener requires `x-hasura-admin-secret`.
 
+Requests are bounded. Documents may nest 64 levels, expand to 5,000
+selections and name 64 root fields. A request waits `PG_GQL_POOL_WAIT_MS`
+(default 5,000) for a connection, each statement runs at most
+`PG_GQL_DB_STATEMENT_TIMEOUT_MS` (default 30,000) and one statement may
+return `PG_GQL_MAX_RESULT_BYTES` (default 32 MiB).
+
 Every response carries `x-request-id`, taken from a valid `traceparent`
 header or generated. Log lines for failures carry the same id and the
 PostgreSQL SQLSTATE. They never include database messages, row values,

@@ -42,6 +42,9 @@ pub const Error = std.mem.Allocator.Error || error{
     /// stays safe to reuse -- the invariant pool.zig's markBrokenUnless and
     /// ADR 0011's ROLLBACK-after-failure path rely on.
     ServerError,
+    /// The statement's result exceeded `max_result_bytes`. The connection
+    /// stays healthy.
+    ResultTooLarge,
 };
 
 pub const Row = struct {
@@ -68,6 +71,7 @@ pub const QueryResult = struct {
 pub const Connection = struct {
     allocator: std.mem.Allocator,
     pg: *c.PGconn,
+    max_result_bytes: usize,
     /// Created once at connect so `cancel` never has to touch live
     /// connection state from another thread.
     cancel_handle: ?*c.PGcancel,
@@ -94,6 +98,9 @@ pub const Connection = struct {
         /// Against a network-reachable Postgres use `.verify_full` plus
         /// `ssl_root_cert` -- anything weaker accepts a MITM's certificate.
         ssl_mode: SslMode = .prefer,
+        /// Largest result accepted from one statement, in value bytes. libpq
+        /// has already received it; this bounds every copy made from it.
+        max_result_bytes: usize = 32 * 1024 * 1024,
         /// CA certificate path for verifying the server (libpq
         /// `sslrootcert`). `.verify_ca`/`.verify_full` need it unless
         /// ~/.postgresql/root.crt exists.
@@ -186,6 +193,7 @@ pub const Connection = struct {
         self.* = .{
             .allocator = allocator,
             .pg = pg,
+            .max_result_bytes = options.max_result_bytes,
             .cancel_handle = c.PQgetCancel(pg),
             .created_ms = monotonicMs(),
         };
@@ -353,6 +361,11 @@ pub const Connection = struct {
         result.fields = fields;
 
         const row_count: usize = @intCast(c.PQntuples(res));
+        var bytes: usize = 0;
+        for (0..row_count) |r| for (0..field_count) |col| {
+            bytes += @intCast(c.PQgetlength(res, @intCast(r), @intCast(col)));
+            if (bytes > self.max_result_bytes) return Error.ResultTooLarge;
+        };
         const rows = try a.alloc(Row, row_count);
         for (rows, 0..) |*row, r| {
             const columns = try a.alloc(?[]const u8, field_count);
