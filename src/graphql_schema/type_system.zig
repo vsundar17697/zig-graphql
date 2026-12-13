@@ -494,7 +494,7 @@ fn collectionArguments(allocator: std.mem.Allocator, ts: *const TypeSystem, coll
     return args;
 }
 
-fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: *const schema.SchemaModel, collection_name: []const u8, object_type: schema.ObjectType, scoped: bool) Error!void {
+fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: *const schema.SchemaModel, collection_name: []const u8, object_type: schema.ObjectType, scoped: ?[]const []const u8) Error!void {
     var fields: std.ArrayListUnmanaged(ObjectField) = .empty;
 
     var col_it = object_type.fields.iterator();
@@ -519,6 +519,14 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
                         .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, target_ref))),
                         .arguments = try collectionArguments(allocator, ts, rel.target_collection),
                     });
+                    const summary = try concatName(allocator, "{s}_aggregate", .{rel_name});
+                    if (aggregatesAllowed(scoped, rel.target_collection) and !object_type.fields.contains(summary) and !rel_map.contains(summary)) {
+                        try fields.append(allocator, .{
+                            .name = summary,
+                            .type = try nonNull(allocator, named(try concatName(allocator, "{s}_aggregate", .{rel.target_collection}))),
+                            .arguments = try collectionArguments(allocator, ts, rel.target_collection),
+                        });
+                    }
                 },
                 .object => {
                     // Nullable unless every source (child-side) column in the
@@ -536,7 +544,7 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
                             break;
                         }
                     }
-                    const field_type = if (all_non_null and !scoped) try nonNull(allocator, target_ref) else target_ref;
+                    const field_type = if (all_non_null and scoped == null) try nonNull(allocator, target_ref) else target_ref;
                     try fields.append(allocator, .{ .name = rel_name, .type = field_type });
                 },
             }
@@ -779,7 +787,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         const collection = schema_model.collections.get(collection_name).?;
         const object_type = schema_model.object_types.get(collection.object_type) orelse schema.ObjectType{};
 
-        try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped != null);
+        try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped);
         try buildBoolExp(allocator, &ts, schema_model, collection_name, object_type);
         try buildOrderBy(allocator, &ts, schema_model, collection_name, object_type, scoped);
         if (scoped == null and !collection.read_only) {

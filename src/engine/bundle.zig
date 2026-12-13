@@ -14,7 +14,7 @@ const Grant = schema.metadata.SelectGrant;
 
 /// Bump when the same inputs would produce a different digest.
 pub const format = 1;
-pub const compiler = "0.1.0";
+pub const compiler = "0.2.0";
 
 pub const Digest = [64]u8;
 

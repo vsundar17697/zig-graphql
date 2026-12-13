@@ -176,6 +176,9 @@ pub const AggregateItem = struct {
 /// every relationship field is one of these.
 pub const RowSetQuery = struct {
     select: *const Select,
+    /// Set when the aggregates cover more rows than are returned: the limit
+    /// they use instead. Everything else about their scan is `select`'s.
+    aggregate_window: ?struct { limit: ?u32 } = null,
     /// Non-null only when `select.items` contains columns added solely to
     /// support `aggregates` and not requested as display fields -- lists the
     /// aliases (a subset of `select.items`'s column aliases) to actually

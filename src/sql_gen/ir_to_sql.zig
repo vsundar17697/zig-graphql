@@ -495,6 +495,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
 
     const rsq = try allocator.create(ast.RowSetQuery);
     rsq.* = .{
+        .aggregate_window = if (query.aggregate_window) |window| .{ .limit = window.limit } else null,
         .select = select,
         .row_field_aliases = if (added_extra_column) display_aliases else null,
         .include_empty_rows = query.include_empty_rows,

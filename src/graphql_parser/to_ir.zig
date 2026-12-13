@@ -288,19 +288,26 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
             continue;
         }
 
-        const collection_relationships = schema_model.relationships.get(collection) orelse return Error.UnknownRelationship;
-        const rel = collection_relationships.get(sub_field.name) orelse return Error.UnknownRelationship;
-
+        var name = sub_field.name;
         const nested = try allocator.create(ndc_ir.Query);
-        nested.* = try lowerField(allocator, sub_field, rel.target_collection, schema_model);
+        const rel = relationshipNamed(schema_model, collection, name) orelse aggregate: {
+            // `<relationship>_aggregate` summarizes an array relationship.
+            if (!std.mem.endsWith(u8, name, aggregate_suffix)) return Error.UnknownRelationship;
+            name = name[0 .. name.len - aggregate_suffix.len];
+            const found = relationshipNamed(schema_model, collection, name) orelse return Error.UnknownRelationship;
+            if (found.relationship_type != .array) return Error.UnknownRelationship;
+            nested.* = try lowerAggregateField(allocator, sub_field, found.target_collection, schema_model);
+            break :aggregate found;
+        };
+        if (name.len == sub_field.name.len) nested.* = try lowerField(allocator, sub_field, rel.target_collection, schema_model);
 
         try query.fields.put(allocator, sub_field.responseKey(), .{ .relationship = .{
-            .relationship = sub_field.name,
+            .relationship = name,
             .query = nested,
         } });
         // Relative to `collection` (not a single flat namespace across the whole
         // tree like the wire-level NDC QueryRequest) -- see graphql_parser/root.zig.
-        try query.relationships.put(allocator, sub_field.name, rel);
+        try query.relationships.put(allocator, name, rel);
     }
 
     return query;
@@ -340,6 +347,8 @@ fn lowerAggregateField(allocator: std.mem.Allocator, field: ast.Field, collectio
             if (!sub_field.hasSelection()) return Error.UnknownAggregateField;
             query.include_empty_rows = true;
             const nodes = try lowerField(allocator, sub_field, collection, schema_model);
+            var joined = nodes.relationships.iterator();
+            while (joined.next()) |entry| try query.relationships.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
             for (sub_field.selection_set, 0..) |child, j| {
                 const projection = nodes.fields.get(child.responseKey()) orelse continue;
                 try query.fields.put(allocator, try aggregateNodeKey(allocator, i, j), projection);

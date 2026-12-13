@@ -62,11 +62,11 @@ test "order of maps, sets and catalog rows does not change the bundle" {
     const second = try manifest(arena, shuffled, reordered);
     try std.testing.expectEqualDeep(first, second);
     // Pinned so that every host, not just two runs on one, must agree. Change
-    // it only with `bundle.format`.
+    // it only with `bundle.format` or `bundle.compiler`.
     try std.testing.expectEqualStrings(golden, &first.bundle);
 }
 
-const golden = "fc37fa6fedb4fcef2d91f2df4b07c5a996a00d72f75af819ad355afc2fea7ab8";
+const golden = "d9b69bbb34ee887719011fcbb46e720d7b95837a1e366c2f3eb63727d4726570";
 
 test "a change of meaning changes exactly the digests it touches" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);

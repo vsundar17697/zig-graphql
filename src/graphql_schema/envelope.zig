@@ -102,7 +102,8 @@ pub fn inSelectionOrder(allocator: std.mem.Allocator, selections: []const ast.Fi
 
 fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
     if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
-        return reshapeAggregateRoot(allocator, schema_model, field, row_set);
+        const collection = field.name[0 .. field.name.len - aggregate_suffix.len];
+        return reshapeAggregate(allocator, schema_model, collection, field, row_set);
     }
     if (schema.primaryKeyCollection(schema_model, field.name)) |name| {
         return reshapeRowSet(allocator, schema_model, name, field.selection_set, row_set, false);
@@ -110,8 +111,7 @@ fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.Sc
     return reshapeRowSet(allocator, schema_model, field.name, field.selection_set, row_set, true);
 }
 
-fn reshapeAggregateRoot(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
-    const collection = field.name[0 .. field.name.len - aggregate_suffix.len];
+fn reshapeAggregate(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, collection: []const u8, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
     const aggregates = if (row_set.object.get("aggregates")) |value| value.object else std.json.ObjectMap.empty;
     const rows = if (row_set.object.get("rows")) |value| value.array.items else &.{};
     var out: std.json.ObjectMap = .empty;
@@ -140,7 +140,8 @@ fn reshapeAggregateRoot(allocator: std.mem.Allocator, schema_model: *const schem
             }
             try out.put(allocator, key, .{ .object = summary });
         } else {
-            try reshapeAggregateSelection(allocator, &out, aggregates, selection, "", field.name, collection);
+            const wrapper = try std.fmt.allocPrint(allocator, "{s}_aggregate", .{collection});
+            try reshapeAggregateSelection(allocator, &out, aggregates, selection, "", wrapper, collection);
         }
     }
     return .{ .object = out };
@@ -225,8 +226,12 @@ fn reshapeRow(
         var value = row.object.get(key) orelse continue;
         if (field.hasSelection()) {
             if (schema_model.relationships.get(collection)) |relationships| {
-                if (relationships.get(field.name)) |rel|
+                if (relationships.get(field.name)) |rel| {
                     value = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
+                } else if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
+                    if (relationships.get(field.name[0 .. field.name.len - aggregate_suffix.len])) |rel|
+                        value = try reshapeAggregate(allocator, schema_model, rel.target_collection, field, value);
+                }
             }
         }
         try ordered.put(allocator, key, value);

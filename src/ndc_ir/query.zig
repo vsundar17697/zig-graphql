@@ -78,6 +78,9 @@ pub const Query = struct {
     aggregates: AggregateSelection = .{},
     requires_aggregate_permission: bool = false,
     include_empty_rows: bool = false,
+    /// Set when a permission caps the rows returned: aggregates still cover
+    /// what the request asked for, as in v2.
+    aggregate_window: ?struct { limit: ?u32 } = null,
 
     pub fn distinctOrderMatches(self: *const Query) bool {
         if (self.distinct_on.len == 0 or self.order_by.len == 0) return true;

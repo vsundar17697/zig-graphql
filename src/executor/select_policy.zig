@@ -152,7 +152,10 @@ const Planner = struct {
             .single_column => |item| try requireColumn(grant, item.column),
         };
 
-        if (grant.limit) |limit| authorized.limit = @min(input.limit orelse limit, limit);
+        if (grant.limit) |limit| {
+            authorized.limit = @min(input.limit orelse limit, limit);
+            authorized.aggregate_window = .{ .limit = input.limit };
+        }
         authorized.predicate = try self.scanPredicate(grant, input.predicate, depth);
         return authorized;
     }
