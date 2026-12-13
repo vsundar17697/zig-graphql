@@ -62,6 +62,24 @@ pub const EnumValueRow = struct {
 /// What one enum table may hold.
 pub const max_enum_values = 1000;
 
+/// One argument of a function returning rows of a relation, or the function
+/// itself when it takes none (`position` 0).
+pub const FunctionRow = struct {
+    schema_name: []const u8 = "public",
+    function_name: []const u8,
+    /// How many functions share this schema and name.
+    overloads: u32 = 1,
+    returns_set: bool = true,
+    return_schema: []const u8 = "public",
+    return_table: []const u8,
+    is_volatile: bool = false,
+    arguments: u32 = 0,
+    defaults: u32 = 0,
+    position: u32 = 0,
+    argument_name: []const u8 = "",
+    argument_type: []const u8 = "",
+};
+
 pub const IntrospectionRows = struct {
     tables: []const TableRow,
     columns: []const ColumnRow,
@@ -69,9 +87,10 @@ pub const IntrospectionRows = struct {
     primary_keys: []const PrimaryKeyRow = &.{},
     conflict_constraints: []const ConflictConstraintRow = &.{},
     enum_values: []const EnumValueRow = &.{},
+    functions: []const FunctionRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument } || std.mem.Allocator.Error;
 
 const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
@@ -133,6 +152,7 @@ pub const Tracking = struct {
     column_names: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{},
     /// Tracked tables whose rows name an enum's values, as `tables` names them.
     enum_tables: []const []const u8 = &.{},
+    functions: []const model.TrackedFunction = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
 };
 
@@ -249,6 +269,56 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
     }
 }
 
+pub fn matchesFunction(name: []const u8, row: FunctionRow) bool {
+    return matchesTracking(name, .{ .schema_name = row.schema_name, .table_name = row.function_name });
+}
+
+fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, tracked: model.TrackedFunction) Error!void {
+    var matching: std.ArrayListUnmanaged(FunctionRow) = .empty;
+    for (rows.functions) |row| if (matchesFunction(tracked.name, row)) try matching.append(allocator, row);
+    if (matching.items.len == 0) return Error.UnknownTrackedFunction;
+    const first = matching.items[0];
+    if (first.overloads != 1) return Error.OverloadedFunction;
+    const collection = findCollection(schema, first.return_schema, first.return_table) orelse return Error.UnsupportedFunction;
+    const mutation = tracked.exposed_as == .mutation;
+    // A volatile function may write, which a query must not.
+    if (first.is_volatile and !mutation) return Error.VolatileFunction;
+
+    var arguments: std.ArrayListUnmanaged(model.Function.Argument) = .empty;
+    var session_found = false;
+    for (matching.items) |row| {
+        if (row.position == 0) continue;
+        if (!isName(row.argument_name)) return Error.UnsupportedFunction;
+        const array = std.mem.startsWith(u8, row.argument_type, "_") and isName(row.argument_type);
+        const enumeration = enumScalarName(row.argument_type);
+        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
+        const scalar = if (array) row.argument_type else enumeration orelse pgTypeToScalarName(row.argument_type) orelse return Error.UnsupportedFunction;
+        if (tracked.session_argument) |wanted| if (std.mem.eql(u8, wanted, row.argument_name)) {
+            if (!model.isJsonScalar(scalar)) return Error.InvalidSessionArgument;
+            session_found = true;
+            continue;
+        };
+        try arguments.append(allocator, .{
+            .name = row.argument_name,
+            .scalar_type = scalar,
+            .has_default = row.position > row.arguments - row.defaults,
+        });
+    }
+    if (tracked.session_argument != null and !session_found) return Error.InvalidSessionArgument;
+
+    const name = try collectionName(allocator, first.schema_name, first.function_name);
+    if (schema.collections.contains(name) or schema.functions.contains(name)) return Error.DuplicateCollectionName;
+    try schema.functions.put(allocator, name, .{
+        .db_schema = first.schema_name,
+        .db_name = first.function_name,
+        .collection = collection,
+        .returns_set = first.returns_set,
+        .mutation = mutation,
+        .arguments = arguments.items,
+        .session_argument = tracked.session_argument,
+    });
+}
+
 pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, tracking: Tracking) Error!model.SchemaModel {
     var schema = model.SchemaModel{};
 
@@ -362,6 +432,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     try addRelationships(allocator, &schema, pending);
 
     for (tracking.enum_tables) |entry| try applyEnumTable(allocator, &schema, rows, entry);
+    for (tracking.functions) |tracked| try applyFunction(allocator, &schema, rows, tracked);
     return schema;
 }
 
@@ -850,4 +921,43 @@ test "unsupported columns only fail discovery when their table is tracked" {
     try std.testing.expect(tracked.object_types.get("course").?.fields.contains("code"));
     try std.testing.expect(!tracked.collections.contains("search_index"));
     try std.testing.expectError(error.UnknownPgType, buildTracked(arena.allocator(), rows, .{ .tables = &.{"search_index"} }));
+}
+
+test "a tracked function must be one a caller can use safely" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tables = [_]TableRow{.{ .schema_name = "public", .table_name = "item" }};
+    const columns = [_]ColumnRow{.{ .table_name = "item", .column_name = "id", .pg_type = "integer", .nullable = false }};
+    const functions = [_]FunctionRow{
+        .{ .function_name = "writes", .return_table = "item", .is_volatile = true },
+        .{ .function_name = "twice", .return_table = "item", .overloads = 2 },
+        .{ .function_name = "elsewhere", .return_table = "hidden" },
+        .{ .function_name = "unnamed", .return_table = "item", .arguments = 1, .position = 1, .argument_type = "integer" },
+        .{ .function_name = "find", .return_table = "item", .arguments = 2, .defaults = 1, .position = 1, .argument_name = "who", .argument_type = "json" },
+        .{ .function_name = "find", .return_table = "item", .arguments = 2, .defaults = 1, .position = 2, .argument_name = "ids", .argument_type = "_int4" },
+    };
+    const rows: IntrospectionRows = .{ .tables = &tables, .columns = &columns, .functions = &functions };
+    const cases = [_]struct { model.TrackedFunction, Error }{
+        .{ .{ .name = "missing" }, Error.UnknownTrackedFunction },
+        .{ .{ .name = "writes" }, Error.VolatileFunction },
+        .{ .{ .name = "twice" }, Error.OverloadedFunction },
+        .{ .{ .name = "elsewhere" }, Error.UnsupportedFunction },
+        .{ .{ .name = "unnamed" }, Error.UnsupportedFunction },
+        .{ .{ .name = "find", .session_argument = "ids" }, Error.InvalidSessionArgument },
+        .{ .{ .name = "find", .session_argument = "absent" }, Error.InvalidSessionArgument },
+    };
+    for (cases) |case| {
+        try std.testing.expectError(case[1], buildTracked(a, rows, .{ .functions = &.{case[0]} }));
+    }
+
+    const schema = try buildTracked(a, rows, .{ .functions = &.{
+        .{ .name = "writes", .exposed_as = .mutation },
+        .{ .name = "find", .session_argument = "who" },
+    } });
+    try std.testing.expect(schema.functions.get("writes").?.mutation);
+    const find = schema.functions.get("find").?;
+    try std.testing.expectEqual(@as(usize, 1), find.arguments.len);
+    try std.testing.expectEqualStrings("_int4", find.arguments[0].scalar_type);
+    try std.testing.expect(find.arguments[0].has_default);
 }

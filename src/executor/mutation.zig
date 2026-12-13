@@ -113,6 +113,8 @@ const Statement = union(enum) {
     batch: []const Write,
     /// Rendered row by row, as the keys they need become known.
     nested: []const Read,
+    /// A function that writes, answering the rows it returns.
+    call: Read,
     procedure: Procedure,
 };
 
@@ -162,6 +164,11 @@ fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationReques
     for (request.operations, statements) |*operation, *statement| {
         if (findProcedure(procedures, operation.name)) |procedure| {
             statement.* = .{ .procedure = procedure };
+        } else if (operation.call) |query| {
+            const rendered = try sql_gen.generate(a, query, schema_model);
+            const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+            for (rendered.params, params) |value, *param| param.* = try toQueryParam(a, value);
+            statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params, .rows = &.{} } };
         } else if (operation.nested != null) {
             statement.* = .{ .nested = try prepareReads(a, operation, schema_model, max_result_bytes) };
         } else if (operation.batch) |batch| {
@@ -362,6 +369,11 @@ fn executeOperations(
                     try batch.append(decoded);
                 }
                 try results.append(.{ .array = batch });
+            },
+            .call => |read| {
+                var row_set = try connection.query(read.sql, read.params);
+                defer row_set.deinit();
+                try results.append(try ndc_ir.numbers.parse(ha, try resultText(&row_set)));
             },
             .procedure => |procedure| {
                 var transaction = transactionOn(@TypeOf(connection), connection);

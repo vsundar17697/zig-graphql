@@ -26,6 +26,27 @@ pub const SessionClaims = union(enum) {
 
     signed: std.json.ObjectMap,
 
+    /// The session variables a function's session argument receives.
+    pub fn document(self: SessionClaims, arena: std.mem.Allocator, role: []const u8) std.mem.Allocator.Error!std.json.Value {
+        var out: std.json.ObjectMap = .empty;
+        switch (self) {
+            .headers => |headers| {
+                var entries = headers.iterator();
+                while (entries.next()) |entry| if (std.mem.startsWith(u8, entry.key_ptr.*, "x-hasura-"))
+                    try out.put(arena, entry.key_ptr.*, .{ .string = entry.value_ptr.* });
+            },
+            .values => |values| for (values.keys(), values.values()) |key, value| {
+                if (std.mem.startsWith(u8, key, "x-hasura-")) try out.put(arena, key, value);
+            },
+            .signed => |values| for (values.keys(), values.values()) |key, value| {
+                if (std.mem.startsWith(u8, key, "x-hasura-")) try out.put(arena, key, value);
+            },
+        }
+        _ = out.orderedRemove("x-hasura-admin-secret");
+        try out.put(arena, "x-hasura-role", .{ .string = role });
+        return .{ .object = out };
+    }
+
     pub fn scalarValue(self: SessionClaims, scalar: []const u8, name: []const u8) Error!std.json.Value {
         const raw = try self.rawValue(name);
         return coerceScalar(scalar, raw, self != .values);

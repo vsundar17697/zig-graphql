@@ -64,6 +64,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .collection_names = if (metadata) |config| config.collection_names else .{},
         .column_names = if (metadata) |config| config.column_names else .{},
         .enum_tables = if (metadata) |config| config.enum_tables else &.{},
+        .functions = if (metadata) |config| config.functions else &.{},
         .report_unsupported = executor.reportUnsupported,
     });
     if (metadata) |config| {
@@ -89,17 +90,42 @@ pub const Session = commands.Session;
 pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
     try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
-    var query = try graphql_parser.lowerRootField(arena, field, visible);
+    const lowered = try graphql_parser.lowerRootField(arena, field, visible);
+    var query = lowered;
     if (session) |bound|
         query = try executor.select_policy.applyRole(arena, &query, model, bound.role.grants, bound.claims);
+    if (lowered.function) |called| query.function = try withSession(arena, called, session);
     _ = try sql_gen.generate(arena, &query, model);
     return query;
+}
+
+/// Fills a function's session argument, which no client can supply.
+fn withSession(arena: std.mem.Allocator, called: ndc_ir.FunctionCall, session: ?Session) !ndc_ir.FunctionCall {
+    const name = called.session_argument orelse return called;
+    const variables: std.json.Value = if (session) |bound|
+        try bound.claims.document(arena, bound.role.name)
+    else variables: {
+        var admin: std.json.ObjectMap = .empty;
+        try admin.put(arena, "x-hasura-role", .{ .string = "admin" });
+        break :variables .{ .object = admin };
+    };
+    const arguments = try arena.alloc(ndc_ir.FunctionCall.Argument, called.arguments.len + 1);
+    @memcpy(arguments[0..called.arguments.len], called.arguments);
+    arguments[called.arguments.len] = .{ .name = name, .value = variables, .scalar_type = "json" };
+    var filled = called;
+    filled.arguments = arguments;
+    return filled;
 }
 
 /// The write counterpart of `planRead`, for one mutation root.
 pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
     try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
+    if (visible.functions.get(field.name)) |function| if (function.mutation) {
+        const query = try arena.create(ndc_ir.Query);
+        query.* = try planRead(arena, model, field, session);
+        return .{ .name = field.name, .call = query };
+    };
     // `insert_<t>_one` is `insert_<t>` with one row.
     const name = if (std.mem.startsWith(u8, field.name, "insert_") and std.mem.endsWith(u8, field.name, "_one") and argumentNamed(field, "object") != null)
         field.name[0 .. field.name.len - "_one".len]

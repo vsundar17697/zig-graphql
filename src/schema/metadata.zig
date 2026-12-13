@@ -42,6 +42,9 @@ pub fn validSessionClaimName(name: []const u8) bool {
 pub const Role = struct {
     name: []const u8,
     select: []const SelectGrant,
+    /// Mutation functions this role may call. A query function needs only
+    /// select access to the rows it returns, as v2 infers.
+    functions: []const []const u8 = &.{},
 };
 
 /// A REST binding of one stored operation. See `engine.endpoints`.
@@ -63,6 +66,7 @@ pub const Metadata = struct {
     root_fields: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{},
     /// Tracked tables whose rows are an enum's values, as v2's `is_enum`.
     enum_tables: []const []const u8 = &.{},
+    functions: []const model.TrackedFunction = &.{},
     relationships: []const Relationship = &.{},
     roles: []const Role = &.{},
     endpoints: []const Endpoint = &.{},

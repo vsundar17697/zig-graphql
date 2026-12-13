@@ -138,6 +138,18 @@ are not supported: tracking such a column fails at startup and names it. Row
 filters can only test an array column for null, and session variables filter
 integer, text, `uuid`, boolean and enum columns.
 
+## Functions
+
+`functions` in the metadata exposes SQL functions that return rows of a tracked
+table: `{"name": "search_item"}`, with `"exposed_as": "mutation"` for one that
+writes, and `"session_argument"` naming a `json` argument that receives the
+caller's session variables. The rows take that table's filters, ordering,
+relationships and permissions. A role that may read the table may call its query
+functions; a mutation function must be listed in the role's `functions`. A
+volatile function must be a mutation, and overloaded functions are refused. An
+array argument takes a list or its text form. An operator's call reaches a
+session argument with the `admin` role only, not with request headers.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

@@ -1204,7 +1204,7 @@ const project = {
     },
     {
      "id": "G3.07",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Database logic · A7",
      "test": "Run UW Flow search, tracked functions, computed fields, native queries and logical models with grants.",
      "edge": "Volatile functions, named arguments, validation timeout, changed output type."
@@ -2150,6 +2150,14 @@ const project = {
    "lesson": "Spatial types untested without a PostGIS image; composite and unknown extension types refused; `bigint` sums and `numeric` statistics stay exact `numeric`, unlike v2",
    "link": "phases.md",
    "id": "G3.06"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Tracked functions: `function_compare.py` matches v2 on 46 calls across admin and two roles (argument defaults, session argument, aggregates, rollback, hidden mutations) and the root field schema; unit tests refuse volatile queries, overloads, untracked results and bad session arguments, and the release digest covers signatures",
+   "lesson": "A function read is its table's query over another source, so row rules need no second path; computed fields, native queries, logical models, webhooks and importer conversion remain",
+   "link": "../../test/function/function_compare.py",
+   "id": "G3.07"
   }
  ],
  "reference": [

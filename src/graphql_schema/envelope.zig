@@ -105,7 +105,12 @@ pub fn inSelectionOrder(allocator: std.mem.Allocator, selections: []const ast.Fi
     return .{ .object = ordered };
 }
 
-fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
+pub fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
+    if (schema_model.functionRoot(field.name)) |found| {
+        const collection = found.function.collection;
+        if (found.aggregate) return reshapeAggregate(allocator, schema_model, collection, field, row_set);
+        return reshapeRowSet(allocator, schema_model, collection, field.selection_set, row_set, found.function.returns_set);
+    }
     if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
         const collection = field.name[0 .. field.name.len - aggregate_suffix.len];
         return reshapeAggregate(allocator, schema_model, collection, field, row_set);

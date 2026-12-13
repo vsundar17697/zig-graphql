@@ -570,6 +570,7 @@ const aggregate_suffix = "_aggregate";
 /// Lowers one already-resolved root field (fragment-free, directive-free,
 /// variable-free -- see `request.zig`) into an `ndc_ir.Query`.
 pub fn lowerRootField(allocator: std.mem.Allocator, root: ast.Field, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    if (schema_model.functionRoot(root.name)) |found| return lowerFunctionField(allocator, root, found, schema_model);
     if (schema.primaryKeyCollection(schema_model, root.name)) |name| {
         return lowerPrimaryKeyField(allocator, root, name, schema_model);
     }
@@ -578,6 +579,52 @@ pub fn lowerRootField(allocator: std.mem.Allocator, root: ast.Field, schema_mode
         return lowerAggregateField(allocator, root, collection, schema_model);
     }
     return lowerField(allocator, root, root.name, schema_model);
+}
+
+/// A function root: the returned collection's selection and arguments, read
+/// from the call that `args` describes.
+fn lowerFunctionField(allocator: std.mem.Allocator, root: ast.Field, found: schema.SchemaModel.FunctionRoot, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    const function = found.function;
+    var others: std.ArrayListUnmanaged(ast.Argument) = .empty;
+    var supplied: []const ast.ObjectField = &.{};
+    for (root.arguments) |argument| {
+        if (!std.mem.eql(u8, argument.name, "args")) {
+            try others.append(allocator, argument);
+        } else if (argument.value == .object) {
+            supplied = argument.value.object;
+        } else return Error.InvalidArgumentType;
+    }
+    var field = root;
+    field.arguments = others.items;
+    var query = if (found.aggregate)
+        try lowerAggregateField(allocator, field, function.collection, schema_model)
+    else
+        try lowerField(allocator, field, function.collection, schema_model);
+
+    var arguments: std.ArrayListUnmanaged(ndc_ir.FunctionCall.Argument) = .empty;
+    for (supplied) |entry| {
+        const declared = for (function.arguments) |argument| {
+            if (std.mem.eql(u8, argument.name, entry.name)) break argument;
+        } else return Error.InvalidArgumentType;
+        try arguments.append(allocator, .{
+            .name = declared.name,
+            .value = try toJsonValue(allocator, entry.value),
+            .scalar_type = declared.scalar_type,
+        });
+    }
+    for (function.arguments) |argument| {
+        if (argument.has_default) continue;
+        for (arguments.items) |given| {
+            if (std.mem.eql(u8, given.name, argument.name)) break;
+        } else return Error.InvalidArgumentType;
+    }
+    query.function = .{
+        .schema = function.db_schema,
+        .name = function.db_name,
+        .arguments = arguments.items,
+        .session_argument = function.session_argument,
+    };
+    return query;
 }
 
 pub const RootQuery = struct {

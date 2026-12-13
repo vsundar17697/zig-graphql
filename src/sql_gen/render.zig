@@ -501,6 +501,24 @@ fn writeTableRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator,
 /// A table to read from, under the API's column names.
 fn writeSource(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
     const buf = &bufs.sql;
+    if (table.function) |arguments| {
+        if (table.columns.len != 0) {
+            try buf.appendSlice(allocator, "(SELECT ");
+            try writeRenamed(buf, allocator, table);
+            try buf.appendSlice(allocator, " FROM ");
+        }
+        try writeTableRef(buf, allocator, table);
+        try buf.append(allocator, '(');
+        for (arguments, 0..) |argument, index| {
+            if (index > 0) try buf.appendSlice(allocator, ", ");
+            try writeIdent(buf, allocator, argument.name);
+            try buf.appendSlice(allocator, " => ");
+            try writePlaceholder(bufs, allocator, argument.value);
+        }
+        try buf.append(allocator, ')');
+        if (table.columns.len != 0) try buf.append(allocator, ')');
+        return;
+    }
     if (table.columns.len == 0 and !table.written) return writeTableRef(buf, allocator, table);
     try buf.appendSlice(allocator, "(SELECT ");
     if (table.columns.len == 0) try buf.append(allocator, '*') else try writeRenamed(buf, allocator, table);

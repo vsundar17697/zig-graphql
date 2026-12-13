@@ -133,7 +133,11 @@ pub const TableRef = struct {
     columns: []const @import("schema").ColumnName = &.{},
     /// Read `Value.written_rows` as rows of this table, not the table itself.
     written: bool = false,
+    /// `table` is a function returning rows, called with these arguments.
+    function: ?[]const FunctionArgument = null,
 };
+
+pub const FunctionArgument = struct { name: []const u8, value: Value };
 
 pub const ColumnItem = struct {
     stringify: bool = false,

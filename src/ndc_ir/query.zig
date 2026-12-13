@@ -65,8 +65,24 @@ pub const Field = union(enum) {
 /// from an arena the caller controls; `deinit` only tears down containers and
 /// pointers this type itself allocates (the fields map, the order_by slice,
 /// the relationships map, and boxed nested Query/Expression values).
+/// Reads the collection's rows from a function's result.
+pub const FunctionCall = struct {
+    schema: []const u8,
+    name: []const u8,
+    arguments: []const Argument = &.{},
+    /// Receives the session variables, filled in when the session is known.
+    session_argument: ?[]const u8 = null,
+
+    pub const Argument = struct {
+        name: []const u8,
+        value: std.json.Value,
+        scalar_type: []const u8,
+    };
+};
+
 pub const Query = struct {
     collection: []const u8,
+    function: ?FunctionCall = null,
     /// Reads rows a mutation just wrote, supplied at run time, instead of the
     /// collection's table.
     over_written_rows: bool = false,

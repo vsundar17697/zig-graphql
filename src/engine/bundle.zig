@@ -298,6 +298,19 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         out.catalog = digest(try canonical(arena, .{ .base = out.catalog, .enum_values = enum_values }));
         out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .catalog = out.catalog }));
     }
+    if (model.functions.count() != 0) {
+        var signatures: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (rows.functions) |row| {
+            for (model.functions.values()) |function| {
+                if (!std.mem.eql(u8, function.db_schema, row.schema_name) or !std.mem.eql(u8, function.db_name, row.function_name)) continue;
+                try signatures.append(arena, try canonical(arena, row));
+                break;
+            }
+        }
+        std.mem.sort([]const u8, signatures.items, {}, lessString);
+        out.catalog = digest(try canonical(arena, .{ .base = out.catalog, .functions = signatures.items }));
+        out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .catalog = out.catalog }));
+    }
     if (project.documents.count() != 0) {
         const documents = try sorted(arena, project.documents.keys());
         out.contract = digest(try canonical(arena, .{ .base = out.contract, .documents = documents }));

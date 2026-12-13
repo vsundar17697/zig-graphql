@@ -29,6 +29,20 @@ fn toSqlValue(value: std.json.Value) Error!ast.Value {
     };
 }
 
+fn functionArguments(allocator: std.mem.Allocator, call: ndc_ir.FunctionCall) Error![]const ast.FunctionArgument {
+    const arguments = try allocator.alloc(ast.FunctionArgument, call.arguments.len);
+    for (call.arguments, arguments) |given, *out| {
+        // A list for an `_int4` argument is bound as an array of its elements.
+        const array = given.value == .array and std.mem.startsWith(u8, given.scalar_type, "_");
+        const scalar_type = if (!array) given.scalar_type else if (std.mem.startsWith(u8, given.scalar_type, "_json")) "jsonb" else "String";
+        out.* = .{
+            .name = given.name,
+            .value = try columnValue(allocator, .{ .scalar_type = scalar_type, .array = array, .nullable = true }, given.value),
+        };
+    }
+    return arguments;
+}
+
 /// A value bound where `field`'s type is expected. PostgreSQL parses the text
 /// it is sent: JSON for `json` columns, an array literal for arrays.
 pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
@@ -606,7 +620,10 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
     const select = try allocator.create(ast.Select);
     select.* = .{
         .items = try items.toOwnedSlice(allocator),
-        .from = .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns },
+        .from = if (query.function) |call|
+            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .function = try functionArguments(allocator, call) }
+        else
+            .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns },
         .where = where,
         .order_by = order_by,
         .distinct_on = distinct_on,

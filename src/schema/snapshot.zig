@@ -28,6 +28,7 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
         .primary_keys = try trackedRows(temporary, introspect.PrimaryKeyRow, rows.primary_keys, visible),
         .conflict_constraints = try trackedRows(temporary, introspect.ConflictConstraintRow, rows.conflict_constraints, visible),
         .enum_values = try trackedRows(temporary, introspect.EnumValueRow, rows.enum_values, visible),
+        .functions = try trackedFunctions(temporary, rows.functions, visible),
     };
     const json = try std.json.Stringify.valueAlloc(allocator, Snapshot{ .version = 1, .rows = filtered }, .{ .whitespace = .indent_2 });
     if (json.len > max_bytes) {
@@ -35,6 +36,20 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
         return error.SchemaSnapshotTooLarge;
     }
     return json;
+}
+
+fn trackedFunctions(allocator: std.mem.Allocator, rows: []const introspect.FunctionRow, visible: *const model.SchemaModel) ![]const introspect.FunctionRow {
+    var retained: std.ArrayListUnmanaged(introspect.FunctionRow) = .empty;
+    defer retained.deinit(allocator);
+    for (rows) |row| {
+        for (visible.functions.values()) |function| {
+            if (std.mem.eql(u8, function.db_schema, row.schema_name) and std.mem.eql(u8, function.db_name, row.function_name)) {
+                try retained.append(allocator, row);
+                break;
+            }
+        }
+    }
+    return retained.toOwnedSlice(allocator);
 }
 
 fn trackedRows(allocator: std.mem.Allocator, comptime Row: type, rows: []const Row, visible: *const model.SchemaModel) ![]const Row {

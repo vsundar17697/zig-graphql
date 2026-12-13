@@ -95,6 +95,20 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             try visible.relationships.put(arena, grant.collection, allowed);
         }
 
+        for (declaration.functions) |name| {
+            const function = base.functions.get(name) orelse return error.InvalidGrant;
+            if (!function.mutation or !grants.contains(function.collection)) return error.InvalidGrant;
+        }
+        for (base.functions.keys(), base.functions.values()) |name, function| {
+            if (!grants.contains(function.collection)) continue;
+            if (function.mutation) {
+                for (declaration.functions) |allowed| {
+                    if (std.mem.eql(u8, allowed, name)) break;
+                } else continue;
+            }
+            try visible.functions.put(arena, name, function);
+        }
+
         role.value_ptr.* = .{
             .name = declaration.name,
             .grants = grants,

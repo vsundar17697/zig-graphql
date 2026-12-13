@@ -806,6 +806,8 @@ fn buildScopedMutationFields(
             }
         }
     }
+    // The role's model already holds only the functions it may call.
+    try appendFunctions(allocator, &fields, ts, schema_model, true, null);
     if (fields.items.len == 0) return;
     ts.mutation_type_name = "mutation_root";
     try ts.register(allocator, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = try fields.toOwnedSlice(allocator) } });
@@ -893,6 +895,38 @@ fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaMod
     return ts;
 }
 
+/// The root fields of tracked functions: query ones, or mutation ones.
+fn appendFunctions(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged(ObjectField), ts: *TypeSystem, schema_model: *const schema.SchemaModel, mutation: bool, scoped: ?[]const []const u8) Error!void {
+    for (schema_model.functions.keys(), schema_model.functions.values()) |name, function| {
+        if (function.mutation != mutation or !isGraphQLSafeName(name)) continue;
+        var arguments: std.ArrayListUnmanaged(FieldArgument) = .empty;
+        if (function.arguments.len != 0) {
+            const inputs = try allocator.alloc(InputField, function.arguments.len);
+            var required = false;
+            for (function.arguments, inputs) |argument, *input| {
+                input.* = .{ .name = argument.name, .type = try operandScalar(allocator, ts, argument.scalar_type) };
+                required = required or !argument.has_default;
+            }
+            const input_name = try concatName(allocator, "{s}_args", .{name});
+            try ts.register(allocator, input_name, .{ .input_object = .{ .name = input_name, .fields = inputs } });
+            try arguments.append(allocator, .{ .name = "args", .type = if (required) try nonNull(allocator, named(input_name)) else named(input_name) });
+        }
+        try arguments.appendSlice(allocator, try collectionArguments(allocator, ts, function.collection));
+        const row = named(function.collection);
+        try fields.append(allocator, .{
+            .name = name,
+            .type = if (function.returns_set) try nonNull(allocator, try listOf(allocator, try nonNull(allocator, row))) else row,
+            .arguments = arguments.items,
+        });
+        if (mutation or !aggregatesAllowed(scoped, function.collection)) continue;
+        try fields.append(allocator, .{
+            .name = try concatName(allocator, "{s}_aggregate", .{name}),
+            .type = try nonNull(allocator, named(try concatName(allocator, "{s}_aggregate", .{function.collection}))),
+            .arguments = arguments.items,
+        });
+    }
+}
+
 fn aggregatesAllowed(scoped: ?[]const []const u8, collection: []const u8) bool {
     for (scoped orelse return true) |name| {
         if (std.mem.eql(u8, name, collection)) return true;
@@ -978,6 +1012,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
             });
         }
     }
+    try appendFunctions(allocator, &query_fields, &ts, schema_model, false, scoped);
     try ts.register(allocator, ts.query_type_name, .{ .object = .{ .name = ts.query_type_name, .fields = try query_fields.toOwnedSlice(allocator) } });
 
     if (scoped != null) {
@@ -987,7 +1022,9 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     }
 
     const procedure_names = try schema.listProcedureNames(allocator, schema_model);
-    if (procedure_names.len > 0) {
+    var writing_functions = false;
+    for (schema_model.functions.values()) |function| writing_functions = writing_functions or function.mutation;
+    if (procedure_names.len > 0 or writing_functions) {
         var mutation_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
         for (procedure_names) |procedure_name| {
             const procedure = try schema.resolveProcedure(schema_model, procedure_name);
@@ -1006,6 +1043,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
                     try appendUpdateMany(allocator, &mutation_fields, &ts, schema_model, collection_name);
             }
         }
+        try appendFunctions(allocator, &mutation_fields, &ts, schema_model, true, scoped);
         ts.mutation_type_name = "mutation_root";
         try ts.register(allocator, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = try mutation_fields.toOwnedSlice(allocator) } });
         try linkNestedInserts(allocator, &ts, schema_model, collection_names);

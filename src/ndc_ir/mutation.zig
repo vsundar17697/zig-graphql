@@ -46,6 +46,8 @@ pub const MutationOperation = struct {
     /// An insert through relationships: these rows are written one at a time,
     /// and `arguments` is empty.
     nested: ?[]const InsertRow = null,
+    /// A function exposed as a mutation: this read runs in the transaction.
+    call: ?*const query_mod.Query = null,
 
     pub const Returning = struct { key: []const u8, query: *const query_mod.Query };
 

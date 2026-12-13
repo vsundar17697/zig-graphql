@@ -56,6 +56,31 @@ const columns_query =
 /// ORDINALITY` zips them together with the position needed to reconstruct a
 /// composite key's column order in `schema/introspect.zig`. See
 /// docs/decisions/0012-permanent-relationship-naming.md.
+/// Functions returning rows of a relation, one row per IN argument.
+const functions_query =
+    \\SELECT n.nspname::text, p.proname::text,
+    \\  (SELECT count(*) FROM pg_catalog.pg_proc o WHERE o.pronamespace = p.pronamespace AND o.proname = p.proname),
+    \\  p.proretset, rn.nspname::text, rc.relname::text, p.provolatile = 'v', p.pronargs, p.pronargdefaults,
+    \\  coalesce(a.ord, 0), coalesce(p.proargnames[a.ord], ''),
+    \\  coalesce(CASE WHEN b.typcategory = 'A' THEN b.typname::text
+    \\       WHEN e.typtype = 'e' THEN 'enum:' || e.typname
+    \\       WHEN e.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN pg_catalog.format_type(e.oid, NULL)
+    \\       ELSE e.typname::text END, '')
+    \\FROM pg_catalog.pg_proc p
+    \\JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    \\JOIN pg_catalog.pg_type r ON r.oid = p.prorettype
+    \\JOIN pg_catalog.pg_class rc ON rc.oid = r.typrelid AND rc.relkind IN ('r', 'p', 'v', 'm', 'f')
+    \\JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace
+    \\LEFT JOIN LATERAL unnest(p.proargtypes::pg_catalog.oid[]) WITH ORDINALITY AS a(type, ord) ON true
+    \\LEFT JOIN pg_catalog.pg_type t ON t.oid = a.type
+    \\LEFT JOIN pg_catalog.pg_type d ON d.oid = t.typbasetype
+    \\LEFT JOIN pg_catalog.pg_type b ON b.oid = coalesce(nullif(d.typbasetype, 0), nullif(t.typbasetype, 0), t.oid)
+    \\LEFT JOIN pg_catalog.pg_type e ON e.oid = CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN b.typelem ELSE b.oid END
+    \\WHERE p.prokind = 'f' AND p.proargmodes IS NULL
+    \\  AND (n.nspname = 'public' OR ($1::boolean AND n.nspname <> 'information_schema' AND left(n.nspname, 3) <> 'pg_'))
+    \\ORDER BY n.nspname, p.proname, p.oid, a.ord
+;
+
 const foreign_keys_query =
     \\SELECT con.conname, child.relname, child_att.attname, parent.relname, parent_att.attname, cols.ord, ns.nspname, parent_ns.nspname
     \\FROM pg_constraint con
@@ -205,12 +230,34 @@ fn readRows(allocator: std.mem.Allocator, connection: *pg_wire.Connection, inclu
         };
     }
 
+    var functions_result = try connection.query(functions_query, &params);
+    defer functions_result.deinit();
+    const functions = try allocator.alloc(schema.FunctionRow, functions_result.rows.len);
+    for (functions_result.rows, functions) |row, *out| {
+        const column = row.columns;
+        out.* = .{
+            .schema_name = try allocator.dupe(u8, column[0].?),
+            .function_name = try allocator.dupe(u8, column[1].?),
+            .overloads = try std.fmt.parseInt(u32, column[2].?, 10),
+            .returns_set = std.mem.eql(u8, column[3].?, "t"),
+            .return_schema = try allocator.dupe(u8, column[4].?),
+            .return_table = try allocator.dupe(u8, column[5].?),
+            .is_volatile = std.mem.eql(u8, column[6].?, "t"),
+            .arguments = try std.fmt.parseInt(u32, column[7].?, 10),
+            .defaults = try std.fmt.parseInt(u32, column[8].?, 10),
+            .position = try std.fmt.parseInt(u32, column[9].?, 10),
+            .argument_name = try allocator.dupe(u8, column[10].?),
+            .argument_type = try allocator.dupe(u8, column[11].?),
+        };
+    }
+
     return .{
         .tables = tables,
         .columns = columns,
         .foreign_keys = foreign_keys,
         .primary_keys = primary_keys,
         .conflict_constraints = conflict_constraints,
+        .functions = functions,
     };
 }
 

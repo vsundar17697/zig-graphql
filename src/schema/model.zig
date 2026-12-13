@@ -175,6 +175,35 @@ pub const Collection = struct {
     }
 };
 
+/// A function the metadata exposes as a root field, as `tables` names tables.
+pub const TrackedFunction = struct {
+    name: []const u8,
+    exposed_as: enum { query, mutation } = .query,
+    /// The argument that receives the caller's session variables as JSON.
+    session_argument: ?[]const u8 = null,
+};
+
+/// A tracked function returning rows of a tracked table.
+pub const Function = struct {
+    db_schema: []const u8,
+    db_name: []const u8,
+    /// The collection of the returned rows: its columns, relationships and
+    /// permissions apply to them.
+    collection: []const u8,
+    returns_set: bool,
+    mutation: bool,
+    arguments: []const Argument = &.{},
+    session_argument: ?[]const u8 = null,
+
+    pub const Argument = struct {
+        name: []const u8,
+        /// An array argument keeps PostgreSQL's type name, such as `_int4`,
+        /// as v2 does: clients send its text form or a list.
+        scalar_type: []const u8,
+        has_default: bool = false,
+    };
+};
+
 /// A schema, once built, is treated as immutable and is expected to be owned
 /// by an arena (built once per connection/session, torn down all at once via
 /// `arena.deinit()`) rather than field-by-field — see `build` in introspect.zig.
@@ -183,6 +212,8 @@ pub const Collection = struct {
 pub const SchemaModel = struct {
     /// Plans and commands are refused without a session pinned to a tenant.
     requires_tenant: bool = false,
+    /// Keyed by root field name.
+    functions: std.StringArrayHashMapUnmanaged(Function) = .empty,
     scalar_types: std.StringHashMapUnmanaged(ScalarType) = .{},
     /// Scalars taken from enum tables, with their values. PostgreSQL stores them as text.
     enum_types: std.StringHashMapUnmanaged([]const []const u8) = .{},
@@ -197,6 +228,16 @@ pub const SchemaModel = struct {
     /// since a schema-derived relationship and a query's relationship reference are the
     /// same shape (target collection + join columns).
     relationships: std.StringHashMapUnmanaged(ndc_ir.RelationshipMap) = .{},
+
+    pub const FunctionRoot = struct { function: Function, aggregate: bool };
+
+    /// The function a root field calls, if it calls one.
+    pub fn functionRoot(self: *const SchemaModel, name: []const u8) ?FunctionRoot {
+        if (self.functions.get(name)) |function| return .{ .function = function, .aggregate = false };
+        if (!std.mem.endsWith(u8, name, "_aggregate")) return null;
+        const function = self.functions.get(name[0 .. name.len - "_aggregate".len]) orelse return null;
+        return if (function.mutation) null else .{ .function = function, .aggregate = true };
+    }
 };
 
 pub const by_pk_suffix = "_by_pk";

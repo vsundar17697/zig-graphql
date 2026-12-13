@@ -589,6 +589,10 @@ fn respondMutation(
             try data.put(a, field.responseKey(), shaped);
             continue;
         }
+        if (operation.call != null) {
+            try data.put(a, field.responseKey(), try pg_gql.graphql_schema.reshapeRootField(a, ctx.schema_model, field, op_result));
+            continue;
+        }
         const procedure = try pg_gql.schema.resolveProcedure(ctx.schema_model, operation.name);
         const shaped: std.json.Value = if (operation.batch) |batch| many: {
             var responses = try std.json.Array.initCapacity(a, batch.len);

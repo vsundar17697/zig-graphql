@@ -11,6 +11,7 @@ const mutation = @import("mutation.zig");
 
 pub const numbers = @import("numbers.zig");
 pub const Query = query.Query;
+pub const FunctionCall = query.FunctionCall;
 pub const Field = query.Field;
 pub const ColumnField = query.ColumnField;
 pub const RelationshipField = query.RelationshipField;

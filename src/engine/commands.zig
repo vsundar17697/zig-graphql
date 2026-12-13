@@ -93,7 +93,7 @@ pub const Context = struct {
     pub fn write(self: *Context, document: []const u8) !std.json.Value {
         const operation = try self.project.planWrite(self.arena, document, self.session);
         // A command reads the plain result document: one write, its columns.
-        if (operation.batch != null or operation.nested != null or operation.returning.len != 0) return error.UnsupportedReturningField;
+        if (operation.batch != null or operation.nested != null or operation.call != null or operation.returning.len != 0) return error.UnsupportedReturningField;
         return executor.writeInTransaction(self.arena, self.transaction, &operation, self.project.model);
     }
 

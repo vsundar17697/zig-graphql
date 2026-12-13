@@ -113,3 +113,20 @@ test "a change of meaning changes exactly the digests it touches" {
     try std.testing.expectEqualDeep(base.roles[1].sdl, grown.roles[1].sdl);
     try std.testing.expectEqualDeep(base.roles[1].policy, grown.roles[1].policy);
 }
+
+test "a tracked function's signature is part of the catalog digest" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tracked = try std.mem.replaceOwned(u8, arena, project, "\"roles\"", "\"functions\":[{\"name\":\"find\"}],\"roles\"");
+
+    var declared = rows;
+    declared.functions = &.{.{ .function_name = "find", .return_table = "todo", .arguments = 1, .position = 1, .argument_name = "q", .argument_type = "text" }};
+    var retyped = rows;
+    retyped.functions = &.{.{ .function_name = "find", .return_table = "todo", .arguments = 1, .position = 1, .argument_name = "q", .argument_type = "integer" }};
+
+    const before = try manifest(arena, declared, tracked);
+    const after = try manifest(arena, retyped, tracked);
+    try std.testing.expect(!std.mem.eql(u8, &before.catalog, &after.catalog));
+    try std.testing.expect(!std.mem.eql(u8, &before.bundle, &after.bundle));
+}

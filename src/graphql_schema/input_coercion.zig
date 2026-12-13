@@ -226,8 +226,9 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
                     if (std.mem.eql(u8, scalar, "uuid") and (value != .string or !isUuid(value.string))) return Error.InvalidVariableValue;
                     if (std.mem.eql(u8, scalar, "oid") and value != .string) return Error.InvalidVariableValue;
                     // PostgreSQL parses the value and reports what it cannot.
+                    // `_int4` and the like take a list as well as their text form.
                     if (!std.mem.eql(u8, scalar, "json") and !std.mem.eql(u8, scalar, "jsonb") and
-                        (value == .list or value == .object)) return Error.InvalidVariableValue;
+                        (value == .object or (value == .list and !std.mem.startsWith(u8, scalar, "_")))) return Error.InvalidVariableValue;
                     return value;
                 },
                 .enum_ => |enum_type| {
