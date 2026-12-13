@@ -10,6 +10,7 @@ const graphql_parser = @import("graphql_parser");
 const graphql_schema = @import("graphql_schema");
 
 pub const roles = @import("roles.zig");
+pub const persisted = @import("persisted.zig");
 pub const commands = @import("commands.zig");
 pub const Command = commands.Command;
 pub const Module = commands.Module;
@@ -32,6 +33,7 @@ pub const Project = struct {
     roles: Registry,
     commands: Commands = .{},
     endpoints: []const endpoints.Endpoint = &.{},
+    documents: persisted.Documents = .empty,
 
     /// Publishes application commands. Call once, before serving.
     pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
@@ -70,6 +72,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .types = types,
         .roles = compiled,
         .endpoints = try endpoints.compile(arena, &model, &types, &compiled, if (metadata) |config| config.endpoints else &.{}),
+        .documents = try persisted.compile(arena, if (metadata) |config| config.persisted else &.{}),
     };
 }
 

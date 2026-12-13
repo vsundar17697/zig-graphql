@@ -152,8 +152,8 @@ test "lifecycle: two applications in one process share nothing" {
     defer two.stop();
 
     const mutation = "{\"query\":\"mutation{countCall{calls}}\"}";
-    try expectContains(try send(a, io, portOf(one), "POST", "/graphql", mutation), "\"calls\":1");
-    try expectContains(try send(a, io, portOf(two), "POST", "/graphql", mutation), "\"errors\"");
+    try expectContains(try send(a, io, portOf(one), "POST", "/v1/graphql", mutation), "\"calls\":1");
+    try expectContains(try send(a, io, portOf(two), "POST", "/v1/graphql", mutation), "\"errors\"");
     try expectContains(try send(a, io, portOf(one), "POST", "/hooks/one", "{}"), "first");
     try expectContains(try send(a, io, portOf(two), "POST", "/hooks/two", "{}"), "second");
     try expectContains(try send(a, io, portOf(two), "POST", "/hooks/one", "{}"), "404 Not Found");
@@ -365,8 +365,8 @@ test "tenancy: only a pinned member reaches a connection, over every HTTP bindin
     const read = "{\"query\":\"{artist(limit:1){name}}\"}";
     const who = "{\"query\":\"mutation{whoami{tenant}}\"}";
 
-    try expectContains(try sendBearer(a, io, port, "/graphql", ann, read), "\"artist\"");
-    try expectContains(try sendBearer(a, io, port, "/graphql", ann, who), "\"tenant\":\"north\"");
+    try expectContains(try sendBearer(a, io, port, "/v1/graphql", ann, read), "\"artist\"");
+    try expectContains(try sendBearer(a, io, port, "/v1/graphql", ann, who), "\"tenant\":\"north\"");
     try expectContains(try sendBearer(a, io, port, "/api/v1/whoami", ann, "{}"), "{\"tenant\":\"north\"}");
 
     // With the only connection taken, a refusal still answers at once.
@@ -380,14 +380,14 @@ test "tenancy: only a pinned member reaches a connection, over every HTTP bindin
         .{ .token = try token(a, "ann", ",\"x-hasura-tenant-id\":[\"north\"]"), .status = "403 Forbidden" },
         .{ .token = try token(a, "", ""), .status = "401 Unauthorized" },
     }) |refusal| {
-        try expectContains(try sendBearer(a, io, port, "/graphql", refusal.token, read), refusal.status);
+        try expectContains(try sendBearer(a, io, port, "/v1/graphql", refusal.token, read), refusal.status);
         try expectContains(try sendBearer(a, io, port, "/api/v1/whoami", refusal.token, "{}"), refusal.status);
     }
     // An admin secret, with or without headers naming a tenant, is no member.
-    try expectContains(try send(a, io, port, "POST", "/graphql", read), "401 Unauthorized");
+    try expectContains(try send(a, io, port, "POST", "/v1/graphql", read), "401 Unauthorized");
     try expectContains(try send(a, io, port, "POST", "/api/v1/whoami", "{}"), "401 Unauthorized");
     outage.down.store(true, .release);
-    try expectContains(try sendBearer(a, io, port, "/graphql", ann, read), "503 Service Unavailable");
+    try expectContains(try sendBearer(a, io, port, "/v1/graphql", ann, read), "503 Service Unavailable");
     try expectContains(try sendBearer(a, io, port, "/api/v1/whoami", ann, "{}"), "tenant_unavailable");
 }
 
@@ -458,7 +458,7 @@ test "telemetry: events correlate a failure, and a dead exporter costs only even
 
     collector.hang.store(true, .release);
     for (0..8) |_| {
-        try expectContains(try send(a, io, port, "POST", "/graphql", "{\"query\":\"{nothing}\"}"), "200 OK");
+        try expectContains(try send(a, io, port, "POST", "/v1/graphql", "{\"query\":\"{nothing}\"}"), "200 OK");
     }
     try std.testing.expect(running.metrics.telemetry_dropped.load(.monotonic) > 0);
     collector.fail.store(true, .release);
@@ -576,7 +576,7 @@ test "revisions: activation is compare-and-swap, atomic and bounded" {
     try expectContains(try publishRequest(a, io, manage, &@as([64]u8, @splat('0')), try probeMetadata(a, reader_id)), "RevisionConflict");
     const broken = "{\"name\":\"reader\",\"select\":[{\"collection\":\"revision_probe\",\"columns\":[\"absent\"]}]}";
     try expectContains(try publishRequest(a, io, manage, one, try probeMetadata(a, broken)), "InvalidGrant");
-    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, names), "\"name\":\"kept\"");
+    try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", reader, names), "\"name\":\"kept\"");
     try expectContains(try send(a, io, manage, "GET", "/revision", ""), one);
 
     // A slow request keeps the revision it started under.
@@ -584,7 +584,7 @@ test "revisions: activation is compare-and-swap, atomic and bounded" {
         fn run(shared_io: std.Io, public: u16, response: *[512]u8, length: *usize) void {
             var own = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer own.deinit();
-            const text = send(own.allocator(), shared_io, public, "POST", "/graphql", "{\"query\":\"{hold{done}}\"}") catch return;
+            const text = send(own.allocator(), shared_io, public, "POST", "/v1/graphql", "{\"query\":\"{hold{done}}\"}") catch return;
             length.* = @min(text.len, response.len);
             @memcpy(response[0..length.*], text[0..length.*]);
         }
@@ -603,8 +603,8 @@ test "revisions: activation is compare-and-swap, atomic and bounded" {
     try expectContains(narrowed, "\"draining\":true");
     const two = try revisionOf(narrowed);
     // New requests see the narrowed role at once.
-    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, names), "\"errors\"");
-    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, ids), "\"id\":1");
+    try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", reader, names), "\"errors\"");
+    try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", reader, ids), "\"id\":1");
     // Old revisions do not pile up behind a slow request.
     try expectContains(try publishRequest(a, io, manage, two, try probeMetadata(a, reader_both)), "RevisionDraining");
     hold.released.store(true, .release);
@@ -619,7 +619,7 @@ test "revisions: activation is compare-and-swap, atomic and bounded" {
     // Revoking the role takes effect with the activation.
     const revoked = try publishRequest(a, io, manage, two, try probeMetadata(a, ""));
     const three = try revisionOf(revoked);
-    try expectContains(try exchange(a, io, port, "POST", "/graphql", reader, ids), "403 Forbidden");
+    try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", reader, ids), "403 Forbidden");
 
     // What was activated is what a restart serves.
     const restarted = (try server.Server.start(allocator, .{ .environment = &env, .modules = modules })).?;
@@ -703,9 +703,9 @@ test "endpoints: a stored operation behind a path is planned and authorized for 
         "{\"query\":\"{ endpoint_probe(where: {name: {_eq: null}}) { id } }\"}",
         "{\"query\":\"query($c: String_comparison_exp) { endpoint_probe(where: {name: $c}) { id } }\"}",
     }) |body|
-        try expectContains(try exchange(a, io, port, "POST", "/graphql", owner, body), "\"errors\"");
+        try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", owner, body), "\"errors\"");
     // An omitted whole filter still means no filter.
-    try expectContains(try exchange(a, io, port, "POST", "/graphql", owner, "{\"query\":\"query($w: endpoint_probe_bool_exp) { endpoint_probe(where: $w) { id } }\"}"), "{\"data\":{\"endpoint_probe\":[{\"id\":1}]}}");
+    try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", owner, "{\"query\":\"query($w: endpoint_probe_bool_exp) { endpoint_probe(where: $w) { id } }\"}"), "{\"data\":{\"endpoint_probe\":[{\"id\":1}]}}");
 
     // Identity first, then the endpoint's callers, then the values.
     try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", "", ""), "401 Unauthorized");

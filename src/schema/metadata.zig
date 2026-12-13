@@ -58,6 +58,8 @@ pub const Metadata = struct {
     relationships: []const Relationship = &.{},
     roles: []const Role = &.{},
     endpoints: []const Endpoint = &.{},
+    /// GraphQL documents clients may name by hash. See `engine.persisted`.
+    persisted: []const []const u8 = &.{},
 
     pub const Relationship = struct {
         source: []const u8,

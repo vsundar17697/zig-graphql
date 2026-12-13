@@ -149,7 +149,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             return handleRoute(allocator, request, route);
         }
     };
-    const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
+    const graphql = std.mem.eql(u8, path, "/v1/graphql");
     const bound = ctx.commands.bound(method, path);
     const endpoint = engine.endpoints.find(ctx.endpoints, method, path);
     // A browser asks first, and a wrong method is answered as one.
@@ -267,7 +267,7 @@ fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const Se
     return respondJson(request, "{\"status\":\"ok\"}", .ok);
 }
 
-/// What the request's path names, besides `/graphql`.
+/// What the request's path names, besides `/v1/graphql`.
 const Target = struct {
     command: ?*const pg_gql.engine.commands.Published,
     endpoint: ?*const engine.endpoints.Endpoint,
@@ -537,7 +537,7 @@ pub fn methodNotAllowed(request: *std.http.Server.Request, body: []const u8, all
     });
 }
 
-/// `pub` since `graphql_route.zig` reuses it for the `/graphql` responses.
+/// `pub` since `graphql_route.zig` reuses it for the `/v1/graphql` responses.
 pub fn respondJson(request: *std.http.Server.Request, body: []const u8, status: std.http.Status) !void {
     try respond(request, body, .{
         .status = status,

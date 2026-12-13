@@ -86,7 +86,7 @@ def request(port, path, payload=None, headers=None, method=None, expect_media=No
     with urlopen(req, timeout=6) as response:
         if expect_media is not None:
             assert response.headers.get_content_type() == expect_media, response.headers
-            assert response.headers["Vary"] == "Accept", response.headers
+            assert response.headers["Vary"] == "Accept, Accept-Encoding", response.headers
         return json.load(response)
 
 
@@ -141,7 +141,7 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
             if audit_modules:
                 subprocess.run(
                     ["node", Path(__file__).with_name("graphql_http_audit.cjs"),
-                     audit_modules, f"http://127.0.0.1:{port}/graphql"],
+                     audit_modules, f"http://127.0.0.1:{port}/v1/graphql"],
                     env=dict(os.environ, PGGQL_TEST_HTTP_AUDIT_SECRET=ADMIN_HEADERS["x-hasura-admin-secret"]),
                     check=True, timeout=60,
                 )
@@ -152,7 +152,7 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
             verify_write_deadline(port)
             verify_metrics(port)
         yield lambda query, headers=ADMIN_HEADERS: request(
-            port, "/graphql", {"query": query}, headers
+            port, "/v1/graphql", {"query": query}, headers
         )
     finally:
         process.terminate()
@@ -196,7 +196,7 @@ def verify_read_deadline(port):
         assert stalled.recv(1) == b"", "Incomplete request header stayed open"
     with socket.create_connection(address, timeout=4) as stalled:
         stalled.sendall((
-            "POST /graphql HTTP/1.1\r\nHost: localhost\r\n"
+            "POST /v1/graphql HTTP/1.1\r\nHost: localhost\r\n"
             "Content-Type: application/json\r\nContent-Length: 10\r\n"
             f"x-hasura-admin-secret: {ADMIN_HEADERS['x-hasura-admin-secret']}\r\n\r\n"
             "{"
@@ -218,7 +218,7 @@ def verify_keep_alive(port):
 
         body = json.dumps({"query": "{ task { title } }"})
         headers = {**ADMIN_HEADERS, "Content-Type": "application/json"}
-        connection.request("POST", "/graphql", body, headers=headers)
+        connection.request("POST", "/v1/graphql", body, headers=headers)
         with connection.getresponse() as response:
             assert response.status == 200
             assert json.load(response) == {"data": {"task": [{"title": "Plan"}]}}
@@ -230,7 +230,7 @@ def verify_keep_alive(port):
             assert json.load(response)["status"] == "ok"
         assert connection.sock is None, "Connection survived its request limit"
 
-        connection.request("POST", "/graphql", body, headers={
+        connection.request("POST", "/v1/graphql", body, headers={
             **ADMIN_HEADERS, "Content-Type": "text/plain",
         })
         with connection.getresponse() as response:
@@ -247,7 +247,7 @@ def verify_write_deadline(port):
         stalled.settimeout(5)
         stalled.connect(("127.0.0.1", port))
         stalled.sendall((
-            f"GET /graphql?{query} HTTP/1.1\r\nHost: localhost\r\n"
+            f"GET /v1/graphql?{query} HTTP/1.1\r\nHost: localhost\r\n"
             f"x-hasura-admin-secret: {ADMIN_HEADERS['x-hasura-admin-secret']}\r\n\r\n"
         ).encode())
         with HTTPResponse(stalled) as response:
@@ -358,10 +358,10 @@ def verify_get(port):
 
     write = urlencode({"query": document, "operationName": "Write"})
     for path, status in (
-        (f"/graphql?{write}", 405),
-        ("/graphql?query=%!", 400),
-        ("/graphql?query=a&%71uery=b", 400),
-        ("/graphql?query=a&variables=%5B%5D", 400),
+        (f"/v1/graphql?{write}", 405),
+        ("/v1/graphql?query=%!", 400),
+        ("/v1/graphql?query=a&%71uery=b", 400),
+        ("/v1/graphql?query=a&variables=%5B%5D", 400),
     ):
         try:
             request(port, path, headers=ADMIN_HEADERS)
@@ -375,7 +375,7 @@ def verify_get(port):
             raise AssertionError(f"GraphQL GET succeeded, expected HTTP {status}")
 
     # The selected mutation did not run.
-    result = request(port, f"/graphql?{read}", headers=ADMIN_HEADERS)
+    result = request(port, f"/v1/graphql?{read}", headers=ADMIN_HEADERS)
     assert result == {"data": {"task_by_pk": {"title": "Plan"}}}, result
 
 
@@ -404,7 +404,7 @@ def verify_post_transport(port):
 
 
 def verify_anonymous(port):
-    path = "/graphql"
+    path = "/v1/graphql"
     read = {"query": "{ project { id name } }"}
     assert request(port, path, read) == {"data": {"project": [{"id": 1, "name": "Release"}]}}
     denied = request(port, path, {"query": "{ task { id } }"})
@@ -436,7 +436,7 @@ def verify_response_media(port):
         ("application/*", json_media),
     ):
         result = request(
-            port, "/graphql", {"query": "{ task_by_pk(id: 1) { title } }"},
+            port, "/v1/graphql", {"query": "{ task_by_pk(id: 1) { title } }"},
             {**ADMIN_HEADERS, "Accept": accept}, expect_media=selected,
         )
         assert result == {"data": {"task_by_pk": {"title": "Plan"}}}, result
@@ -447,7 +447,7 @@ def verify_response_media(port):
         ("text/html", "{ task { title } }", 406),
     ):
         try:
-            request(port, "/graphql", {"query": query}, {**ADMIN_HEADERS, "Accept": accept})
+            request(port, "/v1/graphql", {"query": query}, {**ADMIN_HEADERS, "Accept": accept})
         except HTTPError as error:
             with error:
                 assert error.code == status and json.load(error)["errors"], error
@@ -456,7 +456,7 @@ def verify_response_media(port):
         else:
             raise AssertionError(f"GraphQL request succeeded, expected HTTP {status}")
 
-    legacy = request(port, "/graphql", {"query": "{"}, ADMIN_HEADERS, expect_media=json_media)
+    legacy = request(port, "/v1/graphql", {"query": "{"}, ADMIN_HEADERS, expect_media=json_media)
     assert legacy.get("errors"), legacy
 
 
@@ -506,7 +506,7 @@ def verify_isolation(public, management):
         status, _ = status_of(public, path, ADMIN_HEADERS, method, {} if method else None)
         assert status == 404, (path, status)
     probe = {"query": "{ __typename }"}
-    assert status_of(management, "/graphql", ADMIN_HEADERS, payload=probe)[0] == 404
+    assert status_of(management, "/v1/graphql", ADMIN_HEADERS, payload=probe)[0] == 404
     assert status_of(management, "/metrics")[0] == 200
     assert status_of(management, "/schema")[0] == 401
 
@@ -516,14 +516,14 @@ def verify_origins(port):
     for origin in ("https://evil.test", "null", "http://localhost:5173",
                    "https://app.example.com.evil.test"):
         for method, payload in (("POST", probe), ("OPTIONS", None)):
-            status, headers = status_of(port, "/graphql", {**ADMIN_HEADERS, "Origin": origin}, method, payload)
+            status, headers = status_of(port, "/v1/graphql", {**ADMIN_HEADERS, "Origin": origin}, method, payload)
             assert status == 403 and headers["Access-Control-Allow-Origin"] is None, (origin, status)
     allowed = "https://app.example.com"
     for method, payload, expected in (("POST", probe, 200), ("OPTIONS", None, 204)):
-        status, headers = status_of(port, "/graphql", {**ADMIN_HEADERS, "Origin": allowed}, method, payload)
+        status, headers = status_of(port, "/v1/graphql", {**ADMIN_HEADERS, "Origin": allowed}, method, payload)
         assert status == expected, status
         assert headers["Access-Control-Allow-Origin"] == allowed, headers
-    assert status_of(port, "/graphql", ADMIN_HEADERS, payload=probe)[1]["Access-Control-Allow-Origin"] is None
+    assert status_of(port, "/v1/graphql", ADMIN_HEADERS, payload=probe)[1]["Access-Control-Allow-Origin"] is None
 
 
 def verify_startup_matrix(env, snapshot):
@@ -582,10 +582,10 @@ def verify_dev_mode(env, snapshot):
                 assert process.poll() is None and time.monotonic() < deadline, "dev server not ready"
                 time.sleep(0.05)
         probe = {"query": "{ __typename }"}
-        assert status_of(port, "/graphql", payload=probe)[0] == 200
-        assert status_of(port, "/graphql", {"Origin": "http://localhost:5173"}, payload=probe)[0] == 200
-        assert status_of(port, "/graphql", {"Origin": "https://evil.test"}, payload=probe)[0] == 403
-        assert status_of(port, "/graphql", {"Host": f"rebound.evil.test:{port}"}, payload=probe)[0] == 403
+        assert status_of(port, "/v1/graphql", payload=probe)[0] == 200
+        assert status_of(port, "/v1/graphql", {"Origin": "http://localhost:5173"}, payload=probe)[0] == 200
+        assert status_of(port, "/v1/graphql", {"Origin": "https://evil.test"}, payload=probe)[0] == 403
+        assert status_of(port, "/v1/graphql", {"Host": f"rebound.evil.test:{port}"}, payload=probe)[0] == 403
         assert status_of(port, "/schema")[0] == 404
     finally:
         process.terminate()
@@ -622,14 +622,14 @@ def verify_redaction(env, snapshot, db, log_path):
                     assert process.poll() is None and time.monotonic() < deadline, "server not ready"
                     time.sleep(0.05)
             # A missing parent row: PostgreSQL's detail quotes the key and row.
-            status, headers = status_of(port, "/graphql", traced, payload={"query":
+            status, headers = status_of(port, "/v1/graphql", traced, payload={"query":
                 'mutation { insert_task(objects: [{id: 424242, project_id: 909090909, title: "%s"}]) { affected_rows } }' % marker})
             assert status == 200 and headers["x-request-id"] == trace, (status, headers)
-            _, headers = status_of(port, "/graphql", {"x-hasura-admin-secret": marker, "traceparent": marker},
+            _, headers = status_of(port, "/v1/graphql", {"x-hasura-admin-secret": marker, "traceparent": marker},
                                    payload={"query": "{ __typename }"})
             assert len(headers["x-request-id"]) == 32, headers
-            status_of(port, "/graphql", {"Authorization": f"Bearer {marker}"}, payload={"query": "{ __typename }"})
-            status_of(port, "/graphql", ADMIN_HEADERS, payload={"query": "{ %s }" % marker})
+            status_of(port, "/v1/graphql", {"Authorization": f"Bearer {marker}"}, payload={"query": "{ __typename }"})
+            status_of(port, "/v1/graphql", ADMIN_HEADERS, payload={"query": "{ %s }" % marker})
         finally:
             process.terminate()
             process.wait(timeout=5)
@@ -649,9 +649,9 @@ def verify_limits(port):
     for query in (bomb, "{" * 30_000, "{ task(where: " + "[" * 30_000,
                   "{ " + " ".join(f"r{i}: task {{ id }}" for i in range(65)) + " }"):
         started = time.monotonic()
-        response = request(port, "/graphql", {"query": query}, ADMIN_HEADERS)
+        response = request(port, "/v1/graphql", {"query": query}, ADMIN_HEADERS)
         assert response["errors"] and time.monotonic() - started < 2, response
-        assert request(port, "/graphql", {"query": "{ __typename }"}, ADMIN_HEADERS)["data"]
+        assert request(port, "/v1/graphql", {"query": "{ __typename }"}, ADMIN_HEADERS)["data"]
 
 
 def verify_request_budgets(env, snapshot, db):

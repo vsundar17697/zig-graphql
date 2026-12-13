@@ -292,7 +292,7 @@ pub fn call(arena: Allocator, io: Io, state: State, id: []const u8, caller: Call
         for (value) |byte| if (byte < 0x20 or byte == 0x7f) return error.InvalidSession;
         try headers.append(arena, .{ .name = name, .value = value });
     }
-    const response = try send(arena, io, try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/graphql", .{state.port}), headers.items, try std.json.Stringify.valueAlloc(arena, .{ .query = query }, .{}));
+    const response = try send(arena, io, try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/v1/graphql", .{state.port}), headers.items, try std.json.Stringify.valueAlloc(arena, .{ .query = query }, .{}));
     const parsed = std.json.parseFromSliceLeaky(Value, arena, response.body, .{}) catch return .{ .ok = false, .body = response.body };
     const ok = response.status == .ok and parsed == .object and !parsed.object.contains("errors");
     return .{ .ok = ok, .body = response.body };

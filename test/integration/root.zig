@@ -12,7 +12,7 @@
 //! - mutation_test.zig: executor.runMutation against real Postgres -- insert/update/
 //!   delete-by-pk, and the all-or-nothing transaction + pg_wire protocol-resync proof.
 //! - graphql_schema_test.zig: SDL + introspection execution against the live fixture (M4.4/4.5).
-//! - graphql_route_test.zig: the /graphql parse->resolve->lower->execute->envelope
+//! - graphql_route_test.zig: the /v1/graphql parse->resolve->lower->execute->envelope
 //!   pipeline against real Postgres (M4.6).
 //! - pool_test.zig: pg_wire.Pool concurrency, broken-connection recovery (M4.7), and
 //!   the milestone 6 staleness policy (max-lifetime recycling, validate-on-acquire).

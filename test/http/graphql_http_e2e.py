@@ -1,0 +1,212 @@
+"""GraphQL over HTTP at /v1/graphql (G3.01): methods, batching, persisted
+documents, headers, errors and compression.
+
+    zig build && python3 test/http/graphql_http_e2e.py
+"""
+import contextlib
+import gzip
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "test/replay"))
+from replay import POSTGRES, docker, free_port, http_ok, port, wait  # noqa: E402
+sys.path.insert(0, str(ROOT / "test"))
+from bind import bind  # noqa: E402
+
+READ = "query($id: Int!) { todo_by_pk(id: $id) { id title } }"
+ADD = "mutation($id: Int!) { insert_todo_one(object: {id: $id, title: \"added\"}) { id } }"
+ALL = "{ todo(order_by: {id: asc}) { id title } }"
+DONE = "{ todo { done } }"
+JSON = "application/json"
+GRAPHQL = "application/graphql-response+json"
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def persisted(text, **extra):
+    return dict(extra, extensions={"persistedQuery": {"version": 1, "sha256Hash": sha(text)}})
+
+
+METADATA = {
+    "version": 1, "tables": ["todo"], "persisted": [READ, ADD, DONE],
+    "roles": [{"name": "user", "select": [{
+        "collection": "todo", "columns": ["id", "title"], "insert_columns": ["id", "title"],
+        "predicate": {"user_id": {"_eq": {"session": "x-hasura-user-id"}}},
+        "insert_session_presets": {"user_id": "x-hasura-user-id"}}]}],
+}
+
+
+def main():
+    key = secrets.token_hex(32)
+    with contextlib.ExitStack() as scope, tempfile.TemporaryDirectory() as directory:
+        directory = Path(directory)
+        db = docker("run", "-d", "-p", "127.0.0.1::5432", "--name", "pg-gql-http-" + uuid.uuid4().hex,
+                    "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + key, POSTGRES)
+        scope.callback(docker, "rm", "-f", "-v", db)
+        wait(lambda: subprocess.run(
+            ["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]
+        ).returncode == 0, "database startup")
+
+        def psql(statement):
+            return subprocess.run(
+                ["docker", "exec", "-i", db, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "pggql"],
+                input=statement, text=True, check=True, timeout=60, capture_output=True).stdout.strip()
+
+        psql("CREATE TABLE todo (id integer PRIMARY KEY, user_id integer NOT NULL, title text, done boolean);"
+             "INSERT INTO todo SELECT n, 1, repeat('seeded ', 4), false FROM generate_series(1, 40) n;")
+        bind("pggql", "127.0.0.1", port(db, 5432), "pggql", key)
+        served = directory / "metadata.json"
+        served.write_text(json.dumps(METADATA))
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
+        def serve(**settings):
+            listen = free_port()
+            with (directory / f"server-{listen}.log").open("w") as sink:
+                process = subprocess.Popen(
+                    [str(ROOT / "zig-out/bin/pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink,
+                    env=dict(clean, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_ADMIN_SECRET=key,
+                             PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=listen,
+                             PG_GQL_METADATA_FILE=str(served), **settings))
+            scope.callback(process.wait, timeout=10)
+            scope.callback(process.terminate)
+            wait(lambda: process.poll() is None and http_ok(f"http://127.0.0.1:{listen}/readyz"), "startup")
+            return listen
+
+        listen = serve()
+
+        user = {"x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": "1"}
+
+        def send(body=None, method="POST", path="/v1/graphql", headers={}):
+            sent = {"Content-Type": JSON, **user, **headers}
+            connection = http.client.HTTPConnection("127.0.0.1", int(listen), timeout=10)
+            with contextlib.closing(connection):
+                raw = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
+                connection.request(method, path, raw, {k: v for k, v in sent.items() if v is not None})
+                response = connection.getresponse()
+                content = response.read()
+                if response.headers["Content-Encoding"] == "gzip":
+                    content = gzip.decompress(content)
+                return response.status, response.headers, json.loads(content) if content else None
+
+        def data(body, **kwargs):
+            status, _, answer = send(body, **kwargs)
+            assert status == 200 and not answer.get("errors"), (body, status, answer)
+            return answer["data"]
+
+        def message(answer):
+            return answer["errors"][0]["message"]
+
+        def count():
+            return int(psql("SELECT count(*) FROM todo"))
+
+        first = {"query": READ, "variables": {"id": 1}}
+        row = data(first)["todo_by_pk"]
+        assert row["id"] == 1, row
+
+        # One path. The old one is gone, whatever the method.
+        for method, body in (("POST", first), ("GET", None), ("OPTIONS", None)):
+            status, _, _ = send(body, method=method, path="/graphql")
+            assert status == (204 if method == "OPTIONS" else 404), (method, status)
+        for method in ("HEAD", "PUT", "DELETE", "PATCH"):
+            status, headers, _ = send(method=method)
+            assert status == 405 and headers["Allow"] == "GET, POST, OPTIONS", (method, status)
+
+        # GET reads; it never writes, by text or by hash.
+        def get(**parameters):
+            encoded = {k: v if isinstance(v, str) else json.dumps(v) for k, v in parameters.items()}
+            return send(method="GET", path="/v1/graphql?" + urllib.parse.urlencode(encoded))
+
+        assert get(query=READ, variables={"id": 1})[2]["data"]["todo_by_pk"] == row
+        assert get(**persisted(READ, variables={"id": 1}))[2]["data"]["todo_by_pk"] == row
+        for attempt in (get(query=ADD, variables={"id": 100}), get(**persisted(ADD, variables={"id": 100}))):
+            assert attempt[0] == 405 and count() == 40, attempt
+
+        # Persisted documents: declared by the project, never by a client.
+        assert data(persisted(READ, variables={"id": 1}))["todo_by_pk"] == row
+        assert data(persisted(READ, query=READ, variables={"id": 1}))["todo_by_pk"] == row
+        for accept, expected in ((JSON, 200), (GRAPHQL, 400)):
+            status, _, answer = send(persisted(ALL), headers={"Accept": accept})
+            assert status == expected and message(answer) == "PersistedQueryNotFound", (status, answer)
+            assert answer["errors"][0]["extensions"]["code"] == "PERSISTED_QUERY_NOT_FOUND", answer
+        assert data(persisted(ALL, query=ALL))["todo"], "a client may still send the text"
+        assert message(send(persisted(ALL))[2]) == "PersistedQueryNotFound", "nothing was registered"
+        status, _, answer = send(persisted(READ, query=ALL))
+        assert status == 400 and "does not match" in message(answer), answer
+        for broken in ({"version": 2, "sha256Hash": sha(READ)}, {"version": 1, "sha256Hash": "ab"}, "text"):
+            status, _, answer = send({"extensions": {"persistedQuery": broken}})
+            assert status == 400 and "version 1" in message(answer), (broken, answer)
+        # A declared document is authorized like any other.
+        status, _, answer = send(persisted(DONE))
+        assert answer.get("errors") and not answer.get("data"), answer
+
+        # A batch answers in order; one failure stays in its place and each
+        # entry is its own transaction.
+        batch = [first, {"query": ADD, "variables": {"id": 101}}, {"query": "{"},
+                 {"query": ADD, "variables": {"id": 101}}, persisted(ADD, variables={"id": 102}), {"query": ALL}]
+        status, headers, answers = send(batch)
+        assert status == 200 and headers.get_content_type() == JSON and len(answers) == len(batch), answers
+        assert answers[0]["data"]["todo_by_pk"] == row and answers[1]["data"]["insert_todo_one"] == {"id": 101}
+        assert "syntax" in message(answers[2]) and "data" not in answers[2], answers[2]
+        assert answers[3].get("errors"), "the second insert of one key must fail"
+        assert answers[4]["data"]["insert_todo_one"] == {"id": 102}, answers[4]
+        assert [r["id"] for r in answers[5]["data"]["todo"]][-2:] == [101, 102] and count() == 42
+        # A malformed or oversized batch runs nothing.
+        add = {"query": ADD, "variables": {"id": 103}}
+        for bad in ([], [add] * 11, [add, "x"], [add, [add]]):
+            status, _, answer = send(bad)
+            assert status == 400 and answer["errors"] and count() == 42, (bad, status, answer)
+        assert len(send([first] * 10)[2]) == 10
+
+        # Coercion and request errors keep their status per media type.
+        for accept, expected in ((JSON, 200), (GRAPHQL, 422)):
+            status, headers, answer = send({"query": READ, "variables": {"id": "one"}}, headers={"Accept": accept})
+            assert status == expected and answer["errors"] and "data" not in answer, (status, answer)
+            assert headers.get_content_type() == accept, headers
+        assert send(first, headers={"Content-Type": "text/plain"})[0] == 415
+        assert send(first, headers={"Accept": "text/html"})[0] == 406
+        status, _, answer = send(gzip.compress(json.dumps(first).encode()), headers={"Content-Encoding": "gzip"})
+        assert status == 415 and "Content-Encoding" in message(answer), (status, answer)
+        assert send(first, headers={"Content-Encoding": "identity"})[0] == 200
+
+        # Large answers are compressed for clients that ask; all vary and none
+        # are stored.
+        plain = send({"query": ALL})
+        assert plain[1]["Content-Encoding"] is None and len(json.dumps(plain[2])) > 1024
+        for accept, compressed in (("gzip", True), ("br, gzip;q=0.5", True), ("*", True),
+                                   ("gzip;q=0", False), ("br", False), ("*, gzip;q=0", False)):
+            status, headers, answer = send({"query": ALL}, headers={"Accept-Encoding": accept})
+            assert (headers["Content-Encoding"] == "gzip") == compressed and answer == plain[2], (accept, headers)
+            assert headers["Cache-Control"] == "no-store" and "Accept-Encoding" in headers["Vary"], headers
+        small = send(first, headers={"Accept-Encoding": "gzip"})
+        assert small[1]["Content-Encoding"] is None, small[1]
+        status, headers, answers = send([{"query": ALL}] * 2, headers={"Accept-Encoding": "gzip"})
+        assert headers["Content-Encoding"] == "gzip" and answers[1] == plain[2], headers
+
+        # Once a batch has answered as much as one request may, the rest of it
+        # does not run, so a write there cannot go unreported.
+        listen = serve(PG_GQL_MAX_RESULT_BYTES="4096")
+        big = {"query": ALL}
+        assert len(data(big)["todo"]) == 42
+        status, _, answers = send([big, big, big, {"query": ADD, "variables": {"id": 104}}])
+        assert status == 200 and all("data" in answer for answer in answers[:3]), answers[:3]
+        assert "not run" in message(answers[3]) and "data" not in answers[3] and count() == 42, answers[3]
+
+        # A batch cannot borrow an identity or a role the request lacks.
+        status, _, answer = send([first], headers={"x-hasura-admin-secret": "wrong"})
+        assert status == 401, (status, answer)
+    print("graphql http e2e passed")
+
+
+if __name__ == "__main__":
+    main()

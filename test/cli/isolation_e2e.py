@@ -240,7 +240,7 @@ def main():
             assert offline.poll() is None, log.read_text()
         finally:
             docker("unpause", db)
-        answer = post("http://127.0.0.1:" + listen + "/graphql", {"query": "{ north_orders { id } }"},
+        answer = post("http://127.0.0.1:" + listen + "/v1/graphql", {"query": "{ north_orders { id } }"},
                       {"x-hasura-admin-secret": base["PG_GQL_ADMIN_SECRET"]})
         assert "north_orders" not in json.dumps(answer["body"].get("data")) and "database refused: TenancyRequired" in log.read_text(), (answer, log.read_text())
         create("never")

@@ -58,6 +58,24 @@ pub fn negotiate(request: *const std.http.Server.Request) ?Media {
     return .legacy;
 }
 
+pub fn acceptsGzip(request: *const std.http.Server.Request) bool {
+    var headers = request.iterateHeaders();
+    var named: ?f32 = null;
+    var any: ?f32 = null;
+    while (headers.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "accept-encoding")) continue;
+        var ranges = std.mem.splitScalar(u8, header.value, ',');
+        while (ranges.next()) |range| {
+            var parts = std.mem.splitScalar(u8, range, ';');
+            const coding = std.mem.trim(u8, parts.first(), " \t");
+            const quality = readQuality(&parts) orelse continue;
+            if (std.ascii.eqlIgnoreCase(coding, "gzip")) named = quality;
+            if (std.mem.eql(u8, coding, "*")) any = quality;
+        }
+    }
+    return (named orelse any orelse 0) > 0;
+}
+
 fn readQuality(parts: *std.mem.SplitIterator(u8, .scalar)) ?f32 {
     var quality: f32 = 1;
     var seen_quality = false;

@@ -61,7 +61,7 @@ def graphql(port, query, role="member", user=7, variables=None, headers=None):
     if user is not None:
         head["x-hasura-user-id"] = str(user)
     head.update(headers or {})
-    request = Request(f"http://127.0.0.1:{port}/graphql",
+    request = Request(f"http://127.0.0.1:{port}/v1/graphql",
                       json.dumps({"query": query, "variables": variables}).encode(), head)
     try:
         with urlopen(request, timeout=10) as response:

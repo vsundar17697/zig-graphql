@@ -85,6 +85,33 @@ pg-gql call my-app reserveSeat --args '{"seat_id":7,"quantity":1}' --role member
 `my-app/.pg-gql/dev.json`, which the starter's `.gitignore` excludes. This is a
 development runner, not a migration tool for production.
 
+## GraphQL over HTTP
+
+`/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs
+queries. Answers are `Cache-Control: no-store`, and those of 1 KiB or more are
+gzipped for clients that send `Accept-Encoding: gzip`. A request body must not
+be compressed.
+
+**Batches.** A `POST` body may be an array of up to 10 requests. They run in
+order, each in its own transaction, under one request deadline, and the answer
+is an array in the same order with HTTP 200. One entry's errors stay in its
+place. A batch that is malformed or too long runs nothing. Once the answers
+reach `PG_GQL_MAX_RESULT_BYTES`, later entries are not run and say so. If the
+response is lost, any of the writes may have committed.
+
+**Persisted documents.** Metadata may declare documents by their text:
+
+```json
+"persisted": ["query($id: Int!) { todo_by_pk(id: $id) { title } }"]
+```
+
+A client then sends `extensions.persistedQuery` with `version: 1` and the
+SHA-256 of the exact text in place of `query`, by `POST` or `GET`. Declaring a
+document grants nothing, and clients cannot add one: an unknown hash answers
+`PersistedQueryNotFound`, and clients such as Apollo's then send the text,
+which runs but is not kept. Sending both requires them to match. Documents are
+part of the bundle digest. This is not an allowlist: other text still runs.
+
 ## REST endpoints over stored operations
 
 Metadata may bind a method and path to one GraphQL operation:
@@ -97,7 +124,7 @@ Metadata may bind a method and path to one GraphQL operation:
 Path segments and query-string values fill the variables of the same name; a
 JSON body supplies the rest. A value may arrive once, and only for a declared
 variable. The answer is the operation's `data`; a failure is a
-`problem+json` document. The caller is authorized exactly as on `/graphql`: a
+`problem+json` document. The caller is authorized exactly as on `/v1/graphql`: a
 binding grants nothing.
 
 Activation refuses a binding outside `/api/rest/`, a `GET` that writes,

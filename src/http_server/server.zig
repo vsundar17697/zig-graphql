@@ -350,6 +350,8 @@ pub const Server = struct {
             .jwt = jwt,
             .cors_origins = cors_origins,
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
+            // A batch answers no more than one request may, plus its last entry.
+            .batch_response_limit = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
             .dev_mode = dev_mode,
         };
         // A read-only directory still serves; it just cannot restore this one.
@@ -754,6 +756,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     pinned.roles = generation.project.roles;
     pinned.commands = generation.project.commands;
     pinned.endpoints = generation.project.endpoints;
+    pinned.documents = generation.project.documents;
     pinned.anonymous_role = generation.anonymous;
     return routes.handle(self.allocator, io, request, &pinned);
 }

@@ -12,7 +12,7 @@ import { GraphQLClient } from "@/lib/graphql/client"
 import { fetchSchema, type SchemaModel } from "@/lib/graphql/introspection"
 
 const ENDPOINT_STORAGE_KEY = "pg-gql-console.endpoint"
-const DEFAULT_ENDPOINT = "http://localhost:8080/graphql"
+const DEFAULT_ENDPOINT = "http://localhost:8080/v1/graphql"
 
 export type SchemaState =
   | { status: "loading" }

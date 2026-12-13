@@ -11,7 +11,7 @@ export interface ExecuteOptions {
 }
 
 /**
- * Minimal GraphQL-over-HTTP client for the pg-gql `/graphql` endpoint.
+ * Minimal GraphQL-over-HTTP client for the pg-gql `/v1/graphql` endpoint.
  * Deliberately dependency-free: the console only ever POSTs a document and
  * reads back one envelope, so a fetch wrapper with honest error separation
  * (TransportError vs errors-in-envelope) beats a client library.

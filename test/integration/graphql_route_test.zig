@@ -12,7 +12,7 @@ fn connect(allocator: std.mem.Allocator) !*pg_gql.pg_wire.Connection {
     return fixture.connect(allocator);
 }
 
-test "/graphql pipeline: __typename, object relationship reshaping, and multiple root fields" {
+test "/v1/graphql pipeline: __typename, object relationship reshaping, and multiple root fields" {
     const allocator = std.testing.allocator;
     const conn = try connect(allocator);
     defer conn.close();
@@ -72,7 +72,7 @@ test "/graphql pipeline: __typename, object relationship reshaping, and multiple
     try std.testing.expectEqualStrings("Accept", artists.items[0].object.get("name").?.string);
 }
 
-test "/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
+test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
     const allocator = std.testing.allocator;
     const conn = try connect(allocator);
     defer conn.close();
@@ -143,7 +143,7 @@ test "/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
     }
 }
 
-test "/graphql pipeline: a lowering error for one field becomes a path-tagged error, not a request failure" {
+test "/v1/graphql pipeline: a lowering error for one field becomes a path-tagged error, not a request failure" {
     const allocator = std.testing.allocator;
     const conn = try connect(allocator);
     defer conn.close();

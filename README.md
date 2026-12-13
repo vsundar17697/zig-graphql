@@ -37,7 +37,7 @@ docker compose up -d --wait
 zig build
 python3 test/bind.py pggql   # once: a server serves only a set-up database
 PG_GQL_DEV_MODE=true PG_GQL_MANAGEMENT_PORT=8081 ./zig-out/bin/pg-gql-server &
-curl -X POST http://127.0.0.1:8080/graphql -H 'Content-Type: application/json' \
+curl -X POST http://127.0.0.1:8080/v1/graphql -H 'Content-Type: application/json' \
   -d '{"query": "{ album(limit: 5) { title } }"}'
 curl http://127.0.0.1:8081/schema
 curl -X POST http://127.0.0.1:8081/query -H 'Content-Type: application/json' -d '{
@@ -169,7 +169,8 @@ Audit errors fail the run. Recommendations are reported separately.
 
 ### Admin HTTP access
 
-Both `/graphql` and `/v1/graphql` accept GraphQL POST requests. Queries
+`/v1/graphql` accepts GraphQL POST requests, alone or in
+[batches](docs/applications.md#graphql-over-http). Queries
 also accept GET with URL-encoded `query`, optional `operationName`, and
 JSON-encoded `variables`. Mutations require POST. POST bodies require `Content-Type: application/json`
 and UTF-8 encoding. Clients can request

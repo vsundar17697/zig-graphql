@@ -1,4 +1,4 @@
-//! `/graphql`: the real-client-compatible surface, distinct from the
+//! `/v1/graphql`: the real-client-compatible surface, distinct from the
 //! NDC-native `/query`/`/mutation` (see docs/decisions/0014-graphql-post-endpoint.md).
 //! Reuses the existing parse -> resolve -> lower -> executor pipeline per
 //! root field and reshapes NDC's JSON into `{"data": ..., "errors": [...]}`
@@ -28,6 +28,9 @@ pub const ServerContext = struct {
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
     endpoints: []const engine.endpoints.Endpoint = &.{},
+    documents: engine.persisted.Documents = .empty,
+    /// A batch stops executing once its answers reach this many bytes.
+    batch_response_limit: usize = 32 * 1024 * 1024,
     routes: []const Route = &.{},
     /// Non-null requires a signed identity and a pinned tenant.
     tenancy: ?*const engine.tenancy.Tenancy = null,
@@ -91,6 +94,17 @@ pub fn requestTimeout(ctx: *const ServerContext, access: ?Access) i64 {
     return if (scoped.tenant) |pinned| @min(limit, pinned.valid_ms) else limit;
 }
 
+/// Requests in one batch.
+pub const max_batch = 10;
+
+/// Where an operation's answer goes: the response, or its place in a batch.
+const Reply = struct {
+    request: *std.http.Server.Request,
+    media: Media,
+    gzip: bool = false,
+    slot: ?*std.json.Value = null,
+};
+
 pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext, access: ?Access) !void {
     const deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access);
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -102,6 +116,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         "{\"errors\":[{\"message\":\"no supported GraphQL response media type is acceptable\"}]}",
         .not_acceptable,
     );
+    // Read now: header memory is invalid once the body has been read.
+    const reply: Reply = .{ .request = request, .media = media, .gzip = graphql_media.acceptsGzip(request) };
 
     const session: ?Session = if (access) |scoped| .{
         .role = scoped.role,
@@ -110,77 +126,162 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             .{ .signed = claims }
         else
             .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch |err|
-                return respondRequestError(request, a, media, .bad_request, try errMessage(a, "invalid session headers", err)) },
+                return respondRequestError(reply, a, .bad_request, try errMessage(a, "invalid session headers", err)) },
     } else null;
+    const work: Work = .{ .a = a, .io = io, .ctx = ctx, .session = session, .deadline = deadline };
 
-    const is_get = request.head.method == .GET;
-    const body_obj = if (is_get)
-        parseGetParameters(a, request.head.target) catch |err| switch (err) {
+    if (request.head.method == .GET) {
+        const parameters = parseGetParameters(a, request.head.target) catch |err| switch (err) {
             error.OutOfMemory => return err,
-            else => return respondRequestError(request, a, media, .bad_request, try errMessage(a, "invalid GraphQL request parameters", err)),
-        }
-    else blk: {
-        if (!hasJsonContentType(request)) return routes.respondJson(
-            request,
-            "{\"errors\":[{\"message\":\"GraphQL POST requires application/json encoded as UTF-8\"}]}",
-            .unsupported_media_type,
-        );
-        const parsed = try routes.readJsonBody(a, request) orelse return;
-        break :blk switch (parsed.value) {
-            .object => |o| o,
-            else => return respondRequestError(request, a, media, .bad_request, "request body must be a JSON object"),
+            else => return respondRequestError(reply, a, .bad_request, try errMessage(a, "invalid GraphQL request parameters", err)),
         };
-    };
+        return execute(work, reply, parameters, true);
+    }
+    if (!hasJsonContentType(request)) return routes.respondJson(
+        request,
+        "{\"errors\":[{\"message\":\"GraphQL POST requires application/json encoded as UTF-8\"}]}",
+        .unsupported_media_type,
+    );
+    if (hasContentEncoding(request)) return routes.respondJson(
+        request,
+        "{\"errors\":[{\"message\":\"send the request body without Content-Encoding\"}]}",
+        .unsupported_media_type,
+    );
+    const parsed = try routes.readJsonBody(a, request) orelse return;
+    switch (parsed.value) {
+        .object => |object| return execute(work, reply, object, false),
+        .array => |entries| return executeBatch(work, reply, entries.items),
+        else => return respondRequestError(reply, a, .bad_request, "request body must be a JSON object"),
+    }
+}
 
-    const query_text = switch (body_obj.get("query") orelse return respondRequestError(request, a, media, .bad_request, "missing \"query\"")) {
-        .string => |s| s,
-        else => return respondRequestError(request, a, media, .bad_request, "\"query\" must be a string"),
+const Work = struct {
+    a: std.mem.Allocator,
+    io: std.Io,
+    ctx: *const ServerContext,
+    session: ?Session,
+    deadline: i64,
+};
+
+/// Runs each entry in order, each in its own transaction, and answers in the
+/// same order. One entry's errors stay in its place.
+fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void {
+    const a = work.a;
+    if (entries.len == 0 or entries.len > max_batch)
+        return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{max_batch}));
+    // All shapes first: a malformed batch runs nothing.
+    for (entries) |entry| if (entry != .object)
+        return respondRequestError(reply, a, .bad_request, "every batch entry must be a JSON object");
+
+    var body: std.ArrayListUnmanaged(u8) = .empty;
+    try body.append(a, '[');
+    for (entries, 0..) |entry, index| {
+        var slot: std.json.Value = .null;
+        var one = reply;
+        one.slot = &slot;
+        if (body.items.len >= work.ctx.batch_response_limit) {
+            try respondRequestError(one, a, .ok, "not run: the batch response limit was reached; send this request alone");
+        } else try execute(work, one, entry.object, false);
+        if (index != 0) try body.append(a, ',');
+        try body.appendSlice(a, try std.json.Stringify.valueAlloc(a, slot, .{}));
+    }
+    try body.append(a, ']');
+    return write(reply, a, .ok, "application/json", body.items);
+}
+
+/// The hash a request names, if it names one.
+fn persistedHash(parameters: std.json.ObjectMap) error{InvalidPersistedQuery}!?[]const u8 {
+    const extensions = parameters.get("extensions") orelse return null;
+    if (extensions != .object) return null;
+    const persisted = extensions.object.get("persistedQuery") orelse return null;
+    if (persisted != .object) return error.InvalidPersistedQuery;
+    const version = persisted.object.get("version") orelse return error.InvalidPersistedQuery;
+    const hash = persisted.object.get("sha256Hash") orelse return error.InvalidPersistedQuery;
+    if (version != .integer or version.integer != 1 or hash != .string or hash.string.len != 64)
+        return error.InvalidPersistedQuery;
+    return hash.string;
+}
+
+fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: bool) !void {
+    const a = work.a;
+    const ctx = work.ctx;
+    const session = work.session;
+    const media = reply.media;
+
+    if (parameters.get("extensions")) |value| {
+        if (value != .object and value != .null)
+            return respondRequestError(reply, a, .bad_request, "\"extensions\" must be an object");
+    }
+    const named = persistedHash(parameters) catch
+        return respondRequestError(reply, a, .bad_request, "\"persistedQuery\" needs version 1 and a sha256Hash");
+    const query_text = if (parameters.get("query")) |value| blk: {
+        if (value != .string) return respondRequestError(reply, a, .bad_request, "\"query\" must be a string");
+        if (named) |hash| if (!std.mem.eql(u8, hash, &engine.persisted.hash(value.string)))
+            return respondRequestError(reply, a, .bad_request, "provided sha does not match query");
+        break :blk value.string;
+    } else blk: {
+        const hash = named orelse return respondRequestError(reply, a, .bad_request, "missing \"query\"");
+        break :blk ctx.documents.get(hash) orelse return respondUnknownDocument(reply, a);
     };
-    const operation_name: ?[]const u8 = if (body_obj.get("operationName")) |v| switch (v) {
+    const operation_name: ?[]const u8 = if (parameters.get("operationName")) |v| switch (v) {
         .string => |s| s,
         .null => null,
-        else => return respondRequestError(request, a, media, .bad_request, "\"operationName\" must be a string"),
+        else => return respondRequestError(reply, a, .bad_request, "\"operationName\" must be a string"),
     } else null;
-    const variables: ?std.json.Value = if (body_obj.get("variables")) |value| switch (value) {
+    const variables: ?std.json.Value = if (parameters.get("variables")) |value| switch (value) {
         .object => value,
         .null => null,
-        else => return respondRequestError(request, a, media, .bad_request, "\"variables\" must be an object"),
+        else => return respondRequestError(reply, a, .bad_request, "\"variables\" must be an object"),
     } else null;
-    if (body_obj.get("extensions")) |value| {
-        if (value != .object and value != .null)
-            return respondRequestError(request, a, media, .bad_request, "\"extensions\" must be an object");
-    }
 
     const document = pg_gql.graphql_parser.parse(a, query_text) catch |err| {
-        return respondRequestError(request, a, media, if (media != .legacy) .bad_request else .ok, try errMessage(a, "invalid GraphQL syntax", err));
+        return respondRequestError(reply, a, if (media != .legacy) .bad_request else .ok, try errMessage(a, "invalid GraphQL syntax", err));
     };
     if (is_get) {
         const operation = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch |err| {
-            return respondRequestError(request, a, media, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to select operation", err));
+            return respondRequestError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to select operation", err));
         };
         if (operation.operation_type == .mutation) {
-            return routes.methodNotAllowed(request, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
+            return routes.methodNotAllowed(reply.request, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
         }
     }
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const coerced = pg_gql.graphql_schema.resolveOperation(a, &document, operation_name, variables, inputs) catch |err| {
-        return respondRequestError(request, a, media, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to resolve operation", err));
+        return respondRequestError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to resolve operation", err));
     };
 
     const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| {
-        return respondRequestError(request, a, media, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "invalid GraphQL selection", err));
+        return respondRequestError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "invalid GraphQL selection", err));
     };
 
     if (resolved.operation_type == .mutation)
-        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline, false);
+        return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
     // Registered queries run like commands, in one read-only transaction.
     var operations: usize = 0;
     for (resolved.root_fields) |field| operations += @intFromBool(ctx.commands.field(field.name) != null);
     if (operations > 0) {
-        if (operations != resolved.root_fields.len) return respondRequestError(request, a, media, planStatus(media, error.Mixed), "registered queries cannot be combined with other root fields");
-        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline, true);
+        if (operations != resolved.root_fields.len) return respondRequestError(reply, a, planStatus(media, error.Mixed), "registered queries cannot be combined with other root fields");
+        return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, true);
     }
-    return handleQueryOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline);
+    return handleQueryOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline);
+}
+
+/// The wording and code persisted-query clients retry on.
+fn respondUnknownDocument(reply: Reply, a: std.mem.Allocator) !void {
+    const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, "PersistedQueryNotFound");
+    var extensions: std.json.ObjectMap = .empty;
+    try extensions.put(a, "code", .{ .string = "PERSISTED_QUERY_NOT_FOUND" });
+    try envelope.object.get("errors").?.array.items[0].object.put(a, "extensions", .{ .object = extensions });
+    return respondEnvelope(reply, a, if (reply.media == .graphql) .bad_request else .ok, envelope);
+}
+
+fn hasContentEncoding(request: *std.http.Server.Request) bool {
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "content-encoding") and
+            !std.ascii.eqlIgnoreCase(std.mem.trim(u8, header.value, " \t"), "identity")) return true;
+    }
+    return false;
 }
 
 pub fn hasJsonContentType(request: *std.http.Server.Request) bool {
@@ -258,9 +359,9 @@ fn parseGetParameters(a: std.mem.Allocator, target: []const u8) !std.json.Object
     return parameters;
 }
 
-fn respondConnectionError(request: *std.http.Server.Request, allocator: std.mem.Allocator, media: Media, err: anyerror) !void {
+fn respondConnectionError(reply: Reply, allocator: std.mem.Allocator, err: anyerror) !void {
     const message = try errMessage(allocator, "no database connection available", err);
-    return respondRequestError(request, allocator, media, if (media == .graphql) .service_unavailable else .ok, message);
+    return respondRequestError(reply, allocator, if (reply.media == .graphql) .service_unavailable else .ok, message);
 }
 
 fn errMessage(a: std.mem.Allocator, prefix: []const u8, err: anyerror) ![]const u8 {
@@ -274,8 +375,7 @@ fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
 fn handleQueryOperation(
     a: std.mem.Allocator,
     io: std.Io,
-    request: *std.http.Server.Request,
-    media: Media,
+    reply: Reply,
     ctx: *const ServerContext,
     root_fields: []const pg_gql.graphql_parser.Field,
     session: ?Session,
@@ -290,14 +390,14 @@ fn handleQueryOperation(
     const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
     for (data_fields.items, queries) |field, *query| {
         query.* = engine.planRead(a, ctx.schema_model, field, session) catch |err| {
-            return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
+            return respondRequestError(reply, a, planStatus(reply.media, err), try errMessage(a, "request rejected", err));
         };
     }
 
     var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0)
         null
     else
-        ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
+        ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
     defer if (lease) |*connection| connection.release(io);
     if (lease) |*connection| {
         connection.conn.deadline_ms = deadline;
@@ -324,13 +424,13 @@ fn handleQueryOperation(
 
     if (introspection_fields.items.len > 0) {
         const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, if (session) |scoped| &scoped.role.type_system else ctx.type_system, introspection_fields.items) catch |err| {
-            return respondRequestError(request, a, media, if (media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
+            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
         };
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
     }
 
-    return respondEnvelope(request, a, media, .ok, envelope_value);
+    return respondEnvelope(reply, a, .ok, envelope_value);
 }
 
 /// Policy denials are 403; anything else wrong with the request is 422.
@@ -355,7 +455,7 @@ fn executeDataField(
     try parsed_results.append(a, result);
     // executor.run always returns a one-element response array for a single
     // query with no variables (see docs/decisions/0005) -- NDC variable-set
-    // batching has no `/graphql` equivalent (request-level `$variables`
+    // batching has no `/v1/graphql` equivalent (request-level `$variables`
     // resolve at lowering time instead, see docs/decisions/0014).
     return .{ .ok = result.value.array.items[0] };
 }
@@ -363,8 +463,7 @@ fn executeDataField(
 fn handleMutationOperation(
     a: std.mem.Allocator,
     io: std.Io,
-    request: *std.http.Server.Request,
-    media: Media,
+    reply: Reply,
     ctx: *const ServerContext,
     root_fields: []const pg_gql.graphql_parser.Field,
     session: ?Session,
@@ -384,7 +483,7 @@ fn handleMutationOperation(
         else
             engine.planWrite(a, ctx.schema_model, field, session);
         out.* = planned catch |err| {
-            return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
+            return respondRequestError(reply, a, planStatus(reply.media, err), try errMessage(a, "request rejected", err));
         };
     }
 
@@ -393,7 +492,7 @@ fn handleMutationOperation(
     var invocation: engine.Invocation = .{};
     const procedures = try invocation.bind(a, &ctx.commands, operations, session, engine.surface(ctx.schema_model, ctx.type_system));
 
-    var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
+    var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
     defer lease.release(io);
     lease.conn.deadline_ms = deadline;
 
@@ -415,17 +514,17 @@ fn handleMutationOperation(
             try extensions.put(a, "code", .{ .string = code });
             try envelope.object.get("errors").?.array.items[0].object.put(a, "extensions", .{ .object = extensions });
         }
-        if (media != .legacy) {
+        if (reply.media != .legacy) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
-            return respondEnvelope(request, a, media, .ok, executed);
+            return respondEnvelope(reply, a, .ok, executed);
         }
-        return respondEnvelope(request, a, media, .ok, envelope);
+        return respondEnvelope(reply, a, .ok, envelope);
     };
     defer result.deinit();
     // The writes are durable from here on; a failure below must not look like
     // a rejected mutation in diagnostics.
-    respondMutation(a, request, media, ctx, root_fields, operations, result.value) catch |err| {
+    respondMutation(a, reply, ctx, root_fields, operations, result.value) catch |err| {
         std.log.err("mutation committed but its response failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         return err;
     };
@@ -433,8 +532,7 @@ fn handleMutationOperation(
 
 fn respondMutation(
     a: std.mem.Allocator,
-    request: *std.http.Server.Request,
-    media: Media,
+    reply: Reply,
     ctx: *const ServerContext,
     root_fields: []const pg_gql.graphql_parser.Field,
     operations: []const pg_gql.ndc_ir.MutationOperation,
@@ -467,7 +565,7 @@ fn respondMutation(
     var envelope_obj: std.json.ObjectMap = .empty;
     try envelope_obj.put(a, "data", .{ .object = data });
 
-    return respondEnvelope(request, a, media, .ok, .{ .object = envelope_obj });
+    return respondEnvelope(reply, a, .ok, .{ .object = envelope_obj });
 }
 
 fn projectMutationResponse(a: std.mem.Allocator, root: pg_gql.graphql_parser.Field, result: std.json.Value) !std.json.Value {
@@ -499,22 +597,60 @@ fn projectMutationResponse(a: std.mem.Allocator, root: pg_gql.graphql_parser.Fie
     return .{ .object = projected };
 }
 
-fn respondEnvelope(request: *std.http.Server.Request, a: std.mem.Allocator, media: Media, status: std.http.Status, envelope: std.json.Value) !void {
-    const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
+fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, envelope: std.json.Value) !void {
     // Failures answered with HTTP 200 must still be visible.
-    if (envelope.object.get("errors")) |errors| routes.observed.errors = @intCast(errors.array.items.len);
-    if (envelope.object.get("errors")) |errors| std.log.warn("graphql request failed trace={s} status={d} errors={d}", .{
-        pg_gql.pg_wire.trace.id(), @backingInt(status), errors.array.items.len,
-    });
-    if (media == .endpoint) return respondEndpoint(request, a, status, envelope);
-    return routes.respond(request, text, .{
+    if (envelope.object.get("errors")) |errors| {
+        routes.observed.errors +|= @intCast(errors.array.items.len);
+        std.log.warn("graphql request failed trace={s} status={d} errors={d}", .{
+            pg_gql.pg_wire.trace.id(), @backingInt(status), errors.array.items.len,
+        });
+    }
+    if (reply.slot) |slot| {
+        slot.* = envelope;
+        return;
+    }
+    if (reply.media == .endpoint) return respondEndpoint(reply.request, a, status, envelope);
+    return write(reply, a, status, reply.media.contentType(), try std.json.Stringify.valueAlloc(a, envelope, .{}));
+}
+
+/// Answers below this are not worth compressing.
+const gzip_threshold = 1024;
+
+fn write(reply: Reply, a: std.mem.Allocator, status: std.http.Status, content_type: []const u8, text: []const u8) !void {
+    const compressed = reply.gzip and text.len >= gzip_threshold;
+    const headers = [_]std.http.Header{
+        .{ .name = "content-type", .value = content_type },
+        .{ .name = "vary", .value = "Accept, Accept-Encoding" },
+        .{ .name = "cache-control", .value = "no-store" },
+        .{ .name = "content-encoding", .value = "gzip" },
+    };
+    return routes.respond(reply.request, if (compressed) try gzip(a, text) else text, .{
         .status = status,
-        .extra_headers = &.{
-            .{ .name = "content-type", .value = media.contentType() },
-            .{ .name = "vary", .value = "Accept" },
-            .{ .name = "cache-control", .value = "no-store" },
-        },
+        .extra_headers = headers[0..if (compressed) 4 else 3],
     });
+}
+
+fn gzip(a: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = try .initCapacity(a, 4096);
+    const window = try a.alloc(u8, std.compress.flate.max_window_len);
+    var compressor: std.compress.flate.Compress = try .init(&out.writer, window, .gzip, .level_4);
+    try compressor.writer.writeAll(text);
+    try compressor.finish();
+    return out.written();
+}
+
+test "compressed answers read back unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = try a.alloc(u8, 200_000);
+    for (text, 0..) |*byte, index| byte.* = "{\"data\":1}"[index % 10] +% @as(u8, @truncate(index / 4096));
+    const compressed = try gzip(a, text);
+    try std.testing.expect(compressed.len < text.len / 2);
+    var input: std.Io.Reader = .fixed(compressed);
+    const window = try a.alloc(u8, std.compress.flate.max_window_len);
+    var decompress: std.compress.flate.Decompress = .init(&input, .gzip, window);
+    try std.testing.expectEqualSlices(u8, text, try decompress.reader.allocRemaining(a, .unlimited));
 }
 
 /// A REST endpoint answers with the data alone; any error is a problem.
@@ -534,7 +670,7 @@ fn respondEndpoint(request: *std.http.Server.Request, a: std.mem.Allocator, stat
 }
 
 /// A stored operation behind a method and path. Planned and authorized exactly
-/// as if the caller had sent it to `/graphql`.
+/// as if the caller had sent it to `/v1/graphql`.
 pub fn handleEndpoint(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -585,10 +721,10 @@ pub fn handleEndpoint(
         else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
     };
     if (endpoint.mutation)
-        return handleMutationOperation(a, io, request, .endpoint, ctx, resolved.root_fields, session, deadline, false);
-    return handleQueryOperation(a, io, request, .endpoint, ctx, resolved.root_fields, session, deadline);
+        return handleMutationOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline, false);
+    return handleQueryOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline);
 }
 
-fn respondRequestError(request: *std.http.Server.Request, a: std.mem.Allocator, media: Media, status: std.http.Status, message: []const u8) !void {
-    return respondEnvelope(request, a, media, status, try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message));
+fn respondRequestError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, message: []const u8) !void {
+    return respondEnvelope(reply, a, status, try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message));
 }

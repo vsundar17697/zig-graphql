@@ -292,5 +292,11 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .operations = out.operations,
         .endpoints = out.endpoints,
     }));
+    // Folded in only when there are some, so other projects keep their digests.
+    if (project.documents.count() != 0) {
+        const documents = try sorted(arena, project.documents.keys());
+        out.contract = digest(try canonical(arena, .{ .base = out.contract, .documents = documents }));
+        out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .documents = documents }));
+    }
     return out;
 }
