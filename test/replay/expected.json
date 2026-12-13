@@ -259,6 +259,76 @@
            }
           }
          }
+        },
+        {
+         "args": [
+          {
+           "name": "distinct_on",
+           "type": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "ENUM",
+              "name": "album_select_column",
+              "ofType": null
+             }
+            }
+           }
+          },
+          {
+           "name": "limit",
+           "type": {
+            "kind": "SCALAR",
+            "name": "Int",
+            "ofType": null
+           }
+          },
+          {
+           "name": "offset",
+           "type": {
+            "kind": "SCALAR",
+            "name": "Int",
+            "ofType": null
+           }
+          },
+          {
+           "name": "order_by",
+           "type": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_order_by",
+              "ofType": null
+             }
+            }
+           }
+          },
+          {
+           "name": "where",
+           "type": {
+            "kind": "INPUT_OBJECT",
+            "name": "album_bool_exp",
+            "ofType": null
+           }
+          }
+         ],
+         "name": "album_by_artist_id_aggregate",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "OBJECT",
+           "name": "album_aggregate",
+           "ofType": null
+          }
+         }
         }
        ]
       }
