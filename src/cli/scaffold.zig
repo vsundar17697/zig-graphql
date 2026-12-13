@@ -18,11 +18,15 @@ const package = "build.zig.zon";
 const File = struct { path: []const u8, content: []const u8 };
 
 fn starter(comptime path: []const u8) File {
-    return .{ .path = path, .content = @embedFile("starter/" ++ path) };
+    // Stored without the dot, so it does not act on this repository.
+    const installed = if (std.mem.eql(u8, path, "gitignore")) ".gitignore" else path;
+    return .{ .path = installed, .content = @embedFile("starter/" ++ path) };
 }
 
 const files = [_]File{
     starter("build.zig"),
+    starter("dev/seed.sql"),
+    starter("gitignore"),
     starter("migrations/0001_reservations.sql"),
     starter("project/metadata.json"),
     starter("src/main.zig"),

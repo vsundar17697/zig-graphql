@@ -12,6 +12,8 @@
         "README.md",
         "examples/reservations/build.zig",
         "examples/reservations/build.zig.zon",
+        "examples/reservations/dev",
+        "examples/reservations/gitignore",
         "examples/reservations/migrations",
         "examples/reservations/project",
         "examples/reservations/src",

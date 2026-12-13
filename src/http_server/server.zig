@@ -667,7 +667,8 @@ fn handleConnection(
 fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ctx: *const routes.ServerContext) !void {
     // Pins for itself: activation must not wait for its own request.
     const target = request.head.target;
-    if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or std.mem.startsWith(u8, target, "/revision/")))
+    if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
+        std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations")))
         return @import("revision_route.zig").handle(self, io, request);
     const generation = self.revisions.pin(io);
     defer self.revisions.unpin(io, generation);

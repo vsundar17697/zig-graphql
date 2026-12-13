@@ -55,6 +55,32 @@ starter changed a file, yours stays, the new one is written under
 repins the engine. Keep `.pg-gql/scaffold.json` in version control. A module
 declares `.api`; the server refuses one written for another contract.
 
+## Local development
+
+With Docker and Zig installed:
+
+```bash
+pg-gql dev my-app
+```
+
+This starts a PostgreSQL container for the app, applies `migrations/*.sql` in
+name order and then `dev/seed.sql`, builds, and runs the app on 8080 with
+management on 9000 (`--port`, `--management-port`). Data survives restarts.
+Each file runs once; editing one that already ran is `StaleFixture`, and
+`--reset` rebuilds the database. In another terminal:
+
+```bash
+pg-gql ops my-app
+```
+
+```bash
+pg-gql call my-app reserveSeat --args '{"seat_id":7,"quantity":1}' --role member --session '{"x-hasura-user-id":"1"}'
+```
+
+`call` executes against the dev database. The generated secrets are in
+`my-app/.pg-gql/dev.json`, which the starter's `.gitignore` excludes. This is a
+development runner, not a migration tool for production.
+
 ## REST and Zig bindings
 
 Set `Command.rest` to bind the same operation to `POST` or `GET` under
@@ -196,6 +222,6 @@ and boundary hold. These parts of the contract are not met:
 
 | Contract | Today | Gate |
 |---|---|---|
-| Fixtures live in the app | The example's database test is in the engine's `test/app/` | G2.08 |
-| One command provisions, migrates and starts | Apply `migrations/` with `psql` | G2.08, G3.12 |
-| Deploy and roll back an app with its bundle | No bundle or release manifest | G2.04, G3 |
+| Fixtures live in the app | Seed data is in `dev/`; the example's database test is still in the engine's `test/app/` | Open |
+| One command provisions, migrates and starts | Local development only (`pg-gql dev`) | G3.12 |
+| Deploy and roll back an app with its bundle | Metadata revisions only; no release manifest for the binary | G3 |

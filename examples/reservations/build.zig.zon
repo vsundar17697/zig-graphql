@@ -7,5 +7,5 @@
         // The pinned engine. An installed app pins a release URL and hash.
         .pg_gql = .{ .path = "../.." },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "src", "project", "migrations" },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "project", "migrations", "dev" },
 }

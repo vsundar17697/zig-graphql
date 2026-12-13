@@ -1109,7 +1109,7 @@ const project = {
     },
     {
      "id": "G2.08",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Local development",
      "test": "One command runs migrations, seed and app with PostgreSQL. Discover and test custom operations by ID.",
      "edge": "Fresh clone, repeat start, port conflict, stale fixture."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`pg-gql dev` starts a per-app PostgreSQL container, applies migrations and seed once, builds and runs the app; `ops` and `call` list and execute custom operations by id through `GET /operations` (admin only). `test/cli/dev_e2e.py`: fresh app, port conflict before any database exists, repeat start keeps data, edited seed refused, failed migration leaves nothing applied, reset, dev secrets mode 0600 and ignored by git. Docker and Zig are prerequisites. macOS ARM64; CI not run",
+   "lesson": "A development database must never silently diverge from the files that describe it.",
+   "link": "../../test/cli/dev_e2e.py",
+   "id": "G2.08"
   },
   {
    "date": "2026-12-13",

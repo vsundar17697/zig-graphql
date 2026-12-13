@@ -14,7 +14,7 @@ pub const Route = graphql_route.Route;
 pub const RouteContext = graphql_route.RouteContext;
 
 /// Paths the engine answers, or keeps for the APIs it will.
-const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision" };
+const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision", "/operations" };
 const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1" };
 
 pub fn checkRoutes(declared: []const Route) error{ ReservedRoute, DuplicateRoute, InvalidRoute }!void {

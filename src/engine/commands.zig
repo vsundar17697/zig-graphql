@@ -146,6 +146,7 @@ pub const Surface = struct {
 
 pub const Published = struct {
     command: *const Command,
+    module: []const u8 = "",
     allowed: []const *const Role,
 };
 
@@ -328,7 +329,7 @@ pub fn publish(
             }
             out.* = role;
         }
-        try published.append(arena, .{ .command = command, .allowed = allowed });
+        try published.append(arena, .{ .command = command, .module = module.id, .allowed = allowed });
     };
     return .{ .items = try published.toOwnedSlice(arena) };
 }

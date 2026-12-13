@@ -1,6 +1,7 @@
 //! `GET` and `POST /revision` on the management listener: what is active, how
 //! far the database has moved from it, and activation of new metadata.
-//! `GET /revision/<id>` returns the metadata of an activated revision.
+//! `GET /revision/<id>` returns the metadata of an activated revision, and
+//! `GET /operations` lists the application's operations.
 //! Activation names the revision it replaces, so two publishers cannot both win.
 
 const std = @import("std");
@@ -45,6 +46,43 @@ fn reply(request: *std.http.Server.Request, status: std.http.Status, value: anyt
     return routes.respondJson(request, out.buffered(), status);
 }
 
+fn operations(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
+    if (request.head.method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
+    const active = server.revisions.pin(io);
+    defer server.revisions.unpin(io, active);
+    var arena = std.heap.ArenaAllocator.init(server.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Operation = struct {
+        id: []const u8,
+        module: []const u8,
+        kind: []const u8,
+        arguments: []const pg_gql.engine.commands.Field,
+        result: []const []const u8,
+        roles: []const []const u8,
+        claims: []const []const u8,
+        rest: ?struct { method: []const u8, path: []const u8 },
+    };
+    const items = active.project.commands.items;
+    const out = try a.alloc(Operation, items.len);
+    for (items, out) |published, *operation| {
+        const command = published.command;
+        const result = try a.alloc([]const u8, command.result.len);
+        for (command.result, result) |field, *name| name.* = field.name;
+        operation.* = .{
+            .id = command.name,
+            .module = published.module,
+            .kind = @tagName(command.kind),
+            .arguments = command.arguments,
+            .result = result,
+            .roles = command.roles,
+            .claims = command.claims,
+            .rest = if (command.rest) |rest| .{ .method = @tagName(rest.method), .path = rest.path } else null,
+        };
+    }
+    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, out, .{}), .ok);
+}
+
 pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
     routes.observed.route = .management;
     const method = request.head.method;
@@ -61,6 +99,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
         return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
 
+    if (std.mem.eql(u8, request.head.target, "/operations")) return operations(server, io, request);
     if (request.head.target.len > "/revision".len) {
         if (method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
         const id = request.head.target["/revision/".len..];

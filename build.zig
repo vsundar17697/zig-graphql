@@ -5,6 +5,8 @@ const std = @import("std");
 const starter_files = [_][]const u8{
     "build.zig",
     "build.zig.zon",
+    "dev/seed.sql",
+    "gitignore",
     "migrations/0001_reservations.sql",
     "project/metadata.json",
     "src/main.zig",
