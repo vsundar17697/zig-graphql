@@ -89,6 +89,21 @@ pub const ExistsExpression = struct {
     predicate: ?*Expression,
 };
 
+/// A comparison with an aggregate over the rows a relationship reaches.
+pub const AggregateExists = struct {
+    relationship: []const u8,
+    function: enum { count, bool_and, bool_or },
+    /// Empty counts rows.
+    columns: []const []const u8 = &.{},
+    distinct: bool = false,
+    /// Which related rows are aggregated.
+    filter: ?*Expression = null,
+    /// Compares the result, which it names `aggregate_value`.
+    condition: *Expression,
+};
+
+pub const aggregate_value = "pg_gql_value";
+
 /// Recursive boolean expression tree (predicate / filter). `and_`/`or_`/`not_`
 /// own their child expressions (and the `and_`/`or_` slice itself); `exists`
 /// owns its boxed predicate the same way `not_` owns its child; leaf nodes
@@ -101,6 +116,7 @@ pub const Expression = union(enum) {
     binary_op: BinaryComparison,
     unary_op: UnaryComparison,
     exists: ExistsExpression,
+    aggregate: AggregateExists,
 
     pub fn deinit(self: *Expression, allocator: std.mem.Allocator) void {
         switch (self.*) {
@@ -117,6 +133,14 @@ pub const Expression = union(enum) {
                     child.deinit(allocator);
                     allocator.destroy(child);
                 }
+            },
+            .aggregate => |*a| {
+                if (a.filter) |child| {
+                    child.deinit(allocator);
+                    allocator.destroy(child);
+                }
+                a.condition.deinit(allocator);
+                allocator.destroy(a.condition);
             },
             .binary_op, .unary_op => {},
         }

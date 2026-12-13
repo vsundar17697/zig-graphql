@@ -189,7 +189,7 @@ fn isBooleanConnective(name: []const u8) bool {
     return std.mem.eql(u8, name, "_and") or std.mem.eql(u8, name, "_or") or std.mem.eql(u8, name, "_not");
 }
 
-fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const schema.SchemaModel, collection_name: []const u8, object_type: schema.ObjectType) Error!void {
+fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const schema.SchemaModel, collection_name: []const u8, object_type: schema.ObjectType, scoped: ?[]const []const u8) Error!void {
     const type_name = try concatName(allocator, "{s}_bool_exp", .{collection_name});
     var fields: std.ArrayListUnmanaged(InputField) = .empty;
 
@@ -212,6 +212,12 @@ fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const sch
             if (!isGraphQLSafeName(name) or isBooleanConnective(name) or !model.collections.contains(target)) continue;
             const target_type = try concatName(allocator, "{s}_bool_exp", .{target});
             try fields.append(allocator, .{ .name = name, .type = named(target_type) });
+            const summary = try concatName(allocator, "{s}_aggregate", .{name});
+            if (rels.get(name).?.relationship_type == .array and aggregatesAllowed(scoped, target) and
+                !object_type.fields.contains(summary) and !rels.contains(summary))
+            {
+                try fields.append(allocator, .{ .name = summary, .type = named(try concatName(allocator, "{s}_aggregate_bool_exp", .{target})) });
+            }
         }
     }
 
@@ -222,6 +228,40 @@ fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const sch
     try fields.append(allocator, .{ .name = "_not", .type = self_ref });
 
     try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = try fields.toOwnedSlice(allocator) } });
+}
+
+/// `<t>_aggregate_bool_exp`: compares an aggregate over related rows of `t`.
+fn buildAggregateBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8, object_type: schema.ObjectType) Error!void {
+    const type_name = try concatName(allocator, "{s}_aggregate_bool_exp", .{collection_name});
+    const columns = named(try concatName(allocator, "{s}_select_column", .{collection_name}));
+    const filter = named(try concatName(allocator, "{s}_bool_exp", .{collection_name}));
+    var booleans: std.ArrayListUnmanaged([]const u8) = .empty;
+    var it = object_type.fields.iterator();
+    while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.value_ptr.scalar_type, "Boolean") and isGraphQLSafeName(entry.key_ptr.*))
+            try booleans.append(allocator, entry.key_ptr.*);
+    }
+
+    var operations: std.ArrayListUnmanaged(InputField) = .empty;
+    for ([_][]const u8{ "bool_and", "bool_or", "count" }) |function| {
+        const counts = std.mem.eql(u8, function, "count");
+        if (!counts and booleans.items.len == 0) continue;
+        try ensureComparisonExpType(allocator, ts, if (counts) "Int" else "Boolean");
+        const operation = try concatName(allocator, "{s}_{s}", .{ type_name, function });
+        const arguments = if (counts) try listOf(allocator, try nonNull(allocator, columns)) else argument: {
+            const chosen = try concatName(allocator, "{s}_select_column_{s}_arguments_columns", .{ collection_name, operation });
+            try ts.register(allocator, chosen, .{ .enum_ = .{ .name = chosen, .values = booleans.items } });
+            break :argument try nonNull(allocator, named(chosen));
+        };
+        try ts.register(allocator, operation, .{ .input_object = .{ .name = operation, .fields = try allocator.dupe(InputField, &.{
+            .{ .name = "arguments", .type = arguments },
+            .{ .name = "distinct", .type = named("Boolean") },
+            .{ .name = "filter", .type = filter },
+            .{ .name = "predicate", .type = try nonNull(allocator, named(if (counts) "Int_comparison_exp" else "Boolean_comparison_exp")) },
+        }) } });
+        try operations.append(allocator, .{ .name = function, .type = named(operation) });
+    }
+    try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = operations.items } });
 }
 
 fn buildOrderBy(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const schema.SchemaModel, collection_name: []const u8, object_type: schema.ObjectType, scoped: ?[]const []const u8) Error!void {
@@ -502,7 +542,11 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
         if (!isGraphQLSafeName(entry.key_ptr.*)) continue;
         const scalar_ref = named(entry.value_ptr.scalar_type);
         const field_type = if (entry.value_ptr.nullable) scalar_ref else try nonNull(allocator, scalar_ref);
-        try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = field_type });
+        const arguments: []const FieldArgument = if (std.mem.eql(u8, entry.value_ptr.scalar_type, "jsonb"))
+            try allocator.dupe(FieldArgument, &.{.{ .name = "path", .type = named("String") }})
+        else
+            &.{};
+        try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = field_type, .arguments = arguments });
     }
 
     if (schema_model.relationships.get(collection_name)) |rel_map| {
@@ -788,7 +832,8 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         const object_type = schema_model.object_types.get(collection.object_type) orelse schema.ObjectType{};
 
         try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped);
-        try buildBoolExp(allocator, &ts, schema_model, collection_name, object_type);
+        try buildBoolExp(allocator, &ts, schema_model, collection_name, object_type, scoped);
+        if (aggregatesAllowed(scoped, collection_name)) try buildAggregateBoolExp(allocator, &ts, collection_name, object_type);
         try buildOrderBy(allocator, &ts, schema_model, collection_name, object_type, scoped);
         if (scoped == null and !collection.read_only) {
             try buildMutationInputs(allocator, &ts, collection_name, object_type);

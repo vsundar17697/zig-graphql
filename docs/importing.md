@@ -105,6 +105,10 @@ equal digests mean the two serve the same contract. The CLI has no
 application modules: to include commands, call `engine.bundle.manifest` from
 the application.
 
+Numeric values answer as strings, keeping their precision, where v2 answers
+JSON numbers. A `count` filter on related rows honours `distinct` and several
+`arguments`; v2 ignores the first and fails on the second.
+
 ## Converted
 
 - One PostgreSQL source and its tables, with `custom_name`, enum tables,

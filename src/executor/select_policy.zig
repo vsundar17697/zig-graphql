@@ -244,6 +244,21 @@ const Planner = struct {
                 } else null;
                 break :blk .{ .exists = .{ .in_collection = exists.in_collection, .predicate = child } };
             },
+            // Only the caller's own rows of the target are aggregated. As in
+            // v2, its row limit does not cap what is counted.
+            .aggregate => |aggregate| blk: {
+                const target = try self.relationshipTarget(grant, aggregate.relationship);
+                if (!target.allow_aggregates) return Error.AggregateDenied;
+                for (aggregate.columns) |column| try requireColumn(target, column);
+                var scoped = aggregate;
+                const filter = try self.scanPredicate(target, if (aggregate.filter) |value| value.* else null, depth + 1);
+                scoped.filter = if (filter) |value| inner: {
+                    const ptr = try self.arena.create(ndc_ir.Expression);
+                    ptr.* = value;
+                    break :inner ptr;
+                } else null;
+                break :blk .{ .aggregate = scoped };
+            },
         };
     }
 };
@@ -273,7 +288,7 @@ fn validatePredicate(grant: Grant, predicate: ndc_ir.Expression, depth: usize) E
         .not_ => |term| try validatePredicate(grant, term.*, depth + 1),
         .binary_op => |term| try requireTarget(grant, term.column),
         .unary_op => |term| try requireTarget(grant, term.column),
-        .exists => return Error.UnsupportedPolicyQuery,
+        .exists, .aggregate => return Error.UnsupportedPolicyQuery,
     }
 }
 

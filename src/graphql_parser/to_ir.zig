@@ -130,6 +130,12 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
                 .predicate = boxed,
             } });
             if (std.mem.eql(u8, query.collection, collection)) try query.relationships.put(allocator, field.name, rel);
+        } else if (aggregatedRelationship(schema_model, collection, field.name)) |name| {
+            const rel = relationshipNamed(schema_model, collection, name).?;
+            for (try expectObject(field.value)) |operation| {
+                try clauses.append(allocator, try lowerAggregateFilter(allocator, query, schema_model, rel.target_collection, name, operation, reject_empty_column_filters));
+            }
+            if (std.mem.eql(u8, query.collection, collection)) try query.relationships.put(allocator, name, rel);
         } else {
             const comparisons = try expectObject(field.value);
             if (reject_empty_column_filters and comparisons.len == 0) return Error.InvalidArgumentType;
@@ -141,6 +147,51 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
 
     if (clauses.items.len == 1) return clauses.items[0];
     return .{ .and_ = try clauses.toOwnedSlice(allocator) };
+}
+
+/// The array relationship a filter key `<name>_aggregate` summarizes.
+fn aggregatedRelationship(schema_model: *const schema.SchemaModel, collection: []const u8, key: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, key, aggregate_suffix)) return null;
+    const name = key[0 .. key.len - aggregate_suffix.len];
+    const rel = relationshipNamed(schema_model, collection, name) orelse return null;
+    return if (rel.relationship_type == .array) name else null;
+}
+
+fn lowerAggregateFilter(
+    allocator: std.mem.Allocator,
+    query: *ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    target: []const u8,
+    relationship: []const u8,
+    operation: ast.ObjectField,
+    reject_empty_column_filters: bool,
+) Error!ndc_ir.Expression {
+    var out: ndc_ir.AggregateExists = .{
+        .relationship = relationship,
+        .function = std.meta.stringToEnum(@FieldType(ndc_ir.AggregateExists, "function"), operation.name) orelse return Error.UnknownAggregateField,
+        .condition = try allocator.create(ndc_ir.Expression),
+    };
+    var comparisons: std.ArrayListUnmanaged(ndc_ir.Expression) = .empty;
+    var compared = false;
+    for (try expectObject(operation.value)) |argument| {
+        if (argument.value == .null_) continue;
+        if (std.mem.eql(u8, argument.name, "predicate")) {
+            compared = true;
+            for (try expectObject(argument.value)) |comparison|
+                try comparisons.append(allocator, try lowerComparison(allocator, ndc_ir.aggregate_value, comparison));
+        } else if (std.mem.eql(u8, argument.name, "filter")) {
+            const filter = try allocator.create(ndc_ir.Expression);
+            filter.* = try lowerWhereObject(allocator, query, schema_model, target, try expectObject(argument.value), reject_empty_column_filters);
+            out.filter = filter;
+        } else if (std.mem.eql(u8, argument.name, "distinct")) {
+            out.distinct = try expectBool(argument.value);
+        } else if (std.mem.eql(u8, argument.name, "arguments")) {
+            out.columns = try lowerDistinctOn(allocator, argument.value);
+        } else return Error.InvalidArgumentType;
+    }
+    if (!compared or (out.function != .count and out.columns.len != 1)) return Error.InvalidArgumentType;
+    out.condition.* = .{ .and_ = try comparisons.toOwnedSlice(allocator) };
+    return .{ .aggregate = out };
 }
 
 fn relationshipNamed(schema_model: *const schema.SchemaModel, collection: []const u8, name: []const u8) ?ndc_ir.Relationship {
@@ -284,7 +335,7 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
         if (std.mem.eql(u8, sub_field.name, "__typename")) continue;
 
         if (!sub_field.hasSelection()) {
-            try query.fields.put(allocator, sub_field.responseKey(), .{ .column = .{ .column = sub_field.name } });
+            try query.fields.put(allocator, sub_field.responseKey(), try columnField(allocator, sub_field));
             continue;
         }
 
@@ -311,6 +362,44 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
     }
 
     return query;
+}
+
+fn columnField(allocator: std.mem.Allocator, field: ast.Field) Error!ndc_ir.Field {
+    var column: @FieldType(ndc_ir.Field, "column") = .{ .column = field.name };
+    if (findArgument(field.arguments, "path")) |path| if (path != .null_) {
+        if (path != .string) return Error.InvalidArgumentType;
+        column.path = try jsonPath(allocator, path.string);
+    };
+    return .{ .column = column };
+}
+
+/// v2's `path` argument: `$.a[0]`, `a.b`, or `["a key"]`.
+fn jsonPath(allocator: std.mem.Allocator, text: []const u8) Error![]const []const u8 {
+    var parts: std.ArrayListUnmanaged([]const u8) = .empty;
+    var rest = text;
+    if (std.mem.startsWith(u8, rest, "$")) rest = rest[1..];
+    var first = rest.len == text.len;
+    while (rest.len != 0) : (first = false) {
+        if (rest[0] == '[') {
+            const close = std.mem.indexOfScalar(u8, rest, ']') orelse return Error.InvalidArgumentType;
+            var part = rest[1..close];
+            if (part.len >= 2 and (part[0] == '"' or part[0] == '\'') and part[part.len - 1] == part[0]) {
+                part = part[1 .. part.len - 1];
+            } else _ = std.fmt.parseInt(i64, part, 10) catch return Error.InvalidArgumentType;
+            try parts.append(allocator, part);
+            rest = rest[close + 1 ..];
+            continue;
+        }
+        if (rest[0] == '.') {
+            rest = rest[1..];
+        } else if (!first) return Error.InvalidArgumentType;
+        const end = std.mem.indexOfAny(u8, rest, ".[") orelse rest.len;
+        if (end == 0) return Error.InvalidArgumentType;
+        try parts.append(allocator, rest[0..end]);
+        rest = rest[end..];
+    }
+    if (parts.items.len > 64) return Error.InvalidArgumentType;
+    return parts.toOwnedSlice(allocator);
 }
 
 fn findArgument(args: []const ast.Argument, name: []const u8) ?ast.Value {
@@ -526,7 +615,7 @@ fn lowerMutationReturning(allocator: std.mem.Allocator, selection_set: []const a
     for (selection_set) |sub_field| {
         if (std.mem.eql(u8, sub_field.name, "__typename")) continue;
         if (sub_field.hasSelection()) return Error.UnsupportedReturningField;
-        try fields.put(allocator, sub_field.responseKey(), .{ .column = .{ .column = sub_field.name } });
+        try fields.put(allocator, sub_field.responseKey(), try columnField(allocator, sub_field));
     }
     return fields;
 }

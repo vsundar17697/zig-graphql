@@ -133,6 +133,37 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try renderSelect(bufs, allocator, sub_select);
             try bufs.sql.appendSlice(allocator, ")");
         },
+        .aggregate_exists => |aggregate| {
+            try bufs.sql.appendSlice(allocator, "EXISTS (SELECT 1 FROM (SELECT ");
+            try bufs.sql.appendSlice(allocator, aggregate.function);
+            try bufs.sql.append(allocator, '(');
+            if (aggregate.distinct) try bufs.sql.appendSlice(allocator, "DISTINCT ");
+            if (aggregate.arguments.len == 0) {
+                try bufs.sql.append(allocator, '*');
+            } else {
+                if (aggregate.arguments.len > 1) try bufs.sql.append(allocator, '(');
+                for (aggregate.arguments, 0..) |column, i| {
+                    if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
+                    try writeColumnRef(&bufs.sql, allocator, column);
+                }
+                if (aggregate.arguments.len > 1) try bufs.sql.append(allocator, ')');
+            }
+            try bufs.sql.appendSlice(allocator, ") AS ");
+            try writeIdent(&bufs.sql, allocator, @import("ndc_ir").aggregate_value);
+            try bufs.sql.appendSlice(allocator, " FROM ");
+            try writeSource(&bufs.sql, allocator, aggregate.select.from);
+            try bufs.sql.appendSlice(allocator, " AS ");
+            try writeIdent(&bufs.sql, allocator, aggregate.select.from.alias);
+            if (aggregate.select.where) |where| {
+                try bufs.sql.appendSlice(allocator, " WHERE ");
+                try renderExpr(bufs, allocator, where);
+            }
+            try bufs.sql.appendSlice(allocator, ") AS ");
+            try writeIdent(&bufs.sql, allocator, ast.aggregate_alias);
+            try bufs.sql.appendSlice(allocator, " WHERE ");
+            try renderExpr(bufs, allocator, aggregate.condition);
+            try bufs.sql.append(allocator, ')');
+        },
     }
 }
 
@@ -149,10 +180,22 @@ fn renderBoolList(bufs: *Buffers, allocator: std.mem.Allocator, list: []const as
     try bufs.sql.appendSlice(allocator, ")");
 }
 
+fn writeColumnValue(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.ColumnItem) Error!void {
+    if (item.path.len == 0) return writeColumnRef(&bufs.sql, allocator, item.column);
+    try bufs.sql.append(allocator, '(');
+    try writeColumnRef(&bufs.sql, allocator, item.column);
+    try bufs.sql.appendSlice(allocator, " #> ARRAY[");
+    for (item.path, 0..) |part, index| {
+        if (index > 0) try bufs.sql.appendSlice(allocator, ", ");
+        try writePlaceholder(bufs, allocator, .{ .text = part });
+    }
+    try bufs.sql.appendSlice(allocator, "]::text[])");
+}
+
 fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.SelectItem) Error!void {
     switch (item) {
         .column => |c| {
-            try writeColumnRef(&bufs.sql, allocator, c.column);
+            try writeColumnValue(bufs, allocator, c);
             if (c.stringify) try bufs.sql.appendSlice(allocator, "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
@@ -621,7 +664,7 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         try bufs.sql.appendSlice(allocator, ", 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\".*)), '[]'::json) FROM (SELECT ");
         for (columns, 0..) |c, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
-            try writeColumnRef(&bufs.sql, allocator, c.column);
+            try writeColumnValue(&bufs, allocator, c);
             if (c.stringify) try bufs.sql.appendSlice(allocator, "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);

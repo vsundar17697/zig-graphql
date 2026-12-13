@@ -120,6 +120,17 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             return .{ .any_ = out };
         },
         .is_null => |ref| return .{ .is_null = databaseRef(ref, alias, collection) },
+        .aggregate_exists => |aggregate| {
+            const where = aggregate.select.where orelse return expr;
+            if (std.mem.eql(u8, aggregate.select.from.alias, alias)) return expr;
+            const select = try allocator.create(ast.Select);
+            select.* = aggregate.select.*;
+            select.where = try databaseExpr(allocator, where, alias, collection);
+            const out = try allocator.create(ast.AggregateExists);
+            out.* = aggregate.*;
+            out.select = select;
+            return .{ .aggregate_exists = out };
+        },
         .exists => |select| {
             // A subquery under the same alias hides the written table.
             const where = select.where orelse return expr;
@@ -389,6 +400,16 @@ fn validateWritePredicate(expr: ndc_ir.Expression, object: schema.ObjectType, mo
             const target_object = model.object_types.get(target.object_type) orelse return Error.InvalidWriteFilter;
             if (exists.predicate) |child| try validateWritePredicate(child.*, target_object, model, relationship.target_collection, depth + 1);
         },
+        .aggregate => |aggregate| {
+            const relationships = model.relationships.get(collection) orelse return Error.InvalidWriteFilter;
+            const relationship = relationships.get(aggregate.relationship) orelse return Error.InvalidWriteFilter;
+            if (relationship.column_mapping.count() == 0) return Error.InvalidWriteFilter;
+            const target = model.collections.get(relationship.target_collection) orelse return Error.InvalidWriteFilter;
+            const target_object = model.object_types.get(target.object_type) orelse return Error.InvalidWriteFilter;
+            for (aggregate.columns) |column| if (!target_object.fields.contains(column)) return Error.InvalidWriteFilter;
+            if (aggregate.filter) |child| try validateWritePredicate(child.*, target_object, model, relationship.target_collection, depth + 1);
+            if (aggregate.condition.* != .and_) return Error.InvalidWriteFilter;
+        },
         .unary_op => |comparison| {
             _ = try writeFilterScalar(comparison.column, object);
         },
@@ -466,6 +487,7 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
         out[i] = switch (entry.value_ptr.*) {
             .column => |c| .{
                 .column = .{ .table_alias = "mutated", .column = c.column },
+                .path = c.path,
                 .alias = entry.key_ptr.*,
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
             },

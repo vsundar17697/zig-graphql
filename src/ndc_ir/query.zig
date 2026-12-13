@@ -31,6 +31,8 @@ pub const RelationshipMap = std.StringHashMapUnmanaged(Relationship);
 
 pub const ColumnField = struct {
     column: []const u8,
+    /// Keys and indexes to read out of a `jsonb` column; empty is all of it.
+    path: []const []const u8 = &.{},
 };
 
 pub const RelationshipField = struct {

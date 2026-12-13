@@ -66,7 +66,7 @@ test "order of maps, sets and catalog rows does not change the bundle" {
     try std.testing.expectEqualStrings(golden, &first.bundle);
 }
 
-const golden = "d9b69bbb34ee887719011fcbb46e720d7b95837a1e366c2f3eb63727d4726570";
+const golden = "5a0bc56ec6bf018731319ef88adb0c7d91cdeea56b37ac83f416abb77d991b29";
 
 test "a change of meaning changes exactly the digests it touches" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);

@@ -82,7 +82,21 @@ pub const SqlExpr = union(enum) {
     /// list); render.zig's ordinary empty-items handling renders `SELECT NULL`,
     /// which is valid and semantically equivalent to the conventional `SELECT 1`.
     exists: *const Select,
+    aggregate_exists: *const AggregateExists,
 };
+
+/// Rendered as `EXISTS (SELECT 1 FROM (SELECT <function>(...) FROM <select>)
+/// AS "pg_gql_aggregate" WHERE <condition>)`.
+pub const AggregateExists = struct {
+    function: []const u8,
+    distinct: bool,
+    arguments: []const ColumnRef,
+    /// `items` is empty; only its source and condition are read.
+    select: *const Select,
+    condition: SqlExpr,
+};
+
+pub const aggregate_alias = "pg_gql_aggregate";
 
 pub const OrderDirection = enum { asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, desc_nulls_last };
 
@@ -118,6 +132,8 @@ pub const TableRef = struct {
 
 pub const ColumnItem = struct {
     stringify: bool = false,
+    /// Read from within a `jsonb` column, bound as parameters.
+    path: []const []const u8 = &.{},
     column: ColumnRef,
     alias: []const u8,
 };

@@ -8,6 +8,7 @@ pub const Error = error{
     UnknownRelationship,
     UnsupportedComparisonValue,
     InvalidCompositeCount,
+    UnsupportedJsonPath,
     InvalidDistinctColumn,
     InvalidAggregateColumn,
     InvalidDistinctOrder,
@@ -230,6 +231,37 @@ pub fn translateExpr(
             };
             return .{ .exists = sub_select };
         },
+        .aggregate => |a| {
+            const rel = resolveRelationship(query, schema_model, current_collection, a.relationship) orelse return Error.UnknownRelationship;
+            const target_alias = nestedAlias(rel.target_collection, alias);
+            const target = schema_model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
+            const object = schema_model.object_types.get(target.object_type) orelse return Error.UnknownCollection;
+            var conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
+            try appendJoinConjuncts(allocator, &conjuncts, rel, alias, target_alias);
+            if (a.filter) |filter|
+                try conjuncts.append(allocator, try translateExpr(allocator, query, schema_model, rel.target_collection, target_alias, filter.*));
+
+            const arguments = try allocator.alloc(ast.ColumnRef, a.columns.len);
+            for (a.columns, arguments) |column, *argument| {
+                if (!object.fields.contains(column)) return Error.InvalidAggregateColumn;
+                argument.* = .{ .table_alias = target_alias, .column = column };
+            }
+            const sub_select = try allocator.create(ast.Select);
+            sub_select.* = .{
+                .items = &.{},
+                .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns },
+                .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
+            };
+            const aggregate = try allocator.create(ast.AggregateExists);
+            aggregate.* = .{
+                .function = @tagName(a.function),
+                .distinct = a.distinct,
+                .arguments = arguments,
+                .select = sub_select,
+                .condition = try translateExpr(allocator, query, schema_model, rel.target_collection, ast.aggregate_alias, a.condition.*),
+            };
+            return .{ .aggregate_exists = aggregate };
+        },
     }
 }
 
@@ -388,7 +420,11 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         const field_alias = entry.key_ptr.*;
         switch (entry.value_ptr.*) {
             .column => |c| {
+                if (c.path.len != 0) if (object.fields.get(c.column)) |field| {
+                    if (!std.mem.eql(u8, field.scalar_type, "jsonb")) return Error.UnsupportedJsonPath;
+                };
                 try items.append(allocator, .{ .column = .{
+                    .path = c.path,
                     .column = .{ .table_alias = alias, .column = c.column },
                     .alias = field_alias,
                     .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,

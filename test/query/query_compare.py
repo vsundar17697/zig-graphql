@@ -116,6 +116,11 @@ q("jsonb any keys", authors('where: {meta: {_has_keys_any: ["n", "zz"]}}, order_
 q("jsonb all keys", authors('where: {meta: {_has_keys_all: ["n", "tags"]}}'))
 q("jsonb path", authors("order_by: {id: asc}", 'meta(path: "tags") first: meta(path: "$.tags[0]")'))
 q("date compare", authors('where: {born: {_gt: "1975-01-01"}}, order_by: {id: asc}', "id born"))
+q("jsonb path forms", authors("order_by: {id: asc}",
+  'a: meta(path: "n") b: meta(path: "$.tags[1]") c: meta(path: "$[\'tags\']") d: meta(path: "missing.x") '
+  ''))
+q("jsonb path on insert", 'mutation { insert_author_one(object: {id: 9, name: "Zed", owner: "u9", '
+  'meta: {tags: ["q"]}}) { meta(path: "tags") } }')
 # Relationship predicates.
 q("through array", authors('where: {books: {title: {_eq: "beta"}}}'))
 q("through object", books('where: {author: {name: {_eq: "Ann"}}}, order_by: {id: asc}'))
@@ -125,10 +130,35 @@ q("no related rows", authors("where: {_not: {books: {}}}"))
 q("count predicate", authors("where: {books_aggregate: {count: {predicate: {_gt: 1}}}}, order_by: {id: asc}"))
 q("count predicate filtered",
   authors("where: {books_aggregate: {count: {filter: {public: {_eq: true}}, predicate: {_eq: 0}}}}, order_by: {id: asc}"))
-q("count predicate distinct",
-  authors("where: {books_aggregate: {count: {arguments: [price], distinct: true, predicate: {_eq: 1}}}}, order_by: {id: asc}"))
+def counted(arguments, distinct, value, name=None):
+    q(name or f"count of {arguments} distinct={distinct} is {value}",
+      authors("where: {books_aggregate: {count: {arguments: %s, distinct: %s, predicate: {_eq: %d}}}}, order_by: {id: asc}"
+              % (arguments, distinct, value)))
+
+
+for arguments in ("[price]", "[pages]"):
+    for value in (1, 2, 3):
+        counted(arguments, "false", value)
+counted("[price]", "true", 1, "distinct count")
+counted("[price, pages]", "true", 3, "distinct count of two columns")
 q("bool_and predicate",
   authors("where: {books_aggregate: {bool_and: {arguments: public, predicate: {_eq: true}}}}, order_by: {id: asc}"))
+q("bool_or predicate", authors("where: {books_aggregate: {bool_or: {arguments: public, filter: {price: {_gt: 5}}, "
+  "predicate: {_eq: false}}}}, order_by: {id: asc}"))
+q("count with several operators",
+  authors("where: {books_aggregate: {count: {predicate: {_gte: 1, _lt: 3, _neq: 2}}}}, order_by: {id: asc}"))
+q("count predicate through object",
+  books("where: {author: {books_aggregate: {count: {predicate: {_in: [3]}}}}}, order_by: {id: asc}"))
+q("count predicate nested in filter", authors("where: {books_aggregate: {count: {filter: "
+  "{author: {books_aggregate: {count: {predicate: {_gt: 2}}}}}, predicate: {_eq: 3}}}}"))
+q("count predicate variable", "query($n: Int!) { author(where: {books_aggregate: {count: {predicate: {_gt: $n}}}}) "
+  "{ id } }", variables={"n": 2})
+q("count predicate without predicate", authors("where: {books_aggregate: {count: {}}}"))
+reader("role bool_and", authors("where: {books_aggregate: {bool_and: {arguments: public, predicate: {_eq: true}}}}"))
+reader("role count of hidden column",
+       authors("where: {books_aggregate: {count: {arguments: [pages], predicate: {_gt: 0}}}}"))
+reader("role aggregate filter on hidden column",
+       authors("where: {books_aggregate: {count: {filter: {pages: {_gt: 0}}, predicate: {_gt: 0}}}}"))
 # Ordering, pagination and distinct.
 q("nulls default asc", authors("order_by: [{rating: asc}, {id: asc}]", "id rating"))
 q("nulls default desc", authors("order_by: [{rating: desc}, {id: asc}]", "id rating"))
@@ -195,7 +225,19 @@ reader("role root aggregate over limit", "{ book_aggregate { aggregate { count }
 reader("role hidden column in filter", authors('where: {owner: {_eq: "u2"}}'))
 reader("role hidden column in order", books("order_by: {pages: asc}"))
 reader("role hidden column in aggregate", "{ book_aggregate { aggregate { sum { pages } } } }")
+q("delete by a count", "mutation { delete_book(where: {author: {books_aggregate: {count: {predicate: {_gt: 2}}}}}) "
+  "{ affected_rows returning { id } } }")
+q("books afterwards", books("order_by: {id: asc}"))
 q("role without claim", authors("order_by: {id: asc}"), headers={"x-hasura-role": "reader"})
+
+
+def rows(*ids):
+    return {"data": {"author": [{"id": i} for i in ids]}}
+
+
+# v2 ignores `distinct` in a count filter, and fails on more than one column.
+# pg-gql does what was asked.
+DIFFERENT = {"distinct count": rows(1, 2, 4), "distinct count of two columns": rows(1)}
 
 
 def same(v2, ours):
@@ -216,7 +258,9 @@ def main():
     failed, refused = [], 0
     for name, result in observed.items():
         hasura, zig = result["hasura"]["body"], result["zig"]["body"]
-        if same(hasura, zig):
+        if name in DIFFERENT:
+            assert zig == DIFFERENT[name] and hasura != zig, (name, hasura, zig)
+        if same(hasura, zig) or name in DIFFERENT:
             continue
         # Refusals are worded differently; both must refuse.
         if hasura.get("errors") and zig.get("errors"):
