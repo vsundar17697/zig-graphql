@@ -159,6 +159,17 @@ reader("role count of hidden column",
        authors("where: {books_aggregate: {count: {arguments: [pages], predicate: {_gt: 0}}}}"))
 reader("role aggregate filter on hidden column",
        authors("where: {books_aggregate: {count: {filter: {pages: {_gt: 0}}, predicate: {_gt: 0}}}}"))
+for operator, pattern in (("_nlike", "%n%"), ("_nsimilar", "(Ann|Cid)"), ("_nregex", "^[A-C]"), ("_niregex", "^b")):
+    q(operator, authors('where: {name: {%s: "%s"}}, order_by: {id: asc}' % (operator, pattern)))
+q("by pk", "{ author_by_pk(id: 1) { id name } missing: author_by_pk(id: 77) { id } }")
+reader("role by pk of another owner", "{ author_by_pk(id: 2) { id } own: author_by_pk(id: 1) { id } }")
+reader("role order by restricted aggregate", authors("order_by: [{books_aggregate: {count: asc}}, {id: asc}]"))
+reader("role order by restricted max", authors("order_by: [{books_aggregate: {max: {price: desc}}}, {id: asc}]"))
+reader("role order by related", books("order_by: [{author: {name: asc_nulls_first}}, {id: asc}]"))
+reader("role filter through restricted object", books('where: {author: {name: {_eq: "bob"}}}'))
+reader("role filter on hidden column", books("where: {pages: {_gt: 0}}"))
+reader("role order by hidden column", books("order_by: {pages: asc}"))
+reader("role distinct", books("distinct_on: price, order_by: {price: asc}", "price"))
 # Ordering, pagination and distinct.
 q("nulls default asc", authors("order_by: [{rating: asc}, {id: asc}]", "id rating"))
 q("nulls default desc", authors("order_by: [{rating: desc}, {id: asc}]", "id rating"))

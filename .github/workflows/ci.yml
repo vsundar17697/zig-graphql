@@ -161,6 +161,7 @@ jobs:
       - run: python3 test/schema/schema_e2e.py
       - run: python3 test/schema/schema_compare.py
       - run: python3 test/query/query_compare.py
+      - run: python3 test/query/query_calls.py
       - run: python3 test/cli/isolation_e2e.py
       - run: python3 test/cli/standard_e2e.py
 

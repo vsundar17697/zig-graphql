@@ -1183,7 +1183,7 @@ const project = {
     },
     {
      "id": "G3.04",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Query compiler · A4",
      "test": "Match nested filters, ordering, distinct, search and aggregate results. DB calls independent of parent count.",
      "edge": "Ties, empty aggregates, restricted targets, null ordering."
@@ -2086,6 +2086,22 @@ const project = {
    "lesson": "Never retry a write just because its response was lost.",
    "link": "architecture.md",
    "id": "G1.03"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "Against v2, aggregate nodes lost their order under a distinct count, a role's row limit capped what aggregates counted, and relationship aggregate fields, aggregate filters and `jsonb` paths were missing",
+   "lesson": "Compare the query surface case by case, as admin and as a limited role",
+   "link": "architecture.md",
+   "id": "G3.04"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "G3.04 Verified: `test/query/query_compare.py` runs 112 cases against v2 (100 agree, 12 refused by both); numerics compare by value, and `distinct` in a `count` filter is a recorded difference. `query_calls.py` sees 2 statements for 1 parent and for 200. `verify-clean` and every end-to-end suite pass, macOS ARM64",
+   "lesson": "Array column operators wait for array types (G3.06); numerics still answer as strings (G3.06, G4 clients)",
+   "link": "phases.md",
+   "id": "G3.04"
   }
  ],
  "reference": [

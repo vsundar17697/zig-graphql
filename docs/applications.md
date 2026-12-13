@@ -105,6 +105,15 @@ development runner, not a migration tool for production.
   `select`, `select_by_pk`, `select_aggregate`, `insert`, `insert_one`,
   `update`, `update_by_pk`, `delete`, `delete_by_pk`.
 
+## Related rows and aggregates
+
+An array relationship `books` also gives `books_aggregate`, both as a field and
+as a filter (`count`, `bool_and`, `bool_or` with `predicate`, `filter`,
+`distinct` and `arguments`). A role needs `allow_aggregates` on the target. Its
+row filter applies to both; its row limit caps the rows returned, not what is
+aggregated. A `jsonb` column takes a `path` argument. Array columns are not yet
+a supported type.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs
