@@ -97,6 +97,9 @@ const Table = struct {
     collection: []const u8,
     renamed: bool = false,
     is_enum: bool = false,
+    /// Database column to API name, and root operation to name, where v2 sets one.
+    columns: std.json.ArrayHashMap([]const u8) = .{},
+    roots: std.json.ArrayHashMap([]const u8) = .{},
     relationships: std.StringArrayHashMapUnmanaged(Relationship) = .empty,
     roles: std.StringArrayHashMapUnmanaged(Permissions) = .empty,
 };
@@ -344,8 +347,8 @@ const Converter = struct {
                         try settings.mark("custom_name", .converted, "");
                     } else try settings.mark("custom_name", if (isEmpty(custom)) .ignored else .blocked, "expected a name");
                 }
-                for ([_][]const u8{ "custom_root_fields", "custom_column_names", "column_config" }) |key|
-                    try settings.unused(key, "custom field names are not supported");
+                try self.columnNames(&table, &settings);
+                try self.rootNames(&table, &settings);
                 try settings.ignore("comment", "descriptions are not published");
                 try settings.finish();
             }
@@ -360,6 +363,113 @@ const Converter = struct {
             } else try table.fields.mark("is_enum", if (table.is_enum) .converted else .ignored, "");
         }
         try self.tables.append(self.arena, table);
+    }
+
+    /// `column_config.<column>.custom_name`, and the older `custom_column_names`.
+    fn columnNames(self: *Converter, table: *Table, settings: *Fields) Allocator.Error!void {
+        for ([_]bool{ false, true }) |nested| {
+            const key: []const u8 = if (nested) "column_config" else "custom_column_names";
+            const value = try settings.take(key) orelse continue;
+            const path = try settings.at(key);
+            if (isEmpty(value)) {
+                try self.mark(path, .ignored, "empty");
+                continue;
+            }
+            const ok = value == .object and for (value.object.keys(), value.object.values()) |column, entry| {
+                var name = entry;
+                if (nested) {
+                    if (entry != .object) break false;
+                    const unknown = for (entry.object.keys()) |field| {
+                        if (!oneOf(field, &.{ "custom_name", "comment" })) break true;
+                    } else false;
+                    if (unknown) break false;
+                    name = entry.object.get("custom_name") orelse continue;
+                }
+                if (name != .string or name.string.len == 0 or !self.hasColumn(table, column)) break false;
+                const found = try table.columns.map.getOrPut(self.arena, column);
+                if (found.found_existing and !std.mem.eql(u8, found.value_ptr.*, name.string)) break false;
+                found.value_ptr.* = name.string;
+            } else true;
+            try self.mark(path, if (ok) .converted else .blocked, if (ok) "" else "expected a name for an existing column");
+        }
+    }
+
+    fn rootNames(self: *Converter, table: *Table, settings: *Fields) Allocator.Error!void {
+        const value = try settings.take("custom_root_fields") orelse return;
+        const path = try settings.at("custom_root_fields");
+        if (isEmpty(value)) return self.mark(path, .ignored, "empty");
+        if (value != .object) return self.mark(path, .blocked, "expected root field names");
+        for (value.object.keys(), value.object.values()) |key, entry| {
+            const at = try self.print("{s}.{s}", .{ path, key });
+            const name = if (entry == .object) entry.object.get("name") orelse .null else entry;
+            const served = for (schema.metadata.root_operations) |operation| {
+                if (std.mem.eql(u8, key, operation.key)) break true;
+            } else false;
+            if (name == .null) {
+                try self.mark(at, .ignored, "no name given");
+            } else if (!served) {
+                try self.mark(at, if (oneOf(key, &.{ "select_stream", "update_many" })) .ignored else .blocked, "the operation is not served");
+            } else if (name != .string or name.string.len == 0) {
+                try self.mark(at, .blocked, "expected a name");
+            } else {
+                try table.roots.map.put(self.arena, key, name.string);
+                try self.mark(at, .converted, "");
+            }
+        }
+    }
+
+    fn apiColumn(self: *Converter, index: usize, column: []const u8) []const u8 {
+        return self.tables.items[index].columns.map.get(column) orelse column;
+    }
+
+    fn apiColumns(self: *Converter, index: usize, columns: []const []const u8) Allocator.Error![]const []const u8 {
+        const out = try self.arena.alloc([]const u8, columns.len);
+        for (columns, out) |column, *api| api.* = self.apiColumn(index, column);
+        return out;
+    }
+
+    fn apiKeys(self: *Converter, comptime T: type, index: usize, values: std.json.ArrayHashMap(T)) Allocator.Error!std.json.ArrayHashMap(T) {
+        var out: std.json.ArrayHashMap(T) = .{};
+        for (values.map.keys(), values.map.values()) |column, value| try out.map.put(self.arena, self.apiColumn(index, column), value);
+        return out;
+    }
+
+    /// A converted predicate of the table at `index`, in API column names.
+    fn apiFilter(self: *Converter, index: usize, value: Value) Allocator.Error!Value {
+        if (value != .object) return value;
+        var out: ObjectMap = .empty;
+        for (value.object.keys(), value.object.values()) |key, operand| {
+            if (operand == .array and (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or"))) {
+                var terms = std.json.Array.init(self.arena);
+                for (operand.array.items) |term| try terms.append(try self.apiFilter(index, term));
+                try out.put(self.arena, key, .{ .array = terms });
+            } else if (std.mem.eql(u8, key, "_not")) {
+                try out.put(self.arena, key, try self.apiFilter(index, operand));
+            } else if (self.tables.items[index].relationships.get(key)) |relationship| {
+                try out.put(self.arena, key, try self.apiFilter(relationship.target, operand));
+            } else try out.put(self.arena, self.apiColumn(index, key), operand);
+        }
+        return .{ .object = out };
+    }
+
+    fn apiGrant(self: *Converter, grant: Grant) Allocator.Error!Grant {
+        const index = for (self.tables.items, 0..) |table, index| {
+            if (std.mem.eql(u8, table.collection, grant.collection)) break index;
+        } else return grant;
+        var out = grant;
+        out.columns = try self.apiColumns(index, grant.columns);
+        if (grant.insert_columns) |columns| out.insert_columns = try self.apiColumns(index, columns);
+        if (grant.update_columns) |columns| out.update_columns = try self.apiColumns(index, columns);
+        if (grant.predicate) |predicate| out.predicate = try self.apiFilter(index, predicate);
+        if (grant.insert_predicate) |predicate| out.insert_predicate = try self.apiFilter(index, predicate);
+        if (grant.update_predicate) |predicate| out.update_predicate = try self.apiFilter(index, predicate);
+        out.insert_check = try self.apiKeys(Value, index, grant.insert_check);
+        out.update_check = try self.apiKeys(Value, index, grant.update_check);
+        out.insert_presets = try self.apiKeys(Value, index, grant.insert_presets);
+        out.update_presets = try self.apiKeys(Value, index, grant.update_presets);
+        out.insert_session_presets = try self.apiKeys([]const u8, index, grant.insert_session_presets);
+        out.update_session_presets = try self.apiKeys([]const u8, index, grant.update_session_presets);
+        return out;
     }
 
     fn find(self: *Converter, schema_name: []const u8, name: []const u8) ?usize {
@@ -847,6 +957,8 @@ const Converter = struct {
         for (self.tables.items, tracked) |table, *out| {
             out.* = table.tracked;
             if (table.renamed) try metadata.collection_names.map.put(self.arena, table.tracked, table.collection);
+            if (table.columns.map.count() != 0) try metadata.column_names.map.put(self.arena, table.tracked, table.columns);
+            if (table.roots.map.count() != 0) try metadata.root_fields.map.put(self.arena, table.tracked, table.roots);
         }
         metadata.tables = tracked;
         var enums: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -862,13 +974,18 @@ const Converter = struct {
             .tables = tracked,
             .collection_names = metadata.collection_names,
             .enum_tables = metadata.enum_tables,
+            .column_names = metadata.column_names,
         }) catch |err| {
             try self.mark("sources[0].tables", .blocked, try self.print("the catalog cannot be compiled: {t}", .{err}));
             return null;
         };
         var declared: std.ArrayListUnmanaged(schema.metadata.Metadata.Relationship) = .empty;
-        for (self.tables.items) |table| {
-            for (table.relationships.keys(), table.relationships.values()) |name, relationship| {
+        for (self.tables.items, 0..) |table, index| {
+            for (table.relationships.keys(), table.relationships.values()) |name, joined| {
+                var relationship = joined;
+                const pairs = try self.arena.dupe(schema.metadata.Metadata.ColumnPair, joined.columns);
+                for (pairs) |*pair| pair.* = .{ .source = self.apiColumn(index, pair.source), .target = self.apiColumn(joined.target, pair.target) };
+                relationship.columns = pairs;
                 const target = self.tables.items[relationship.target].collection;
                 const existing = if (derived.relationships.get(table.collection)) |map| map.get(name) else null;
                 if (existing) |found| {
@@ -886,7 +1003,10 @@ const Converter = struct {
         }
         metadata.relationships = declared.items;
         const list = try self.arena.alloc(schema.metadata.Role, roles.count());
-        for (roles.keys(), roles.values(), list) |name, grants, *out| out.* = .{ .name = name, .select = grants.items };
+        for (roles.keys(), roles.values(), list) |name, grants, *out| {
+            for (grants.items) |*grant| grant.* = try self.apiGrant(grant.*);
+            out.* = .{ .name = name, .select = grants.items };
+        }
         metadata.roles = list;
         if (self.blocked != 0) return null;
         // Each endpoint is judged alone first, so a refusal names it.

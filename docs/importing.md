@@ -107,7 +107,9 @@ the application.
 
 ## Converted
 
-- One PostgreSQL source and its tables, with `custom_name`.
+- One PostgreSQL source and its tables, with `custom_name`, enum tables,
+  custom column names and custom root fields. The names of `update_many` and
+  `select_stream` are dropped: neither is served.
 - Object and array relationships, from foreign keys or manual mappings.
 - Select permissions: listed columns, row filters, limits, aggregations.
 - Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
@@ -134,7 +136,7 @@ Rewrite these in the source, or move the operation into a
 | `columns: "*"` | New database columns would be granted |
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
-| Actions, remote schemas, event triggers, cron triggers, computed fields, functions, inherited roles, allow lists, custom column or root field names, namespaces, backend-only permissions | Not supported |
+| Actions, remote schemas, event triggers, cron triggers, computed fields, functions, inherited roles, allow lists, namespaces, backend-only permissions | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
 
 ## Filter values

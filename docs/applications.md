@@ -98,6 +98,12 @@ development runner, not a migration tool for production.
 - Names follow the database: a table outside `public` is `schema_table`, and
   `collection_names` renames a tracked table. Two tables or types that would
   take one name stop startup.
+- `column_names` (`{"todo": {"user_id": "userId"}}`) renames columns.
+  Everything else in metadata then uses the new name, and the database keeps its
+  own. A renamed table is read through a subquery, which PostgreSQL flattens.
+- `root_fields` (`{"todo": {"select": "todos"}}`) renames root fields:
+  `select`, `select_by_pk`, `select_aggregate`, `insert`, `insert_one`,
+  `update`, `update_by_pk`, `delete`, `delete_by_pk`.
 
 ## GraphQL over HTTP
 

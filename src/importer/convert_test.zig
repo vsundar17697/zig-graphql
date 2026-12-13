@@ -203,3 +203,30 @@ test "an enum table converts only when the catalog holds its values" {
     const metadata = try schema.metadata.parse(arena, report.metadata.?);
     try std.testing.expectEqualStrings("colour", metadata.enum_tables[0]);
 }
+
+test "custom column and root field names convert, and grants follow the columns" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var text = try (Parts{}).text(arena);
+    text = try std.mem.replaceOwned(u8, arena, text,
+        \\"name":"todo"},
+        \\   "object_relationships"
+    ,
+        \\"name":"todo"},
+        \\   "configuration":{"column_config":{"user_id":{"custom_name":"userId"},"title":{"custom_name":"text"}},
+        \\     "custom_column_names":{"title":"text"},
+        \\     "custom_root_fields":{"select":"todos","delete_by_pk":{"name":"removeTodo"},"select_stream":"s"}},
+        \\   "object_relationships"
+    );
+    const report = try convertText(arena, text);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    try std.testing.expectEqualStrings("userId", metadata.column_names.map.get("todo").?.map.get("user_id").?);
+    try std.testing.expectEqualStrings("removeTodo", metadata.root_fields.map.get("todo").?.map.get("delete_by_pk").?);
+    const todo = metadata.roles[0].select[1];
+    try std.testing.expectEqualStrings("userId", todo.columns[1]);
+    try std.testing.expectEqualStrings("text", todo.insert_columns.?[0]);
+    try std.testing.expect(todo.predicate.?.object.get("userId") != null);
+    try std.testing.expectEqualStrings("x-hasura-user-id", todo.insert_session_presets.map.get("userId").?);
+}
