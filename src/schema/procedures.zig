@@ -22,6 +22,12 @@ pub const Error = error{UnknownProcedure};
 /// declares a primary key -- deleting/updating "by pk" is meaningless
 /// without one).
 pub fn resolveProcedure(schema_model: *const model.SchemaModel, name: []const u8) Error!Procedure {
+    const procedure = try parseProcedure(schema_model, name);
+    if (schema_model.collections.get(procedure.collection).?.read_only) return Error.UnknownProcedure;
+    return procedure;
+}
+
+fn parseProcedure(schema_model: *const model.SchemaModel, name: []const u8) Error!Procedure {
     if (std.mem.startsWith(u8, name, "insert_")) {
         const collection_name = name["insert_".len..];
         if (!schema_model.collections.contains(collection_name)) return Error.UnknownProcedure;
@@ -64,6 +70,7 @@ pub fn listProcedureNames(allocator: std.mem.Allocator, schema_model: *const mod
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     var it = schema_model.collections.iterator();
     while (it.next()) |entry| {
+        if (entry.value_ptr.read_only) continue;
         try out.append(allocator, try std.fmt.allocPrint(allocator, "insert_{s}", .{entry.key_ptr.*}));
         if (entry.value_ptr.primary_key.len > 0) {
             try out.append(allocator, try std.fmt.allocPrint(allocator, "update_{s}_by_pk", .{entry.key_ptr.*}));

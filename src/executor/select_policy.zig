@@ -520,12 +520,14 @@ fn equality(column: []const u8, value: std.json.Value) ndc_ir.Expression {
 
 pub fn supportsSessionScalar(scalar: []const u8) bool {
     return schema.isIntegerScalar(scalar) or std.mem.eql(u8, scalar, "String") or
-        std.mem.eql(u8, scalar, "uuid") or std.mem.eql(u8, scalar, "Boolean");
+        std.mem.eql(u8, scalar, "uuid") or std.mem.eql(u8, scalar, "Boolean") or schema.isEnumScalar(scalar);
 }
 
 fn validOwnerValue(scalar: []const u8, value: std.json.Value) bool {
     return switch (value) {
-        .string => |text| std.mem.eql(u8, scalar, "String") or (std.mem.eql(u8, scalar, "uuid") and schema.isUuid(text)),
+        // PostgreSQL refuses a label the enum does not have.
+        .string => |text| std.mem.eql(u8, scalar, "String") or schema.isEnumScalar(scalar) or
+            (std.mem.eql(u8, scalar, "uuid") and schema.isUuid(text)),
         .integer => |number| if (std.mem.eql(u8, scalar, "Int"))
             std.math.cast(i32, number) != null
         else

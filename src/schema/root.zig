@@ -35,6 +35,8 @@ pub const ProcedureKind = procedures.ProcedureKind;
 pub const Procedure = procedures.Procedure;
 pub const ProcedureError = procedures.Error;
 pub const resolveProcedure = procedures.resolveProcedure;
+pub const isEnumScalar = model.isEnumScalar;
+pub const builtin_scalars = model.builtin_scalars;
 pub const listProcedureNames = procedures.listProcedureNames;
 
 test {

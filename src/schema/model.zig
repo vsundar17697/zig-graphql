@@ -13,6 +13,14 @@ pub fn isIntegerScalar(name: []const u8) bool {
     return std.mem.eql(u8, name, "Int") or std.mem.eql(u8, name, "bigint");
 }
 
+/// Every other scalar is a PostgreSQL enum, named for its type.
+pub const builtin_scalars = [_][]const u8{ "Int", "Float", "String", "Boolean", "numeric", "bigint", "Timestamp", "uuid", "jsonb" };
+
+pub fn isEnumScalar(name: []const u8) bool {
+    for (builtin_scalars) |builtin| if (std.mem.eql(u8, name, builtin)) return false;
+    return true;
+}
+
 pub fn isUuid(value: []const u8) bool {
     if (value.len != 36) return false;
     for (value, 0..) |byte, i| switch (i) {
@@ -97,6 +105,8 @@ pub const Collection = struct {
     object_type: []const u8,
     primary_key: []const []const u8 = &.{},
     conflict_constraints: std.StringHashMapUnmanaged(void) = .{},
+    /// No column can be written: nothing may insert, update or delete.
+    read_only: bool = false,
 
     pub fn hasVisiblePrimaryKey(self: Collection, object: ObjectType) bool {
         if (self.primary_key.len == 0) return false;

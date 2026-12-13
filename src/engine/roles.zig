@@ -60,6 +60,8 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             for (grant.insert_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
             for (grant.update_session_presets.map.values()) |claim| try claim_names.put(arena, claim, {});
             try executor.write_policy.validateWriteScope(grant);
+            if (collection.read_only and (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete))
+                return error.InvalidGrant;
             if (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete) {
                 const owner_column = if (grant.owner) |owner| owner.column else null;
                 if (owner_column) |column| {

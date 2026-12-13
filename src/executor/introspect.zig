@@ -4,9 +4,13 @@ const pg_wire = @import("pg_wire");
 
 pub const Error = pg_wire.Error || schema.Error || std.mem.Allocator.Error || std.fmt.ParseIntError;
 
+/// `information_schema` does not list materialized views, so they are added.
 const tables_query =
-    \\SELECT table_name, table_schema FROM information_schema.tables
+    \\SELECT table_name::text AS table_name, table_schema::text AS table_schema FROM information_schema.tables
     \\WHERE (table_schema = 'public' OR ($1::boolean AND table_schema <> 'information_schema' AND left(table_schema, 3) <> 'pg_')) AND table_type IN ('BASE TABLE', 'VIEW')
+    \\UNION ALL
+    \\SELECT matviewname::text, schemaname::text FROM pg_catalog.pg_matviews
+    \\WHERE schemaname = 'public' OR ($1::boolean AND schemaname <> 'information_schema' AND left(schemaname, 3) <> 'pg_')
     \\ORDER BY table_schema, table_name
 ;
 
@@ -15,17 +19,27 @@ const tables_query =
 /// A column "has a default" if Postgres supplies a value when none is given,
 /// which includes identity columns (`is_identity`) as well as an explicit
 /// `DEFAULT` expression (`column_default IS NOT NULL`).
+/// An enum column reports as `enum:<type>`. A column PostgreSQL cannot write
+/// through (a computed view column, or any of a materialized view) counts as
+/// generated, so nothing offers to write it.
 const columns_query =
-    \\SELECT table_name, column_name, data_type, is_nullable,
-    \\  (column_default IS NOT NULL OR is_identity = 'YES') AS has_default,
-    \\  (is_generated = 'ALWAYS') AS is_generated,
-    \\  pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_display, c.table_schema
-    \\FROM information_schema.columns c
-    \\JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema
-    \\JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = c.table_name
-    \\JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attname = c.column_name AND NOT a.attisdropped
-    \\WHERE (c.table_schema = 'public' OR ($1::boolean AND c.table_schema <> 'information_schema' AND left(c.table_schema, 3) <> 'pg_'))
-    \\ORDER BY c.table_schema, c.table_name, c.ordinal_position
+    \\SELECT r.relname::text AS table_name, a.attname::text AS column_name,
+    \\  CASE WHEN t.typtype = 'e' THEN 'enum:' || t.typname
+    \\       ELSE coalesce(c.data_type::text, pg_catalog.format_type(a.atttypid, NULL)) END,
+    \\  coalesce(c.is_nullable::text, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END),
+    \\  coalesce(c.column_default IS NOT NULL OR c.is_identity = 'YES', false) AS has_default,
+    \\  coalesce(c.is_generated = 'ALWAYS', false)
+    \\    OR NOT pg_catalog.pg_column_is_updatable(r.oid, a.attnum, true) AS is_generated,
+    \\  pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_display, n.nspname::text AS table_schema
+    \\FROM pg_catalog.pg_class r
+    \\JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+    \\JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
+    \\JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+    \\LEFT JOIN information_schema.columns c
+    \\  ON c.table_schema = n.nspname AND c.table_name = r.relname AND c.column_name = a.attname
+    \\WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f') AND (c.column_name IS NOT NULL OR r.relkind = 'm')
+    \\  AND (n.nspname = 'public' OR ($1::boolean AND n.nspname <> 'information_schema' AND left(n.nspname, 3) <> 'pg_'))
+    \\ORDER BY n.nspname, r.relname, a.attnum
 ;
 
 /// Moved to `pg_catalog` (unlike the other introspection queries, still on

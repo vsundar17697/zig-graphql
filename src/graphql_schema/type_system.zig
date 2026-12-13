@@ -748,7 +748,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped != null);
         try buildBoolExp(allocator, &ts, schema_model, collection_name, object_type);
         try buildOrderBy(allocator, &ts, schema_model, collection_name, object_type, scoped);
-        if (scoped == null) {
+        if (scoped == null and !collection.read_only) {
             try buildMutationInputs(allocator, &ts, collection_name, object_type);
             try buildConflictInput(allocator, &ts, collection_name, collection, object_type);
             try buildMutationResponse(allocator, &ts, collection_name);
@@ -807,6 +807,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
                 try appendInsertOne(allocator, &mutation_fields, &ts, schema_model, procedure.collection);
         }
         for (collection_names) |collection_name| {
+            if (schema_model.collections.get(collection_name).?.read_only) continue;
             for ([_][]const u8{ "update", "delete" }) |prefix| {
                 const name = try concatName(allocator, "{s}_{s}", .{ prefix, collection_name });
                 const procedure = try schema.resolveProcedure(schema_model, name);

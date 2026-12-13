@@ -78,6 +78,17 @@ const SCALAR_TYPES = [_]model.ScalarType{
     .{ .name = "jsonb", .comparison_operators = &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.jsonb_operators) },
 };
 
+/// The scalar an enum column takes: its type's name, when that can be one.
+fn enumScalarName(pg_type: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, pg_type, "enum:")) return null;
+    const name = pg_type["enum:".len..];
+    if (name.len == 0 or !model.isEnumScalar(name) or std.mem.startsWith(u8, name, "__")) return null;
+    for (name, 0..) |byte, index| {
+        if (byte != '_' and !std.ascii.isAlphabetic(byte) and (index == 0 or !std.ascii.isDigit(byte))) return null;
+    }
+    return name;
+}
+
 fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, pg_type, "uuid")) return "uuid";
     if (std.mem.eql(u8, pg_type, "jsonb")) return "jsonb";
@@ -173,7 +184,9 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     for (rows.columns) |col| {
         const name = (findCollection(&schema, col.schema_name, col.table_name)) orelse continue;
         const object_type = schema.object_types.getPtr(name).?;
-        const scalar_name = pgTypeToScalarName(col.pg_type) orelse {
+        const enumeration = enumScalarName(col.pg_type);
+        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
+        const scalar_name = enumeration orelse pgTypeToScalarName(col.pg_type) orelse {
             if (tracking.report_unsupported) |report| {
                 const collection = schema.collections.get(name).?;
                 report(.{ .schema_name = collection.db_schema, .table_name = collection.db_table }, col);
@@ -190,6 +203,14 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     }
 
     if (unsupported) return Error.UnknownPgType;
+
+    var relations = schema.collections.valueIterator();
+    while (relations.next()) |collection| {
+        const fields = schema.object_types.get(collection.object_type).?.fields.values();
+        collection.read_only = fields.len > 0 and for (fields) |field| {
+            if (!field.is_generated) break false;
+        } else true;
+    }
 
     if (rows.primary_keys.len > 0) {
         var pk_columns: std.StringHashMapUnmanaged(std.ArrayListUnmanaged([]const u8)) = .{};
