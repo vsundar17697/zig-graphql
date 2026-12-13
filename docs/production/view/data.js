@@ -2158,6 +2158,14 @@ const project = {
    "lesson": "A function read is its table's query over another source, so row rules need no second path; computed fields, native queries, logical models, webhooks and importer conversion remain",
    "link": "../../test/function/function_compare.py",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Computed fields: `function_compare.py` matches v2 across admin and two roles for selection, filtering, ordering, aggregates, arguments, row-returning fields, function roots and mutation returning (72 calls, 3 documented differences)",
+   "lesson": "A plain computed field is a column of the table's source, so existing filter, order and permission paths apply; fields with arguments are not aggregated and rows are not filtered by returned rows",
+   "link": "../../test/function/function_compare.py",
+   "id": "G3.07"
   }
  ],
  "reference": [

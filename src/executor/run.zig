@@ -147,6 +147,10 @@ fn countRows(query: *const ndc_ir.Query, row_set: std.json.Value, budget: *usize
             const child = row.object.get(field.key_ptr.*) orelse continue;
             if (child == .object) try countRows(relationship.query, child, budget);
         },
+        .computed => |computed| if (computed.query) |nested| for (rows) |row| {
+            const child = row.object.get(field.key_ptr.*) orelse continue;
+            if (child == .object) try countRows(nested, child, budget);
+        },
         else => {},
     };
 }

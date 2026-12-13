@@ -341,6 +341,10 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
         // function does.
         if (std.mem.eql(u8, sub_field.name, "__typename")) continue;
 
+        if (schema_model.collections.get(collection).?.computedField(sub_field.name)) |computed| if (!computed.isColumn()) {
+            try query.fields.put(allocator, sub_field.responseKey(), .{ .computed = try lowerComputed(allocator, sub_field, computed, schema_model) });
+            continue;
+        };
         if (!sub_field.hasSelection()) {
             try query.fields.put(allocator, sub_field.responseKey(), try columnField(allocator, sub_field));
             continue;
@@ -601,9 +605,21 @@ fn lowerFunctionField(allocator: std.mem.Allocator, root: ast.Field, found: sche
     else
         try lowerField(allocator, field, function.collection, schema_model);
 
+    const arguments = try functionArguments(allocator, supplied, function.arguments);
+    query.function = .{
+        .schema = function.db_schema,
+        .name = function.db_name,
+        .arguments = arguments,
+        .session_argument = function.session_argument,
+    };
+    return query;
+}
+
+/// The call `args` describes, checked against what the function declares.
+fn functionArguments(allocator: std.mem.Allocator, supplied: []const ast.ObjectField, declared_arguments: []const schema.Function.Argument) Error![]const ndc_ir.FunctionCall.Argument {
     var arguments: std.ArrayListUnmanaged(ndc_ir.FunctionCall.Argument) = .empty;
     for (supplied) |entry| {
-        const declared = for (function.arguments) |argument| {
+        const declared = for (declared_arguments) |argument| {
             if (std.mem.eql(u8, argument.name, entry.name)) break argument;
         } else return Error.InvalidArgumentType;
         try arguments.append(allocator, .{
@@ -612,19 +628,41 @@ fn lowerFunctionField(allocator: std.mem.Allocator, root: ast.Field, found: sche
             .scalar_type = declared.scalar_type,
         });
     }
-    for (function.arguments) |argument| {
+    for (declared_arguments) |argument| {
         if (argument.has_default) continue;
         for (arguments.items) |given| {
             if (std.mem.eql(u8, given.name, argument.name)) break;
         } else return Error.InvalidArgumentType;
     }
-    query.function = .{
-        .schema = function.db_schema,
-        .name = function.db_name,
-        .arguments = arguments.items,
-        .session_argument = function.session_argument,
+    return arguments.items;
+}
+
+fn lowerComputed(allocator: std.mem.Allocator, field: ast.Field, computed: schema.ComputedField, schema_model: *const schema.SchemaModel) Error!ndc_ir.ComputedSelection {
+    var others: std.ArrayListUnmanaged(ast.Argument) = .empty;
+    var supplied: []const ast.ObjectField = &.{};
+    for (field.arguments) |argument| {
+        if (!std.mem.eql(u8, argument.name, "args")) {
+            try others.append(allocator, argument);
+        } else if (argument.value == .object) {
+            supplied = argument.value.object;
+        } else return Error.InvalidArgumentType;
+    }
+    var query: ?*ndc_ir.Query = null;
+    if (computed.rows) |target| {
+        var rest = field;
+        rest.arguments = others.items;
+        query = try allocator.create(ndc_ir.Query);
+        query.?.* = try lowerField(allocator, rest, target, schema_model);
+    } else if (others.items.len != 0 or field.hasSelection()) return Error.InvalidArgumentType;
+    return .{
+        .call = .{
+            .schema = computed.db_schema,
+            .name = computed.db_name,
+            .arguments = try functionArguments(allocator, supplied, computed.arguments),
+        },
+        .scalar_type = computed.scalar_type,
+        .query = query,
     };
-    return query;
 }
 
 pub const RootQuery = struct {

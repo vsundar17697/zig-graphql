@@ -34,6 +34,9 @@ pub const ColumnRef = struct {
     table_alias: []const u8,
     column: []const u8,
     as_text: bool = false,
+    /// Not a column but this function of the aliased row, where no source
+    /// computes it: the table a mutation writes.
+    call: ?struct { schema: []const u8, name: []const u8 } = null,
 };
 
 pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext };
@@ -135,7 +138,15 @@ pub const TableRef = struct {
     written: bool = false,
     /// `table` is a function returning rows, called with these arguments.
     function: ?[]const FunctionArgument = null,
+    /// The function's first argument, when it computes from a parent row.
+    function_row: ?ColumnRef = null,
+    /// The table's computed fields: the source then offers each one that reads
+    /// like a column, and the whole row as `row_column` for the others.
+    computed: []const @import("schema").ComputedField = &.{},
 };
+
+pub const row_column = "__pg_gql_row";
+pub const row_alias = "__pg_gql";
 
 pub const FunctionArgument = struct { name: []const u8, value: Value };
 
@@ -164,6 +175,8 @@ pub const RelationshipItem = struct {
 
 pub const SelectItem = union(enum) {
     column: ColumnItem,
+    /// A function of the row, with arguments.
+    call: CallItem,
     relationship: RelationshipItem,
 };
 
@@ -296,3 +309,13 @@ test "ast types are plain data, no behavior to test directly" {
     };
     try std.testing.expectEqualStrings("album", select.from.table);
 }
+
+pub const CallItem = struct {
+    schema: []const u8,
+    name: []const u8,
+    row: ColumnRef,
+    arguments: []const FunctionArgument,
+    alias: []const u8,
+    /// Read as text: an exact decimal, or an array.
+    stringify: bool = false,
+};

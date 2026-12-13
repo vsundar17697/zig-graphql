@@ -559,8 +559,8 @@ fn buildAggregateTypes(allocator: std.mem.Allocator, ts: *TypeSystem, collection
 
 fn buildSelectColumnEnum(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8, object_type: schema.ObjectType) Error!void {
     var columns: std.ArrayListUnmanaged([]const u8) = .empty;
-    for (object_type.fields.keys()) |name| {
-        if (isEnumValue(name)) try columns.append(allocator, name);
+    for (object_type.fields.keys(), object_type.fields.values()) |name, field| {
+        if (!field.computed and isEnumValue(name)) try columns.append(allocator, name);
     }
     if (columns.items.len == 0) return;
     const type_name = try concatName(allocator, "{s}_select_column", .{collection_name});
@@ -644,6 +644,19 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
                 },
             }
         }
+    }
+
+    const computed = if (schema_model.collections.get(collection_name)) |found| found.computed else &.{};
+    for (computed) |field| {
+        if (field.isColumn() or !isGraphQLSafeName(field.name)) continue;
+        var arguments: std.ArrayListUnmanaged(FieldArgument) = .empty;
+        const input_name = try std.fmt.allocPrint(allocator, "{s}_{s}_args", .{ field.name, collection_name });
+        if (try argsArgument(allocator, ts, input_name, field.arguments)) |argument| try arguments.append(allocator, argument);
+        const field_type = if (field.rows) |target| rows: {
+            try arguments.appendSlice(allocator, try collectionArguments(allocator, ts, target));
+            break :rows try listOf(allocator, try nonNull(allocator, named(target)));
+        } else try columnType(allocator, .{ .scalar_type = field.scalar_type, .nullable = true });
+        try fields.append(allocator, .{ .name = field.name, .type = field_type, .arguments = arguments.items });
     }
 
     try ts.register(allocator, collection_name, .{ .object = .{ .name = collection_name, .fields = try fields.toOwnedSlice(allocator) } });
@@ -895,22 +908,26 @@ fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaMod
     return ts;
 }
 
+/// The `args` argument of a function that takes any, registering its type.
+fn argsArgument(allocator: std.mem.Allocator, ts: *TypeSystem, input_name: []const u8, declared: []const schema.Function.Argument) Error!?FieldArgument {
+    if (declared.len == 0) return null;
+    const inputs = try allocator.alloc(InputField, declared.len);
+    var required = false;
+    for (declared, inputs) |argument, *input| {
+        input.* = .{ .name = argument.name, .type = try operandScalar(allocator, ts, argument.scalar_type) };
+        required = required or !argument.has_default;
+    }
+    try ts.register(allocator, input_name, .{ .input_object = .{ .name = input_name, .fields = inputs } });
+    return .{ .name = "args", .type = if (required) try nonNull(allocator, named(input_name)) else named(input_name) };
+}
+
 /// The root fields of tracked functions: query ones, or mutation ones.
 fn appendFunctions(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged(ObjectField), ts: *TypeSystem, schema_model: *const schema.SchemaModel, mutation: bool, scoped: ?[]const []const u8) Error!void {
     for (schema_model.functions.keys(), schema_model.functions.values()) |name, function| {
         if (function.mutation != mutation or !isGraphQLSafeName(name)) continue;
         var arguments: std.ArrayListUnmanaged(FieldArgument) = .empty;
-        if (function.arguments.len != 0) {
-            const inputs = try allocator.alloc(InputField, function.arguments.len);
-            var required = false;
-            for (function.arguments, inputs) |argument, *input| {
-                input.* = .{ .name = argument.name, .type = try operandScalar(allocator, ts, argument.scalar_type) };
-                required = required or !argument.has_default;
-            }
-            const input_name = try concatName(allocator, "{s}_args", .{name});
-            try ts.register(allocator, input_name, .{ .input_object = .{ .name = input_name, .fields = inputs } });
-            try arguments.append(allocator, .{ .name = "args", .type = if (required) try nonNull(allocator, named(input_name)) else named(input_name) });
-        }
+        if (try argsArgument(allocator, ts, try concatName(allocator, "{s}_args", .{name}), function.arguments)) |argument|
+            try arguments.append(allocator, argument);
         try arguments.appendSlice(allocator, try collectionArguments(allocator, ts, function.collection));
         const row = named(function.collection);
         try fields.append(allocator, .{

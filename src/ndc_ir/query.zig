@@ -45,14 +45,27 @@ pub const RelationshipField = struct {
     }
 };
 
+/// A computed field that is not read like a column: a value computed with
+/// arguments, or the rows `query` reads from the function of the parent row.
+pub const ComputedSelection = struct {
+    call: FunctionCall,
+    scalar_type: []const u8 = "",
+    query: ?*Query = null,
+};
+
 pub const Field = union(enum) {
     column: ColumnField,
     relationship: RelationshipField,
+    computed: ComputedSelection,
 
     pub fn deinit(self: *Field, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .column => {},
             .relationship => |*r| r.deinit(allocator),
+            .computed => |computed| if (computed.query) |query| {
+                query.deinit(allocator);
+                allocator.destroy(query);
+            },
         }
     }
 };

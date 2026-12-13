@@ -150,6 +150,21 @@ volatile function must be a mutation, and overloaded functions are refused. An
 array argument takes a list or its text form. An operator's call reaches a
 session argument with the `admin` role only, not with request headers.
 
+## Computed fields
+
+`"computed_fields": [{"source": "item", "name": "label", "function": "item_label"}]`
+publishes a function of a table's row as a field of that table. It must be
+`STABLE` or `IMMUTABLE` and take the row first. One that returns a single value
+and takes nothing else reads like a column: it can be selected, filtered,
+ordered and aggregated. One with further arguments takes `args` and can only be
+selected. One that returns rows of a tracked table is a list, with that table's
+arguments and permissions. A role lists value fields among its `columns`; a
+row-returning field needs only the role's grant on the table it returns.
+
+Unlike v2, fields with arguments are not aggregated, sums and averages type a
+computed number as they do a column, rows cannot be filtered by the rows a
+computed field returns, and computed fields take no session argument.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

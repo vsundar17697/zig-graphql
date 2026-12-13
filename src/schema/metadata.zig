@@ -67,6 +67,7 @@ pub const Metadata = struct {
     /// Tracked tables whose rows are an enum's values, as v2's `is_enum`.
     enum_tables: []const []const u8 = &.{},
     functions: []const model.TrackedFunction = &.{},
+    computed_fields: []const model.TrackedComputedField = &.{},
     relationships: []const Relationship = &.{},
     roles: []const Role = &.{},
     endpoints: []const Endpoint = &.{},

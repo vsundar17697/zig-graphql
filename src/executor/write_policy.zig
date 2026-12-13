@@ -329,7 +329,7 @@ fn validateReturning(operation: ndc_ir.MutationOperation, object: schema.ObjectT
             if (!object.fields.contains(column.column) or !contains(grant.columns, column.column))
                 return error.ColumnDenied;
         },
-        .relationship => return error.UnsupportedPolicyQuery,
+        .relationship, .computed => return error.UnsupportedPolicyQuery,
     };
 }
 

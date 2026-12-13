@@ -78,6 +78,11 @@ pub const FunctionRow = struct {
     position: u32 = 0,
     argument_name: []const u8 = "",
     argument_type: []const u8 = "",
+    /// The result's type, encoded as `argument_type` is, when it is not a row.
+    return_type: []const u8 = "",
+    /// Set for an argument that is a table's row.
+    argument_table_schema: []const u8 = "",
+    argument_table: []const u8 = "",
 };
 
 pub const IntrospectionRows = struct {
@@ -90,7 +95,7 @@ pub const IntrospectionRows = struct {
     functions: []const FunctionRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource } || std.mem.Allocator.Error;
 
 const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
@@ -153,6 +158,7 @@ pub const Tracking = struct {
     /// Tracked tables whose rows name an enum's values, as `tables` names them.
     enum_tables: []const []const u8 = &.{},
     functions: []const model.TrackedFunction = &.{},
+    computed_fields: []const model.TrackedComputedField = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
 };
 
@@ -269,6 +275,79 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
     }
 }
 
+/// The API type of a function's value or argument, as `functions_query`
+/// encodes it. An array argument keeps PostgreSQL's name, as v2 types it.
+fn functionScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, pg_type: []const u8) Error!?[]const u8 {
+    const enumeration = enumScalarName(pg_type);
+    if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
+    return enumeration orelse pgTypeToScalarName(pg_type);
+}
+
+fn argumentScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, pg_type: []const u8) Error![]const u8 {
+    if (std.mem.startsWith(u8, pg_type, "_") and isName(pg_type)) return pg_type;
+    return try functionScalar(allocator, schema, pg_type) orelse Error.UnsupportedFunction;
+}
+
+fn applyComputedField(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, tracked: model.TrackedComputedField) Error!void {
+    const table = for (rows.tables) |table| {
+        if (matchesTracking(tracked.source, table)) break table;
+    } else return Error.UnknownComputedSource;
+    const source = findCollection(schema, table.schema_name, table.table_name) orelse return Error.UnknownComputedSource;
+
+    var matching: std.ArrayListUnmanaged(FunctionRow) = .empty;
+    for (rows.functions) |row| {
+        if (matchesTracking(tracked.function, .{ .schema_name = row.schema_name, .table_name = row.function_name })) try matching.append(allocator, row);
+    }
+    if (matching.items.len == 0) return Error.UnknownTrackedFunction;
+    const first = matching.items[0];
+    if (first.overloads != 1) return Error.OverloadedFunction;
+    // A computed field is read by queries, which must not write.
+    if (first.is_volatile) return Error.VolatileFunction;
+
+    var computed: model.ComputedField = .{ .name = tracked.name, .db_schema = first.schema_name, .db_name = first.function_name };
+    var arguments: std.ArrayListUnmanaged(model.Function.Argument) = .empty;
+    var takes_row = false;
+    for (matching.items) |row| {
+        if (row.position == 1) {
+            takes_row = std.mem.eql(u8, row.argument_table_schema, table.schema_name) and
+                std.mem.eql(u8, row.argument_table, table.table_name);
+            continue;
+        }
+        if (row.position == 0) continue;
+        if (!isName(row.argument_name)) return Error.UnsupportedFunction;
+        try arguments.append(allocator, .{
+            .name = row.argument_name,
+            .scalar_type = try argumentScalar(allocator, schema, row.argument_type),
+            .has_default = row.position > row.arguments - row.defaults,
+        });
+    }
+    if (!takes_row) return Error.UnsupportedFunction;
+    computed.arguments = arguments.items;
+
+    if (first.return_table.len != 0) {
+        computed.rows = findCollection(schema, first.return_schema, first.return_table) orelse return Error.UnsupportedFunction;
+    } else {
+        if (first.returns_set) return Error.UnsupportedFunction;
+        // As v2, only a single value of a base type, or rows.
+        computed.scalar_type = try functionScalar(allocator, schema, first.return_type) orelse return Error.UnsupportedFunction;
+    }
+
+    const collection = schema.collections.getPtr(source).?;
+    const object = schema.object_types.getPtr(collection.object_type).?;
+    if (!isName(tracked.name) or object.fields.contains(tracked.name) or collection.computedField(tracked.name) != null)
+        return Error.DuplicateColumnName;
+    const all = try allocator.alloc(model.ComputedField, collection.computed.len + 1);
+    @memcpy(all[0..collection.computed.len], collection.computed);
+    all[collection.computed.len] = computed;
+    collection.computed = all;
+    if (computed.isColumn()) try object.fields.put(allocator, tracked.name, .{
+        .scalar_type = computed.scalar_type,
+        .nullable = true,
+        .is_generated = true,
+        .computed = true,
+    });
+}
+
 pub fn matchesFunction(name: []const u8, row: FunctionRow) bool {
     return matchesTracking(name, .{ .schema_name = row.schema_name, .table_name = row.function_name });
 }
@@ -279,6 +358,7 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
     if (matching.items.len == 0) return Error.UnknownTrackedFunction;
     const first = matching.items[0];
     if (first.overloads != 1) return Error.OverloadedFunction;
+    if (first.return_table.len == 0) return Error.UnsupportedFunction;
     const collection = findCollection(schema, first.return_schema, first.return_table) orelse return Error.UnsupportedFunction;
     const mutation = tracked.exposed_as == .mutation;
     // A volatile function may write, which a query must not.
@@ -289,10 +369,7 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
     for (matching.items) |row| {
         if (row.position == 0) continue;
         if (!isName(row.argument_name)) return Error.UnsupportedFunction;
-        const array = std.mem.startsWith(u8, row.argument_type, "_") and isName(row.argument_type);
-        const enumeration = enumScalarName(row.argument_type);
-        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
-        const scalar = if (array) row.argument_type else enumeration orelse pgTypeToScalarName(row.argument_type) orelse return Error.UnsupportedFunction;
+        const scalar = try argumentScalar(allocator, schema, row.argument_type);
         if (tracked.session_argument) |wanted| if (std.mem.eql(u8, wanted, row.argument_name)) {
             if (!model.isJsonScalar(scalar)) return Error.InvalidSessionArgument;
             session_found = true;
@@ -433,6 +510,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
 
     for (tracking.enum_tables) |entry| try applyEnumTable(allocator, &schema, rows, entry);
     for (tracking.functions) |tracked| try applyFunction(allocator, &schema, rows, tracked);
+    for (tracking.computed_fields) |tracked| try applyComputedField(allocator, &schema, rows, tracked);
     return schema;
 }
 
@@ -960,4 +1038,37 @@ test "a tracked function must be one a caller can use safely" {
     try std.testing.expectEqual(@as(usize, 1), find.arguments.len);
     try std.testing.expectEqualStrings("_int4", find.arguments[0].scalar_type);
     try std.testing.expect(find.arguments[0].has_default);
+}
+
+test "a computed field must read one row of its table and only that" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tables = [_]TableRow{.{ .schema_name = "public", .table_name = "item" }};
+    const columns = [_]ColumnRow{.{ .table_name = "item", .column_name = "id", .pg_type = "integer", .nullable = false }};
+    const row: FunctionRow = .{ .function_name = "label", .return_table = "", .return_type = "text", .returns_set = false, .arguments = 1, .position = 1, .argument_table_schema = "public", .argument_table = "item" };
+    var volatile_row = row;
+    volatile_row.function_name = "writes";
+    volatile_row.is_volatile = true;
+    var other = row;
+    other.function_name = "other";
+    other.argument_table = "elsewhere";
+    var list = row;
+    list.function_name = "list";
+    list.return_type = "_text";
+    const rows: IntrospectionRows = .{ .tables = &tables, .columns = &columns, .functions = &.{ row, volatile_row, other, list } };
+    const cases = [_]struct { model.TrackedComputedField, Error }{
+        .{ .{ .source = "missing", .name = "x", .function = "label" }, Error.UnknownComputedSource },
+        .{ .{ .source = "item", .name = "x", .function = "missing" }, Error.UnknownTrackedFunction },
+        .{ .{ .source = "item", .name = "x", .function = "writes" }, Error.VolatileFunction },
+        .{ .{ .source = "item", .name = "x", .function = "other" }, Error.UnsupportedFunction },
+        .{ .{ .source = "item", .name = "x", .function = "list" }, Error.UnsupportedFunction },
+        .{ .{ .source = "item", .name = "id", .function = "label" }, Error.DuplicateColumnName },
+    };
+    for (cases) |case| {
+        try std.testing.expectError(case[1], buildTracked(a, rows, .{ .computed_fields = &.{case[0]} }));
+    }
+    const schema = try buildTracked(a, rows, .{ .computed_fields = &.{.{ .source = "item", .name = "title", .function = "label" }} });
+    const field = schema.object_types.get("item").?.fields.get("title").?;
+    try std.testing.expect(field.computed and field.is_generated);
 }

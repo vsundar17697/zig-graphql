@@ -42,6 +42,24 @@ END $$;
 CREATE FUNCTION add_note(b text) RETURNS note LANGUAGE sql VOLATILE
     AS $$ INSERT INTO note (body) VALUES (b) RETURNING * $$;
 """
+SEED += """
+CREATE FUNCTION item_label(i item) RETURNS text LANGUAGE sql STABLE AS $$ SELECT i.name || ':' || coalesce(i.price, 0) $$;
+CREATE FUNCTION item_double(i item) RETURNS bigint LANGUAGE sql STABLE AS $$ SELECT i.price * 2::bigint $$;
+CREATE FUNCTION item_scaled(i item, factor int DEFAULT 2) RETURNS int LANGUAGE sql STABLE AS $$ SELECT i.price * factor $$;
+CREATE FUNCTION item_half(i item) RETURNS numeric LANGUAGE sql STABLE AS $$ SELECT i.price / 2.0 $$;
+CREATE FUNCTION maker_cheap(m maker, below int) RETURNS SETOF item LANGUAGE sql STABLE
+    AS $$ SELECT * FROM item WHERE maker_id = m.id AND price < below ORDER BY id $$;
+CREATE FUNCTION maker_first(m maker) RETURNS item LANGUAGE sql STABLE
+    AS $$ SELECT * FROM item WHERE maker_id = m.id ORDER BY id LIMIT 1 $$;
+"""
+COMPUTED = [
+    {"source": "item", "name": "label", "function": "item_label"},
+    {"source": "item", "name": "double", "function": "item_double"},
+    {"source": "item", "name": "scaled", "function": "item_scaled"},
+    {"source": "item", "name": "half", "function": "item_half"},
+    {"source": "maker", "name": "cheap", "function": "maker_cheap"},
+    {"source": "maker", "name": "first", "function": "maker_first"},
+]
 FUNCTIONS = [
     {"name": "search_item"}, {"name": "all_items"}, {"name": "cheap_items"}, {"name": "first_item"},
     {"name": "my_items", "session_argument": "hasura_session"}, {"name": "picked"},
@@ -51,9 +69,10 @@ METADATA = {
     "version": 1,
     "tables": ["maker", "item", "note"],
     "functions": FUNCTIONS,
+    "computed_fields": COMPUTED,
     "roles": [
         {"name": "user", "functions": ["add_item"], "select": [
-            {"collection": "item", "columns": ["id", "name", "price"], "allow_aggregates": True,
+            {"collection": "item", "columns": ["id", "name", "price", "label", "scaled"], "allow_aggregates": True,
              "predicate": {"owner": {"_eq": {"session": "x-hasura-user"}}}},
         ]},
         {"name": "reader", "select": [{"collection": "item", "columns": ["id", "name"],
@@ -68,13 +87,19 @@ def configure(metadata, admin):
     # pg-gql derives this relationship from the foreign key; v2 must be told.
     admin({"type": "pg_create_object_relationship", "args": {
         "source": "default", "table": "item", "name": "maker", "using": {"foreign_key_constraint_on": "maker_id"}}})
+    for field in metadata["computed_fields"]:
+        admin({"type": "pg_add_computed_field", "args": {
+            "source": "default", "table": field["source"], "name": field["name"],
+            "definition": {"function": field["function"]}}})
     for function in metadata["functions"]:
         configuration = {k: v for k, v in function.items() if k != "name"}
         admin({"type": "pg_track_function", "args": {
             "source": "default", "function": function["name"], "configuration": configuration}})
     for role in metadata["roles"]:
         for grant in role["select"]:
-            permission = {"columns": grant["columns"], "allow_aggregations": grant.get("allow_aggregates", False),
+            computed = [c["name"] for c in metadata["computed_fields"] if c["source"] == grant["collection"]]
+            permission = {"columns": [c for c in grant["columns"] if c not in computed],
+                          "computed_fields": [c for c in grant["columns"] if c in computed], "allow_aggregations": grant.get("allow_aggregates", False),
                           "filter": {"owner": {"_eq": "x-hasura-user"}} if role["name"] == "user" else {"id": {"_gt": 1}}}
             if "limit" in grant:
                 permission["limit"] = grant["limit"]
@@ -129,6 +154,25 @@ case("write", 'mutation { add_item(args: {n: "fig", p: 7}) { id name maker { nam
 case("write single", 'mutation { add_note(args: {b: "hello"}) { id body } }')
 case("write filtered", 'mutation { add_item(args: {n: "plum", p: 8}, where: {price: {_lt: 0}}) { id } }')
 case("failed write rolls back", 'mutation { a: add_item(args: {n: "lime", p: 1}) { id } b: add_item(args: {n: "bad", p: -1}) { id } }')
+for role, headers in (("admin", None), ("user", USER), ("reader", READER)):
+    case(f"{role} computed", "{ item(order_by: {id: asc}) { id label } }", headers)
+    case(f"{role} computed filter", '{ item(where: {label: {_like: "%a%"}}, order_by: {label: desc}) { id } }', headers)
+    case(f"{role} computed args", "{ item(order_by: {id: asc}) { scaled s: scaled(args: {factor: 3}) } }", headers)
+    case(f"{role} computed ungranted", "{ item(order_by: {id: asc}) { double } }", headers)
+case("computed values", "{ item(order_by: {half: desc_nulls_last}) { double half } }")
+case("computed aggregate", "{ item_aggregate { aggregate { count max { label double } min { label } sum { double } } nodes { label } } }")
+case("computed rows", "{ maker(order_by: {id: asc}) { name cheap(args: {below: 6}) { name label } first { id scaled } } }")
+case("computed rows filtered", '{ maker(order_by: {id: asc}) { cheap(args: {below: 99}, where: {label: {_neq: "apple:3"}}, order_by: {price: desc_nulls_last}, limit: 1) { name } } }')
+case("computed rows without args", "{ maker { cheap { id } } }")
+case("computed rows user", "{ item(order_by: {id: asc}) { label } }", USER)
+case("computed through relationship", '{ item(where: {maker: {name: {_eq: "mill"}}}, order_by: {id: asc}) { label maker { first { label } } } }')
+case("computed on function root", '{ all_items(where: {label: {_like: "%an%"}}) { label scaled(args: {factor: 10}) maker { cheap(args: {below: 4}) { name } } } }')
+case("computed by key", "{ item_by_pk(id: 2) { label double } }")
+case("computed returning", 'mutation { insert_item_one(object: {maker_id: 2, name: "kale", price: 4}) { label scaled maker { first { name } } } }')
+case("computed returning rows", 'mutation { update_item(where: {label: {_eq: "kale:4"}}, _set: {price: 6}) { affected_rows returning { label double } } }')
+case("computed delete", 'mutation { delete_item(where: {label: {_eq: "kale:6"}}) { affected_rows returning { id label } } }')
+case("computed not writable", 'mutation { insert_item_one(object: {maker_id: 1, name: "x", label: "y"}) { id } }')
+case("computed not distinct", "{ item(distinct_on: label) { id } }")
 case("stored", "{ item(order_by: {id: asc}) { name price } note { body } }")
 
 # v2 takes only the text form of an array argument; a list works here too. v2
@@ -140,6 +184,15 @@ DIFFERENT = {
     "admin mine as user": {"my_items": []},
 }
 
+def documented(type_name, field):
+    """Where the computed-field schema knowingly differs: one with arguments is
+    not aggregated, sums and averages keep the column rules, and rows cannot be
+    filtered by the rows a computed field returns."""
+    if type_name.startswith("item_") and type_name.endswith("_fields"):
+        return field == "scaled" or (field == "double" and type_name in ("item_sum_fields", "item_avg_fields"))
+    return (type_name, field) == ("maker_bool_exp", "first")
+
+
 SCHEMA = [("admin", {}), ("user", USER), ("reader", READER)]
 
 
@@ -150,7 +203,10 @@ def schema_differences():
     for role, result in observed.items():
         types = {engine: {t["name"]: t for t in result[engine]["body"]["data"]["__schema"]["types"]}
                  for engine in ("hasura", "zig")}
-        for name in ("query_root", "mutation_root", *(n for n in types["hasura"] if n.endswith("_args"))):
+        row_types = [t + s for t in ("item", "maker") for s in (
+            "", "_bool_exp", "_order_by", "_max_fields", "_min_fields", "_sum_fields", "_avg_fields", "_select_column",
+            "_insert_input", "_set_input", "_inc_input")]
+        for name in ("query_root", "mutation_root", *row_types, *(n for n in types["hasura"] if n.endswith("_args"))):
             v2 = surface_compare.members(types["hasura"].get(name, {}))
             ours = surface_compare.members(types["zig"].get(name, {}))
             functions = [f["name"] for f in FUNCTIONS]
@@ -158,6 +214,12 @@ def schema_differences():
                 wanted = functions + [f + "_aggregate" for f in functions]
                 v2 = {k: v for k, v in v2.items() if k in wanted}
                 ours = {k: v for k, v in ours.items() if k in wanted}
+            elif name in row_types:
+                wanted = [c["name"] for c in COMPUTED]
+                v2 = {k: v for k, v in v2.items() if k in wanted}
+                ours = {k: v for k, v in ours.items() if k in wanted}
+            v2 = {k: v for k, v in v2.items() if not documented(name, k)}
+            ours = {k: v for k, v in ours.items() if not documented(name, k)}
             if v2 != ours:
                 failed.append((role, name, {k: (v2.get(k), ours.get(k))
                                             for k in v2.keys() | ours.keys() if v2.get(k) != ours.get(k)}))

@@ -48,7 +48,7 @@ fn objectArgument(operation: *const ndc_ir.MutationOperation, key: []const u8) E
 }
 
 fn tableRefFor(collection: schema.Collection) ast.TableRef {
-    return .{ .schema = collection.db_schema, .table = collection.db_table, .alias = collection.db_table, .columns = collection.columns };
+    return .{ .schema = collection.db_schema, .table = collection.db_table, .alias = collection.db_table, .columns = collection.columns, .computed = collection.computed };
 }
 
 /// Statements are built with API column names. What names a column of the
@@ -89,6 +89,11 @@ fn databaseNames(allocator: std.mem.Allocator, names: []const []const u8, collec
 }
 
 fn databaseRef(ref: ast.ColumnRef, alias: []const u8, collection: schema.Collection) ast.ColumnRef {
+    if (std.mem.eql(u8, ref.table_alias, alias)) if (collection.computedField(ref.column)) |field| if (field.isColumn()) {
+        var computed = ref;
+        computed.call = .{ .schema = field.db_schema, .name = field.db_name };
+        return computed;
+    };
     if (!std.mem.eql(u8, ref.table_alias, alias)) return ref;
     return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column), .as_text = ref.as_text };
 }
@@ -500,7 +505,7 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
                 .array = if (object.fields.get(c.column)) |field| field.array else false,
             },
-            .relationship => return Error.UnsupportedReturningField,
+            .relationship, .computed => return Error.UnsupportedReturningField,
         };
     }
     return out;
@@ -552,7 +557,7 @@ pub fn translateMutation(
 
     const stmt = try allocator.create(ast.MutationStatement);
     stmt.* = .{
-        .op = if (collection.columns.len == 0) op else try databaseColumns(allocator, op, collection),
+        .op = if (collection.columns.len == 0 and collection.computed.len == 0) op else try databaseColumns(allocator, op, collection),
         .returning = returning,
         .rows = operation.returning.len != 0 or operation.wants_rows,
         .post_check = if (operation.post_check) |expr|

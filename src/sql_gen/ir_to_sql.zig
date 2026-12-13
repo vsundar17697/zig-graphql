@@ -311,7 +311,7 @@ pub fn translateExpr(
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias, .columns = target_collection.columns },
+                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias, .columns = target_collection.columns, .computed = target_collection.computed },
                 .where = if (conjuncts.items.len > 0) .{ .and_ = try conjuncts.toOwnedSlice(allocator) } else null,
             };
             return .{ .exists = sub_select };
@@ -334,7 +334,7 @@ pub fn translateExpr(
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns },
+                .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed },
                 .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
             };
             const aggregate = try allocator.create(ast.AggregateExists);
@@ -415,7 +415,7 @@ fn translateOrderValue(
     }
     const related = try allocator.create(ast.RelatedOrder);
     related.* = .{
-        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns },
+        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed },
         .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
         .value = try translateOrderValue(allocator, query, model, element, rel.target_collection, target_alias, depth + 1),
         .aggregate_limit = if (is_aggregate_target) element.aggregate_limit else null,
@@ -463,7 +463,7 @@ fn ensureColumnAvailable(
     for (items.items) |item| {
         switch (item) {
             .column => |c| if (!c.stringify and std.mem.eql(u8, c.column.column, column_name)) return c.alias,
-            .relationship => {},
+            .relationship, .call => {},
         }
     }
     var support_alias = column_name;
@@ -473,6 +473,7 @@ fn ensureColumnAvailable(
             const existing = switch (item) {
                 .column => |column| column.alias,
                 .relationship => |relationship| relationship.alias,
+                .call => |call| call.alias,
             };
             if (std.mem.eql(u8, existing, support_alias)) break;
         } else break;
@@ -556,6 +557,42 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     .single_row = rel.relationship_type == .object,
                 } });
             },
+            .computed => |computed| {
+                const row: ast.ColumnRef = .{ .table_alias = alias, .column = ast.row_column };
+                const nested = computed.query orelse {
+                    try items.append(allocator, .{ .call = .{
+                        .schema = computed.call.schema,
+                        .name = computed.call.name,
+                        .row = row,
+                        .arguments = try functionArguments(allocator, computed.call),
+                        .alias = field_alias,
+                        .stringify = std.mem.eql(u8, computed.scalar_type, "numeric"),
+                    } });
+                    continue;
+                };
+                const target_alias = nestedAlias(nested.collection, alias);
+                const nested_rsq = try translateWithAlias(allocator, nested, schema_model, target_alias);
+                const select = try allocator.create(ast.Select);
+                select.* = nested_rsq.select.*;
+                const target = schema_model.collections.get(nested.collection).?;
+                select.from = .{
+                    .schema = computed.call.schema,
+                    .table = computed.call.name,
+                    .alias = target_alias,
+                    .columns = target.columns,
+                    .computed = target.computed,
+                    .function = try functionArguments(allocator, computed.call),
+                    .function_row = row,
+                };
+                const joined = try allocator.create(ast.RowSetQuery);
+                joined.* = nested_rsq.*;
+                joined.select = select;
+                try items.append(allocator, .{ .relationship = .{
+                    .alias = field_alias,
+                    .subquery = joined,
+                    .single_row = false,
+                } });
+            },
         }
     }
 
@@ -568,6 +605,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         out.* = switch (item) {
             .column => |c| c.alias,
             .relationship => |r| r.alias,
+            .call => |c| c.alias,
         };
     }
 
@@ -621,9 +659,9 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
     select.* = .{
         .items = try items.toOwnedSlice(allocator),
         .from = if (query.function) |call|
-            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .function = try functionArguments(allocator, call) }
+            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .computed = collection.computed, .function = try functionArguments(allocator, call) }
         else
-            .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns },
+            .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns, .computed = collection.computed },
         .where = where,
         .order_by = order_by,
         .distinct_on = distinct_on,

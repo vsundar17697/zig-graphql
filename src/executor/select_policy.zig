@@ -160,8 +160,9 @@ const Planner = struct {
     fn query(self: Planner, input: *const ndc_ir.Query, grant: Grant, depth: usize) Error!ndc_ir.Query {
         if (depth >= 64) return Error.UnsupportedPolicyQuery;
         const object = try self.objectFor(grant);
+        const declared = self.schema_model.collections.get(grant.collection) orelse return Error.InvalidGrant;
         for (grant.columns) |column| {
-            if (!object.fields.contains(column)) return Error.InvalidGrant;
+            if (!object.fields.contains(column) and declared.computedField(column) == null) return Error.InvalidGrant;
         }
 
         var authorized = input.*;
@@ -180,6 +181,24 @@ const Planner = struct {
                     const reached = self.grants.get(rel.query.collection) orelse return Error.SelectDenied;
                     child.* = try self.query(rel.query, reached, depth + 1);
                     break :blk .{ .relationship = .{ .relationship = rel.relationship, .query = child } };
+                },
+                .computed => |computed| blk: {
+                    var scoped_computed = computed;
+                    if (computed.query) |nested| {
+                        const reached = self.grants.get(nested.collection) orelse return Error.SelectDenied;
+                        const child = try self.arena.create(ndc_ir.Query);
+                        child.* = try self.query(nested, reached, depth + 1);
+                        scoped_computed.query = child;
+                    } else {
+                        // The role's model holds only the computed fields it was granted.
+                        var granted = false;
+                        for (grant.columns) |name| {
+                            const entry = self.schema_model.collections.get(input.collection).?.computedField(name) orelse continue;
+                            granted = granted or (std.mem.eql(u8, entry.db_schema, computed.call.schema) and std.mem.eql(u8, entry.db_name, computed.call.name));
+                        }
+                        if (!granted) return Error.ColumnDenied;
+                    }
+                    break :blk .{ .computed = scoped_computed };
                 },
             };
             try authorized.fields.put(self.arena, alias, scoped);

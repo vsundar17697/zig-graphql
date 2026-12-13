@@ -45,7 +45,22 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             entry.value_ptr.* = grant;
 
             var projection: schema.ObjectType = .{};
+            // A grant names computed fields among its columns. One that returns
+            // rows needs only the grant on the table it returns.
+            var computed: std.ArrayListUnmanaged(schema.ComputedField) = .empty;
+            for (collection.computed) |declared| {
+                if (declared.rows == null) for (grant.columns) |name| {
+                    if (std.mem.eql(u8, name, declared.name)) try computed.append(arena, declared);
+                };
+                if (declared.rows) |target| for (declaration.select) |other| {
+                    if (std.mem.eql(u8, other.collection, target)) try computed.append(arena, declared);
+                };
+            }
             for (grant.columns) |name| {
+                if (collection.computedField(name)) |declared| {
+                    if (declared.rows != null) return error.InvalidGrant;
+                    if (!declared.isColumn()) continue;
+                }
                 const field = object.fields.get(name) orelse return error.InvalidGrant;
                 const column = try projection.fields.getOrPut(arena, name);
                 if (column.found_existing) return error.DuplicateGrantColumn;
@@ -76,7 +91,9 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
                     .delete = grant.allow_delete,
                 });
             }
-            try visible.collections.put(arena, grant.collection, collection);
+            var scoped_collection = collection;
+            scoped_collection.computed = computed.items;
+            try visible.collections.put(arena, grant.collection, scoped_collection);
             try visible.object_types.put(arena, collection.object_type, projection);
             if (grant.allow_aggregates) try aggregate_collections.append(arena, grant.collection);
         }

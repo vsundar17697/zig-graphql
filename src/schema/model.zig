@@ -76,6 +76,8 @@ pub const ObjectField = struct {
     /// rejects writes to these outright, so `insert_<t>`/`update_<t>_by_pk`
     /// must exclude them entirely, not just mark them optional.
     is_generated: bool = false,
+    /// A computed field: readable only, and no column of the table.
+    computed: bool = false,
 
     pub const NumericKind = enum { integer, float, decimal };
 
@@ -141,6 +143,27 @@ pub const ObjectType = struct {
 
 pub const ColumnName = struct { db: []const u8, api: []const u8 };
 
+/// A field a SQL function computes from a row of its table.
+pub const ComputedField = struct {
+    name: []const u8,
+    db_schema: []const u8,
+    db_name: []const u8,
+    /// Arguments after the row.
+    arguments: []const Function.Argument = &.{},
+    /// The collection whose rows it returns, if it returns rows.
+    /// As v2, these are a list even when the function returns one row.
+    rows: ?[]const u8 = null,
+    /// Of the value, when it returns one.
+    scalar_type: []const u8 = "",
+
+    /// One that takes only the row and returns a value reads like a column.
+    pub fn isColumn(self: ComputedField) bool {
+        return self.rows == null and self.arguments.len == 0;
+    }
+};
+
+pub const TrackedComputedField = struct { source: []const u8, name: []const u8, function: []const u8 };
+
 pub const Collection = struct {
     db_schema: []const u8,
     db_table: []const u8,
@@ -155,6 +178,12 @@ pub const Collection = struct {
     columns: []const ColumnName = &.{},
     /// No column can be written: nothing may insert, update or delete.
     read_only: bool = false,
+    computed: []const ComputedField = &.{},
+
+    pub fn computedField(self: Collection, name: []const u8) ?ComputedField {
+        for (self.computed) |field| if (std.mem.eql(u8, field.name, name)) return field;
+        return null;
+    }
 
     pub fn dbColumn(self: Collection, api: []const u8) []const u8 {
         for (self.columns) |column| if (std.mem.eql(u8, column.api, api)) return column.db;
@@ -228,6 +257,18 @@ pub const SchemaModel = struct {
     /// since a schema-derived relationship and a query's relationship reference are the
     /// same shape (target collection + join columns).
     relationships: std.StringHashMapUnmanaged(ndc_ir.RelationshipMap) = .{},
+
+    /// Whether a root field or a computed field calls this function.
+    pub fn usesFunction(self: *const SchemaModel, db_schema: []const u8, db_name: []const u8) bool {
+        for (self.functions.values()) |function| {
+            if (std.mem.eql(u8, function.db_schema, db_schema) and std.mem.eql(u8, function.db_name, db_name)) return true;
+        }
+        var collections = self.collections.valueIterator();
+        while (collections.next()) |collection| for (collection.computed) |field| {
+            if (std.mem.eql(u8, field.db_schema, db_schema) and std.mem.eql(u8, field.db_name, db_name)) return true;
+        };
+        return false;
+    }
 
     pub const FunctionRoot = struct { function: Function, aggregate: bool };
 

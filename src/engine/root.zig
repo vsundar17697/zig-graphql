@@ -65,6 +65,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .column_names = if (metadata) |config| config.column_names else .{},
         .enum_tables = if (metadata) |config| config.enum_tables else &.{},
         .functions = if (metadata) |config| config.functions else &.{},
+        .computed_fields = if (metadata) |config| config.computed_fields else &.{},
         .report_unsupported = executor.reportUnsupported,
     });
     if (metadata) |config| {
@@ -137,7 +138,7 @@ pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, fie
     if (procedure) |found| if (found.kind == .insert and insertsThrough(visible, found.collection, field))
         return planNested(arena, model, field, found.collection, session);
 
-    const read_back = try readBack(arena, field);
+    const read_back = try readBack(arena, model, field);
     const written = read_back.written;
     var operation = try graphql_parser.lowerMutationFieldWithSchema(arena, written, model);
     if (session) |bound|
@@ -155,9 +156,17 @@ fn singleRow(field: graphql_parser.Field) bool {
         (std.mem.startsWith(u8, field.name, "insert_") and std.mem.endsWith(u8, field.name, "_one"));
 }
 
+/// Whether some table computes a field of this name, so the written columns
+/// alone cannot answer it.
+fn isComputed(model: *const schema.SchemaModel, name: []const u8) bool {
+    var collections = model.collections.valueIterator();
+    while (collections.next()) |collection| if (collection.computedField(name) != null) return true;
+    return false;
+}
+
 /// A returning selection that follows a relationship is read back after the
 /// write, so the write is planned without it.
-fn readBack(arena: std.mem.Allocator, field: graphql_parser.Field) !struct {
+fn readBack(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field) !struct {
     written: graphql_parser.Field,
     selections: []const graphql_parser.Field,
 } {
@@ -165,9 +174,9 @@ fn readBack(arena: std.mem.Allocator, field: graphql_parser.Field) !struct {
     var follows = false;
     for (field.selection_set) |selection| {
         if (single) {
-            if (selection.hasSelection()) follows = true;
+            if (selection.hasSelection() or isComputed(model, selection.name)) follows = true;
         } else for (selection.selection_set) |column| {
-            if (column.hasSelection()) follows = true;
+            if (column.hasSelection() or isComputed(model, column.name)) follows = true;
         }
     }
     if (!follows) return .{ .written = field, .selections = &.{} };
@@ -329,7 +338,7 @@ fn planNested(arena: std.mem.Allocator, model: *const schema.SchemaModel, field:
     if (field.arguments.len != @as(usize, if (argumentNamed(field, "on_conflict") == null) 1 else 2)) return error.InvalidArgumentType;
 
     // Each row returns the top columns asked for, in mutation-response form.
-    const read_back = try readBack(arena, field);
+    const read_back = try readBack(arena, model, field);
     var returning: []const graphql_parser.Field = read_back.written.selection_set;
     if (single) {
         if (returning.len != 0) {

@@ -33,9 +33,16 @@ fn writeIdent(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, na
 }
 
 fn writeColumnRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, col: ast.ColumnRef) Error!void {
-    try writeIdent(buf, allocator, col.table_alias);
-    try buf.append(allocator, '.');
-    try writeIdent(buf, allocator, col.column);
+    if (col.call) |function| {
+        try writeFunctionName(buf, allocator, function.schema, function.name);
+        try buf.append(allocator, '(');
+        try writeIdent(buf, allocator, col.table_alias);
+        try buf.appendSlice(allocator, ".*)");
+    } else {
+        try writeIdent(buf, allocator, col.table_alias);
+        try buf.append(allocator, '.');
+        try writeIdent(buf, allocator, col.column);
+    }
     if (col.as_text) try buf.appendSlice(allocator, "::pg_catalog.text");
 }
 
@@ -222,6 +229,13 @@ fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.Sele
         .column => |c| {
             try writeColumnValue(bufs, allocator, c);
             if (c.stringify) try bufs.sql.appendSlice(allocator, if (c.array) "::text[]" else "::text");
+            try bufs.sql.appendSlice(allocator, " AS ");
+            try writeIdent(&bufs.sql, allocator, c.alias);
+        },
+        .call => |c| {
+            try writeFunctionName(&bufs.sql, allocator, c.schema, c.name);
+            try writeCallArguments(bufs, allocator, c.row, c.arguments);
+            if (c.stringify) try bufs.sql.appendSlice(allocator, "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
         },
@@ -501,36 +515,66 @@ fn writeTableRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator,
 /// A table to read from, under the API's column names.
 fn writeSource(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
     const buf = &bufs.sql;
-    if (table.function) |arguments| {
+    const computed = table.computed.len != 0;
+    const wrapped = computed or table.columns.len != 0 or table.written;
+    if (wrapped) {
+        try buf.appendSlice(allocator, "(SELECT ");
         if (table.columns.len != 0) {
-            try buf.appendSlice(allocator, "(SELECT ");
             try writeRenamed(buf, allocator, table);
-            try buf.appendSlice(allocator, " FROM ");
+        } else if (computed) {
+            try writeIdent(buf, allocator, ast.row_alias);
+            try buf.appendSlice(allocator, ".*");
+        } else try buf.append(allocator, '*');
+        for (table.computed) |field| {
+            if (!field.isColumn()) continue;
+            try buf.appendSlice(allocator, ", ");
+            try writeFunctionName(buf, allocator, field.db_schema, field.db_name);
+            try buf.append(allocator, '(');
+            try writeIdent(buf, allocator, ast.row_alias);
+            try buf.appendSlice(allocator, ".*) AS ");
+            try writeIdent(buf, allocator, field.name);
         }
-        try writeTableRef(buf, allocator, table);
-        try buf.append(allocator, '(');
-        for (arguments, 0..) |argument, index| {
-            if (index > 0) try buf.appendSlice(allocator, ", ");
-            try writeIdent(buf, allocator, argument.name);
-            try buf.appendSlice(allocator, " => ");
-            try writePlaceholder(bufs, allocator, argument.value);
+        if (computed) {
+            try buf.appendSlice(allocator, ", ");
+            try writeIdent(buf, allocator, ast.row_alias);
+            try buf.appendSlice(allocator, " AS ");
+            try writeIdent(buf, allocator, ast.row_column);
         }
-        try buf.append(allocator, ')');
-        if (table.columns.len != 0) try buf.append(allocator, ')');
-        return;
+        try buf.appendSlice(allocator, " FROM ");
     }
-    if (table.columns.len == 0 and !table.written) return writeTableRef(buf, allocator, table);
-    try buf.appendSlice(allocator, "(SELECT ");
-    if (table.columns.len == 0) try buf.append(allocator, '*') else try writeRenamed(buf, allocator, table);
-    try buf.appendSlice(allocator, " FROM ");
-    if (table.written) {
+    if (table.function) |arguments| {
+        try writeTableRef(buf, allocator, table);
+        try writeCallArguments(bufs, allocator, table.function_row, arguments);
+    } else if (table.written) {
         try buf.appendSlice(allocator, "pg_catalog.json_populate_recordset(NULL::");
         try writeTableRef(buf, allocator, table);
         try buf.appendSlice(allocator, ", ");
         try writePlaceholder(bufs, allocator, .written_rows);
         try buf.appendSlice(allocator, "::pg_catalog.json)");
     } else try writeTableRef(buf, allocator, table);
-    try buf.append(allocator, ')');
+    if (computed) {
+        try buf.appendSlice(allocator, " AS ");
+        try writeIdent(buf, allocator, ast.row_alias);
+    }
+    if (wrapped) try buf.append(allocator, ')');
+}
+
+fn writeFunctionName(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, schema_name: []const u8, name: []const u8) Error!void {
+    try writeIdent(buf, allocator, schema_name);
+    try buf.append(allocator, '.');
+    try writeIdent(buf, allocator, name);
+}
+
+fn writeCallArguments(bufs: *Buffers, allocator: std.mem.Allocator, row: ?ast.ColumnRef, arguments: []const ast.FunctionArgument) Error!void {
+    try bufs.sql.append(allocator, '(');
+    if (row) |first| try writeColumnRef(&bufs.sql, allocator, first);
+    for (arguments, 0..) |argument, index| {
+        if (index > 0 or row != null) try bufs.sql.appendSlice(allocator, ", ");
+        try writeIdent(&bufs.sql, allocator, argument.name);
+        try bufs.sql.appendSlice(allocator, " => ");
+        try writePlaceholder(bufs, allocator, argument.value);
+    }
+    try bufs.sql.append(allocator, ')');
 }
 
 fn writeRenamed(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, table: ast.TableRef) Error!void {

@@ -24,6 +24,7 @@ pub fn validate(query: *const ndc_ir.Query, schema_model: *const schema.SchemaMo
             .column => |c| {
                 if (!object_type.fields.contains(c.column)) return Error.UnknownColumn;
             },
+            .computed => {},
             .relationship => |r| {
                 const collection_relationships = schema_model.relationships.get(query.collection) orelse return Error.UnknownRelationship;
                 if (!collection_relationships.contains(r.relationship)) return Error.UnknownRelationship;

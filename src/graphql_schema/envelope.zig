@@ -235,7 +235,10 @@ fn reshapeRow(
         }
         var value = row.object.get(key) orelse continue;
         if (field.hasSelection()) {
-            if (schema_model.relationships.get(collection)) |relationships| {
+            const computed = if (schema_model.collections.get(collection)) |found| found.computedField(field.name) else null;
+            if (computed) |entry| {
+                value = try reshapeRowSet(allocator, schema_model, entry.rows.?, field.selection_set, value, true);
+            } else if (schema_model.relationships.get(collection)) |relationships| {
                 if (relationships.get(field.name)) |rel| {
                     value = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
                 } else if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {

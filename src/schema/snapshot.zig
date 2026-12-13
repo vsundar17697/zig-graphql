@@ -41,14 +41,7 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
 fn trackedFunctions(allocator: std.mem.Allocator, rows: []const introspect.FunctionRow, visible: *const model.SchemaModel) ![]const introspect.FunctionRow {
     var retained: std.ArrayListUnmanaged(introspect.FunctionRow) = .empty;
     defer retained.deinit(allocator);
-    for (rows) |row| {
-        for (visible.functions.values()) |function| {
-            if (std.mem.eql(u8, function.db_schema, row.schema_name) and std.mem.eql(u8, function.db_name, row.function_name)) {
-                try retained.append(allocator, row);
-                break;
-            }
-        }
-    }
+    for (rows) |row| if (visible.usesFunction(row.schema_name, row.function_name)) try retained.append(allocator, row);
     return retained.toOwnedSlice(allocator);
 }
 
