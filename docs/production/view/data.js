@@ -940,7 +940,7 @@ const project = {
     },
     {
      "id": "G0.10",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Tenant corpus",
      "test": "Freeze stable and v2 names, roles, requests and expected rows for two tenants with overlapping keys.",
      "edge": "Prefixed mutation, namespace, alias, custom input type, missing tenant."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Two-tenant v2 project (prefixed roots, root namespace, type prefix, custom table name), 13 cases with v2 responses, stable requests, per-tenant data and final rows, reproduced on pinned Hasura v2.50.3. Overlapping keys; denied and tenant-less callers included. Stable requests are not executed against pg-gql (G2.10); CI not run",
+   "lesson": "Freeze v2 behaviour first; name maps are G2.10.",
+   "link": "../../test/corpus/tenants.py",
+   "id": "G0.10"
+  },
   {
    "date": "2026-12-13",
    "kind": "Review",

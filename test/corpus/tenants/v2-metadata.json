@@ -1,0 +1,212 @@
+{
+ "version": 3,
+ "sources": [
+  {
+   "name": "default",
+   "kind": "postgres",
+   "configuration": {
+    "connection_info": {
+     "database_url": {
+      "from_env": "HASURA_GRAPHQL_DATABASE_URL"
+     }
+    }
+   },
+   "tables": [
+    {
+     "table": {
+      "schema": "north",
+      "name": "orders"
+     },
+     "select_permissions": [
+      {
+       "role": "north_seller",
+       "permission": {
+        "columns": [
+         "id",
+         "sku",
+         "quantity"
+        ],
+        "filter": {}
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "north_seller",
+       "permission": {
+        "columns": [
+         "id",
+         "sku",
+         "quantity"
+        ],
+        "check": {
+         "quantity": {
+          "_gt": 0
+         }
+        }
+       }
+      }
+     ],
+     "update_permissions": [
+      {
+       "role": "north_seller",
+       "permission": {
+        "columns": [
+         "quantity"
+        ],
+        "filter": {},
+        "check": {
+         "quantity": {
+          "_gt": 0
+         }
+        }
+       }
+      }
+     ],
+     "array_relationships": [
+      {
+       "name": "lines",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "order_id",
+         "table": {
+          "schema": "north",
+          "name": "order_line"
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "north",
+      "name": "order_line"
+     },
+     "select_permissions": [
+      {
+       "role": "north_seller",
+       "permission": {
+        "columns": [
+         "id",
+         "order_id",
+         "label"
+        ],
+        "filter": {}
+       }
+      }
+     ],
+     "configuration": {
+      "custom_name": "northLine"
+     }
+    }
+   ]
+  },
+  {
+   "name": "south_source",
+   "kind": "postgres",
+   "configuration": {
+    "connection_info": {
+     "database_url": {
+      "from_env": "HASURA_GRAPHQL_DATABASE_URL"
+     }
+    }
+   },
+   "customization": {
+    "root_fields": {
+     "namespace": "south"
+    },
+    "type_names": {
+     "prefix": "s_"
+    }
+   },
+   "tables": [
+    {
+     "table": {
+      "schema": "south",
+      "name": "orders"
+     },
+     "select_permissions": [
+      {
+       "role": "south_seller",
+       "permission": {
+        "columns": [
+         "id",
+         "sku",
+         "quantity"
+        ],
+        "filter": {}
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "south_seller",
+       "permission": {
+        "columns": [
+         "id",
+         "sku",
+         "quantity"
+        ],
+        "check": {
+         "quantity": {
+          "_gt": 0
+         }
+        }
+       }
+      }
+     ],
+     "update_permissions": [
+      {
+       "role": "south_seller",
+       "permission": {
+        "columns": [
+         "quantity"
+        ],
+        "filter": {},
+        "check": {
+         "quantity": {
+          "_gt": 0
+         }
+        }
+       }
+      }
+     ],
+     "array_relationships": [
+      {
+       "name": "lines",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "order_id",
+         "table": {
+          "schema": "south",
+          "name": "order_line"
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "south",
+      "name": "order_line"
+     },
+     "select_permissions": [
+      {
+       "role": "south_seller",
+       "permission": {
+        "columns": [
+         "id",
+         "order_id",
+         "label"
+        ],
+        "filter": {}
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
