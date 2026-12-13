@@ -22,7 +22,7 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         const role = try roles.getOrPut(arena, declaration.name);
         if (role.found_existing) return error.DuplicateRole;
 
-        var visible: schema.SchemaModel = .{ .scalar_types = base.scalar_types, .enum_types = base.enum_types };
+        var visible: schema.SchemaModel = .{ .scalar_types = base.scalar_types, .enum_types = base.enum_types, .root_names = base.root_names };
         var grants: std.StringHashMapUnmanaged(Grant) = .{};
         var claim_names: std.StringHashMapUnmanaged(void) = .{};
         var writes: graphql_schema.ScopedWrites = .{};

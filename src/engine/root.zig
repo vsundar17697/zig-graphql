@@ -66,7 +66,10 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .enum_tables = if (metadata) |config| config.enum_tables else &.{},
         .report_unsupported = executor.reportUnsupported,
     });
-    if (metadata) |config| try schema.metadata.compileRelationships(arena, &model, config);
+    if (metadata) |config| {
+        try schema.metadata.compileRelationships(arena, &model, config);
+        try schema.metadata.compileRootNames(arena, &model, config);
+    }
     const types = try graphql_schema.buildTypeSystem(arena, &model);
     const compiled = try compileRoles(arena, &model, if (metadata) |config| config.roles else &.{});
     return .{

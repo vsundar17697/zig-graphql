@@ -64,6 +64,8 @@ pub const TypeSystem = struct {
     types: std.StringArrayHashMapUnmanaged(TypeDef) = .{},
     query_type_name: []const u8 = "query_root",
     mutation_type_name: ?[]const u8 = null,
+    /// Published root field name to the generated one that lowering reads.
+    root_names: std.StringHashMapUnmanaged([]const u8) = .{},
 
     fn register(self: *TypeSystem, allocator: std.mem.Allocator, name: []const u8, definition: TypeDef) Error!void {
         const entry = try self.types.getOrPut(allocator, name);
@@ -700,11 +702,11 @@ fn buildScopedMutationFields(
 /// the auto-derived procedure registry, once, for the whole server's
 /// lifetime -- see the `TypeSystem` doc comment.
 pub fn build(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel) Error!TypeSystem {
-    return buildInternal(allocator, schema_model, null, .{});
+    return published(allocator, schema_model, try buildInternal(allocator, schema_model, null, .{}));
 }
 
 pub fn buildReadOnly(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, aggregate_collections: []const []const u8) Error!TypeSystem {
-    return buildInternal(allocator, schema_model, aggregate_collections, .{});
+    return published(allocator, schema_model, try buildInternal(allocator, schema_model, aggregate_collections, .{}));
 }
 
 pub const ScopedWrites = std.StringHashMapUnmanaged(struct {
@@ -719,7 +721,25 @@ pub fn buildScoped(
     aggregate_collections: []const []const u8,
     writes: ScopedWrites,
 ) Error!TypeSystem {
-    return buildInternal(allocator, schema_model, aggregate_collections, writes);
+    return published(allocator, schema_model, try buildInternal(allocator, schema_model, aggregate_collections, writes));
+}
+
+/// Gives renamed root fields their published names.
+fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, built: TypeSystem) Error!TypeSystem {
+    var ts = built;
+    if (schema_model.root_names.count() == 0) return ts;
+    for ([_]?[]const u8{ ts.query_type_name, ts.mutation_type_name }) |root| {
+        const definition = ts.types.getPtr(root orelse continue) orelse continue;
+        const fields = try allocator.dupe(ObjectField, definition.object.fields);
+        for (fields) |*field| {
+            const renamed = schema_model.root_names.get(field.name) orelse continue;
+            try ts.root_names.put(allocator, renamed, field.name);
+            field.name = renamed;
+        }
+        try distinct(allocator, fields);
+        definition.object.fields = fields;
+    }
+    return ts;
 }
 
 fn aggregatesAllowed(scoped: ?[]const []const u8, collection: []const u8) bool {

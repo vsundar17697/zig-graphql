@@ -217,6 +217,11 @@ fn logical(arena: Allocator, json: []const u8, tenant_schema: []const u8) !schem
         try renames.map.put(arena, if (std.mem.startsWith(u8, name, qualifier)) name[qualifier.len..] else name, renamed);
     }
     metadata.column_names = renames;
+    var roots: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{};
+    for (metadata.root_fields.map.keys(), metadata.root_fields.map.values()) |name, renamed| {
+        try roots.map.put(arena, if (std.mem.startsWith(u8, name, qualifier)) name[qualifier.len..] else name, renamed);
+    }
+    metadata.root_fields = roots;
     metadata.collection_names = names;
 
     const Relationship = schema.metadata.Metadata.Relationship;

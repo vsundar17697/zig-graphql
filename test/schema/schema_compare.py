@@ -1,6 +1,6 @@
 """The same schema on Hasura v2 and pg-gql: views, a materialized view, a
 PostgreSQL enum, an enum table, manual relationships, composite keys and renamed
-columns (G3.03).
+columns and root fields (G3.03).
 
     zig build && python3 test/schema/schema_compare.py
 """
@@ -39,10 +39,15 @@ RENAMED = {
     "entry": {"entry_id": "id", "acct_ref": "accountId", "amt": "amount"},
     "node": {"node_id": "id", "parent_ref": "parentId", "label": "name"},
 }
+ROOTS = {"node": {
+    "select": "nodes", "select_by_pk": "nodeById", "select_aggregate": "nodeStats", "insert": "addNodes",
+    "insert_one": "addNode", "update": "editNodes", "update_by_pk": "editNode", "delete": "removeNodes",
+    "delete_by_pk": "removeNode"}}
 PAIRS = [{"source": "carrier", "target": "carrier"}, {"source": "number", "target": "number"}]
 METADATA = {
     "version": 1,
     "column_names": RENAMED,
+    "root_fields": ROOTS,
     "tables": ["account", "entry", "node", "colour", "person", "flight", "seat", "adult", "person_count", "person_cache"],
     "enum_tables": ["colour"],
     "relationships": [
@@ -95,7 +100,7 @@ def configure(metadata, admin):
     for name in metadata["tables"]:
         admin({"type": "pg_track_table", "args": {
             "source": "default", "table": table(name), "is_enum": name in metadata["enum_tables"],
-            "configuration": {"column_config": {
+            "configuration": {"custom_root_fields": ROOTS.get(name, {}), "column_config": {
                 database: {"custom_name": api} for database, api in RENAMED.get(name, {}).items()}}}})
     # pg-gql also derives a relationship from every foreign key; v2 must be told.
     admin({"type": "pg_create_object_relationship", "args": {
@@ -183,13 +188,22 @@ CASES += [
     case("update by pk", "mutation { update_account_by_pk(pk_columns: {id: 5}, _inc: {b: 1}) { a b } }"),
     case("delete through a relationship", 'mutation { delete_entry(where: {account: {fullName: {_eq: "mine"}}}) '
          "{ affected_rows returning { id accountId } } }"),
-    case("delete through itself", 'mutation { delete_node(where: {parent: {parent: {name: {_eq: "root"}}}}) '
+    case("delete through itself", 'mutation { removeNodes(where: {parent: {parent: {name: {_eq: "root"}}}}) '
          "{ affected_rows returning { id parentId name } } }"),
+    case("renamed roots read", '{ nodes(order_by: {id: asc}) { id } nodeById(id: 1) { name } '
+         "nodeStats { aggregate { count } } }"),
+    case("renamed root under an alias", "{ first: nodeById(id: 1) { name } second: nodeById(id: 2) { name } }"),
+    case("renamed root inserts", 'mutation { addNode(object: {id: 4, name: "d"}) { id } '
+         'addNodes(objects: [{id: 5, name: "e"}]) { affected_rows } }'),
+    case("renamed root updates", 'mutation { editNode(pk_columns: {id: 4}, _set: {name: "D"}) { name } '
+         'editNodes(where: {id: {_eq: 5}}, _set: {name: "E"}) { returning { name } } }'),
+    case("renamed root delete", "mutation { removeNode(id: 4) { name } }"),
+    case("generated root name is gone", "{ node { id } }"),
     case("delete by pk", "mutation { delete_account_by_pk(id: 5) { id fullName a } }"),
     case("state afterwards", ALL),
 ]
 # pg-gql words refusals differently and adds what v2 lacks.
-KNOWN = {"enum table string literal", "enum table unknown value"}
+KNOWN = {"enum table string literal", "enum table unknown value", "generated root name is gone"}
 
 
 def main():

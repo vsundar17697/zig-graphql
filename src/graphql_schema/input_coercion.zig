@@ -39,7 +39,18 @@ pub fn validateArguments(
         _ = try validateFields(allocator, types, root, fields, operation, 0);
     }
     var validated = operation;
-    validated.root_fields = try validateFields(allocator, types, root, operation.root_fields, operation, 0);
+    const root_fields = try validateFields(allocator, types, root, operation.root_fields, operation, 0);
+    validated.root_fields = root_fields;
+    if (types.root_names.count() != 0) {
+        // Lowering reads generated names; the response keeps the one asked for.
+        const generated = try allocator.dupe(parser.Field, root_fields);
+        for (generated) |*field| {
+            const name = types.root_names.get(field.name) orelse continue;
+            if (field.alias == null) field.alias = field.name;
+            field.name = name;
+        }
+        validated.root_fields = generated;
+    }
     return validated;
 }
 

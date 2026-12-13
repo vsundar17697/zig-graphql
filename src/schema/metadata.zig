@@ -1,6 +1,7 @@
 const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
+const introspect = @import("introspect.zig");
 
 pub const FixedRowFilter = std.json.ArrayHashMap(std.json.Value);
 
@@ -58,6 +59,8 @@ pub const Metadata = struct {
     /// Table to database column to API name, as v2's `custom_name` of a column.
     /// Everything else in this file names columns by their API names.
     column_names: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{},
+    /// Table to operation to root field name, as v2's `custom_root_fields`.
+    root_fields: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{},
     /// Tracked tables whose rows are an enum's values, as v2's `is_enum`.
     enum_tables: []const []const u8 = &.{},
     relationships: []const Relationship = &.{},
@@ -100,6 +103,11 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
             if (std.mem.eql(u8, table, tracked)) break;
         } else return error.UnknownTrackedTable;
     }
+    for (metadata.root_fields.map.keys()) |table| {
+        for (metadata.tables) |tracked| {
+            if (std.mem.eql(u8, table, tracked)) break;
+        } else return error.UnknownTrackedTable;
+    }
     for (metadata.enum_tables, 0..) |table, index| {
         for (metadata.enum_tables[0..index]) |previous| {
             if (std.mem.eql(u8, table, previous)) return error.DuplicateTrackedTable;
@@ -109,6 +117,41 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
         } else return error.UnknownTrackedTable;
     }
     return metadata;
+}
+
+/// The operations a table's root fields can be renamed by, and the name each
+/// has otherwise.
+pub const root_operations = [_]struct { key: []const u8, prefix: []const u8, suffix: []const u8 }{
+    .{ .key = "select", .prefix = "", .suffix = "" },
+    .{ .key = "select_by_pk", .prefix = "", .suffix = model.by_pk_suffix },
+    .{ .key = "select_aggregate", .prefix = "", .suffix = "_aggregate" },
+    .{ .key = "insert", .prefix = "insert_", .suffix = "" },
+    .{ .key = "insert_one", .prefix = "insert_", .suffix = "_one" },
+    .{ .key = "update", .prefix = "update_", .suffix = "" },
+    .{ .key = "update_by_pk", .prefix = "update_", .suffix = model.by_pk_suffix },
+    .{ .key = "delete", .prefix = "delete_", .suffix = "" },
+    .{ .key = "delete_by_pk", .prefix = "delete_", .suffix = model.by_pk_suffix },
+};
+
+/// Publishes renamed root fields. Relationships and tables keep their names.
+pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, metadata: Metadata) !void {
+    for (metadata.root_fields.map.keys(), metadata.root_fields.map.values()) |table, names| {
+        var found: ?[]const u8 = null;
+        var collections = schema.collections.iterator();
+        while (collections.next()) |entry| {
+            const row: introspect.TableRow = .{ .schema_name = entry.value_ptr.db_schema, .table_name = entry.value_ptr.db_table };
+            if (introspect.matchesTracking(table, row)) found = entry.key_ptr.*;
+        }
+        const collection = found orelse return error.UnknownTrackedTable;
+        for (names.map.keys(), names.map.values()) |key, published| {
+            const operation = for (root_operations) |operation| {
+                if (std.mem.eql(u8, key, operation.key)) break operation;
+            } else return error.UnknownRootOperation;
+            if (!validGraphQLName(published)) return error.InvalidRootFieldName;
+            const generated = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ operation.prefix, collection, operation.suffix });
+            try schema.root_names.put(arena, generated, published);
+        }
+    }
 }
 
 /// Add validated relationship declarations to a candidate schema before it is

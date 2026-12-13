@@ -147,6 +147,8 @@ pub const SchemaModel = struct {
     collections: std.StringHashMapUnmanaged(Collection) = .{},
     /// Catalog identity to API collection name, populated by the schema compiler.
     catalog_collections: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged([]const u8)) = .{},
+    /// Root fields published under another name: generated name to published.
+    root_names: std.StringHashMapUnmanaged([]const u8) = .{},
     /// Per-collection relationship maps: collection name -> (relationship name -> Relationship).
     /// Reuses ndc_ir.Relationship/RelationshipMap rather than inventing a parallel type,
     /// since a schema-derived relationship and a query's relationship reference are the
