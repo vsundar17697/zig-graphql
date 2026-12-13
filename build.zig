@@ -155,8 +155,8 @@ pub fn build(b: *std.Build) void {
 
     // --- HTTP server binary ---
 
-    const http_server_mod = b.createModule(.{
-        .root_source_file = b.path("src/http_server/main.zig"),
+    const http_server_mod = b.addModule("pg_gql_server", .{
+        .root_source_file = b.path("src/http_server/server.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -168,7 +168,12 @@ pub fn build(b: *std.Build) void {
 
     const server_exe = b.addExecutable(.{
         .name = "pg-gql-server",
-        .root_module = http_server_mod,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/http_server/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pg_gql_server", .module = http_server_mod }},
+        }),
     });
     b.installArtifact(server_exe);
 

@@ -213,6 +213,7 @@ Embedded callers bind a role the same way. Zig uses `pg_gql.engine`
 `pg_gql_mutate_graphql_as`. `pg_gql_query_graphql` and
 direct executor calls are trusted operator access with no policy.
 Ownership, threading and shutdown rules are in [docs/embedding.md](docs/embedding.md).
+Applications with their own commands: [docs/applications.md](docs/applications.md).
 
 Requests are bounded. Documents may nest 64 levels, expand to 5,000
 selections and name 64 root fields. A request waits `PG_GQL_POOL_WAIT_MS`

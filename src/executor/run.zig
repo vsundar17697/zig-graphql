@@ -97,10 +97,10 @@ fn resolveQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value, var
 /// value's memory (expected to be an arena the caller controls).
 fn executeAndDecodeOne(
     allocator: std.mem.Allocator,
-    connection: *pg_wire.Connection,
+    connection: anytype,
     sql: []const u8,
     params: []const pg_wire.QueryParam,
-) Error!std.json.Value {
+) !std.json.Value {
     var result = try connection.query(sql, params);
     defer result.deinit();
     return decodeRowSet(allocator, &result);
@@ -112,6 +112,24 @@ fn decodeRowSet(allocator: std.mem.Allocator, result: *pg_wire.QueryResult) Erro
     const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
 
     return std.json.parseFromSliceLeaky(std.json.Value, allocator, json_text, .{});
+}
+
+/// `run` inside a command's transaction. `arena` owns the returned row set.
+pub fn runInTransaction(
+    arena: std.mem.Allocator,
+    transaction: *@import("mutation.zig").Transaction,
+    query: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+) !std.json.Value {
+    const rendered = try sql_gen.generate(arena, query, schema_model);
+    const params = try arena.alloc(pg_wire.QueryParam, rendered.params.len);
+    const none: ndc_ir.VariableSet = .{};
+    for (rendered.params, params) |value, *param| param.* = try resolveQueryParam(arena, value, &none);
+    const sql = try sql_gen.bounded(arena, rendered, transaction.max_result_bytes);
+    const row_set = try executeAndDecodeOne(arena, transaction, sql, params);
+    var budget = transaction.max_result_rows;
+    try countRows(query, row_set, &budget);
+    return row_set;
 }
 
 /// Charges every returned row, at every nesting level, against one budget.

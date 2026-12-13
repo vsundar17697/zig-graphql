@@ -1,0 +1,401 @@
+//! Native commands: application-owned Zig handlers published as mutation
+//! fields. A command shares the role registry, transaction, deadline and trace
+//! of generated CRUD. Its SQL is reviewed application code: row grants do not
+//! apply to it.
+
+const std = @import("std");
+const ndc_ir = @import("ndc_ir");
+const schema = @import("schema");
+const executor = @import("executor");
+const graphql_parser = @import("graphql_parser");
+const graphql_schema = @import("graphql_schema");
+const roles_mod = @import("roles.zig");
+
+const Role = roles_mod.Role;
+pub const Claims = executor.select_policy.SessionClaims;
+
+pub const Scalar = enum { Int, String, Boolean };
+pub const Field = struct { name: []const u8, type: Scalar };
+
+pub const Command = struct {
+    /// The mutation field. Its result type is `<name>_result`.
+    name: []const u8,
+    /// All are required.
+    arguments: []const Field = &.{},
+    result: []const Field,
+    /// Roles that may call it. The trusted operator always may.
+    roles: []const []const u8 = &.{},
+    /// Session claims the handler reads, e.g. "x-hasura-user-id".
+    claims: []const []const u8 = &.{},
+    run: *const fn (*Context) anyerror!void,
+};
+
+pub const Module = struct {
+    id: []const u8,
+    /// Ids of modules that must also be registered.
+    requires: []const []const u8 = &.{},
+    commands: []const Command = &.{},
+};
+
+/// All a handler gets. It has no pool, so it cannot open a second transaction.
+pub const Context = struct {
+    arena: std.mem.Allocator,
+    arguments: *const ndc_ir.ArgumentMap,
+    /// Null for the trusted operator, who has no claims.
+    role: ?[]const u8,
+    claims: ?Claims,
+    trace_id: []const u8,
+    transaction: *executor.Transaction,
+    project: Surface,
+    session: ?Session,
+    output: std.json.ObjectMap = .empty,
+    rejection: ?[]const u8 = null,
+
+    /// A generated query document, planned under the caller's grants and run in
+    /// this transaction. Returns the row set, `{"rows": [...]}`.
+    pub fn read(self: *Context, document: []const u8) !std.json.Value {
+        const query_plan = try self.project.planRead(self.arena, document, self.session);
+        return executor.runInTransaction(self.arena, self.transaction, &query_plan, self.project.model);
+    }
+
+    /// A generated single-root mutation, planned under the caller's grants and
+    /// run in this transaction.
+    pub fn write(self: *Context, document: []const u8) !std.json.Value {
+        const operation = try self.project.planWrite(self.arena, document, self.session);
+        return executor.writeInTransaction(self.arena, self.transaction, &operation, self.project.model);
+    }
+
+    /// One statement inside the request's transaction. Row grants do not apply.
+    pub fn query(self: *Context, sql: []const u8, params: []const executor.QueryParam) !executor.QueryResult {
+        return self.transaction.query(sql, params);
+    }
+
+    pub fn int(self: *const Context, name: []const u8) i64 {
+        return self.arguments.get(name).?.integer;
+    }
+
+    /// A verified session claim as an integer.
+    pub fn claimInt(self: *const Context, name: []const u8) !i64 {
+        const claims = self.claims orelse return error.MissingSessionClaim;
+        const value = try claims.scalarValue("Int", name);
+        return switch (value) {
+            .integer => |integer| integer,
+            else => error.InvalidSessionClaim,
+        };
+    }
+
+    pub fn set(self: *Context, name: []const u8, value: std.json.Value) !void {
+        try self.output.put(self.arena, name, value);
+    }
+
+    /// Refuses the request with a stable code the client can act on. The whole
+    /// transaction rolls back.
+    pub fn reject(self: *Context, code: []const u8) error{CommandRejected} {
+        self.rejection = code;
+        return error.CommandRejected;
+    }
+};
+
+/// The generated CRUD a command can call, supplied by the engine.
+pub const Surface = struct {
+    model: *const schema.SchemaModel,
+    types: *const graphql_schema.TypeSystem,
+    planReadFn: *const fn (std.mem.Allocator, *const schema.SchemaModel, *const graphql_schema.TypeSystem, []const u8, ?Session) anyerror!ndc_ir.Query,
+    planWriteFn: *const fn (std.mem.Allocator, *const schema.SchemaModel, *const graphql_schema.TypeSystem, []const u8, ?Session) anyerror!ndc_ir.MutationRequest,
+
+    fn planRead(self: Surface, arena: std.mem.Allocator, document: []const u8, session: ?Session) !ndc_ir.Query {
+        return self.planReadFn(arena, self.model, self.types, document, session);
+    }
+
+    fn planWrite(self: Surface, arena: std.mem.Allocator, document: []const u8, session: ?Session) !ndc_ir.MutationOperation {
+        const request = try self.planWriteFn(arena, self.model, self.types, document, session);
+        if (request.operations.len != 1) return error.ExpectedOneMutationRoot;
+        return request.operations[0];
+    }
+};
+
+pub const Published = struct {
+    command: *const Command,
+    allowed: []const *const Role,
+};
+
+pub const Commands = struct {
+    items: []const Published = &.{},
+
+    pub fn find(self: *const Commands, name: []const u8) ?*const Published {
+        for (self.items) |*published| {
+            if (std.mem.eql(u8, published.command.name, name)) return published;
+        }
+        return null;
+    }
+};
+
+pub const PublishError = std.mem.Allocator.Error || error{
+    DuplicateModule,
+    MissingModule,
+    DependencyCycle,
+    InvalidCommand,
+    SchemaCollision,
+    UnknownRole,
+};
+
+fn findModule(modules: []const Module, id: []const u8) ?usize {
+    for (modules, 0..) |module, index| {
+        if (std.mem.eql(u8, module.id, id)) return index;
+    }
+    return null;
+}
+
+const Mark = enum { unvisited, visiting, done };
+
+fn checkDependencies(modules: []const Module, marks: []Mark, index: usize) PublishError!void {
+    switch (marks[index]) {
+        .done => return,
+        .visiting => return error.DependencyCycle,
+        .unvisited => {},
+    }
+    marks[index] = .visiting;
+    for (modules[index].requires) |id| {
+        try checkDependencies(modules, marks, findModule(modules, id) orelse return error.MissingModule);
+    }
+    marks[index] = .done;
+}
+
+fn checkModules(arena: std.mem.Allocator, modules: []const Module) PublishError!void {
+    for (modules, 0..) |module, index| {
+        if (findModule(modules, module.id) != index) return error.DuplicateModule;
+    }
+    const marks = try arena.alloc(Mark, modules.len);
+    @memset(marks, .unvisited);
+    for (0..modules.len) |index| try checkDependencies(modules, marks, index);
+}
+
+fn isName(name: []const u8) bool {
+    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
+    for (name) |byte| {
+        if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
+    }
+    return true;
+}
+
+fn hasField(types: *const graphql_schema.TypeSystem, type_name: []const u8, name: []const u8) bool {
+    const definition = types.get(type_name) orelse return false;
+    for (definition.object.fields) |field| {
+        if (std.mem.eql(u8, field.name, name)) return true;
+    }
+    return false;
+}
+
+fn typeRef(arena: std.mem.Allocator, scalar: Scalar) !graphql_schema.TypeRef {
+    const inner = try arena.create(graphql_schema.TypeRef);
+    inner.* = .{ .named = @tagName(scalar) };
+    return .{ .non_null = inner };
+}
+
+/// Adds one command's mutation field and result type to a published schema.
+fn addField(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, command: *const Command) PublishError!void {
+    const result_name = try std.fmt.allocPrint(arena, "{s}_result", .{command.name});
+    if (types.types.contains(result_name)) return error.SchemaCollision;
+
+    const arguments = try arena.alloc(graphql_schema.FieldArgument, command.arguments.len);
+    for (command.arguments, arguments) |argument, *out|
+        out.* = .{ .name = argument.name, .type = try typeRef(arena, argument.type) };
+    const results = try arena.alloc(graphql_schema.ObjectField, command.result.len);
+    for (command.result, results) |field, *out|
+        out.* = .{ .name = field.name, .type = try typeRef(arena, field.type) };
+    for (std.enums.values(Scalar)) |scalar|
+        if (!types.types.contains(@tagName(scalar)))
+            try types.types.put(arena, @tagName(scalar), .{ .scalar = @tagName(scalar) });
+    try types.types.put(arena, result_name, .{ .object = .{ .name = result_name, .fields = results } });
+
+    const root = types.mutation_type_name orelse "mutation_root";
+    const existing: []const graphql_schema.ObjectField = if (types.get(root)) |definition| definition.object.fields else &.{};
+    const fields = try arena.alloc(graphql_schema.ObjectField, existing.len + 1);
+    @memcpy(fields[0..existing.len], existing);
+    const result_type = try arena.create(graphql_schema.TypeRef);
+    result_type.* = .{ .named = result_name };
+    fields[existing.len] = .{ .name = command.name, .type = .{ .non_null = result_type }, .arguments = arguments };
+    try types.types.put(arena, root, .{ .object = .{ .name = root, .fields = fields } });
+    types.mutation_type_name = root;
+}
+
+/// Validates the modules against the compiled schema and publishes their
+/// commands to the operator's schema and each granted role's. Nothing may use
+/// the schema while this runs.
+pub fn publish(
+    arena: std.mem.Allocator,
+    types: *graphql_schema.TypeSystem,
+    registry: *roles_mod.Registry,
+    modules: []const Module,
+) PublishError!Commands {
+    try checkModules(arena, modules);
+    var published: std.ArrayListUnmanaged(Published) = .empty;
+    for (modules) |module| for (module.commands) |*command| {
+        if (!isName(command.name) or command.result.len == 0) return error.InvalidCommand;
+        for (command.arguments) |argument| if (!isName(argument.name)) return error.InvalidCommand;
+        for (command.result) |field| if (!isName(field.name)) return error.InvalidCommand;
+        // Generated write names are read by prefix elsewhere.
+        for ([_][]const u8{ "insert_", "update_", "delete_" }) |prefix|
+            if (std.mem.startsWith(u8, command.name, prefix)) return error.SchemaCollision;
+        if (hasField(types, types.query_type_name, command.name) or
+            hasField(types, types.mutation_type_name orelse "mutation_root", command.name)) return error.SchemaCollision;
+
+        try addField(arena, types, command);
+        const allowed = try arena.alloc(*const Role, command.roles.len);
+        for (command.roles, allowed) |name, *out| {
+            const role = registry.getPtr(name) orelse return error.UnknownRole;
+            try addField(arena, &role.type_system, command);
+            for (command.claims) |claim| {
+                if (!schema.metadata.validSessionClaimName(claim)) return error.InvalidCommand;
+                try role.claim_names.put(arena, claim, {});
+            }
+            out.* = role;
+        }
+        try published.append(arena, .{ .command = command, .allowed = allowed });
+    };
+    return .{ .items = try published.toOwnedSlice(arena) };
+}
+
+pub const Session = struct {
+    role: *const Role,
+    claims: Claims,
+};
+
+/// Authorizes one call and lowers it to the operation `executor` will run.
+pub fn plan(arena: std.mem.Allocator, published: *const Published, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
+    if (session) |bound| {
+        for (published.allowed) |role| {
+            if (role == bound.role) break;
+        } else return error.CommandDenied;
+    }
+    const operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, null);
+    const command = published.command;
+    if (operation.fields == null or operation.arguments.count() != command.arguments.len) return error.InvalidArgumentType;
+    for (command.arguments) |argument| {
+        const value = operation.arguments.get(argument.name) orelse return error.InvalidArgumentType;
+        if (!matches(argument.type, value)) return error.InvalidArgumentType;
+    }
+    return operation;
+}
+
+fn matches(scalar: Scalar, value: std.json.Value) bool {
+    return switch (scalar) {
+        .Int => value == .integer,
+        .String => value == .string,
+        .Boolean => value == .bool,
+    };
+}
+
+/// One request's commands. `rejection` holds the code of a refused call.
+pub const Invocation = struct {
+    rejection: ?[]const u8 = null,
+
+    const Binding = struct {
+        invocation: *Invocation,
+        published: *const Published,
+        session: ?Session,
+        project: Surface,
+    };
+
+    /// The procedures `operations` needs, bound to the caller.
+    pub fn bind(
+        self: *Invocation,
+        arena: std.mem.Allocator,
+        commands: *const Commands,
+        operations: []const ndc_ir.MutationOperation,
+        session: ?Session,
+        project: Surface,
+    ) ![]const executor.Procedure {
+        var procedures: std.ArrayListUnmanaged(executor.Procedure) = .empty;
+        for (operations) |operation| {
+            const published = commands.find(operation.name) orelse continue;
+            const binding = try arena.create(Binding);
+            binding.* = .{ .invocation = self, .published = published, .session = session, .project = project };
+            try procedures.append(arena, .{ .name = published.command.name, .context = binding, .invoke = invoke });
+        }
+        return procedures.toOwnedSlice(arena);
+    }
+
+    fn invoke(
+        opaque_binding: *anyopaque,
+        arena: std.mem.Allocator,
+        transaction: *executor.Transaction,
+        operation: *const ndc_ir.MutationOperation,
+    ) executor.MutationError!std.json.Value {
+        const binding: *Binding = @ptrCast(@alignCast(opaque_binding));
+        const command = binding.published.command;
+        var context = Context{
+            .arena = arena,
+            .arguments = &operation.arguments,
+            .role = if (binding.session) |session| session.role.name else null,
+            .claims = if (binding.session) |session| session.claims else null,
+            .trace_id = executor.traceId(),
+            .transaction = transaction,
+            .project = binding.project,
+            .session = binding.session,
+        };
+        const outcome = command.run(&context);
+        // A handler cannot swallow a database failure or its own rejection.
+        if (transaction.failed) |err| return err;
+        if (context.rejection) |code| {
+            binding.invocation.rejection = code;
+            return error.CommandRejected;
+        }
+        outcome catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                std.log.warn("command {s} failed trace={s}: {t}", .{ command.name, context.trace_id, err });
+                return error.CommandFailed;
+            },
+        };
+
+        var selected: std.json.ObjectMap = .empty;
+        var fields = operation.fields.?.iterator();
+        while (fields.next()) |entry| {
+            const name = entry.value_ptr.column.column;
+            const declared = for (command.result) |field| {
+                if (std.mem.eql(u8, field.name, name)) break field;
+            } else return error.CommandFailed;
+            const value = context.output.get(name) orelse return error.CommandFailed;
+            if (!matches(declared.type, value)) return error.CommandFailed;
+            try selected.put(arena, entry.key_ptr.*, value);
+        }
+        return .{ .object = selected };
+    }
+};
+
+fn testHandler(_: *Context) anyerror!void {}
+
+test "commands: missing modules, cycles, collisions and unknown roles are refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const result = &[_]Field{.{ .name = "id", .type = .Int }};
+    const good = Command{ .name = "reserve", .result = result, .run = testHandler };
+    const Case = struct { modules: []const Module, expected: PublishError };
+    const cases = [_]Case{
+        .{ .modules = &.{ .{ .id = "a" }, .{ .id = "a" } }, .expected = error.DuplicateModule },
+        .{ .modules = &.{.{ .id = "a", .requires = &.{"b"} }}, .expected = error.MissingModule },
+        .{ .modules = &.{ .{ .id = "a", .requires = &.{"b"} }, .{ .id = "b", .requires = &.{"a"} } }, .expected = error.DependencyCycle },
+        .{ .modules = &.{ .{ .id = "a", .commands = &.{good} }, .{ .id = "b", .commands = &.{good} } }, .expected = error.SchemaCollision },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "album", .result = result, .run = testHandler }} }}, .expected = error.SchemaCollision },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "insert_thing", .result = result, .run = testHandler }} }}, .expected = error.SchemaCollision },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "bad name", .result = result, .run = testHandler }} }}, .expected = error.InvalidCommand },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "x", .result = result, .roles = &.{"nobody"}, .run = testHandler }} }}, .expected = error.UnknownRole },
+    };
+    for (cases) |case| {
+        var types: graphql_schema.TypeSystem = .{};
+        try types.types.put(a, "query_root", .{ .object = .{ .name = "query_root", .fields = &.{.{ .name = "album", .type = .{ .named = "Int" } }} } });
+        var registry: roles_mod.Registry = .{};
+        try std.testing.expectError(case.expected, publish(a, &types, &registry, case.modules));
+    }
+
+    var types: graphql_schema.TypeSystem = .{};
+    var registry: roles_mod.Registry = .{};
+    const commands = try publish(a, &types, &registry, &.{
+        .{ .id = "b", .requires = &.{"a"}, .commands = &.{good} }, .{ .id = "a" },
+    });
+    try std.testing.expect(commands.find("reserve") != null);
+    try std.testing.expectEqualStrings("mutation_root", types.mutation_type_name.?);
+}

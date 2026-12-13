@@ -1,0 +1,52 @@
+//! The reserveSeat command. It is the only way a member can take a seat: the
+//! role has no generated write on any of these tables.
+
+const std = @import("std");
+const pg_gql = @import("pg_gql");
+const rules = @import("rules.zig");
+
+const engine = pg_gql.engine;
+const QueryParam = pg_gql.executor.QueryParam;
+
+pub const module: engine.Module = .{ .id = "reservations", .commands = &.{.{
+    .name = "reserveSeat",
+    .arguments = &.{ .{ .name = "seat_id", .type = .Int }, .{ .name = "quantity", .type = .Int } },
+    .result = &.{.{ .name = "reservation_id", .type = .Int }},
+    .roles = &.{"member"},
+    .claims = &.{"x-hasura-user-id"},
+    .run = reserveSeat,
+}} };
+
+fn number(ctx: *engine.Context, value: i64) !QueryParam {
+    return .{ .text = try std.fmt.allocPrint(ctx.arena, "{d}", .{value}) };
+}
+
+fn reserveSeat(ctx: *engine.Context) !void {
+    const quantity = ctx.int("quantity");
+    rules.checkQuantity(quantity) catch return ctx.reject("invalid_quantity");
+    const user = ctx.claimInt("x-hasura-user-id") catch return ctx.reject("user_required");
+    const seat = try number(ctx, ctx.int("seat_id"));
+    const count = try number(ctx, quantity);
+
+    // The row lock makes concurrent callers take turns; the loser sees none left.
+    var taken = try ctx.query(
+        "UPDATE seat SET available = available - $2::int WHERE seat_id = $1::int AND available >= $2::int RETURNING seat_id",
+        &.{ seat, count },
+    );
+    defer taken.deinit();
+    if (taken.rows.len == 0) return ctx.reject("seat_taken");
+
+    var made = try ctx.query(
+        "INSERT INTO reservation (seat_id, user_id, quantity) VALUES ($1::int, $2::int, $3::int) RETURNING reservation_id",
+        &.{ seat, try number(ctx, user), count },
+    );
+    defer made.deinit();
+    const id = made.rows[0].columns[0].?;
+    // Durable with the reservation; whatever delivers it runs after commit.
+    var event = try ctx.query(
+        "INSERT INTO reservation_event (reservation_id, kind) VALUES ($1::int, 'reserved')",
+        &.{.{ .text = id }},
+    );
+    defer event.deinit();
+    try ctx.set("reservation_id", .{ .integer = try std.fmt.parseInt(i64, id, 10) });
+}

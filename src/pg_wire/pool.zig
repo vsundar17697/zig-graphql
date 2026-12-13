@@ -114,7 +114,10 @@ pub fn PoolOf(comptime Conn: type) type {
             /// once broken, stays broken regardless of what a later, unrelated
             /// operation on the same lease reports.
             pub fn markBrokenUnless(self: *Lease, err: anyerror) void {
-                self.broken = self.broken or (err != error.ServerError and err != error.ResultTooLarge);
+                self.broken = self.broken or switch (err) {
+                    error.ServerError, error.ResultTooLarge, error.CommandRejected => false,
+                    else => true,
+                };
             }
 
             /// A repeated completion for the same lease does nothing: the

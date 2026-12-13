@@ -11,7 +11,80 @@ pub const Error = sql_gen.MutationError || pg_wire.Error || std.mem.Allocator.Er
     /// The connection failed during COMMIT: the writes may or may not be
     /// durable. Callers must not retry.
     CommitUnknown,
+    /// A native command refused the request.
+    CommandRejected,
+    CommandFailed,
+    /// A native command ended the request's transaction.
+    TransactionEscaped,
 };
+
+/// The transaction a native command runs inside: statements and nothing else.
+pub const Transaction = struct {
+    context: *anyopaque,
+    run: *const fn (*anyopaque, []const u8, []const pg_wire.QueryParam) Error!pg_wire.QueryResult,
+    /// Sticky. PostgreSQL answers COMMIT of a failed transaction with success,
+    /// so a failure must end the request even if the command ignores it.
+    failed: ?Error = null,
+    max_result_bytes: usize,
+    max_result_rows: usize,
+
+    pub fn query(self: *Transaction, sql: []const u8, params: []const pg_wire.QueryParam) Error!pg_wire.QueryResult {
+        if (self.failed) |err| return err;
+        // Refused before it is sent; the status check after covers the rest.
+        if (controlsTransaction(sql)) {
+            self.failed = error.TransactionEscaped;
+            return error.TransactionEscaped;
+        }
+        return self.run(self.context, sql, params) catch |err| {
+            self.failed = err;
+            return err;
+        };
+    }
+};
+
+fn controlsTransaction(sql: []const u8) bool {
+    const trimmed = std.mem.trimStart(u8, sql, " \t\r\n(;");
+    var length: usize = 0;
+    while (length < trimmed.len and std.ascii.isAlphabetic(trimmed[length])) length += 1;
+    for ([_][]const u8{ "commit", "end", "rollback", "abort", "begin", "start" }) |keyword| {
+        if (std.ascii.eqlIgnoreCase(trimmed[0..length], keyword)) return true;
+    }
+    return false;
+}
+
+/// Runs an operation by name instead of generated SQL.
+pub const Procedure = struct {
+    name: []const u8,
+    context: *anyopaque,
+    invoke: *const fn (*anyopaque, std.mem.Allocator, *Transaction, *const ndc_ir.MutationOperation) Error!std.json.Value,
+};
+
+fn findProcedure(procedures: []const Procedure, name: []const u8) ?Procedure {
+    for (procedures) |procedure| {
+        if (std.mem.eql(u8, procedure.name, name)) return procedure;
+    }
+    return null;
+}
+
+fn transactionOn(comptime Pointer: type, connection: Pointer) Transaction {
+    const Adapter = struct {
+        fn run(context: *anyopaque, sql: []const u8, params: []const pg_wire.QueryParam) Error!pg_wire.QueryResult {
+            const bound: Pointer = @ptrCast(@alignCast(context));
+            var result = try bound.query(sql, params);
+            if (bound.isIdle()) {
+                result.deinit();
+                return error.TransactionEscaped;
+            }
+            return result;
+        }
+    };
+    return .{
+        .context = connection,
+        .run = Adapter.run,
+        .max_result_bytes = connection.max_result_bytes,
+        .max_result_rows = connection.max_result_rows,
+    };
+}
 
 /// Mutation operations never produce a `variable_ref`/`array_variable_ref`
 /// param -- `mutation_to_sql.zig`'s argument translation only ever emits
@@ -29,19 +102,60 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
     };
 }
 
-const Statement = struct { sql: []const u8, params: []const pg_wire.QueryParam };
+const Statement = union(enum) {
+    sql: struct { sql: []const u8, params: []const pg_wire.QueryParam },
+    procedure: Procedure,
+};
 
 /// Renders every operation before the transaction opens, so a request with one
 /// invalid operation never touches the database.
-fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_result_bytes: usize) Error![]const Statement {
+fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_result_bytes: usize, procedures: []const Procedure) Error![]const Statement {
     const statements = try a.alloc(Statement, request.operations.len);
     for (request.operations, statements) |*operation, *statement| {
+        if (findProcedure(procedures, operation.name)) |procedure| {
+            statement.* = .{ .procedure = procedure };
+            continue;
+        }
         const rendered = try sql_gen.generateMutation(a, operation, schema_model);
         const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
         for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
-        statement.* = .{ .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params };
+        statement.* = .{ .sql = .{ .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params } };
     }
     return statements;
+}
+
+/// One operation's result document, refused if its write check failed.
+fn decodeOperation(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, result: *pg_wire.QueryResult) Error!std.json.Value {
+    if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
+    const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
+
+    var decoded = try std.json.parseFromSliceLeaky(std.json.Value, a, json_text, .{});
+    if (operation.post_check != null) {
+        if (decoded != .object) return Error.UnexpectedResultShape;
+        const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
+        if (checked.value != .bool or !checked.value.bool) return Error.WriteCheckFailed;
+    }
+    return decoded;
+}
+
+/// `runMutation`'s generated write, inside a command's transaction. A failed
+/// write check ends the request even if the command ignores it: the rows have
+/// already changed.
+pub fn writeInTransaction(
+    arena: std.mem.Allocator,
+    transaction: *Transaction,
+    operation: *const ndc_ir.MutationOperation,
+    schema_model: *const schema.SchemaModel,
+) Error!std.json.Value {
+    const operations = try arena.dupe(ndc_ir.MutationOperation, &.{operation.*});
+    const request = ndc_ir.MutationRequest{ .operations = operations };
+    const statement = (try prepareStatements(arena, &request, schema_model, transaction.max_result_bytes, &.{}))[0].sql;
+    var result = try transaction.query(statement.sql, statement.params);
+    defer result.deinit();
+    return decodeOperation(arena, operation, &result) catch |err| {
+        transaction.failed = err;
+        return err;
+    };
 }
 
 /// Executes every operation's generated SQL in order, collecting each
@@ -57,19 +171,18 @@ fn executeOperations(
 ) Error!std.json.Array {
     var results = try std.json.Array.initCapacity(ha, request.operations.len);
     var written: usize = 0;
-    for (request.operations, statements) |*operation, statement| {
+    for (request.operations, statements) |*operation, prepared| {
+        const statement = switch (prepared) {
+            .sql => |statement| statement,
+            .procedure => |procedure| {
+                var transaction = transactionOn(@TypeOf(connection), connection);
+                try results.append(try procedure.invoke(procedure.context, ha, &transaction, operation));
+                continue;
+            },
+        };
         var result = try connection.query(statement.sql, statement.params);
         defer result.deinit();
-
-        if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
-        const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
-
-        var decoded = try std.json.parseFromSliceLeaky(std.json.Value, ha, json_text, .{});
-        if (operation.post_check != null) {
-            if (decoded != .object) return Error.UnexpectedResultShape;
-            const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
-            if (checked.value != .bool or !checked.value.bool) return Error.WriteCheckFailed;
-        }
+        const decoded = try decodeOperation(ha, operation, &result);
         if (decoded == .object) if (decoded.object.get("affected_rows")) |affected| {
             if (affected != .integer or affected.integer < 0) return Error.UnexpectedResultShape;
             written +|= @intCast(affected.integer);
@@ -103,6 +216,17 @@ pub fn runMutation(
     request: *const ndc_ir.MutationRequest,
     schema_model: *const schema.SchemaModel,
 ) Error!std.json.Parsed(std.json.Value) {
+    return runMutationWith(allocator, connection, request, schema_model, &.{});
+}
+
+/// `runMutation` with operations some native procedures answer.
+pub fn runMutationWith(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    request: *const ndc_ir.MutationRequest,
+    schema_model: *const schema.SchemaModel,
+    procedures: []const Procedure,
+) Error!std.json.Parsed(std.json.Value) {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -115,7 +239,7 @@ pub fn runMutation(
     }
     const ha = heap_arena.allocator();
 
-    const statements = try prepareStatements(a, request, schema_model, connection.max_result_bytes);
+    const statements = try prepareStatements(a, request, schema_model, connection.max_result_bytes, procedures);
     // Allocated before the transaction: nothing may fail after COMMIT.
     var response_obj: std.json.ObjectMap = .empty;
     try response_obj.ensureTotalCapacity(ha, 1);

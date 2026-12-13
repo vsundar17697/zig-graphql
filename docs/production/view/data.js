@@ -1014,21 +1014,21 @@ const project = {
     },
     {
      "id": "G1.09",
-     "state": "Next",
+     "state": "Verified",
      "name": "App composition",
      "test": "Build the stock server and a downstream Zig app from public packages. Add reserveSeat with no core patch or webhook.",
      "edge": "Missing module, dependency cycle, schema collision."
     },
     {
      "id": "G1.10",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Native commands",
      "test": "Run a custom command under the same policy, transaction and trace as generated CRUD. Unit-test rules without HTTP.",
      "edge": "Direct write bypass, nested checkout, late failure, cancellation."
     },
     {
      "id": "G1.11",
-     "state": "Planned",
+     "state": "Next",
      "name": "Feature lifecycle",
      "test": "Mount app routes and injectable services. Two app instances stay isolated. Unwind partial startup in reverse order.",
      "edge": "Reserved route, initialization failure, shutdown mid-request."
@@ -1551,6 +1551,22 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "The stock server and `examples/reservations` build from the public `pg_gql` and `pg_gql_server` modules; reserveSeat needs no core patch or webhook. Two members racing for one seat: one wins, one gets `seat_taken`, one reservation, one event. Importing an engine file from the app fails. macOS PG16; CI not run",
+   "lesson": "Publish features as data the engine validates, not as routes.",
+   "link": "../applications.md",
+   "id": "G1.09"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Commands share role grants, transaction, deadline and trace with CRUD; scoped `read`/`write`; a swallowed DB error, COMMIT in a handler, a failed later root and a deadline leave no write. Raw `query` is not row-scoped, and no leading-comment guard beyond the post-statement status check",
+   "lesson": "PostgreSQL answers COMMIT of a failed transaction with success: make failures sticky.",
+   "link": "../../test/integration/command_test.zig",
+   "id": "G1.10"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

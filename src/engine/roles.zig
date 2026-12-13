@@ -7,6 +7,7 @@ const Grant = schema.metadata.SelectGrant;
 pub const Registry = std.StringHashMapUnmanaged(Role);
 
 pub const Role = struct {
+    name: []const u8 = "",
     grants: std.StringHashMapUnmanaged(Grant) = .{},
     claim_names: std.StringHashMapUnmanaged(void) = .{},
     schema_model: schema.SchemaModel,
@@ -91,6 +92,7 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         }
 
         role.value_ptr.* = .{
+            .name = declaration.name,
             .grants = grants,
             .claim_names = claim_names,
             .schema_model = visible,

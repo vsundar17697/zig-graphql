@@ -18,6 +18,14 @@ pub const reportUnsupported = introspect_mod.reportUnsupported;
 pub const introspectTrackedLive = introspect_mod.introspectTrackedLive;
 pub const runMutation = mutation_mod.runMutation;
 pub const MutationError = mutation_mod.Error;
+pub const runMutationWith = mutation_mod.runMutationWith;
+pub const writeInTransaction = mutation_mod.writeInTransaction;
+pub const runInTransaction = run_mod.runInTransaction;
+pub const Transaction = mutation_mod.Transaction;
+pub const Procedure = mutation_mod.Procedure;
+pub const QueryParam = @import("pg_wire").QueryParam;
+pub const QueryResult = @import("pg_wire").QueryResult;
+pub const traceId = @import("pg_wire").trace.id;
 
 test {
     @import("std").testing.refAllDecls(@This());

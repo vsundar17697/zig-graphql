@@ -25,6 +25,7 @@ pub const ServerContext = struct {
     admin_secret: ?@import("admin_auth.zig").Digest = null,
     roles: engine.Registry = .{},
     anonymous_role: ?*const engine.Role = null,
+    commands: engine.Commands = .{},
     jwt: ?@import("jwt.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
@@ -322,24 +323,38 @@ fn handleMutationOperation(
     // from the already-resolved fields instead of re-parsing.
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, root_fields.len);
     for (root_fields, operations) |field, *out| {
-        out.* = engine.planWrite(a, ctx.schema_model, field, session) catch |err| {
+        const planned = if (ctx.commands.find(field.name)) |published|
+            engine.planCommand(a, published, field, session)
+        else
+            engine.planWrite(a, ctx.schema_model, field, session);
+        out.* = planned catch |err| {
             return respondRequestError(request, a, media, planStatus(media, err), try errMessage(a, "request rejected", err));
         };
     }
 
     const mutation_request = pg_gql.ndc_ir.MutationRequest{ .operations = operations };
 
+    var invocation: engine.Invocation = .{};
+    const procedures = try invocation.bind(a, &ctx.commands, operations, session, engine.surface(ctx.schema_model, ctx.type_system));
+
     var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
     defer lease.release(io);
     lease.conn.deadline_ms = deadline;
 
-    var result = pg_gql.executor.runMutation(a, lease.conn, &mutation_request, ctx.schema_model) catch |err| {
+    var result = pg_gql.executor.runMutationWith(a, lease.conn, &mutation_request, ctx.schema_model, procedures) catch |err| {
         lease.markBrokenUnless(err);
-        const message = if (err == error.CommitUnknown)
+        const message = if (invocation.rejection) |code|
+            try std.fmt.allocPrint(a, "command rejected: {s}", .{code})
+        else if (err == error.CommitUnknown)
             "mutation outcome unknown: the commit was not confirmed; verify before retrying"
         else
             try errMessage(a, "mutation failed", err);
         const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
+        if (invocation.rejection) |code| {
+            var extensions: std.json.ObjectMap = .empty;
+            try extensions.put(a, "code", .{ .string = code });
+            try envelope.object.get("errors").?.array.items[0].object.put(a, "extensions", .{ .object = extensions });
+        }
         if (media == .graphql) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
@@ -368,6 +383,16 @@ fn respondMutation(
     const operation_results = result.object.get("operation_results").?.array;
     var data: std.json.ObjectMap = .empty;
     for (root_fields, operations, operation_results.items) |field, operation, op_result| {
+        if (ctx.commands.find(operation.name) != null) {
+            // The executor already projected the selection.
+            var shaped = op_result;
+            for (field.selection_set) |selection| {
+                if (std.mem.eql(u8, selection.name, "__typename"))
+                    try shaped.object.put(a, selection.responseKey(), .{ .string = try std.fmt.allocPrint(a, "{s}_result", .{field.name}) });
+            }
+            try data.put(a, field.responseKey(), shaped);
+            continue;
+        }
         const procedure = try pg_gql.schema.resolveProcedure(ctx.schema_model, operation.name);
         const shaped = if (!std.mem.eql(u8, operation.name, field.name))
             try pg_gql.graphql_schema.projectMutationRow(a, field, op_result, procedure.collection)

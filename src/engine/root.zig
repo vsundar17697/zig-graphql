@@ -10,6 +10,13 @@ const graphql_parser = @import("graphql_parser");
 const graphql_schema = @import("graphql_schema");
 
 pub const roles = @import("roles.zig");
+pub const commands = @import("commands.zig");
+pub const Command = commands.Command;
+pub const Module = commands.Module;
+pub const Context = commands.Context;
+pub const Commands = commands.Commands;
+pub const Invocation = commands.Invocation;
+pub const planCommand = commands.plan;
 pub const Role = roles.Role;
 pub const Registry = roles.Registry;
 pub const compileRoles = roles.compile;
@@ -21,6 +28,12 @@ pub const Project = struct {
     model: schema.SchemaModel,
     types: graphql_schema.TypeSystem,
     roles: Registry,
+    commands: Commands = .{},
+
+    /// Publishes application commands. Call once, before serving.
+    pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
+        self.commands = try commands.publish(arena, &self.types, &self.roles, modules);
+    }
 };
 
 /// The one way metadata becomes a schema: tracked tables, public names,
@@ -41,10 +54,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
 }
 
 /// A verified caller. `null` in its place means a trusted operator.
-pub const Session = struct {
-    role: *const Role,
-    claims: Claims,
-};
+pub const Session = commands.Session;
 
 /// Lowers, authorizes and renders one query root. Touches no database, so a
 /// rejected request never takes a connection.
@@ -81,17 +91,44 @@ pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, 
     return planRead(arena, model, resolved.root_fields[0], session);
 }
 
+fn surfaceRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.Query {
+    return planDocument(arena, model, types, text, session);
+}
+
+fn surfaceWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.MutationRequest {
+    return planMutationDocument(arena, model, types, text, session);
+}
+
+/// What a command needs to call generated CRUD, for `Invocation.bind`.
+pub fn surface(model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem) commands.Surface {
+    return .{ .model = model, .types = types, .planReadFn = surfaceRead, .planWriteFn = surfaceWrite };
+}
+
 /// Plans every root of a mutation document as one transaction. Any rejected
 /// root rejects the request.
 pub fn planMutationDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
+    return planMutation(arena, model, admin_types, &.{}, text, session);
+}
+
+/// `planMutationDocument` for a project with native commands. Run the result
+/// with `executor.runMutationWith` and the procedures `Invocation.bind` gives.
+pub fn planProjectMutation(arena: std.mem.Allocator, project: *const Project, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
+    return planMutation(arena, &project.model, &project.types, &project.commands, text, session);
+}
+
+fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, native: *const Commands, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
     const resolved = try resolveDocument(arena, admin_types, text, session);
     if (resolved.operation_type != .mutation) return error.ExpectedMutation;
     const operations = try arena.alloc(ndc_ir.MutationOperation, resolved.root_fields.len);
     for (resolved.root_fields, operations) |field, *operation|
-        operation.* = try planWrite(arena, model, field, session);
+        operation.* = if (native.find(field.name)) |published|
+            try planCommand(arena, published, field, session)
+        else
+            try planWrite(arena, model, field, session);
     return .{ .operations = operations };
 }
 
 test {
     _ = roles;
+    _ = commands;
 }

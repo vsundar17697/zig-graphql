@@ -102,6 +102,8 @@ jobs:
 
       - name: External C and Zig consumers
         run: ./scripts/embedding-test.sh
+      - name: Example application
+        run: ./scripts/app-test.sh
 
       - uses: actions/setup-node@v4
         with:
