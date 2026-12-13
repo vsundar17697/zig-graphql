@@ -39,7 +39,7 @@ def token(secret, subject, tenant=None):
 def manifest(serves, contract=None, schemas=("north", "south")):
     return {
         "project": "corpus", "isolation": "schema", "serves": serves, "contract": contract,
-        "tenants": [{"id": name, "target": "db", "epoch": 1, "schema": schema}
+        "tenants": [{"id": name, "target": "main", "epoch": 1, "schema": schema}
                     for name, schema in zip(("north", "south"), schemas)],
         "members": [{"issuer": "corpus", "subject": who, "tenant": tenant, "roles": ["seller"]}
                     for who, tenant in (("north-user", "north"), ("south-user", "south"))],
@@ -91,10 +91,38 @@ def run(db, password, psql, cases, expected, stable_data):
         assert logical["tables"] == ["order_line", "orders"] and [r["name"] for r in logical["roles"]] == ["seller"], logical
         assert "north" not in native.read_text() and "south" not in native.read_text()
 
+        # G2.13: the same export converts to a project that stands alone, and
+        # the v2 clients' own documents, patched, give the frozen v2 results.
+        def documents(folder, wanted):
+            for case in cases:
+                if case["name"] in wanted:
+                    path = directory / folder / case["tenant"] / (case["name"] + ".graphql")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(case["v2"]["query"])
+            return directory / folder
+
+        data_cases = {c["name"] for c in cases if not c["stable"].get("refusal")}
+        converted = directory / "converted"
+        export = write("v2.json", source)
+        report = cli("convert", export, catalog, converted, "--project", "corpus", "--isolation", "schema",
+                     "--names", CORPUS / "names.json", "--clients", documents("clients", data_cases))
+        assert report["ok"] and report["semantic_hash"] == contract, report["problems"]
+        assert (converted / "project/metadata.json").read_text() == native.read_text()
+        declared = json.loads((converted / "project/tenancy.json").read_text())
+        assert declared["isolation"] == "schema" and declared["contract"] == contract
+        # A project written by hand with the same declarations is the same project.
+        fresh = cli("tenants", CORPUS / "fresh.json", catalog, converted / "project/tenancy.json")
+        assert fresh["compatible"] and fresh["contract"] == contract, fresh
+
         def lock(database):
-            where = write(f"targets-{database}.json", {"db": {
+            where = write(f"targets-{database}.json", {"main": {
                 "host": "127.0.0.1", "port": int(base["PG_GQL_DB_PORT"]), "user": "pggql", "database": database}})
-            cli("setup", write("project.json", manifest("north")), where)
+            cli("setup", converted / "project/tenancy.json", where)
+
+        # The operator adds who may call to the emitted declaration, nothing else.
+        emitted, served = json.loads((converted / "project/tenancy.json").read_text()), manifest("north", contract)
+        assert {key: served[key] for key in emitted} == emitted, (emitted, served)
+        assert set(served) - set(emitted) == {"serves", "members"}, served
 
         lock("stable")
 
@@ -105,7 +133,7 @@ def run(db, password, psql, cases, expected, stable_data):
             with log.open("w") as sink:
                 process = subprocess.Popen(
                     [str(BIN / "pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink,
-                    env=dict(base, PG_GQL_LISTEN_PORT=listen, PG_GQL_METADATA_FILE=str(native),
+                    env=dict(base, PG_GQL_LISTEN_PORT=listen, PG_GQL_METADATA_FILE=str(converted / "project/metadata.json"),
                              PG_GQL_TENANCY_PATH=str(path)))
             scope.callback(process.wait, timeout=10)
             scope.callback(process.terminate)
@@ -134,7 +162,11 @@ def run(db, password, psql, cases, expected, stable_data):
                 answers = [ask(url, "nobody", stable) for url in urls.values()]
             else:
                 compared += 1
-                answer = ask(urls[tenant], tenant + "-user", stable)
+                patched = (converted / "clients" / tenant / (case["name"] + ".graphql")).read_text()
+                sent = {"query": patched}
+                if "variables" in case["v2"]:
+                    sent["variables"] = case["v2"]["variables"]
+                answer = ask(urls[tenant], tenant + "-user", sent)
                 found = stable_data(None, answer["body"])
                 if found != expected["cases"][case["name"]]["stable_data"]:
                     different.append((case["name"], answer["body"]))
@@ -162,6 +194,36 @@ def run(db, password, psql, cases, expected, stable_data):
 
 def refusals(cli, write, directory, catalog, native, source, names, contract, psql, snapshot, serve, base, seed, lock):
     count = 0
+    good = directory / "clients"
+
+    def unconverted(metadata, clients, expected, *names_path):
+        nonlocal count
+        output = directory / f"unconverted{count}"
+        report = cli("convert", write("broken.json", metadata), catalog, output, "--project", "corpus", "--isolation",
+                     "schema", "--names", CORPUS / "names.json", "--clients", clients, expect=2)
+        said = report["problems"] + [e["path"] + ": " + e["note"] for e in report["entries"] if e["class"] == "blocked"]
+        assert not report["ok"] and any(expected in note for note in said) and not output.exists(), (expected, said)
+        count += 1
+
+    wildcard = copy.deepcopy(source)
+    wildcard["sources"][0]["tables"][0]["select_permissions"][0]["permission"]["columns"] = "*"
+    unconverted(wildcard, good, "wildcard columns")
+    unconverted(dict(source, inherited_roles=[{"role_name": "boss", "role_set": ["north_seller", "south_seller"]}]),
+                good, "inherited roles")
+    templated = copy.deepcopy(source)
+    templated["sources"][0]["tables"][0]["event_triggers"] = [{"name": "notify", "request_transform": {"body": "{{$body}}"}}]
+    unconverted(templated, good, "event_triggers")
+    partial = directory / "partial"
+    (partial / "north").mkdir(parents=True)
+    unconverted(source, partial, "missing client")
+    (partial / "south").mkdir()
+    (partial / "north/gone.graphql").write_text("{ north_invoices { id } }")
+    unconverted(source, partial, "no root field north_invoices")
+    (partial / "north/gone.graphql").write_text("subscription { north_orders { id } }")
+    unconverted(source, partial, "subscription operations are not provided")
+    (partial / "north/gone.graphql").unlink()
+    (partial / "north/client.ts").write_text("")
+    unconverted(source, partial, "unaccounted client file")
 
     def blocked(metadata, mapping, expected_note):
         nonlocal count

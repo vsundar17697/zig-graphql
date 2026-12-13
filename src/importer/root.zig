@@ -8,10 +8,12 @@ pub const Report = conversion.Report;
 pub const Entry = conversion.Entry;
 pub const Class = conversion.Class;
 pub const tenants = @import("tenants.zig");
+pub const clients = @import("clients.zig");
 
 test {
     _ = yaml;
     _ = load;
     _ = tenants;
+    _ = clients;
     _ = @import("convert_test.zig");
 }

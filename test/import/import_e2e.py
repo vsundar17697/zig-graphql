@@ -299,6 +299,43 @@ def main():
         if imported.returncode != 0:
             sys.exit(f"import failed ({imported.returncode}):\n{imported.stdout}{imported.stderr}")
 
+        # Names unchanged: the project stands alone with every document as it
+        # was, and building it needs no importer (G2.13).
+        documents = Path(directory) / "documents"
+        documents.mkdir()
+        written = {}
+        for index, case in enumerate(CASES):
+            written[f"case{index:02}.graphql"] = case.replace("ID", "11")
+        for name, text in written.items():
+            (documents / name).write_text(text)
+        standalone = Path(directory) / "standalone"
+        command = [cli, "convert", str(exported), str(snapshot), str(standalone), "--project", "shared-notes",
+                   "--clients", str(documents), "--isolation"]
+        done = subprocess.run([*command, "schema"], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 2 and "IsolationNeedsMatchingNames" in done.stdout and not standalone.exists(), done.stdout
+        done = subprocess.run([*command, "shared"], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 2 and "SharedRowsNotSupported" in done.stdout and not standalone.exists(), done.stdout
+        done = subprocess.run([*command, "database"], capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout[-3000:]
+        report = json.loads(done.stdout)
+        assert {p.name: p.read_text() for p in (standalone / "clients").iterdir()} == written
+        assert report["semantic_hash"] == bundle(standalone / "project/metadata.json", snapshot)["bundle"]
+        # A project declaring the same in any order has the same identity.
+        reordered = json.loads((standalone / "project/metadata.json").read_text())
+        assert len(reordered["tables"]) > 1 and len(reordered["roles"][0]["select"]) > 1
+        for section in ("tables", "relationships", "roles", "endpoints"):
+            reordered[section].reverse()
+        for role in reordered["roles"]:
+            role["select"].reverse()
+            for grant in role["select"]:
+                grant["columns"].reverse()
+                grant["relationships"].reverse()
+        fresh = Path(directory) / "fresh-project.json"
+        fresh.write_text(json.dumps(reordered))
+        assert bundle(fresh, snapshot)["bundle"] == report["semantic_hash"], "declaration order changes the bundle"
+        again = subprocess.run([*command, "database"], capture_output=True, text=True, timeout=60)
+        assert again.returncode == 2 and "DirectoryNotEmpty" in again.stdout, again.stdout
+
         # The split YAML directory converts to the same project.
         tree, again = Path(directory) / "tree", Path(directory) / "again.json"
         split(tree, json.loads(exported.read_text())["metadata"])

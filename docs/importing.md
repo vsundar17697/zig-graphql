@@ -32,6 +32,39 @@ The report marks each path `converted`, `ignored` (with the reason) or
 `blocked`, and lists the environment variables the source reads. The importer
 never reads them and never copies a connection string.
 
+## Standalone project
+
+`convert` writes a project that no longer needs the export:
+
+```bash
+pg-gql convert hasura/metadata catalog.json out --project shop \
+  --isolation database --clients client-documents > report.json
+```
+
+| Output | What it is |
+|---|---|
+| `project/metadata.json` | The grants, relationships and endpoints |
+| `project/tenancy.json` | The project's [isolation](applications.md#isolation) |
+| `clients/` | Your documents, with names moved to the converted project's |
+| `report.json` | Every converted path, every rename, and the semantic hash |
+
+`--clients` holds every GraphQL document your clients send, as `.graphql` or
+`.gql` files. For a [schema per tenant](#per-tenant-names), pass
+`--isolation schema --names names.json` and one directory per tenant.
+`--isolation shared` is refused: the server cannot serve it yet.
+
+Nothing is written, and the exit code is 2, when anything is blocked, a client
+directory is missing, a file is not a document, or a root field or type does not
+exist in the converted project. The output directory must be empty.
+
+Renaming a root field renames its key in the response, and a type prefix changes
+`__typename`. The report lists each rename for the code that reads responses.
+Only root fields and type names are checked, against the whole project rather
+than one role, so replay the clients' operations before cutover.
+
+The semantic hash is the bundle digest, or the shared client contract for
+tenants. It does not depend on the order of the declarations.
+
 ## Per-tenant names
 
 A project that gives each schema-per-tenant tenant its own root names, roles or

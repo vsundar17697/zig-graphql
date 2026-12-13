@@ -8,6 +8,7 @@ const schema = @import("schema");
 const engine = @import("engine");
 const load = @import("load.zig");
 const conversion = @import("convert.zig");
+const clients = @import("clients.zig");
 
 const Value = std.json.Value;
 const ObjectMap = std.json.ObjectMap;
@@ -151,6 +152,35 @@ fn isolate(rewrite: *Rewrite, metadata: ObjectMap, tenant: Names.Tenant) Allocat
     var out = try copy(arena, metadata);
     try out.put(arena, "sources", .{ .array = sources });
     return .{ .object = out };
+}
+
+/// How `tenant`'s clients spell names today.
+pub fn renaming(arena: Allocator, bundle: load.Bundle, tenant: Names.Tenant) Allocator.Error!clients.Renaming {
+    var out: clients.Renaming = .{};
+    const metadata: ObjectMap = if (bundle.metadata == .object) bundle.metadata.object else .empty;
+    const source = for (list(metadata, "sources")) |item| {
+        if (item == .object and std.mem.eql(u8, text(item.object, "name"), tenant.source)) break item.object;
+    } else return out;
+    if (child(source, "customization")) |customization| {
+        if (child(customization, "root_fields")) |roots| {
+            out.namespace = text(roots, "namespace");
+            out.root_prefix = text(roots, "prefix");
+            out.root_suffix = text(roots, "suffix");
+        }
+        if (child(customization, "type_names")) |types| {
+            out.type_prefix = text(types, "prefix");
+            out.type_suffix = text(types, "suffix");
+        }
+    }
+    for (list(source, "tables")) |item| {
+        const identity = child(if (item == .object) item.object else .empty, "table") orelse continue;
+        if (!std.mem.eql(u8, text(identity, "schema"), tenant.schema)) continue;
+        const name = text(identity, "name");
+        const custom = text(child(item.object, "configuration") orelse .empty, "custom_name");
+        const before = if (custom.len != 0) custom else try schema.collectionName(arena, tenant.schema, name);
+        try out.bases.put(arena, before, tenant.collections.map.get(before) orelse name);
+    }
+    return out;
 }
 
 fn lessString(_: void, a: []const u8, b: []const u8) bool {

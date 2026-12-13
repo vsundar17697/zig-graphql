@@ -68,7 +68,7 @@ Compile Hasura projects into immutable, reviewable revisions.
 | G2.10 | Verified | Name and placement maps | Convert v2 names to stable logical resources. Generate one role schema per role. Validate each physical mapping. Changing tenants leaves the client contract unchanged. | Duplicate root, wrong type, missing constraint, incompatible tenant, unsafe routing template. |
 | G2.11 | Verified | Immutable isolation | Require one model at setup. Lock it to project identity. Derive migration targets and refuse any change before DDL. | Concurrent init, missing choice, import, environment override, admin edit, downgrade, restore. |
 | G2.12 | Verified | Mandatory standard | A fresh project needs only isolation, domain declarations and deployment inputs. One validator for CLI, console, embedded and server activation. | Unknown key, flag override, duplicate config, weaker library defaults. |
-| G2.13 | Planned | Standalone conversion | Generate a standard project, client patches and itemized report. Rebuild without the importer. Equivalent fresh and migrated projects have identical semantic hashes. | Wildcard grant, missing client, unsupported template, role expansion. |
+| G2.13 | Verified | Standalone conversion | Generate a standard project, client patches and itemized report. Rebuild without the importer. Equivalent fresh and migrated projects have identical semantic hashes. | Wildcard grant, missing client, unsupported template, role expansion. |
 
 Exit — Rehearse app upgrades. Import Todo twice, match digests, reject stale revisions and restore the old compatible bundle.
 

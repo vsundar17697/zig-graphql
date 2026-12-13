@@ -8,6 +8,8 @@
 //!   describe <metadata> <catalog> [--role r] [--after token] [--limit n]
 //!   plan     <current metadata> <candidate metadata> <catalog>
 //!   test     <metadata> <catalog> <cases.json>
+//!   convert  <metadata> <catalog> <output dir> --project id --isolation m
+//!            --clients <dir> [--names names.json]
 //! Against the project's databases, with PGPASSWORD:
 //!   setup    <tenancy.json> <targets.json>
 //!   migrate  <tenancy.json> <targets.json> <migrations dir>
@@ -34,10 +36,12 @@ const project = @import("project.zig");
 const scaffold = @import("scaffold.zig");
 const dev = @import("dev.zig");
 const setup = @import("setup.zig");
+const convert = @import("convert.zig");
 const Remote = @import("remote.zig").Remote;
 
 const usage =
     \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json> [--names names.json]
+    \\       pg-gql convert <metadata> <catalog> <dir> --project id --isolation m --clients <dir> [--names names.json]
     \\       pg-gql tenants <metadata> <catalog> <tenancy.json>
     \\       pg-gql bundle <metadata> <catalog>
     \\       pg-gql describe <metadata> <catalog> [--role r] [--after token] [--limit n]
@@ -92,6 +96,23 @@ const Cli = struct {
     fn run(self: Cli, command: []const u8, args: []const []const u8, options: std.StringHashMapUnmanaged([]const u8)) !u8 {
         const eql = std.mem.eql;
         if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"));
+        if (eql(u8, command, "convert") and args.len == 3) {
+            const chosen = options.get("isolation") orelse return error.MissingIsolation;
+            const report = try convert.convert(self.arena, self.io, .{
+                .source = args[0],
+                .catalog = try self.catalog(args[1]),
+                .output = args[2],
+                .project = options.get("project") orelse return error.MissingProject,
+                .isolation = std.meta.stringToEnum(pg_gql.engine.isolation.Model, chosen) orelse return error.UnknownIsolation,
+                .names = if (options.get("names")) |path|
+                    try std.json.parseFromSliceLeaky(importer.tenants.Names, self.arena, try self.read(path), .{ .allocate = .alloc_always })
+                else
+                    null,
+                .clients = options.get("clients") orelse return error.MissingClientInventory,
+            });
+            try self.print(report);
+            return if (report.ok) 0 else 2;
+        }
         if (eql(u8, command, "tenants") and args.len == 3) {
             const manifest = try pg_gql.engine.tenancy.Manifest.decode(self.arena, try self.read(args[2]));
             const report = try project.tenants(self.arena, try self.read(args[0]), try self.catalog(args[1]), manifest);
@@ -231,7 +252,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, "reset", "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {
@@ -270,6 +291,10 @@ pub fn main(init: std.process.Init) !u8 {
             error.InvalidArguments,
             error.InvalidSession,
             error.MissingIsolation,
+            error.MissingProject,
+            error.MissingClientInventory,
+            error.IsolationNeedsMatchingNames,
+            error.SharedRowsNotSupported,
             error.UnknownIsolation,
             error.UnsupportedDevIsolation,
             error.ProjectNotSetUp,

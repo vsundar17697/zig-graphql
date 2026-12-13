@@ -1144,7 +1144,7 @@ const project = {
     },
     {
      "id": "G2.13",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Standalone conversion",
      "test": "Generate a standard project, client patches and itemized report. Rebuild without the importer. Equivalent fresh and migrated projects have identical semantic hashes.",
      "edge": "Wildcard grant, missing client, unsupported template, role expansion."
@@ -1606,6 +1606,14 @@ const project = {
    "lesson": "One declaration, one compiler, and a database that knows its project.",
    "link": "../../test/cli/standard_e2e.py",
    "id": "G2.12"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`pg-gql convert` writes a standalone project (metadata, `tenancy.json`, patched client documents, itemized report, semantic hash) or nothing. `test/corpus/tenants.py`: the v2 clients' patched documents, served from the emitted files, give the frozen v2 results; a reordered hand-written project has the same contract; wildcard, inherited roles, a templated trigger, missing client directory, unknown root, subscription and stray client file write nothing. `test/import/import_e2e.py`: unchanged names leave documents byte-identical, bundle hash ignores declaration order, shared mode refused. Limits: only root fields and type names are checked, not per role; response keys change with root names. CI not run",
+   "lesson": "A converted client is only as good as what was checked; replay before cutover.",
+   "link": "../../src/cli/convert.zig",
+   "id": "G2.13"
   },
   {
    "date": "2026-12-13",

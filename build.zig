@@ -131,6 +131,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "engine", .module = engine },
+            .{ .name = "graphql_parser", .module = graphql_parser },
+            .{ .name = "graphql_schema", .module = graphql_schema },
         },
     });
 
