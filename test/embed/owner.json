@@ -1,0 +1,8 @@
+{"version":1,"tables":["embed_note","embed_line"],"roles":[{"name":"owner","select":[
+ {"collection":"embed_note","columns":["embed_note_id","owner_id","body"],
+  "owner":{"column":"owner_id","claim":"x-hasura-user-id"},
+  "insert_columns":["body"],"update_columns":["body"],"allow_delete":true,
+  "relationships":["embed_line_by_note_id"]},
+ {"collection":"embed_line","columns":["embed_line_id","owner_id","note_id","text"],"relationships":["note"],
+  "owner":{"column":"owner_id","claim":"x-hasura-user-id"}}
+]}]}

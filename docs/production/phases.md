@@ -40,8 +40,8 @@ App-owned Zig executable. One planner for built-in and custom operations.
 | G1.05 | Partial | Redacted diagnostics | Correlate failures by trace and SQLSTATE. No fixture secrets in any output. | FK details, headers, HTTP 200 errors, exporter outage. |
 | G1.06 | Verified | Allocator ownership | Zero leaked arenas and handles under failure injection at every allocation. | Mid-batch decode, C handle allocation, cancellation. |
 | G1.07 | Verified | Deterministic simulator | Replay a recorded seed. After faults stop, all leases return or close. | Clock advance, duplicate completions, cancelled borrower. |
-| G1.08 | Next | Embedded API | External Zig and C programs run nested reads, filtered writes and denials. Publish ownership rules. | Two engines, concurrent callers, early host shutdown. |
-| G1.09 | Planned | App composition | Build the stock server and a downstream Zig app from public packages. Add reserveSeat with no core patch or webhook. | Missing module, dependency cycle, schema collision. |
+| G1.08 | Verified | Embedded API | External Zig and C programs run nested reads, filtered writes and denials. Publish ownership rules. | Two engines, concurrent callers, early host shutdown. |
+| G1.09 | Next | App composition | Build the stock server and a downstream Zig app from public packages. Add reserveSeat with no core patch or webhook. | Missing module, dependency cycle, schema collision. |
 | G1.10 | Planned | Native commands | Run a custom command under the same policy, transaction and trace as generated CRUD. Unit-test rules without HTTP. | Direct write bypass, nested checkout, late failure, cancellation. |
 | G1.11 | Planned | Feature lifecycle | Mount app routes and injectable services. Two app instances stay isolated. Unwind partial startup in reverse order. | Reserved route, initialization failure, shutdown mid-request. |
 | G1.12 | Planned | Operation registry | Bind one typed operation to REST, GraphQL and Zig. Same policy, effects, budgets and trace context. Build a REST-only app. | No GraphQL listener, unbound handler, hidden write, unsafe GET. |

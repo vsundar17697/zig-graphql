@@ -1007,14 +1007,14 @@ const project = {
     },
     {
      "id": "G1.08",
-     "state": "Next",
+     "state": "Verified",
      "name": "Embedded API",
      "test": "External Zig and C programs run nested reads, filtered writes and denials. Publish ownership rules.",
      "edge": "Two engines, concurrent callers, early host shutdown."
     },
     {
      "id": "G1.09",
-     "state": "Planned",
+     "state": "Next",
      "name": "App composition",
      "test": "Build the stock server and a downstream Zig app from public packages. Add reserveSeat with no core patch or webhook.",
      "edge": "Missing module, dependency cycle, schema collision."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "A C program and a path-dependent Zig package run nested reads, owner-filtered writes and denials; two engines in one process; 8 callers sharing a schema (Zig: on 3 connections); cancel, join, close with a write in flight; results outlive everything. Added `pg_gql_cancel`, `pg_gql_connect_verified` (TLS 1.2/1.3, wrong host refused). macOS PG16; CI not run",
+   "lesson": "Publish what borrows from what, then free in that order in a test.",
+   "link": "../embedding.md",
+   "id": "G1.08"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

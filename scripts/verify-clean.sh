@@ -17,7 +17,7 @@ zig build
 zig build test --summary all
 zig build test -Doptimize=safe
 zig build test-integration --summary all
-./scripts/c-consumer.sh
+./scripts/embedding-test.sh
 python3 test/integration/snapshot_e2e.py
 ./scripts/tls-test.sh
 (cd console && npm ci --offline --no-audit --no-fund && npm run build && npm run lint)

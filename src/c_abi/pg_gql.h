@@ -8,7 +8,11 @@ extern "C" {
 #endif
 
 /*
- * pg-gql C ABI.
+ * pg-gql C ABI. Ownership and threading rules: docs/embedding.md.
+ *
+ * A connection serves one thread at a time (pg_gql_cancel excepted). A schema
+ * is immutable and may be shared by any number of threads and connections.
+ * Results borrow from neither and may outlive both.
  *
  * Every *_free_* function below must be called exactly once per successful
  * handle-returning call; each handle owns its own arena, so freeing it is
@@ -32,7 +36,23 @@ PgGqlConnection *pg_gql_connect(
     const char *password,
     const char *database
 );
+/* The same over TLS that verifies the server's certificate and hostname against
+ * the CA file at `ssl_root_cert`. Use it for any database on another host:
+ * pg_gql_connect encrypts only if the server offers it and verifies nothing. */
+PgGqlConnection *pg_gql_connect_verified(
+    const char *host,
+    uint16_t port,
+    const char *user,
+    const char *password,
+    const char *database,
+    const char *ssl_root_cert
+);
 void pg_gql_close(PgGqlConnection *connection);
+
+/* Asks the server to abort the statement `connection` is running, failing that
+ * call. Safe from another thread while the connection is open. It does nothing
+ * between statements, so to stop a call, repeat until the call returns. */
+void pg_gql_cancel(PgGqlConnection *connection);
 
 /* Introspects the live Postgres schema (see docs/roadmap.md for scope: a
  * single "public" schema, tables/views, foreign-key-derived relationships). */

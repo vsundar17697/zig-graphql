@@ -100,8 +100,8 @@ jobs:
       - name: Integration tests
         run: zig build test-integration
 
-      - name: External C consumer
-        run: ./scripts/c-consumer.sh
+      - name: External C and Zig consumers
+        run: ./scripts/embedding-test.sh
 
       - uses: actions/setup-node@v4
         with:

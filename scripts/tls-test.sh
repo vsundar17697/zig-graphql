@@ -48,5 +48,9 @@ for version in TLSv1.3 TLSv1.2; do
     exit 1
   fi
   grep -q "category=tls" "$certs/wrong-host.log" || { cat "$certs/wrong-host.log" >&2; exit 1; }
+  "${CC:-cc}" -std=c11 -Wall -Wextra -Werror test/embed/tls.c \
+    -Izig-out/include -Lzig-out/lib -lpg_gql -o "$certs/c-tls"
+  LD_LIBRARY_PATH="$root/zig-out/lib" DYLD_LIBRARY_PATH="$root/zig-out/lib" \
+    "$certs/c-tls" "$port" "$certs/ca.crt"
 done
 echo "TLS 1.3 and 1.2 passed"

@@ -83,6 +83,8 @@ pub fn PoolOf(comptime Conn: type) type {
         /// matches every other resource in this codebase (e.g. `Connection`
         /// itself has no use-after-close protection).
         pub fn deinit(self: *Self) void {
+            // Join every caller first: a lease returned later would use freed memory.
+            std.debug.assert(self.open_count == self.idle.items.len);
             for (self.idle.items) |entry| entry.conn.close();
             self.idle.deinit(self.allocator);
         }

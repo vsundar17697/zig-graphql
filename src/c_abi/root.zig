@@ -52,6 +52,31 @@ pub export fn pg_gql_connect(
     password: [*:0]const u8,
     database: [*:0]const u8,
 ) ?*PgGqlConnection {
+    return connect(host, port, user, password, database, .prefer, null);
+}
+
+/// `pg_gql_connect` over TLS that verifies the server's certificate chain and
+/// hostname against the CA file at `ssl_root_cert`, or fails.
+pub export fn pg_gql_connect_verified(
+    host: [*:0]const u8,
+    port: u16,
+    user: [*:0]const u8,
+    password: [*:0]const u8,
+    database: [*:0]const u8,
+    ssl_root_cert: [*:0]const u8,
+) ?*PgGqlConnection {
+    return connect(host, port, user, password, database, .verify_full, std.mem.span(ssl_root_cert));
+}
+
+fn connect(
+    host: [*:0]const u8,
+    port: u16,
+    user: [*:0]const u8,
+    password: [*:0]const u8,
+    database: [*:0]const u8,
+    ssl_mode: pg_wire.Connection.Options.SslMode,
+    ssl_root_cert: ?[]const u8,
+) ?*PgGqlConnection {
     const allocator = handle_allocator;
     const conn = pg_wire.Connection.connect(allocator, .{
         .host = std.mem.span(host),
@@ -59,6 +84,8 @@ pub export fn pg_gql_connect(
         .user = std.mem.span(user),
         .password = std.mem.span(password),
         .database = std.mem.span(database),
+        .ssl_mode = ssl_mode,
+        .ssl_root_cert = ssl_root_cert,
         // A server-side bound leaves the host's one connection usable.
         .statement_timeout_ms = 30_000,
     }) catch |err| {
@@ -73,6 +100,12 @@ pub export fn pg_gql_connect(
     };
     handle.* = .{ .conn = conn };
     return handle;
+}
+
+/// Asks the server to abort the statement `handle` is running. The one call
+/// that may be made while another thread is using the connection.
+pub export fn pg_gql_cancel(handle: *PgGqlConnection) void {
+    handle.conn.cancel();
 }
 
 pub export fn pg_gql_close(handle: *PgGqlConnection) void {
