@@ -26,6 +26,7 @@ pub const ConflictConstraintRow = introspect.ConflictConstraintRow;
 pub const IntrospectionRows = introspect.IntrospectionRows;
 pub const buildSchemaModel = introspect.build;
 pub const collectionName = introspect.collectionName;
+pub const findCollection = introspect.findCollection;
 pub const buildTrackedSchemaModel = introspect.buildTracked;
 pub const Tracking = introspect.Tracking;
 pub const Error = introspect.Error;

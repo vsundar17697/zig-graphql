@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -192,9 +193,30 @@ def main():
         server = str(ROOT / "zig-out/bin/pg-gql-server")
         subprocess.run([server], env=dict(base, PG_GQL_EXPORT_SCHEMA_FILE=str(snapshot)), check=True,
                        stderr=subprocess.DEVNULL, timeout=60)
+        cli = str(ROOT / "zig-out/bin/pg-gql")
+
         def convert(source, output):
-            return subprocess.run([str(ROOT / "zig-out/bin/pg-gql-import"), str(source), str(snapshot), str(output)],
+            return subprocess.run([cli, "import", str(source), str(snapshot), str(output)],
                                   capture_output=True, text=True, timeout=60)
+
+        def bundle(metadata, catalog):
+            done = subprocess.run([cli, "bundle", str(metadata), str(catalog)],
+                                  capture_output=True, text=True, check=True, timeout=60)
+            return json.loads(done.stdout)
+
+        def serve(name, environment, log_path):
+            """Start pg-gql and return its URL and the bundle it says it serves."""
+            chosen, log = free_port(), open(log_path, "w")
+            scope.callback(log.close)
+            process = subprocess.Popen([server], env=dict(environment, PG_GQL_LISTEN_PORT=chosen),
+                                       stdout=subprocess.DEVNULL, stderr=log)
+            scope.callback(process.wait, timeout=10)
+            scope.callback(process.terminate)
+            url = "http://127.0.0.1:" + chosen
+            wait(lambda: process.poll() is None and http_ok(url + "/readyz"), name + " startup")
+            digest = re.search(r"bundle ([0-9a-f]{64})", Path(log_path).read_text())
+            assert digest, Path(log_path).read_text()
+            return url, digest.group(1)
 
         imported = convert(exported, native)
         if imported.returncode != 0:
@@ -226,13 +248,19 @@ def main():
         blocked = {e["path"] for e in json.loads(tenants.stdout)["entries"] if e["class"] == "blocked"}
         assert "sources[1]" in blocked, sorted(blocked)
 
-        zig_port = free_port()
-        process = subprocess.Popen([server], env=dict(base, PG_GQL_METADATA_FILE=str(native), PG_GQL_LISTEN_PORT=zig_port),
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        scope.callback(process.wait, timeout=10)
-        scope.callback(process.terminate)
-        zig_url = "http://127.0.0.1:" + zig_port
-        wait(lambda: process.poll() is None and http_ok(zig_url + "/readyz"), "pg-gql startup")
+        served = dict(base, PG_GQL_METADATA_FILE=str(native))
+        zig_url, digest = serve("pg-gql", served, Path(directory) / "server.log")
+
+        # Another database with the same migrations has other OIDs, and the
+        # operator may have rotated secrets. The bundle is the same.
+        psql("pggql", "CREATE DATABASE other")
+        psql("other", "CREATE TYPE filler AS (a integer); CREATE TABLE unrelated (id serial); DROP TABLE unrelated;")
+        psql("other", SEED)
+        rotated = dict(served, PG_GQL_DB_NAME="other", PG_GQL_ADMIN_SECRET=secrets.token_hex(32))
+        _, again_digest = serve("second pg-gql", rotated, Path(directory) / "other.log")
+        manifest = bundle(native, snapshot)
+        assert digest == again_digest == manifest["bundle"], (digest, again_digest, manifest["bundle"])
+        assert [role["name"] for role in manifest["roles"]] == ["user"], manifest
 
         differences, run, refusals = [], 0, []
         for user in (1, 2):

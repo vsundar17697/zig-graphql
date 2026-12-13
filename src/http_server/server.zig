@@ -262,6 +262,8 @@ pub const Server = struct {
         self.project = try pg_gql.engine.compileProject(a, rows, tracked_tables, metadata);
         try self.project.publishCommands(a, app.modules);
         const roles = self.project.roles;
+        // Two replicas with the same digest serve the same contract.
+        std.log.info("bundle {s}", .{(try pg_gql.engine.bundle.manifest(a, &self.project, rows)).bundle});
         std.log.info("loaded {d} collection(s) from {s}", .{ self.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
 
         const anonymous_role = if (anonymous_role_name) |name| blk: {

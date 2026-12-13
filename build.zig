@@ -139,12 +139,12 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    // --- Metadata import CLI ---
+    // --- Project CLI: import and bundle ---
 
     b.installArtifact(b.addExecutable(.{
-        .name = "pg-gql-import",
+        .name = "pg-gql",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/importer/main.zig"),
+            .root_source_file = b.path("src/cli/main.zig"),
             .target = target,
             .optimize = optimize,
             .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},

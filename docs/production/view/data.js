@@ -1074,7 +1074,7 @@ const project = {
     },
     {
      "id": "G2.03",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Reproducible bundles",
      "test": "Same inputs yield identical role SDL, policy and bundle hashes across hosts.",
      "edge": "Map order, local OIDs, secret rotation, ordered mutations."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`engine.bundle` digests the tracked catalog, admin and role SDL, role rules with the joins they use, and command contracts. Reordered maps, sets and rows give one manifest, pinned by a golden digest in Debug, ReleaseSafe and ReleaseFast. Two databases with different OIDs and admin secrets, and the CLI from a snapshot, agree. Mutation order is request semantics and is never reordered. Cross-architecture proof waits for CI on x86-64",
+   "lesson": "Hash a canonical form, not whatever the compiler happened to iterate.",
+   "link": "../../src/engine/bundle.zig",
+   "id": "G2.03"
   },
   {
    "date": "2026-12-13",

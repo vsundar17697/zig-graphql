@@ -16,7 +16,7 @@ PG_GQL_EXPORT_SCHEMA_FILE=catalog.json zig-out/bin/pg-gql-server
 Convert a metadata directory or an exported `.json` file:
 
 ```bash
-zig-out/bin/pg-gql-import hasura/metadata catalog.json metadata.json > report.json
+zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json > report.json
 ```
 
 Then serve with `PG_GQL_METADATA_FILE=metadata.json`.
@@ -30,6 +30,19 @@ Then serve with `PG_GQL_METADATA_FILE=metadata.json`.
 The report marks each path `converted`, `ignored` (with the reason) or
 `blocked`, and lists the environment variables the source reads. The importer
 never reads them and never copies a connection string.
+
+## Comparing deployments
+
+```bash
+zig-out/bin/pg-gql bundle metadata.json catalog.json
+```
+
+The manifest holds digests of the tracked catalog, each role's schema and
+rules, and each command's contract. The server logs the same `bundle` digest
+at startup. It ignores map order, database OIDs, connections and secrets, so
+equal digests mean the two serve the same contract. The CLI has no
+application modules: to include commands, call `engine.bundle.manifest` from
+the application.
 
 ## Converted
 
