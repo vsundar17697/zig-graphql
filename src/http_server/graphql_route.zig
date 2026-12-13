@@ -31,6 +31,8 @@ pub const ServerContext = struct {
     cors_origins: []const u8 = "",
     /// Loopback-only, unauthenticated local development.
     dev_mode: bool = false,
+    /// From arrival to the last database answer.
+    request_timeout_ms: i64 = 30 * std.time.ms_per_s,
     /// Set for a loopback-bound management listener.
     open_metrics: bool = false,
 };
@@ -43,6 +45,7 @@ pub const Access = struct {
 };
 
 pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext, access: ?Access) !void {
+    const deadline = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -121,8 +124,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     };
 
     if (resolved.operation_type == .mutation)
-        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session);
-    return handleQueryOperation(a, io, request, media, ctx, resolved.root_fields, session);
+        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline);
+    return handleQueryOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline);
 }
 
 fn hasJsonContentType(request: *std.http.Server.Request) bool {
@@ -221,6 +224,7 @@ fn handleQueryOperation(
     ctx: *const ServerContext,
     root_fields: []const pg_gql.graphql_parser.Field,
     session: ?Session,
+    deadline: i64,
 ) !void {
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
@@ -240,6 +244,10 @@ fn handleQueryOperation(
     else
         ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
     defer if (lease) |*connection| connection.release(io);
+    if (lease) |*connection| {
+        connection.conn.deadline_ms = deadline;
+        connection.conn.row_budget = connection.conn.max_result_rows;
+    }
 
     // Every executor.run call owns its own arena (see executor/run.zig) --
     // those must outlive the envelope-building/serialization below, so they
@@ -305,6 +313,7 @@ fn handleMutationOperation(
     ctx: *const ServerContext,
     root_fields: []const pg_gql.graphql_parser.Field,
     session: ?Session,
+    deadline: i64,
 ) !void {
     // Every mutation root field in one GraphQL document becomes one NDC
     // MutationOperation in one MutationRequest -- the same all-or-nothing
@@ -322,6 +331,7 @@ fn handleMutationOperation(
 
     var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(request, a, media, err);
     defer lease.release(io);
+    lease.conn.deadline_ms = deadline;
 
     var result = pg_gql.executor.runMutation(a, lease.conn, &mutation_request, ctx.schema_model) catch |err| {
         lease.markBrokenUnless(err);

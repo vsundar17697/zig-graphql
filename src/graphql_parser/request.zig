@@ -574,3 +574,28 @@ test "expansion budget rejects an exponential fragment chain" {
     const wide = try parser.parse(a, roots.items);
     try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &wide, null, null));
 }
+
+test "expansion and root-field budgets allow the limit and reject one more" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The root field counts as one selection.
+    for ([_]usize{ max_expanded_selections - 1, max_expanded_selections }, [_]bool{ true, false }) |children, allowed| {
+        var source: std.ArrayListUnmanaged(u8) = .empty;
+        try source.appendSlice(a, "{ album {");
+        for (0..children) |_| try source.appendSlice(a, " title");
+        try source.appendSlice(a, " } }");
+        const document = try parser.parse(a, source.items);
+        if (allowed) {
+            _ = try resolveOperation(a, &document, null, null);
+        } else try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &document, null, null));
+    }
+
+    var roots: std.ArrayListUnmanaged(u8) = .empty;
+    try roots.appendSlice(a, "{");
+    for (0..max_root_fields) |i| try roots.print(a, " r{d}: album {{ id }}", .{i});
+    try roots.appendSlice(a, " }");
+    const widest = try parser.parse(a, roots.items);
+    _ = try resolveOperation(a, &widest, null, null);
+}

@@ -238,6 +238,7 @@ fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serv
         return respondJson(request, message, .internal_server_error);
     };
     defer lease.release(io);
+    lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
 
     // A request carrying an explicit `"variables"` array executes the same
     // rendered SQL once per set (docs/decisions/0009-query-variables.md);
@@ -279,6 +280,7 @@ fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.S
         return respondJson(request, message, .internal_server_error);
     };
     defer lease.release(io);
+    lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
 
     var result = pg_gql.executor.runMutation(a, lease.conn, &mutation_request, ctx.schema_model) catch |err| {
         lease.markBrokenUnless(err);

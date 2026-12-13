@@ -12,6 +12,7 @@ const setup =
     \\BEGIN
     \\  IF NEW.note = TG_ARGV[0] THEN
     \\    IF TG_ARGV[1] = 'kill' THEN PERFORM pg_terminate_backend(pg_backend_pid());
+    \\    ELSIF TG_ARGV[1] = 'sleep' THEN PERFORM pg_sleep(0.5);
     \\    ELSE RAISE EXCEPTION 'injected'; END IF;
     \\  END IF;
     \\  RETURN NEW;
@@ -22,6 +23,8 @@ const setup =
     \\  FOR EACH ROW EXECUTE FUNCTION recovery_probe_fault('kill-at-commit', 'kill');
     \\CREATE CONSTRAINT TRIGGER reject_at_commit AFTER INSERT ON recovery_probe DEFERRABLE INITIALLY DEFERRED
     \\  FOR EACH ROW EXECUTE FUNCTION recovery_probe_fault('reject-at-commit', 'raise');
+    \\CREATE CONSTRAINT TRIGGER slow_at_commit AFTER INSERT ON recovery_probe DEFERRABLE INITIALLY DEFERRED
+    \\  FOR EACH ROW EXECUTE FUNCTION recovery_probe_fault('slow-commit', 'sleep');
 ;
 
 /// `query` uses the extended protocol, one statement per call.
@@ -219,4 +222,106 @@ test "limits: pool wait and result bytes are bounded and the next request succee
     var exact = try next.conn.query("SELECT repeat('x', 1024)", &.{});
     defer exact.deinit();
     try std.testing.expectEqual(@as(usize, 1024), exact.rows[0].columns[0].?.len);
+}
+
+test "limits: a silent statement is abandoned at the deadline and the next request succeeds" {
+    const allocator = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var pool = pg_gql.pg_wire.Pool.init(allocator, fixture.options(), 1);
+    defer pool.deinit();
+
+    var lease = try pool.acquire(io);
+    const started = pg_gql.pg_wire.monotonicMs();
+    lease.conn.deadline_ms = started + 100;
+    try std.testing.expectError(error.DeadlineExceeded, lease.conn.query("SELECT pg_sleep(2)", &.{}));
+    try std.testing.expect(pg_gql.pg_wire.monotonicMs() - started < 1000);
+    // Nothing further is sent once the deadline has passed.
+    try std.testing.expectError(error.DeadlineExceeded, lease.conn.query("SELECT 1", &.{}));
+    lease.release(io);
+
+    var next = try pool.acquire(io);
+    defer next.release(io);
+    try std.testing.expectEqual(@as(?i64, null), next.conn.deadline_ms);
+    var result = try next.conn.query("SELECT 1", &.{});
+    result.deinit();
+}
+
+test "limits: PostgreSQL withholds an oversized result, and row budgets undo writes" {
+    const allocator = std.testing.allocator;
+    const conn = try fixture.connect(allocator);
+    defer conn.close();
+    try createProbe(conn);
+    defer if (conn.query("DROP TABLE recovery_probe", &.{})) |result| {
+        var owned = result;
+        owned.deinit();
+    } else |_| {};
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const model = try pg_gql.executor.introspectLive(a, conn);
+    conn.max_result_bytes = 200;
+
+    var long: [300]u8 = undefined;
+    @memset(&long, 'x');
+    const large = try insert(a, &.{&long});
+    try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.runMutation(allocator, conn, &large, &model));
+    try std.testing.expect(conn.isIdle());
+    try std.testing.expectEqual(@as(usize, 0), try count(conn));
+
+    conn.max_result_bytes = 1 << 20;
+    conn.max_result_rows = 1;
+    const two = try insert(a, &.{ "a", "b" });
+    try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.runMutation(allocator, conn, &two, &model));
+    try std.testing.expectEqual(@as(usize, 0), try count(conn));
+
+    const read = try pg_gql.graphql_parser.parseToIr(a, "{ album { title } }", &model);
+    try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.run(allocator, conn, &read, &model));
+    // Parents and nested rows share the budget.
+    const nested = try pg_gql.graphql_parser.parseToIr(a, "{ album(limit: 1) { artist { name } } }", &model);
+    try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.run(allocator, conn, &nested, &model));
+    conn.max_result_rows = 2;
+    var allowed = try pg_gql.executor.run(allocator, conn, &nested, &model);
+    allowed.deinit();
+
+    // Exactly at the byte limit passes; one byte under does not.
+    const rendered = try pg_gql.sql_gen.generate(a, &nested, &model);
+    try std.testing.expectEqual(@as(usize, 0), rendered.params.len);
+    var text = try conn.query(rendered.sql, &.{});
+    const length = text.rows[0].columns[0].?.len;
+    text.deinit();
+    conn.max_result_bytes = length;
+    var exact = try pg_gql.executor.run(allocator, conn, &nested, &model);
+    exact.deinit();
+    conn.max_result_bytes = length - 1;
+    try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.run(allocator, conn, &nested, &model));
+    try std.testing.expect(conn.isIdle());
+}
+
+test "limits: a deadline that passes during COMMIT is an unknown outcome" {
+    const allocator = std.testing.allocator;
+    const conn = try fixture.connect(allocator);
+    var open = true;
+    defer if (open) conn.close();
+    const observer = try fixture.connect(allocator);
+    defer observer.close();
+    try createProbe(observer);
+    defer if (observer.query("DROP TABLE recovery_probe", &.{})) |result| {
+        var owned = result;
+        owned.deinit();
+    } else |_| {};
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const model = try pg_gql.executor.introspectLive(a, observer);
+
+    // The probe's deferred trigger sleeps at COMMIT for this note.
+    const late = try insert(a, &.{"slow-commit"});
+    conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 150;
+    try std.testing.expectError(error.CommitUnknown, pg_gql.executor.runMutation(allocator, conn, &late, &model));
+    conn.close();
+    open = false;
 }

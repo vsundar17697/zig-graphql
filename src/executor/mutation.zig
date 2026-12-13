@@ -33,13 +33,13 @@ const Statement = struct { sql: []const u8, params: []const pg_wire.QueryParam }
 
 /// Renders every operation before the transaction opens, so a request with one
 /// invalid operation never touches the database.
-fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel) Error![]const Statement {
+fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_result_bytes: usize) Error![]const Statement {
     const statements = try a.alloc(Statement, request.operations.len);
     for (request.operations, statements) |*operation, *statement| {
         const rendered = try sql_gen.generateMutation(a, operation, schema_model);
         const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
         for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
-        statement.* = .{ .sql = rendered.sql, .params = params };
+        statement.* = .{ .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params };
     }
     return statements;
 }
@@ -56,12 +56,13 @@ fn executeOperations(
     statements: []const Statement,
 ) Error!std.json.Array {
     var results = try std.json.Array.initCapacity(ha, request.operations.len);
+    var written: usize = 0;
     for (request.operations, statements) |*operation, statement| {
         var result = try connection.query(statement.sql, statement.params);
         defer result.deinit();
 
         if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
-        const json_text = result.rows[0].columns[0] orelse return Error.UnexpectedResultShape;
+        const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
 
         var decoded = try std.json.parseFromSliceLeaky(std.json.Value, ha, json_text, .{});
         if (operation.post_check != null) {
@@ -69,6 +70,11 @@ fn executeOperations(
             const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
             if (checked.value != .bool or !checked.value.bool) return Error.WriteCheckFailed;
         }
+        if (decoded == .object) if (decoded.object.get("affected_rows")) |affected| {
+            if (affected != .integer or affected.integer < 0) return Error.UnexpectedResultShape;
+            written +|= @intCast(affected.integer);
+            if (written > connection.max_result_rows) return Error.ResultTooLarge;
+        };
         try results.append(decoded);
     }
     return results;
@@ -107,7 +113,7 @@ pub fn runMutation(
     }
     const ha = heap_arena.allocator();
 
-    const statements = try prepareStatements(a, request, schema_model);
+    const statements = try prepareStatements(a, request, schema_model, connection.max_result_bytes);
     // Allocated before the transaction: nothing may fail after COMMIT.
     var response_obj: std.json.ObjectMap = .empty;
     try response_obj.ensureTotalCapacity(ha, 1);
@@ -119,8 +125,10 @@ pub fn runMutation(
         return err;
     };
 
+    // Expired before COMMIT is sent: certainly not committed.
+    if (connection.expired()) return error.DeadlineExceeded;
     connection.commit() catch |err| switch (err) {
-        error.ConnectionLost => return error.CommitUnknown,
+        error.ConnectionLost, error.DeadlineExceeded => return error.CommitUnknown,
         else => {
             rollbackQuietly(connection);
             return err;

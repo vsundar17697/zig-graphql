@@ -45,6 +45,9 @@ pub const Error = std.mem.Allocator.Error || error{
     /// The statement's result exceeded `max_result_bytes`. The connection
     /// stays healthy.
     ResultTooLarge,
+    /// The request's deadline passed. A statement may still be running, so the
+    /// connection must not be reused.
+    DeadlineExceeded,
 };
 
 pub const Row = struct {
@@ -72,6 +75,12 @@ pub const Connection = struct {
     allocator: std.mem.Allocator,
     pg: *c.PGconn,
     max_result_bytes: usize,
+    max_result_rows: usize,
+    /// When the current borrower must have its answers, on `monotonicMs`.
+    /// Null is unbounded, for startup and tooling.
+    deadline_ms: ?i64 = null,
+    /// Rows the current request may still read. Null gives each call its own.
+    row_budget: ?usize = null,
     /// Created once at connect so `cancel` never has to touch live
     /// connection state from another thread.
     cancel_handle: ?*c.PGcancel,
@@ -98,9 +107,12 @@ pub const Connection = struct {
         /// Against a network-reachable Postgres use `.verify_full` plus
         /// `ssl_root_cert` -- anything weaker accepts a MITM's certificate.
         ssl_mode: SslMode = .prefer,
-        /// Largest result accepted from one statement, in value bytes. libpq
-        /// has already received it; this bounds every copy made from it.
+        /// Largest result accepted from one statement, in value bytes. Generated
+        /// statements have PostgreSQL withhold a larger one (`sql_gen.bounded`);
+        /// for others this only bounds the copies made after libpq has it.
         max_result_bytes: usize = 32 * 1024 * 1024,
+        /// Largest number of rows one request may read or write.
+        max_result_rows: usize = 100_000,
         /// CA certificate path for verifying the server (libpq
         /// `sslrootcert`). `.verify_ca`/`.verify_full` need it unless
         /// ~/.postgresql/root.crt exists.
@@ -194,6 +206,7 @@ pub const Connection = struct {
             .allocator = allocator,
             .pg = pg,
             .max_result_bytes = options.max_result_bytes,
+            .max_result_rows = options.max_result_rows,
             .cancel_handle = c.PQgetCancel(pg),
             .created_ms = monotonicMs(),
         };
@@ -219,7 +232,8 @@ pub const Connection = struct {
         const sql_z = try sa.dupeSentinel(u8, sql, 0);
         const values = try encodeParams(sa, params);
 
-        return self.collectResult(c.PQexecParams(
+        try self.checkDeadline();
+        return self.collectResult(try self.receive(c.PQsendQueryParams(
             self.pg,
             sql_z.ptr,
             @intCast(params.len),
@@ -228,7 +242,38 @@ pub const Connection = struct {
             null, // param lengths: ignored for text-format params
             null, // param formats: all text
             0, // result format: text
-        ));
+        )));
+    }
+
+    pub fn expired(self: *const Connection) bool {
+        return if (self.deadline_ms) |deadline| monotonicMs() >= deadline else false;
+    }
+
+    fn checkDeadline(self: *const Connection) Error!void {
+        if (self.expired()) return Error.DeadlineExceeded;
+    }
+
+    /// Waits for the answer to a statement just sent, never past the deadline,
+    /// so a silent network cannot hold the request. Returns the last result.
+    fn receive(self: *Connection, sent: c_int) Error!?*c.PGresult {
+        if (sent == 0) return self.transportFailure();
+        var last: ?*c.PGresult = null;
+        errdefer if (last) |res| c.PQclear(res);
+        while (true) {
+            while (c.PQisBusy(self.pg) != 0) {
+                const wait: i32 = if (self.deadline_ms) |deadline| blk: {
+                    const left = deadline - monotonicMs();
+                    if (left <= 0) return Error.DeadlineExceeded;
+                    break :blk @intCast(@min(left, std.math.maxInt(i32)));
+                } else -1;
+                var fds = [_]std.posix.pollfd{.{ .fd = c.PQsocket(self.pg), .events = std.posix.POLL.IN, .revents = 0 }};
+                if ((std.posix.poll(&fds, wait) catch return self.transportFailure()) == 0) continue;
+                if (c.PQconsumeInput(self.pg) == 0) return self.transportFailure();
+            }
+            const next = c.PQgetResult(self.pg) orelse return last;
+            if (last) |res| c.PQclear(res);
+            last = next;
+        }
     }
 
     /// Parses `sql` as this connection's *unnamed* server-side prepared
@@ -243,7 +288,8 @@ pub const Connection = struct {
         const sql_z = try self.allocator.dupeSentinel(u8, sql, 0);
         defer self.allocator.free(sql_z);
 
-        const maybe_res: ?*c.PGresult = c.PQprepare(self.pg, "", sql_z.ptr, 0, null);
+        try self.checkDeadline();
+        const maybe_res = try self.receive(c.PQsendPrepare(self.pg, "", sql_z.ptr, 0, null));
         const res = maybe_res orelse return self.transportFailure();
         defer c.PQclear(res);
         if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) return self.resultFailure(res);
@@ -261,7 +307,8 @@ pub const Connection = struct {
             const sa = scratch.allocator();
 
             const values = try encodeParams(sa, params);
-            return self.conn.collectResult(c.PQexecPrepared(
+            try self.conn.checkDeadline();
+            return self.conn.collectResult(try self.conn.receive(c.PQsendQueryPrepared(
                 self.conn.pg,
                 "", // the unnamed statement `prepare` parsed
                 @intCast(params.len),
@@ -269,7 +316,7 @@ pub const Connection = struct {
                 null,
                 null,
                 0,
-            ));
+            )));
         }
     };
 
@@ -283,7 +330,7 @@ pub const Connection = struct {
     /// the socket (PQstatus alone only reflects already-observed failures).
     pub fn ping(self: *Connection) bool {
         if (c.PQstatus(self.pg) != c.CONNECTION_OK) return false;
-        const maybe_res: ?*c.PGresult = c.PQexec(self.pg, "");
+        const maybe_res = self.receive(c.PQsendQuery(self.pg, "")) catch return false;
         const res = maybe_res orelse return false;
         defer c.PQclear(res);
         return c.PQresultStatus(res) == c.PGRES_EMPTY_QUERY;

@@ -59,6 +59,8 @@ pub export fn pg_gql_connect(
         .user = std.mem.span(user),
         .password = std.mem.span(password),
         .database = std.mem.span(database),
+        // A server-side bound leaves the host's one connection usable.
+        .statement_timeout_ms = 30_000,
     }) catch |err| {
         setLastError("connect failed: {t}", .{err});
         return null;

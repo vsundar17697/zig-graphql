@@ -650,6 +650,42 @@ def verify_limits(port):
         assert request(port, "/graphql", {"query": "{ __typename }"}, ADMIN_HEADERS)["data"]
 
 
+def verify_request_budgets(env, snapshot, db):
+    """A request has one deadline and a row budget, and leaves no partial write."""
+    env = dict(env, PG_GQL_REQUEST_TIMEOUT_MS="700", PG_GQL_MAX_ROWS="2")
+    sql(db, """
+        CREATE FUNCTION slow_probe() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$;
+        CREATE TRIGGER slow_probe BEFORE INSERT ON task FOR EACH ROW
+            WHEN (NEW.title LIKE 'slow%') EXECUTE FUNCTION slow_probe();""")
+    count = "SELECT count(*) FROM task"
+    before = sql(db, count)
+
+    def insert(*ids, title):
+        objects = ",".join(
+            f'{{id: {i}, project_id: 1, title: "{title}", secret: "s"}}' for i in ids)
+        return f"mutation {{ insert_task(objects: [{objects}]) {{ affected_rows }} }}"
+
+    try:
+        with serve(env, snapshot) as graphql:
+            # Each root field fits the deadline alone; the two together do not.
+            two = ("mutation {"
+                   ' a: insert_task(objects: [{id: 910001, project_id: 1, title: "slow", secret: "s"}]) { affected_rows }'
+                   ' b: insert_task(objects: [{id: 910002, project_id: 1, title: "slow", secret: "s"}]) { affected_rows } }')
+            for document in (two, insert(910003, 910004, 910005, title="many")):
+                started = time.monotonic()
+                response = graphql(document)
+                assert response.get("errors") and time.monotonic() - started < 2, response
+                assert graphql("{ task(limit: 1) { id } }")["data"]["task"]
+            # Root fields share the request's row budget.
+            roots = " ".join(f"r{i}: task(limit: 1) {{ id }}" for i in range(3))
+            assert graphql(f"{{ {roots} }}")["errors"]
+            time.sleep(1)
+            assert sql(db, count) == before
+    finally:
+        sql(db, "DROP TRIGGER slow_probe ON task; DROP FUNCTION slow_probe()")
+
+
 class Embedded:
     """The C library, loaded as a foreign host would load it."""
 
@@ -1094,6 +1130,7 @@ def main():
         verify_startup_matrix(env, snapshot)
         verify_dev_mode(env, snapshot)
         verify_embedded(env, snapshot, db)
+        verify_request_budgets(env, snapshot, db)
         verify_redaction(env, snapshot, db, Path(directory) / "server.log")
         with serve(dict(env, PG_GQL_MANAGEMENT_HOST="0.0.0.0"), snapshot) as graphql:
             exposed = next(reversed(MANAGEMENT.values()))

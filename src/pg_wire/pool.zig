@@ -23,6 +23,7 @@ const Connection = connection_mod.Connection;
 /// belongs to the calling thread. The underlying futex-based state is shared
 /// across all of them regardless of which `Io` instance issued a given call.
 pub const Pool = struct {
+    const ping_timeout_ms = 2 * std.time.ms_per_s;
     allocator: std.mem.Allocator,
     options: Connection.Options,
     max: usize,
@@ -180,7 +181,10 @@ pub const Pool = struct {
         const now = connection_mod.monotonicMs();
         const expired = now - entry.conn.created_ms > self.max_lifetime_ms;
         const needs_ping = now - entry.idle_since_ms > self.validate_after_idle_ms;
-        if (!expired and (!needs_ping or entry.conn.ping())) return true;
+        entry.conn.deadline_ms = now + ping_timeout_ms;
+        const usable = !expired and (!needs_ping or entry.conn.ping());
+        entry.conn.deadline_ms = null;
+        if (usable) return true;
         entry.conn.close();
         return false;
     }
@@ -189,6 +193,8 @@ pub const Pool = struct {
         // A lease returned mid-transaction or with a dead socket is never
         // reused, whatever error the borrower reported.
         const discard = broken or !conn.isIdle();
+        conn.deadline_ms = null;
+        conn.row_budget = null;
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 

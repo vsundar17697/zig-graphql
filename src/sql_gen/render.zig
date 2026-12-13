@@ -4,6 +4,8 @@ const ast = @import("ast.zig");
 pub const RenderedSql = struct {
     sql: []const u8,
     params: []const ast.Value,
+    /// Where the statement's final SELECT starts.
+    result_offset: usize = 0,
 };
 
 /// Explicit (rather than inferred) because renderSelect/renderSelectItem/
@@ -539,7 +541,9 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         .update => |upd| try renderUpdate(&bufs, allocator, upd),
         .delete => |del| try renderDelete(&bufs, allocator, del),
     }
-    try bufs.sql.appendSlice(allocator, " RETURNING *) SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated)");
+    try bufs.sql.appendSlice(allocator, " RETURNING *) ");
+    const result_offset = bufs.sql.items.len;
+    try bufs.sql.appendSlice(allocator, "SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated)");
 
     if (stmt.post_check) |predicate| {
         try bufs.sql.appendSlice(allocator, ", 'policy_ok', (SELECT coalesce(bool_and((");
@@ -564,7 +568,17 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
     return .{
         .sql = try bufs.sql.toOwnedSlice(allocator),
         .params = try bufs.params.toOwnedSlice(allocator),
+        .result_offset = result_offset,
     };
+}
+
+/// Makes PostgreSQL answer SQL NULL instead of a result larger than
+/// `max_bytes`, so an oversized one is never sent. Only the final SELECT is
+/// wrapped: a data-modifying CTE must stay at the top level.
+pub fn bounded(allocator: std.mem.Allocator, rendered: RenderedSql, max_bytes: usize) std.mem.Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(allocator, "{s}SELECT CASE WHEN pg_catalog.octet_length(bounded.result::pg_catalog.text) <= {d} THEN bounded.result END FROM ({s}) AS bounded(result)", .{
+        rendered.sql[0..rendered.result_offset], max_bytes, rendered.sql[rendered.result_offset..],
+    });
 }
 
 test "renders a scalar-only select with no predicate" {

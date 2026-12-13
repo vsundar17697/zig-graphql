@@ -979,7 +979,7 @@ const project = {
     },
     {
      "id": "G1.04",
-     "state": "Partial",
+     "state": "Verified",
      "name": "End-to-end limits",
      "test": "Enforce parser, expansion, plan, row, byte, pool and time budgets. Next request succeeds.",
      "edge": "Limit ±1, tiny nested input, large cell, late cancellation."
@@ -1000,7 +1000,7 @@ const project = {
     },
     {
      "id": "G1.07",
-     "state": "Planned",
+     "state": "Next",
      "name": "Deterministic simulator",
      "test": "Replay a recorded seed. After faults stop, all leases return or close.",
      "edge": "Clock advance, duplicate completions, cancelled borrower."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "One request deadline covers pool wait through the last database answer (a deadline at COMMIT is CommitUnknown), one row budget spans root fields, and PostgreSQL withholds oversized results. Limit and limit+1 pass for nesting, expansion, roots, rows and bytes; the next request succeeds. C has a statement timeout, no call deadline (G1.08). macOS PG16 only",
+   "lesson": "Wrap only the final SELECT: a data-modifying CTE must stay top level.",
+   "link": "../../test/integration/recovery_test.zig",
+   "id": "G1.04"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

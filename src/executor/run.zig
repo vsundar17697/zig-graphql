@@ -108,9 +108,28 @@ fn executeAndDecodeOne(
 
 fn decodeRowSet(allocator: std.mem.Allocator, result: *pg_wire.QueryResult) Error!std.json.Value {
     if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
-    const json_text = result.rows[0].columns[0] orelse return Error.UnexpectedResultShape;
+    // `sql_gen.bounded` answers NULL for an oversized result.
+    const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
 
     return std.json.parseFromSliceLeaky(std.json.Value, allocator, json_text, .{});
+}
+
+/// Charges every returned row, at every nesting level, against one budget.
+fn countRows(query: *const ndc_ir.Query, row_set: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
+    const rows = switch (row_set.object.get("rows") orelse return) {
+        .array => |array| array.items,
+        else => return,
+    };
+    if (rows.len > budget.*) return error.ResultTooLarge;
+    budget.* -= rows.len;
+    var fields = query.fields.iterator();
+    while (fields.next()) |field| switch (field.value_ptr.*) {
+        .relationship => |relationship| for (rows) |row| {
+            const child = row.object.get(field.key_ptr.*) orelse continue;
+            if (child == .object) try countRows(relationship.query, child, budget);
+        },
+        else => {},
+    };
 }
 
 /// Runs an ndc_ir.Query end to end: translate to SQL (sql_gen), execute over
@@ -144,7 +163,10 @@ pub fn run(
         heap_arena.deinit();
         allocator.destroy(heap_arena);
     }
-    const row_set = try executeAndDecodeOne(heap_arena.allocator(), connection, rendered.sql, params);
+    const sql = try sql_gen.bounded(a, rendered, connection.max_result_bytes);
+    const row_set = try executeAndDecodeOne(heap_arena.allocator(), connection, sql, params);
+    var own_budget = connection.max_result_rows;
+    try countRows(query, row_set, if (connection.row_budget) |*shared| shared else &own_budget);
 
     var response_array = std.json.Array.init(heap_arena.allocator());
     try response_array.append(row_set);
@@ -181,7 +203,9 @@ pub fn runWithVariables(
     }
     const ha = heap_arena.allocator();
 
-    const prepared = try connection.prepare(rendered.sql);
+    const prepared = try connection.prepare(try sql_gen.bounded(a, rendered, connection.max_result_bytes));
+    var own_budget = connection.max_result_rows;
+    const budget = if (connection.row_budget) |*shared| shared else &own_budget;
 
     var response_array = try std.json.Array.initCapacity(ha, variable_sets.len);
     for (variable_sets) |*variables| {
@@ -191,6 +215,7 @@ pub fn runWithVariables(
         var result = try prepared.query(params);
         defer result.deinit();
         const row_set = try decodeRowSet(ha, &result);
+        try countRows(query, row_set, budget);
         try response_array.append(row_set);
     }
 

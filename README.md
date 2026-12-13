@@ -216,7 +216,13 @@ Requests are bounded. Documents may nest 64 levels, expand to 5,000
 selections and name 64 root fields. A request waits `PG_GQL_POOL_WAIT_MS`
 (default 5,000) for a connection, each statement runs at most
 `PG_GQL_DB_STATEMENT_TIMEOUT_MS` (default 30,000) and one statement may
-return `PG_GQL_MAX_RESULT_BYTES` (default 32 MiB).
+return `PG_GQL_MAX_RESULT_BYTES` (default 32 MiB), which PostgreSQL enforces
+before sending. One request may read or write `PG_GQL_MAX_ROWS` rows (default
+100,000) and has `PG_GQL_REQUEST_TIMEOUT_MS` (default 30,000) from arrival to
+the last database answer. A write that runs past either is rolled back. A
+deadline during COMMIT is reported as an unknown outcome. A C connection has
+the row and byte limits and a 30 second statement timeout, without a
+whole-call deadline.
 
 Every response carries `x-request-id`, taken from a valid `traceparent`
 header or generated. Log lines for failures carry the same id and the

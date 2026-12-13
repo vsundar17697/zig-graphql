@@ -166,6 +166,7 @@ pub fn main() !void {
         // Always bounded: there is no "no timeout" setting.
         .statement_timeout_ms = try positiveEnv(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
         .max_result_bytes = try positiveEnv(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
+        .max_result_rows = try positiveEnv(u32, "PG_GQL_MAX_ROWS", 100_000),
     };
 
     var pool = pg_gql.pg_wire.Pool.init(allocator, db_options, pool_size);
@@ -229,6 +230,7 @@ pub fn main() !void {
         .anonymous_role = anonymous_role,
         .jwt = jwt,
         .cors_origins = cors_origins,
+        .request_timeout_ms = try positiveEnv(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
         .dev_mode = dev_mode,
     };
     var management_ctx = ctx;

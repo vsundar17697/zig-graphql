@@ -36,10 +36,10 @@ App-owned Zig executable. One planner for built-in and custom operations.
 | G1.01 | Verified | Safe startup | Refuse unconfigured production auth. Isolate management, metrics and raw connector routes. Require verified remote DB TLS. | Empty secret, wrong host, anonymous role, wildcard CORS. |
 | G1.02 | Verified | Session-bound planner | Same role, results and denials through HTTP, Zig and C. Invalid plans take zero leases. | Invalid sibling root, hidden sort key, caller-defined joins. |
 | G1.03 | Verified | Transaction recovery | Preflight all roots. Discard uncertain leases. Never retry an unknown commit. | Rollback failure, disconnect at commit, output failure after commit. |
-| G1.04 | Partial | End-to-end limits | Enforce parser, expansion, plan, row, byte, pool and time budgets. Next request succeeds. | Limit ±1, tiny nested input, large cell, late cancellation. |
+| G1.04 | Verified | End-to-end limits | Enforce parser, expansion, plan, row, byte, pool and time budgets. Next request succeeds. | Limit ±1, tiny nested input, large cell, late cancellation. |
 | G1.05 | Partial | Redacted diagnostics | Correlate failures by trace and SQLSTATE. No fixture secrets in any output. | FK details, headers, HTTP 200 errors, exporter outage. |
 | G1.06 | Verified | Allocator ownership | Zero leaked arenas and handles under failure injection at every allocation. | Mid-batch decode, C handle allocation, cancellation. |
-| G1.07 | Planned | Deterministic simulator | Replay a recorded seed. After faults stop, all leases return or close. | Clock advance, duplicate completions, cancelled borrower. |
+| G1.07 | Next | Deterministic simulator | Replay a recorded seed. After faults stop, all leases return or close. | Clock advance, duplicate completions, cancelled borrower. |
 | G1.08 | Planned | Embedded API | External Zig and C programs run nested reads, filtered writes and denials. Publish ownership rules. | Two engines, concurrent callers, early host shutdown. |
 | G1.09 | Planned | App composition | Build the stock server and a downstream Zig app from public packages. Add reserveSeat with no core patch or webhook. | Missing module, dependency cycle, schema collision. |
 | G1.10 | Planned | Native commands | Run a custom command under the same policy, transaction and trace as generated CRUD. Unit-test rules without HTTP. | Direct write bypass, nested checkout, late failure, cancellation. |
