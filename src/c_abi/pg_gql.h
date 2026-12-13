@@ -48,11 +48,15 @@ PgGqlQueryResult *pg_gql_query_graphql(
 );
 
 /* pg_gql_query_graphql above is trusted operator access with no policy.
- * To serve an end user, load the server's metadata JSON once, then query as
- * that user's role with their authenticated claims, e.g.
- * {"x-hasura-user-id": "1"}. Denials match the server's. Returns 0 on success.
- * Loading roles again replaces them. */
-int pg_gql_load_roles(PgGqlSchema *schema, const char *metadata_json);
+ *
+ * To serve an end user, load the server's metadata JSON with
+ * pg_gql_load_project, then call the *_as functions with that user's role and
+ * authenticated claims, e.g. {"x-hasura-user-id": "1"}. The caller is trusted
+ * to have verified them. Rows and denials match the server's.
+ *
+ * A mutation failing with "CommitUnknown" may or may not have been applied.
+ * Verify before retrying, and reconnect. */
+PgGqlSchema *pg_gql_load_project(PgGqlConnection *connection, const char *metadata_json);
 
 PgGqlQueryResult *pg_gql_query_graphql_as(
     PgGqlConnection *connection,
@@ -60,6 +64,14 @@ PgGqlQueryResult *pg_gql_query_graphql_as(
     const char *role,
     const char *claims_json,
     const char *query_text
+);
+
+PgGqlQueryResult *pg_gql_mutate_graphql_as(
+    PgGqlConnection *connection,
+    PgGqlSchema *schema,
+    const char *role,
+    const char *claims_json,
+    const char *mutation_text
 );
 
 /* Returned pointer is owned by `result` and valid until pg_gql_free_result

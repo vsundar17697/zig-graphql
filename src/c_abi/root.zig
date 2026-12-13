@@ -106,22 +106,29 @@ pub export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
     handle_allocator.destroy(handle);
 }
 
-/// Declares the roles of `pg_gql_query_graphql_as` from the same metadata JSON
-/// the server takes. Returns 0 on success.
-pub export fn pg_gql_load_roles(schema_handle: *PgGqlSchema, metadata_json: [*:0]const u8) c_int {
-    loadRoles(schema_handle, std.mem.span(metadata_json)) catch |err| {
-        setLastError("loading roles failed: {t}", .{err});
-        return -1;
+/// Loads a schema from the same metadata JSON the server takes, including
+/// its roles. Free with `pg_gql_free_schema`.
+pub export fn pg_gql_load_project(handle: *PgGqlConnection, metadata_json: [*:0]const u8) ?*PgGqlSchema {
+    return loadProject(handle, std.mem.span(metadata_json)) catch |err| {
+        setLastError("loading project failed: {t}", .{err});
+        return null;
     };
-    return 0;
 }
 
-fn loadRoles(handle: *PgGqlSchema, json: []const u8) !void {
-    const a = handle.arena.allocator();
+fn loadProject(handle: *PgGqlConnection, json: []const u8) !*PgGqlSchema {
+    const schema_handle = try handle_allocator.create(PgGqlSchema);
+    errdefer handle_allocator.destroy(schema_handle);
+    schema_handle.* = .{ .arena = std.heap.ArenaAllocator.init(handle_allocator), .model = .{} };
+    errdefer schema_handle.arena.deinit();
+    const a = schema_handle.arena.allocator();
+
     const config = try schema.metadata.parse(a, json);
-    const types = try graphql_schema.buildTypeSystem(a, &handle.model);
-    handle.roles = try engine.compileRoles(a, &handle.model, config.roles);
-    handle.types = types;
+    const rows = try executor.introspectRowsWithScope(a, handle.conn, true);
+    const project = try engine.compileProject(a, rows, null, config);
+    schema_handle.model = project.model;
+    schema_handle.roles = project.roles;
+    schema_handle.types = project.types;
+    return schema_handle;
 }
 
 pub const PgGqlQueryResult = struct {
@@ -176,22 +183,56 @@ pub export fn pg_gql_query_graphql_as(
     };
 }
 
+/// Runs a mutation document as `role`, in one transaction. The result is
+/// `{"operation_results": [...]}`, one per root field in document order.
+pub export fn pg_gql_mutate_graphql_as(
+    conn_handle: *PgGqlConnection,
+    schema_handle: *PgGqlSchema,
+    role_name: [*:0]const u8,
+    claims_json: [*:0]const u8,
+    mutation_text: [*:0]const u8,
+) ?*PgGqlQueryResult {
+    return mutateAs(conn_handle, schema_handle, std.mem.span(role_name), std.mem.span(claims_json), std.mem.span(mutation_text)) catch |err| {
+        setLastError("mutation as role failed: {t}", .{err});
+        return null;
+    };
+}
+
+fn bindSession(a: std.mem.Allocator, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8) !engine.Session {
+    const role = schema_handle.roles.getPtr(role_name) orelse return error.UnknownRole;
+    const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
+    if (claims != .object) return error.InvalidClaims;
+    return .{ .role = role, .claims = .{ .signed = claims.object } };
+}
+
+/// Allocated before any statement runs, so nothing can fail after a commit.
 fn queryAs(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8, text: []const u8) !*PgGqlQueryResult {
-    const allocator = handle_allocator;
-    var arena = std.heap.ArenaAllocator.init(allocator);
+    var arena = std.heap.ArenaAllocator.init(handle_allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
     const types = if (schema_handle.types) |*value| value else return error.RolesNotLoaded;
-    const role = schema_handle.roles.getPtr(role_name) orelse return error.UnknownRole;
-    const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
-    if (claims != .object) return error.InvalidClaims;
-    const query = try engine.planDocument(a, &schema_handle.model, types, text, .{ .role = role, .claims = .{ .signed = claims.object } });
+    const session = try bindSession(a, schema_handle, role_name, claims_json);
+    const query = try engine.planDocument(a, &schema_handle.model, types, text, session);
 
-    var parsed = try executor.run(allocator, conn_handle.conn, &query, &schema_handle.model);
-    errdefer parsed.deinit();
-    const result = try allocator.create(PgGqlQueryResult);
-    result.* = .{ .parsed = parsed };
+    const result = try handle_allocator.create(PgGqlQueryResult);
+    errdefer handle_allocator.destroy(result);
+    result.* = .{ .parsed = try executor.run(handle_allocator, conn_handle.conn, &query, &schema_handle.model) };
+    return result;
+}
+
+fn mutateAs(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8, text: []const u8) !*PgGqlQueryResult {
+    var arena = std.heap.ArenaAllocator.init(handle_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const types = if (schema_handle.types) |*value| value else return error.RolesNotLoaded;
+    const session = try bindSession(a, schema_handle, role_name, claims_json);
+    const request = try engine.planMutationDocument(a, &schema_handle.model, types, text, session);
+
+    const result = try handle_allocator.create(PgGqlQueryResult);
+    errdefer handle_allocator.destroy(result);
+    result.* = .{ .parsed = try executor.runMutation(handle_allocator, conn_handle.conn, &request, &schema_handle.model) };
     return result;
 }
 

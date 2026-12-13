@@ -15,6 +15,31 @@ pub const Registry = roles.Registry;
 pub const compileRoles = roles.compile;
 pub const Claims = executor.select_policy.SessionClaims;
 
+/// Everything derived from a catalog and metadata. All of it lives in the
+/// arena given to `compileProject`.
+pub const Project = struct {
+    model: schema.SchemaModel,
+    types: graphql_schema.TypeSystem,
+    roles: Registry,
+};
+
+/// The one way metadata becomes a schema: tracked tables, public names,
+/// relationships and roles, identically for the server and embedded hosts.
+pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, tables: ?[]const []const u8, metadata: ?schema.metadata.Metadata) !Project {
+    var model = try schema.buildTrackedSchemaModel(arena, rows, .{
+        .tables = if (metadata) |config| config.tables else tables,
+        .collection_names = if (metadata) |config| config.collection_names else .{},
+        .report_unsupported = executor.reportUnsupported,
+    });
+    if (metadata) |config| try schema.metadata.compileRelationships(arena, &model, config);
+    const types = try graphql_schema.buildTypeSystem(arena, &model);
+    return .{
+        .model = model,
+        .types = types,
+        .roles = try compileRoles(arena, &model, if (metadata) |config| config.roles else &.{}),
+    };
+}
+
 /// A verified caller. `null` in its place means a trusted operator.
 pub const Session = struct {
     role: *const Role,
@@ -41,15 +66,30 @@ pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, fie
     return operation;
 }
 
-/// Parses a single-root query document against the caller's published schema
-/// and plans it. For embedded hosts; HTTP resolves multi-root documents itself.
-pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.Query {
+fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !graphql_parser.ResolvedOperation {
     const types = if (session) |bound| &bound.role.type_system else admin_types;
     const document = try graphql_parser.parse(arena, text);
     const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, types);
-    const resolved = try graphql_schema.validateArguments(arena, coerced, types);
+    return graphql_schema.validateArguments(arena, coerced, types);
+}
+
+/// Parses a single-root query document against the caller's published schema
+/// and plans it. For embedded hosts; HTTP resolves multi-root documents itself.
+pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.Query {
+    const resolved = try resolveDocument(arena, admin_types, text, session);
     if (resolved.operation_type != .query or resolved.root_fields.len != 1) return error.ExpectedOneQueryRoot;
     return planRead(arena, model, resolved.root_fields[0], session);
+}
+
+/// Plans every root of a mutation document as one transaction. Any rejected
+/// root rejects the request.
+pub fn planMutationDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
+    const resolved = try resolveDocument(arena, admin_types, text, session);
+    if (resolved.operation_type != .mutation) return error.ExpectedMutation;
+    const operations = try arena.alloc(ndc_ir.MutationOperation, resolved.root_fields.len);
+    for (resolved.root_fields, operations) |field, *operation|
+        operation.* = try planWrite(arena, model, field, session);
+    return .{ .operations = operations };
 }
 
 test {

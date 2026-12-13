@@ -965,7 +965,7 @@ const project = {
     },
     {
      "id": "G1.02",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Session-bound planner",
      "test": "Same role, results and denials through HTTP, Zig and C. Invalid plans take zero leases.",
      "edge": "Invalid sibling root, hidden sort key, caller-defined joins."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "HTTP and the C library give one role the same reads, writes, resulting rows and denials; Zig and C writes match; forged joins are replaced; a denied second root stops the first. Passes locally, CI not run",
+   "lesson": "Self-review found the C loader ignoring tracked tables and names: metadata now compiles only through `engine.compileProject`.",
+   "link": "../../test/integration/snapshot_e2e.py",
+   "id": "G1.02"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

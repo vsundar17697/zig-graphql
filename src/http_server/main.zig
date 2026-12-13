@@ -193,21 +193,16 @@ pub fn main() !void {
         defer lease.release(io);
         break :blk try pg_gql.executor.introspectRowsWithScope(schema_allocator, lease.conn, tables != null);
     };
-    var schema_model = try pg_gql.schema.buildTrackedSchemaModel(schema_allocator, rows, .{
-        .tables = tables,
-        .collection_names = if (metadata) |config| config.collection_names else .{},
-        .report_unsupported = pg_gql.executor.reportUnsupported,
-    });
-    if (metadata) |config| try pg_gql.schema.metadata.compileRelationships(schema_allocator, &schema_model, config);
-    std.log.info("loaded {d} collection(s) from {s}", .{ schema_model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
-
-    // Built once at startup, alongside the schema -- never per request (see
-    // docs/decisions/0013-graphql-type-system.md).
-    const type_system = try pg_gql.graphql_schema.buildTypeSystem(schema_arena.allocator(), &schema_model);
-
     const declarations = if (metadata) |config| config.roles else &.{};
     if (declarations.len > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
-    const roles = try pg_gql.engine.compileRoles(schema_arena.allocator(), &schema_model, declarations);
+    // Built once at startup, never per request (see
+    // docs/decisions/0013-graphql-type-system.md). Embedded hosts use the same call.
+    const project = try pg_gql.engine.compileProject(schema_allocator, rows, tracked_tables, metadata);
+    const schema_model = project.model;
+    const type_system = project.types;
+    const roles = project.roles;
+    std.log.info("loaded {d} collection(s) from {s}", .{ schema_model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
+
     const anonymous_role = if (anonymous_role_name) |name| blk: {
         const role = roles.getPtr(name) orelse return error.UnknownAnonymousRole;
         if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;

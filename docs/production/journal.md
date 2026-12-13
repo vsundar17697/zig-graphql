@@ -4,6 +4,7 @@
 
 | Type | Finding | Lesson | Link | Work |
 |---|---|---|---|---|
+| Evidence | HTTP and the C library give one role the same reads, writes, resulting rows and denials; Zig and C writes match; forged joins are replaced; a denied second root stops the first. Passes locally, CI not run | Self-review found the C loader ignoring tracked tables and names: metadata now compiles only through `engine.compileProject`. | ../../test/integration/snapshot_e2e.py | G1.02 |
 | Evidence | `pg_gql.engine` is now the shared planner. Zig and C bound to one role return the HTTP replay rows and refuse the same documents, and a hidden sort key is refused. Open: C has no writes, so write parity is HTTP and Zig only and untested across adapters | Bind a session before planning; raw calls stay trusted. | ../../test/integration/session_test.zig | G1.02 |
 | Evidence | HTTP now lowers, authorizes and renders every root before a lease; plan errors are returned with the database unreachable. One denial now matches v2: the whole request fails. Open: no shared session facade, and the C ABI and Zig exports still run unauthorized | Behavior change: an invalid root no longer yields partial data. | ../../test/integration/snapshot_e2e.py | G1.02 |
 | Evidence | Failing each allocation in turn in reads, batches, mutations, connections and the C ABI, plus server cancellation, leaves no leaks. Fixed leaked result arenas in run.zig and a lost result at C handle allocation | Sweep every new owner with `FailingAllocator`. | ../../test/integration/ownership_test.zig | G1.06 |

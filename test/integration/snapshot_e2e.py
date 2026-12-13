@@ -1,6 +1,8 @@
 """Verify the migration, catalog export, and serving workflow over HTTP."""
 
 import base64
+import ctypes
+import sys
 import hmac
 from http.client import HTTPConnection, HTTPResponse, IncompleteRead
 import json
@@ -648,6 +650,107 @@ def verify_limits(port):
         assert request(port, "/graphql", {"query": "{ __typename }"}, ADMIN_HEADERS)["data"]
 
 
+class Embedded:
+    """The C library, loaded as a foreign host would load it."""
+
+    def __init__(self, db, metadata):
+        suffix = "dylib" if sys.platform == "darwin" else "so"
+        lib = self.lib = ctypes.CDLL(str(SERVER.parents[1] / "lib" / f"libpg_gql.{suffix}"))
+        handle, text = ctypes.c_void_p, ctypes.c_char_p
+        lib.pg_gql_connect.restype = lib.pg_gql_load_project.restype = handle
+        lib.pg_gql_query_graphql_as.restype = lib.pg_gql_mutate_graphql_as.restype = handle
+        lib.pg_gql_last_error.restype = lib.pg_gql_result_json.restype = text
+        lib.pg_gql_connect.argtypes = [text, ctypes.c_uint16, text, text, text]
+        lib.pg_gql_load_project.argtypes = [handle, text]
+        lib.pg_gql_query_graphql_as.argtypes = lib.pg_gql_mutate_graphql_as.argtypes = [handle, handle, text, text, text]
+        lib.pg_gql_result_json.argtypes = lib.pg_gql_free_result.argtypes = [handle]
+        lib.pg_gql_close.argtypes = lib.pg_gql_free_schema.argtypes = [handle]
+        self.connection = lib.pg_gql_connect(
+            db["HOST"].encode(), int(db["PORT"]), db["USER"].encode(),
+            db["PASSWORD"].encode(), db["DATABASE"].encode())
+        assert self.connection, lib.pg_gql_last_error()
+        self.schema = lib.pg_gql_load_project(self.connection, metadata)
+        assert self.schema, lib.pg_gql_last_error()
+
+    def run(self, function, role, claims, document):
+        """The decoded result, or None when the library refused the request."""
+        result = getattr(self.lib, function)(
+            self.connection, self.schema, role.encode(), json.dumps(claims).encode(), document.encode())
+        if not result:
+            return None
+        try:
+            return json.loads(self.lib.pg_gql_result_json(result))
+        finally:
+            self.lib.pg_gql_free_result(result)
+
+    def close(self):
+        self.lib.pg_gql_free_schema(self.schema)
+        self.lib.pg_gql_close(self.connection)
+
+
+def verify_embedded(env, snapshot, db):
+    """HTTP and C give one role the same rows, writes and denials."""
+    actor = "9223372036854775807"
+    member = {"x-hasura-project-id": "1", "x-hasura-actor-id": actor}
+    analyst = {"x-hasura-project-id": "2", "x-hasura-actor-id": actor}
+
+    def state():
+        return sql(db, "SELECT coalesce(json_agg(t ORDER BY id), '[]') FROM task t")
+
+    library = Embedded(db, Path(env["PG_GQL_METADATA_FILE"]).read_bytes())
+    try:
+        with serve(env, snapshot) as graphql:
+            reads = (("member", member, 1, "task", "{ task(order_by: {id: asc}) { id title } }"),
+                     ("analyst", analyst, 2, "archived_tasks", "{ archived_tasks(order_by: {id: asc}) { id label } }"))
+            for role, claims, project, root, document in reads:
+                expected = graphql(document, member_headers(project, role=role))["data"][root]
+                got = library.run("pg_gql_query_graphql_as", role, claims, document)
+                rows = (got[0] if isinstance(got, list) else got)["rows"]
+                assert expected and rows == expected, (role, expected, got)
+
+            writes = (
+                ("insert_task", 'mutation { insert_task(objects: [{id: 7001, title: "Embedded"}]) '
+                                "{ affected_rows returning { id title } } }"),
+                ("update_task", 'mutation { update_task(where: {id: {_eq: 7001}}, _set: {title: "Renamed"}) '
+                                "{ affected_rows returning { id title } } }"),
+            )
+            transcripts = []
+            for transport in ("http", "c"):
+                transcript = []
+                for root, document in writes:
+                    if transport == "http":
+                        transcript.append(graphql(document, member_headers(1))["data"][root])
+                    else:
+                        got = library.run("pg_gql_mutate_graphql_as", "member", member, document)
+                        transcript.append(got["operation_results"][0])
+                    transcript.append(state())
+                sql(db, "DELETE FROM task WHERE id = 7001")
+                transcripts.append(transcript)
+            assert transcripts[0] == transcripts[1], transcripts
+            assert transcripts[0][0]["affected_rows"] == 1, transcripts
+
+            denied = (
+                ("query", "{ task { budget } }"),
+                ("query", "{ task(order_by: {project_id: asc}) { id } }"),
+                ("query", "{ project { id } }"),
+                ("mutation", "mutation { delete_task_by_pk(id: 1) { id } }"),
+                ("mutation", 'mutation { insert_task(objects: [{id: 7002, title: "x", source: "admin"}]) { affected_rows } }'),
+                ("mutation", 'mutation { insert_task(objects: [{id: 7002, title: "x", ready: false}]) { affected_rows } }'),
+                # A denied second root must also stop the permitted first one.
+                ("mutation", 'mutation { a: insert_task(objects: [{id: 7002, title: "x"}]) { affected_rows } '
+                             "b: delete_task_by_pk(id: 1) { id } }"),
+            )
+            before = state()
+            for kind, document in denied:
+                response = graphql(document, member_headers(1))
+                assert response["errors"] and response.get("data") is None, (document, response)
+                function = "pg_gql_query_graphql_as" if kind == "query" else "pg_gql_mutate_graphql_as"
+                assert library.run(function, "member", member, document) is None, document
+                assert state() == before, document
+    finally:
+        library.close()
+
+
 def verify_analyst(graphql):
     headers = member_headers(1, role="analyst")
 
@@ -990,6 +1093,7 @@ def main():
         export(env, snapshot)
         verify_startup_matrix(env, snapshot)
         verify_dev_mode(env, snapshot)
+        verify_embedded(env, snapshot, db)
         verify_redaction(env, snapshot, db, Path(directory) / "server.log")
         with serve(dict(env, PG_GQL_MANAGEMENT_HOST="0.0.0.0"), snapshot) as graphql:
             exposed = next(reversed(MANAGEMENT.values()))

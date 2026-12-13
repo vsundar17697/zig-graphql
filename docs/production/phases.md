@@ -34,7 +34,7 @@ App-owned Zig executable. One planner for built-in and custom operations.
 | ID | State | Feature | Acceptance | Edge cases |
 |---|---|---|---|---|
 | G1.01 | Verified | Safe startup | Refuse unconfigured production auth. Isolate management, metrics and raw connector routes. Require verified remote DB TLS. | Empty secret, wrong host, anonymous role, wildcard CORS. |
-| G1.02 | Partial | Session-bound planner | Same role, results and denials through HTTP, Zig and C. Invalid plans take zero leases. | Invalid sibling root, hidden sort key, caller-defined joins. |
+| G1.02 | Verified | Session-bound planner | Same role, results and denials through HTTP, Zig and C. Invalid plans take zero leases. | Invalid sibling root, hidden sort key, caller-defined joins. |
 | G1.03 | Verified | Transaction recovery | Preflight all roots. Discard uncertain leases. Never retry an unknown commit. | Rollback failure, disconnect at commit, output failure after commit. |
 | G1.04 | Partial | End-to-end limits | Enforce parser, expansion, plan, row, byte, pool and time budgets. Next request succeeds. | Limit ±1, tiny nested input, large cell, late cancellation. |
 | G1.05 | Partial | Redacted diagnostics | Correlate failures by trace and SQLSTATE. No fixture secrets in any output. | FK details, headers, HTTP 200 errors, exporter outage. |

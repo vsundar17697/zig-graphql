@@ -206,8 +206,10 @@ validated. Loopback scrapes need no credential. A non-loopback management
 listener requires `x-hasura-admin-secret`.
 
 Embedded callers bind a role the same way. Zig uses `pg_gql.engine`
-(`compileRoles`, `planDocument`, then `executor.run`). C uses
-`pg_gql_load_roles` and `pg_gql_query_graphql_as`. `pg_gql_query_graphql` and
+(`compileProject`, then `planDocument` with `executor.run` or
+`planMutationDocument` with `executor.runMutation`). C uses
+`pg_gql_load_project`, `pg_gql_query_graphql_as` and
+`pg_gql_mutate_graphql_as`. `pg_gql_query_graphql` and
 direct executor calls are trusted operator access with no policy.
 
 Requests are bounded. Documents may nest 64 levels, expand to 5,000
