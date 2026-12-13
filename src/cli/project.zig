@@ -257,3 +257,44 @@ pub fn check(arena: Allocator, compiled: *Compiled, cases: []const Case) ![]cons
     }
     return out;
 }
+
+pub const TenantReport = struct {
+    compatible: bool,
+    /// The digest to pin as the manifest's `contract`.
+    contract: ?[]const u8,
+    tenants: []const Placed,
+
+    pub const Placed = struct { id: []const u8, schema: []const u8, contract: ?[]const u8 = null, problem: ?[]const u8 = null };
+};
+
+/// Every tenant's schema against the one logical project.
+pub fn tenants(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows, manifest: engine.tenancy.Manifest) !TenantReport {
+    const logical = try pg_gql.schema.metadata.parse(arena, metadata);
+    const out = try arena.alloc(TenantReport.Placed, manifest.tenants.len);
+    var expected: ?[]const u8 = manifest.contract;
+    var compatible = manifest.tenants.len != 0;
+    for (manifest.tenants, out) |tenant, *result| {
+        result.* = .{ .id = tenant.id, .schema = tenant.schema };
+        const found = contractOf(arena, logical, rows, tenant.schema) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            result.problem = @errorName(err);
+            compatible = false;
+            continue;
+        };
+        result.contract = found;
+        if (expected) |value| {
+            if (!std.mem.eql(u8, value, found)) {
+                result.problem = "IncompatibleTenant";
+                compatible = false;
+            }
+        } else expected = found;
+    }
+    return .{ .compatible = compatible, .contract = if (compatible) expected else null, .tenants = out };
+}
+
+fn contractOf(arena: Allocator, logical: pg_gql.schema.metadata.Metadata, rows: pg_gql.schema.IntrospectionRows, tenant_schema: []const u8) ![]const u8 {
+    const placed = try engine.tenancy.place(arena, logical, tenant_schema);
+    const project = try engine.compileProject(arena, rows, null, placed);
+    const manifest = try engine.bundle.manifest(arena, &project, rows);
+    return arena.dupe(u8, &manifest.contract);
+}

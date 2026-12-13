@@ -6,7 +6,8 @@ both tenants use the same names. The v2 responses, the data the stable request
 must return for that tenant, and the final rows are frozen in `expected.json`
 and reproduced against the pinned engine.
 
-The stable requests are not run here: compiling their names is G2.10.
+Then `tenants_stable.py` migrates the project and runs the stable requests
+against pg-gql, one server per tenant (G2.10). Run `zig build` first.
 
   python3 test/corpus/tenants.py            verify
   python3 test/corpus/tenants.py --record   rewrite expected.json, then review it
@@ -23,6 +24,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "replay"))
 from replay import FLAGS, HASURA, POSTGRES, docker, http_ok, port, post, wait  # noqa: E402
+import tenants_stable  # noqa: E402
 
 CORPUS = HERE / "tenants"
 TENANTS = ("north", "south")
@@ -39,7 +41,7 @@ def stable_data(tenant, body):
     return renamed
 
 
-def run(cases, metadata, seed):
+def run(cases, metadata, seed, migrated):
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
         net = "pg-gql-corpus-" + uuid.uuid4().hex
@@ -51,7 +53,7 @@ def run(cases, metadata, seed):
             scope.callback(docker, "rm", "-f", "-v", cid)
             return cid
 
-        db = start("--network-alias", "fixture", "-e", "POSTGRES_USER=pggql",
+        db = start("--network-alias", "fixture", "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=pggql",
                    "-e", "POSTGRES_PASSWORD=" + key, POSTGRES)
         wait(lambda: subprocess.run(
             ["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]
@@ -90,6 +92,7 @@ def run(cases, metadata, seed):
             observed[case["name"]] = entry
         rows = {tenant: json.loads(psql(
             f"SELECT json_agg(o ORDER BY id) FROM {tenant}.orders o", "-t", "-A")) for tenant in TENANTS}
+        migrated(db, key, psql)
         return {"cases": observed, "rows": rows}
 
 
@@ -98,7 +101,10 @@ def main():
     if sys.argv[1:] and not record:
         sys.exit(__doc__)
     texts = {name: (CORPUS / name).read_text() for name in ("seed.sql", "v2-metadata.json", "cases.json")}
-    observed = run(json.loads(texts["cases.json"]), json.loads(texts["v2-metadata.json"]), texts["seed.sql"])
+    cases = json.loads(texts["cases.json"])
+    frozen_path = CORPUS / "expected.json"
+    observed = run(cases, json.loads(texts["v2-metadata.json"]), texts["seed.sql"], lambda db, key, psql:
+                   tenants_stable.run(db, key, psql, cases, json.loads(frozen_path.read_text()), stable_data))
     observed["inputs"] = {"postgres": POSTGRES, "hasura": HASURA, "flags": FLAGS,
                           "sha256": {k: hashlib.sha256(v.encode()).hexdigest() for k, v in texts.items()}}
     expected = CORPUS / "expected.json"

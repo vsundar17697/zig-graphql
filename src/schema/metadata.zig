@@ -18,6 +18,9 @@ pub const SelectGrant = struct {
     row_filter: FixedRowFilter = .{},
     predicate: ?std.json.Value = null,
     insert_check: FixedRowFilter = .{},
+    /// Conditions every written row must also satisfy, in `predicate` form.
+    insert_predicate: ?std.json.Value = null,
+    update_predicate: ?std.json.Value = null,
     insert_presets: std.json.ArrayHashMap(std.json.Value) = .{},
     insert_session_presets: std.json.ArrayHashMap([]const u8) = .{},
     update_check: FixedRowFilter = .{},

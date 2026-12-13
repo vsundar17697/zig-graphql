@@ -24,6 +24,8 @@ pub const Report = struct {
     environment: []const []const u8,
     /// Native metadata JSON. Null when anything is blocked.
     metadata: ?[]const u8,
+    /// With tenants, the digest they all serve.
+    contract: ?[]const u8 = null,
 
     pub fn blocked(self: Report) usize {
         var count: usize = 0;
@@ -105,6 +107,16 @@ const Reads = struct {
     columns: std.StringHashMapUnmanaged(void) = .empty,
     itself: bool = false,
 };
+
+/// Every row `check` admits is inside `scope`, so checking it as well changes
+/// nothing about which writes v2 would accept.
+fn narrows(check: Value, scope: Value) bool {
+    if (scope == .object and scope.object.count() == 0) return true;
+    const terms = if (check == .object and check.object.count() == 1) check.object.get("_and") else null;
+    if (terms == null or terms.? != .array) return false;
+    for (terms.?.array.items) |term| if (equal(term, scope)) return true;
+    return false;
+}
 
 const Converter = struct {
     arena: Allocator,
@@ -728,7 +740,10 @@ const Converter = struct {
                         grant.insert_check = fixed;
                         try object.mark("check", .converted, "");
                     } else try object.mark("check", .blocked, "rows the insert check admits could fall outside the select filter");
-                } else try object.mark("check", .blocked, "the insert check differs from the select filter");
+                } else if (narrows(check.?, scope)) {
+                    grant.insert_predicate = check.?;
+                    try object.mark("check", .converted, "");
+                } else try object.mark("check", .blocked, "rows the insert check admits could fall outside the select filter");
                 if (grant.insert_columns.?.len == 0) try self.mark(permission.path, .blocked, "every insert column is preset");
             }
         }
@@ -757,6 +772,9 @@ const Converter = struct {
                         grant.update_check = fixed;
                         try object.mark("check", .converted, "");
                     } else try self.mark(permission.path, .blocked, "v2 lets this update move a row outside the filter; the engine does not");
+                } else if (narrows(check.?, scope)) {
+                    grant.update_predicate = check.?;
+                    try object.mark("check", .converted, "");
                 } else try object.mark("check", .blocked, "the update check differs from the select filter");
                 if (grant.update_columns.?.len == 0) try self.mark(permission.path, .blocked, "every update column is preset");
             }

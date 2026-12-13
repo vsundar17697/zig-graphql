@@ -2,7 +2,8 @@
 //!
 //! Offline, from metadata and a catalog snapshot (written by the server with
 //! PG_GQL_EXPORT_SCHEMA_FILE):
-//!   import   <metadata dir or .json> <catalog> <output.json>
+//!   import   <metadata dir or .json> <catalog> <output.json> [--names names.json]
+//!   tenants  <metadata> <catalog> <tenancy.json>
 //!   bundle   <metadata> <catalog>
 //!   describe <metadata> <catalog> [--role r] [--after token] [--limit n]
 //!   plan     <current metadata> <candidate metadata> <catalog>
@@ -32,7 +33,8 @@ const dev = @import("dev.zig");
 const Remote = @import("remote.zig").Remote;
 
 const usage =
-    \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json>
+    \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json> [--names names.json]
+    \\       pg-gql tenants <metadata> <catalog> <tenancy.json>
     \\       pg-gql bundle <metadata> <catalog>
     \\       pg-gql describe <metadata> <catalog> [--role r] [--after token] [--limit n]
     \\       pg-gql plan <current> <candidate> <catalog>
@@ -83,7 +85,13 @@ const Cli = struct {
 
     fn run(self: Cli, command: []const u8, args: []const []const u8, options: std.StringHashMapUnmanaged([]const u8)) !u8 {
         const eql = std.mem.eql;
-        if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2]);
+        if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"));
+        if (eql(u8, command, "tenants") and args.len == 3) {
+            const manifest = try std.json.parseFromSliceLeaky(pg_gql.engine.tenancy.Manifest, self.arena, try self.read(args[2]), .{ .allocate = .alloc_always });
+            const report = try project.tenants(self.arena, try self.read(args[0]), try self.catalog(args[1]), manifest);
+            try self.print(report);
+            return if (report.compatible) 0 else 2;
+        }
         if (eql(u8, command, "bundle") and args.len == 2) {
             try self.print((try self.compile(args[0], try self.catalog(args[1]))).manifest);
             return 0;
@@ -162,17 +170,22 @@ const Cli = struct {
         return 1;
     }
 
-    fn import(self: Cli, source: []const u8, snapshot: []const u8, output: []const u8) !u8 {
+    fn import(self: Cli, source: []const u8, snapshot: []const u8, output: []const u8, names: ?[]const u8) !u8 {
         var failure: importer.load.Failure = .{};
         const input = importer.load.load(self.arena, self.io, source, &failure) catch |err| {
             std.log.err("cannot read the metadata: {t} {s}:{d} {s}", .{ err, failure.file, failure.line, failure.reason });
             return 1;
         };
-        const report = try importer.convert(self.arena, input, try self.catalog(snapshot));
+        const rows = try self.catalog(snapshot);
+        const report = if (names) |path|
+            try importer.tenants.convert(self.arena, input, rows, try std.json.parseFromSliceLeaky(importer.tenants.Names, self.arena, try self.read(path), .{ .allocate = .alloc_always }))
+        else
+            try importer.convert(self.arena, input, rows);
         try self.print(.{
             .ok = report.metadata != null,
             .blocked = report.blocked(),
             .environment = report.environment,
+            .contract = report.contract,
             .entries = report.entries,
         });
 
@@ -201,7 +214,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, "reset", "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

@@ -38,6 +38,8 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             try executor.write_policy.validatePresets(object, grant);
             if (grant.insert_check.map.count() > 0 and grant.insert_columns == null) return error.InvalidGrant;
             if (grant.update_check.map.count() > 0 and grant.update_columns == null) return error.InvalidGrant;
+            if (grant.insert_predicate != null and grant.insert_columns == null) return error.InvalidGrant;
+            if (grant.update_predicate != null and grant.update_columns == null) return error.InvalidGrant;
             const entry = try grants.getOrPut(arena, grant.collection);
             if (entry.found_existing) return error.DuplicateGrant;
             entry.value_ptr.* = grant;

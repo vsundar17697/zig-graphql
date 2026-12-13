@@ -136,13 +136,40 @@ read `Context.tenant`, and row policies can filter on the claim.
  "members":[{"issuer":"https://id.example","subject":"ann","tenant":"north","roles":["member"]}]}
 ```
 
-One server's database holds one tenant, the manifest's `serves`. Several tenants
-in one database need mandatory tenant predicates, which are not built. To serve
-another tenant, run another server, or another `server.Server`, on its database.
+A server serves one tenant, the manifest's `serves`. Tenants sharing tables
+need mandatory tenant predicates, which are not built. To serve another tenant,
+run another server, or another `server.Server`.
+
+With a schema per tenant, the metadata names tables without a schema and each
+tenant says where they are:
+
+```json
+{"project":"shop","serves":"north","contract":"<digest>",
+ "tenants":[{"id":"north","target":"db","epoch":1,"schema":"north"},
+            {"id":"south","target":"db","epoch":1,"schema":"south"}],
+ "members":[{"issuer":"https://id.example","subject":"ann","tenant":"north","roles":["seller"]}]}
+```
+
+Every tenant publishes the same names. Check them all, and get the digest to
+pin, with:
+
+```bash
+pg-gql tenants metadata.json catalog.json tenancy.json
+```
+
+With `contract` set, a server whose tenant differs in types, keys or
+relationships does not start, and cannot activate metadata that changes the
+contract.
 An embedded host calls `engine.tenancy.pin` and sets
 `project.model.requires_tenant`; C uses `pg_gql_require_tenancy`. A manifest is
 read once at start; supply `engine.tenancy.Directory` for live membership.
 Application routes are not covered: their handlers authenticate themselves.
+
+### Written-row checks
+
+A grant's `insert_predicate` and `update_predicate`, in the same form as
+`predicate`, must also hold for every row written. A write that breaks one
+changes nothing.
 
 ## Telemetry
 

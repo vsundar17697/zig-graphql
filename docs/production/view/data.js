@@ -1123,7 +1123,7 @@ const project = {
     },
     {
      "id": "G2.10",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Name and placement maps",
      "test": "Convert v2 names to stable logical resources. Generate one role schema per role. Validate each physical mapping. Changing tenants leaves the client contract unchanged.",
      "edge": "Duplicate root, wrong type, missing constraint, incompatible tenant, unsafe routing template."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "One logical project serves both corpus tenants: `import --names` rewrites each v2 tenant to stable names and requires identical grants and catalogs; a tenancy manifest binds a schema and pins a placement-independent contract digest. `test/corpus/tenants.py`: 11 stable requests give the frozen v2 data and final rows, both tenants introspect identically, 2 identity refusals, and 7 incompatibilities (differing grant, duplicate name, unsafe schema, unmapped role, wrong type, missing constraint, hostile manifest) are refused. Needed general insert/update checks, which also match Hasura in `import_e2e.py`. One source per tenant, one schema each; no database-per-tenant mapping file; macOS ARM64, CI not run",
+   "lesson": "Names are compiled once; placement only chooses where tables are.",
+   "link": "../../test/corpus/tenants_stable.py",
+   "id": "G2.10"
   },
   {
    "date": "2026-12-13",

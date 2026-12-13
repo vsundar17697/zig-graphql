@@ -379,12 +379,19 @@ pub const Server = struct {
         errdefer generation.destroy();
         const arena = generation.arena.allocator();
         generation.metadata = if (metadata) |text| try arena.dupe(u8, text) else null;
-        const config = if (generation.metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
+        var config = if (generation.metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
+        if (self.has_tenancy and self.tenancy.schema.len != 0) {
+            // The stored metadata stays logical; this tenant's tables are bound here.
+            config = try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
+        }
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
         generation.project.model.requires_tenant = self.has_tenancy;
         generation.manifest = try pg_gql.engine.bundle.manifest(arena, &generation.project, rows);
+        if (self.has_tenancy) if (self.tenancy.contract) |expected| {
+            if (!std.mem.eql(u8, expected, &generation.manifest.contract)) return error.IncompatibleTenant;
+        };
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
             if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;

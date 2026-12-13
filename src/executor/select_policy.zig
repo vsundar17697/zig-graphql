@@ -337,6 +337,18 @@ const ClaimBindings = union(enum) {
     session: SessionClaims,
 };
 
+/// A grant's extra condition on written rows, bound to the caller.
+pub fn writeCondition(
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    collection: []const u8,
+    object: schema.ObjectType,
+    raw: std.json.Value,
+    session: SessionClaims,
+) Error!ndc_ir.Expression {
+    return compilePredicate(arena, .{ .model = model, .collection = collection, .object = object }, raw, .{ .session = session }, 0);
+}
+
 pub fn validateGrantPredicate(
     arena: std.mem.Allocator,
     model: *const schema.SchemaModel,
@@ -344,8 +356,10 @@ pub fn validateGrantPredicate(
     grant: Grant,
     claims: *std.StringHashMapUnmanaged(void),
 ) Error!void {
-    if (grant.predicate) |predicate|
-        _ = try compilePredicate(arena, .{ .model = model, .collection = grant.collection, .object = object }, predicate, .{ .validate = claims }, 0);
+    for ([_]?std.json.Value{ grant.predicate, grant.insert_predicate, grant.update_predicate }) |configured| {
+        if (configured) |predicate|
+            _ = try compilePredicate(arena, .{ .model = model, .collection = grant.collection, .object = object }, predicate, .{ .validate = claims }, 0);
+    }
 }
 
 const PolicyTarget = struct {

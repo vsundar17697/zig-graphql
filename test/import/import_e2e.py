@@ -124,11 +124,12 @@ SOURCE = {"version": 3, "query_collections": [{"name": "app", "definition": {"qu
                                                     "filter": {"_or": [
              {"todo": {"user_id": {"_eq": "X-Hasura-User-Id"}}},
              {"_and": [{"todo_id": {"_is_null": True}}, {"_not": {"body": {"_in": ["hidden", "secret"]}}}]}]}})]},
-        # Writes under a filter that admits every row.
+        # Writes under a filter that admits every row, with checks of their own.
         {"table": {"schema": "public", "name": "shared"},
          "select_permissions": [permission("user", {"columns": ["id", "body"], "filter": {}})],
-         "insert_permissions": [permission("user", {"columns": ["id", "body"], "check": {}})],
-         "update_permissions": [permission("user", {"columns": ["body"], "filter": {}, "check": {}})],
+         "insert_permissions": [permission("user", {"columns": ["id", "body"], "check": {"body": {"_neq": ""}}})],
+         "update_permissions": [permission("user", {"columns": ["body"], "filter": {},
+                                                    "check": {"body": {"_neq": "forbidden"}}})],
          "delete_permissions": [permission("user", {"filter": {}})]},
         # A two-column foreign key, followed both ways.
         {"table": {"schema": "public", "name": "slot"},
@@ -162,6 +163,9 @@ CASES = [
     "{ booking(order_by: {id: asc}) { id slot { label } } }",
     "{ slot(order_by: [{room: asc}, {hour: asc}]) { label bookings(order_by: {id: asc}) { id } } }",
     "mutation { delete_shared(where: {id: {_eq: 1}}) { affected_rows } }",
+    "mutation { insert_shared_one(object: {id: 90, body: \"\"}) { id } }",
+    "mutation { update_shared(where: {}, _set: {body: \"forbidden\"}) { affected_rows } }",
+    "{ shared(order_by: {id: asc}) { id body } }",
 ]
 
 
@@ -371,7 +375,8 @@ def main():
         if differences:
             sys.exit(f"import e2e failed: {len(differences)} differences in {run} requests")
         # Agreement means little if both refuse everything: only the forged owner is refused.
-        if refusals != [(user, case) for user in (1, 2) for case in (6, 8)]:
+        # Refused: the forged owner, and writes a check rejects.
+        if refusals != [(user, case) for user in (1, 2) for case in (6, 8, 20, 21)]:
             sys.exit(f"import e2e failed: unexpected refusals {refusals}")
         print(f"import e2e passed: {run} GraphQL and {calls} REST requests and final rows agree")
 

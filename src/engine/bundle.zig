@@ -32,6 +32,8 @@ pub const Manifest = struct {
     roles: []const RoleDigest,
     operations: []const OperationDigest,
     endpoints: []const EndpointDigest,
+    /// What a client can rely on: everything but where the tables are.
+    contract: Digest = undefined,
     /// Over everything above.
     bundle: Digest = undefined,
 };
@@ -190,7 +192,9 @@ fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const
         if (grant.update_columns) |columns| grant.update_columns = try sorted(arena, columns);
         try grants.append(arena, try canonical(arena, grant));
         for (grant.relationships) |name| _ = try joins(arena, model, &used, grant.collection, name);
-        if (grant.predicate) |predicate| try predicateJoins(arena, model, &used, grant.collection, predicate);
+        for ([_]?Value{ grant.predicate, grant.insert_predicate, grant.update_predicate }) |configured| {
+            if (configured) |predicate| try predicateJoins(arena, model, &used, grant.collection, predicate);
+        }
     }
     std.mem.sort([]const u8, grants.items, {}, lessString);
     return digest(try canonical(arena, .{ .grants = grants.items, .joins = try sorted(arena, used.keys()) }));
@@ -271,6 +275,14 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .operations = operations.items,
         .endpoints = bound.items,
     };
+    out.contract = digest(try canonical(arena, .{
+        .format = out.format,
+        .compiler = out.compiler,
+        .admin = out.admin,
+        .roles = out.roles,
+        .operations = out.operations,
+        .endpoints = out.endpoints,
+    }));
     out.bundle = digest(try canonical(arena, .{
         .format = out.format,
         .compiler = out.compiler,

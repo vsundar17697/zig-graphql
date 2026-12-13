@@ -31,6 +31,30 @@ The report marks each path `converted`, `ignored` (with the reason) or
 `blocked`, and lists the environment variables the source reads. The importer
 never reads them and never copies a connection string.
 
+## Per-tenant names
+
+A project that gives each schema-per-tenant tenant its own root names, roles or
+type names converts with a name map:
+
+```bash
+pg-gql import metadata catalog.json native.json --names names.json
+```
+
+```json
+{"tenants": [
+  {"id": "north", "source": "default", "schema": "north",
+   "roles": {"north_seller": "seller"}, "collections": {"northLine": "order_line"}},
+  {"id": "south", "source": "south_source", "schema": "south",
+   "roles": {"south_seller": "seller"}}
+]}
+```
+
+A collection is named for its table unless `collections` says otherwise. Root
+namespaces and prefixes are dropped. Each tenant is converted on its own and all
+must come out identical, against identical tables; any difference blocks. The
+result works with a [schema per tenant](applications.md#tenants). Clients move
+to the new names. REST endpoints must be rewritten for them.
+
 ## Comparing deployments
 
 ```bash
@@ -51,7 +75,9 @@ the application.
 - Select permissions: listed columns, row filters, limits, aggregations.
 - Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
   `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables.
-- Insert, update and delete permissions with column presets.
+- Insert, update and delete permissions with column presets. An insert or
+  update check becomes a written-row check when the select filter admits every
+  row, or the check is that filter `_and` something more.
 - REST endpoints and the queries they name, one binding per method. They answer
   the same data as v2; failures are `problem+json` documents, and a role that
   may not call one gets 403. A query no endpoint names is dropped.

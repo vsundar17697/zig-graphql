@@ -176,12 +176,16 @@ fn applyInsert(
     authorized.arguments = .{};
     try authorized.arguments.put(arena, "objects", .{ .array = authorized_rows });
     var post_check = (try select_policy.combineRowFilter(arena, object, grant.insert_check, policy, null)).?;
+    if (grant.insert_predicate) |raw|
+        post_check = try intersect(arena, post_check, try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims));
     if (conflict) |options| {
         try authorized.arguments.put(arena, "on_conflict", options);
         if (options != .null) {
             if (try validateConflict(options, object, grant)) {
                 authorized.conflict_presets = try Presets.update(grant).bind(arena, object, owner_column, scope.claims);
                 post_check = (try select_policy.combineRowFilter(arena, object, grant.update_check, post_check, null)).?;
+                if (grant.update_predicate) |raw|
+                    post_check = try intersect(arena, post_check, try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims));
             }
             if (options.object.get("where")) |filter| {
                 if (filter != .null and (filter != .object or operation.conflict_predicate == null))
@@ -311,6 +315,8 @@ fn applyUpdateOrDelete(
             try authorized.arguments.put(arena, "_set", .{ .object = assignments });
         }
         authorized.post_check = try select_policy.combineRowFilter(arena, object, grant.update_check, policy, null);
+        if (grant.update_predicate) |raw|
+            authorized.post_check = try intersect(arena, authorized.post_check.?, try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims));
     }
     return authorized;
 }

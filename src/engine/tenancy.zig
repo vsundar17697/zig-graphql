@@ -2,10 +2,14 @@
 //! anything is planned or a connection is taken. See
 //! docs/production/tenancy.md.
 //!
-//! One target holds one tenant: separating several in one database needs
+//! One process serves one tenant: separating several in shared tables needs
 //! mandatory tenant predicates, which the engine does not add yet.
+//!
+//! With a schema per tenant the metadata names logical tables, and `place`
+//! binds them to the served tenant's schema. Names a client sees never change.
 
 const std = @import("std");
+const schema = @import("schema");
 const commands = @import("commands.zig");
 const Session = commands.Session;
 
@@ -46,7 +50,43 @@ pub const Tenancy = struct {
     target: []const u8,
     epoch: u64,
     directory: Directory,
+    /// Where the served tenant's tables are. Empty: as the metadata names them.
+    schema: []const u8 = "",
+    /// When set, the only client contract this deployment may serve.
+    contract: ?[]const u8 = null,
 };
+
+/// A plain lowercase identifier that is not the server's own.
+pub fn isTenantSchema(name: []const u8) bool {
+    if (name.len == 0 or name.len > 63 or std.ascii.isDigit(name[0])) return false;
+    if (std.mem.startsWith(u8, name, "pg_") or std.mem.eql(u8, name, "information_schema")) return false;
+    for (name) |byte| if (!std.ascii.isLower(byte) and !std.ascii.isDigit(byte) and byte != '_') return false;
+    return true;
+}
+
+pub const PlaceError = std.mem.Allocator.Error || error{
+    UnsafeTenantSchema,
+    /// Placed metadata names tables without a schema.
+    QualifiedTable,
+};
+
+/// The metadata with every table in `tenant_schema`, keeping its public name.
+pub fn place(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, tenant_schema: []const u8) PlaceError!schema.metadata.Metadata {
+    if (!isTenantSchema(tenant_schema)) return error.UnsafeTenantSchema;
+    const public = std.mem.eql(u8, tenant_schema, "public");
+    const tables = try arena.alloc([]const u8, metadata.tables.len);
+    var names: std.json.ArrayHashMap([]const u8) = .{};
+    for (metadata.tables, tables) |table, *placed| {
+        if (std.mem.indexOfScalar(u8, table, '.') != null) return error.QualifiedTable;
+        placed.* = if (public) table else try std.fmt.allocPrint(arena, "{s}.{s}", .{ tenant_schema, table });
+        const name = metadata.collection_names.map.get(table) orelse table;
+        if (!std.mem.eql(u8, name, placed.*)) try names.map.put(arena, placed.*, name);
+    }
+    var out = metadata;
+    out.tables = tables;
+    out.collection_names = names;
+    return out;
+}
 
 /// What a session is pinned to for one request or batch.
 pub const Pinned = struct { id: []const u8, epoch: u64, valid_ms: u32 };
@@ -104,12 +144,16 @@ pub const Manifest = struct {
     serves: []const u8,
     tenants: []const Tenant,
     members: []const Member,
+    /// The `contract` digest every tenant must serve.
+    contract: ?[]const u8 = null,
 
     pub const Tenant = struct {
         id: []const u8,
         target: []const u8,
         epoch: u64,
         state: enum { ready, disabled } = .ready,
+        /// For a schema per tenant.
+        schema: []const u8 = "",
     };
 
     pub const Member = struct {
@@ -132,8 +176,13 @@ pub const Manifest = struct {
         if (manifest.project.len == 0) return error.InvalidTenancyManifest;
         for (manifest.tenants, 0..) |tenant, index| {
             if (tenant.id.len == 0 or tenant.target.len == 0) return error.InvalidTenancyManifest;
-            for (manifest.tenants[0..index]) |previous|
+            if (tenant.schema.len != 0 and !isTenantSchema(tenant.schema)) return error.InvalidTenancyManifest;
+            for (manifest.tenants[0..index]) |previous| {
                 if (std.mem.eql(u8, previous.id, tenant.id)) return error.InvalidTenancyManifest;
+                // Two tenants in one place would read each other's rows.
+                if (std.mem.eql(u8, previous.target, tenant.target) and std.mem.eql(u8, previous.schema, tenant.schema))
+                    return error.InvalidTenancyManifest;
+            }
         }
         const served = manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest;
         return .{
@@ -142,6 +191,8 @@ pub const Manifest = struct {
             .target = served.target,
             .epoch = served.epoch,
             .directory = .{ .context = manifest, .resolveFn = resolve },
+            .schema = served.schema,
+            .contract = manifest.contract,
         };
     }
 
@@ -265,4 +316,23 @@ test "an application's resolver cannot choose another tenant" {
         const tenancy: Tenancy = .{ .project = "shop", .tenant = "north", .target = "db-n", .epoch = 1, .directory = .{ .context = &placement, .resolveFn = Lying.resolve } };
         try std.testing.expectError(case.expected, pin(arena, &tenancy, .{ .issuer = "idp", .subject = "ann" }, .{ .role = &role, .claims = .{ .signed = claims } }));
     }
+}
+
+test "placing tables keeps their public names and refuses unsafe schemas" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var metadata = try schema.metadata.parse(arena, "{\"version\":1,\"tables\":[\"orders\",\"line\"],\"collection_names\":{\"line\":\"order_line\"}}");
+    const placed = try place(arena, metadata, "north");
+    try std.testing.expectEqualStrings("north.orders", placed.tables[0]);
+    try std.testing.expectEqualStrings("orders", placed.collection_names.map.get("north.orders").?);
+    try std.testing.expectEqualStrings("order_line", placed.collection_names.map.get("north.line").?);
+    for ([_][]const u8{ "", "pg_catalog", "information_schema", "North", "a.b", "a\"; DROP", "1a" }) |bad|
+        try std.testing.expectError(error.UnsafeTenantSchema, place(arena, metadata, bad));
+    metadata.tables = &.{"south.orders"};
+    try std.testing.expectError(error.QualifiedTable, place(arena, metadata, "north"));
+    try std.testing.expectError(error.InvalidTenancyManifest, Manifest.parse(arena,
+        \\{"project":"p","serves":"a","members":[],"tenants":[
+        \\ {"id":"a","target":"db","epoch":1,"schema":"s"},{"id":"b","target":"db","epoch":1,"schema":"s"}]}
+    ));
 }
