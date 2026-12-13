@@ -68,7 +68,7 @@ PgGqlQueryResult *pg_gql_query_graphql(
 );
 
 /* Requires a tenant for every later call on this schema. The manifest is
- * {"project", "serves", "tenants": [{"id","target","epoch"}],
+ * {"project", "isolation", "serves", "tenants": [{"id","target","epoch"}],
  *  "members": [{"issuer","subject","tenant","roles"}]}. The claims of each
  * _as call must then carry the verified "iss" and "sub". Returns 0 or -1. */
 int pg_gql_require_tenancy(PgGqlSchema *schema, const char *manifest_json);

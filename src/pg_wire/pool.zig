@@ -42,6 +42,9 @@ pub fn PoolOf(comptime Conn: type) type {
         /// this; fresher connections are handed out unpinged. Overridable
         /// after `init`.
         validate_after_idle_ms: i64 = 30 * std.time.ms_per_s,
+        /// Run on every new connection; one it refuses is closed and reported
+        /// as a failed connection. Set before the pool is shared.
+        check: ?struct { context: *anyopaque, run: *const fn (*anyopaque, *Conn) bool } = null,
         /// Longest a caller waits for a slot before `error.PoolTimeout`.
         acquire_timeout_ms: i64 = 5 * std.time.ms_per_s,
         mutex: std.Io.Mutex = .init,
@@ -164,7 +167,7 @@ pub fn PoolOf(comptime Conn: type) type {
                 if (self.open_count < self.max) {
                     self.open_count += 1;
                     self.mutex.unlock(io);
-                    const conn = Conn.connect(self.allocator, self.options) catch |err| {
+                    const conn = self.dial() catch |err| {
                         self.mutex.lockUncancelable(io);
                         self.open_count -= 1;
                         self.cond.signal(io);
@@ -188,6 +191,14 @@ pub fn PoolOf(comptime Conn: type) type {
                     };
                 };
             }
+        }
+
+        fn dial(self: *Self) connection_mod.Error!*Conn {
+            const conn = try Conn.connect(self.allocator, self.options);
+            const check = self.check orelse return conn;
+            if (check.run(check.context, conn)) return conn;
+            conn.close();
+            return error.ConnectionFailed;
         }
 
         /// True if the idle connection may be handed out; closes it and returns

@@ -317,7 +317,7 @@ test "tenancy: only a pinned member reaches a connection, over every HTTP bindin
     try env.put(a, "PG_GQL_POOL_WAIT_MS", "100");
 
     var tenancy = try engine.tenancy.Manifest.parse(a,
-        \\{"project":"shop","serves":"north","tenants":[{"id":"north","target":"db-n","epoch":1}],
+        \\{"project":"shop","isolation":"database","serves":"north","tenants":[{"id":"north","target":"db-n","epoch":1}],
         \\ "members":[{"issuer":"idp","subject":"ann","tenant":"north","roles":["member"]},
         \\            {"issuer":"idp","subject":"sus","tenant":"north","roles":["member"],"suspended":true}]}
     );
@@ -327,6 +327,14 @@ test "tenancy: only a pinned member reaches a connection, over every HTTP bindin
     // Tenants need a verifiable identity.
     var unsigned = try environment(a, "0");
     try std.testing.expectError(error.TenancyRequiresJwt, server.Server.start(allocator, .{ .environment = &unsigned, .tenancy = tenancy }));
+
+    // Nor will it serve a database no project has been bound to.
+    const database = try fixture.connect(allocator);
+    defer database.close();
+    try database.script("DROP SCHEMA IF EXISTS pggql_control CASCADE");
+    defer database.script("DROP SCHEMA IF EXISTS pggql_control CASCADE") catch {};
+    try std.testing.expectError(error.ProjectNotSetUp, server.Server.start(allocator, .{ .environment = &env, .tenancy = tenancy }));
+    try std.testing.expect(try engine.isolation.lock(a, database, .{ .project = "shop", .model = .database, .target = "db-n" }));
 
     const running = (try server.Server.start(allocator, .{
         .environment = &env,

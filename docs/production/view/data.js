@@ -1130,7 +1130,7 @@ const project = {
     },
     {
      "id": "G2.11",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Immutable isolation",
      "test": "Require one model at setup. Lock it to project identity. Derive migration targets and refuse any change before DDL.",
      "edge": "Concurrent init, missing choice, import, environment override, admin edit, downgrade, restore."
@@ -1590,6 +1590,14 @@ const project = {
    "lesson": "Names are compiled once; placement only chooses where tables are.",
    "link": "../../test/corpus/tenants_stable.py",
    "id": "G2.10"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "A project chooses its isolation model in the tenancy declaration; `pg-gql setup` writes it with project and target into each database, `pg-gql migrate` derives targets from it, and the server checks it before reading the catalog. `test/cli/isolation_e2e.py`: missing choice, concurrent setup and migration, import/metadata and environment override, record edits, restored database, older and edited releases, failed and self-committing steps, later record format. Testing found a setup race through a stale catalog lookup, fixed by locking before the transaction. Shared rows are set up and migrated but refused at serving. `new` and `dev` do not yet ask for a model (G2.12). A superuser can drop the lock; macOS ARM64, PostgreSQL 16, CI not run",
+   "lesson": "The database, not configuration, remembers the choice.",
+   "link": "../../test/cli/isolation_e2e.py",
+   "id": "G2.11"
   },
   {
    "date": "2026-12-13",

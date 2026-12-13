@@ -11,6 +11,7 @@
 const std = @import("std");
 const schema = @import("schema");
 const commands = @import("commands.zig");
+const Model = @import("isolation.zig").Model;
 const Session = commands.Session;
 
 /// The signed claim that selects a tenant, and the claim row policies read.
@@ -50,6 +51,8 @@ pub const Tenancy = struct {
     target: []const u8,
     epoch: u64,
     directory: Directory,
+    /// The project's model. A server refuses to start without it.
+    isolation: ?Model = null,
     /// Where the served tenant's tables are. Empty: as the metadata names them.
     schema: []const u8 = "",
     /// When set, the only client contract this deployment may serve.
@@ -60,6 +63,7 @@ pub const Tenancy = struct {
 pub fn isTenantSchema(name: []const u8) bool {
     if (name.len == 0 or name.len > 63 or std.ascii.isDigit(name[0])) return false;
     if (std.mem.startsWith(u8, name, "pg_") or std.mem.eql(u8, name, "information_schema")) return false;
+    if (std.mem.eql(u8, name, "pggql_control")) return false;
     for (name) |byte| if (!std.ascii.isLower(byte) and !std.ascii.isDigit(byte) and byte != '_') return false;
     return true;
 }
@@ -135,15 +139,17 @@ pub fn pin(arena: std.mem.Allocator, tenancy: *const Tenancy, identity: Identity
     return pinned;
 }
 
-/// A pinned local directory:
-/// `{"project", "serves", "tenants": [{"id","target","epoch"}],
+/// The project's declaration and pinned local directory:
+/// `{"project", "isolation", "serves", "tenants": [{"id","target","epoch"}],
 ///   "members": [{"issuer","subject","tenant","roles"}]}`.
 pub const Manifest = struct {
     project: []const u8,
+    /// Chosen once; `isolation.zig` writes it into each database.
+    isolation: ?Model = null,
     /// The tenant held by the database this process connects to.
-    serves: []const u8,
+    serves: []const u8 = "",
     tenants: []const Tenant,
-    members: []const Member,
+    members: []const Member = &.{},
     /// The `contract` digest every tenant must serve.
     contract: ?[]const u8 = null,
 
@@ -164,29 +170,16 @@ pub const Manifest = struct {
         suspended: bool = false,
     };
 
-    pub const Error = std.mem.Allocator.Error || error{InvalidTenancyManifest};
+    pub const Error = std.mem.Allocator.Error || error{ InvalidTenancyManifest, MissingIsolation };
 
     /// The result and what it points to live in `arena`.
     pub fn parse(arena: std.mem.Allocator, json: []const u8) Error!Tenancy {
         const manifest = try arena.create(Manifest);
-        manifest.* = std.json.parseFromSliceLeaky(Manifest, arena, json, .{ .allocate = .alloc_always }) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.InvalidTenancyManifest,
-        };
-        if (manifest.project.len == 0) return error.InvalidTenancyManifest;
-        for (manifest.tenants, 0..) |tenant, index| {
-            if (tenant.id.len == 0 or tenant.target.len == 0) return error.InvalidTenancyManifest;
-            if (tenant.schema.len != 0 and !isTenantSchema(tenant.schema)) return error.InvalidTenancyManifest;
-            for (manifest.tenants[0..index]) |previous| {
-                if (std.mem.eql(u8, previous.id, tenant.id)) return error.InvalidTenancyManifest;
-                // Two tenants in one place would read each other's rows.
-                if (std.mem.eql(u8, previous.target, tenant.target) and std.mem.eql(u8, previous.schema, tenant.schema))
-                    return error.InvalidTenancyManifest;
-            }
-        }
+        manifest.* = try decode(arena, json);
         const served = manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest;
         return .{
             .project = manifest.project,
+            .isolation = manifest.isolation,
             .tenant = served.id,
             .target = served.target,
             .epoch = served.epoch,
@@ -195,6 +188,45 @@ pub const Manifest = struct {
             .contract = manifest.contract,
         };
     }
+
+    /// A checked declaration. `serves` and `members` matter only to a server.
+    pub fn decode(arena: std.mem.Allocator, json: []const u8) Error!Manifest {
+        const manifest = std.json.parseFromSliceLeaky(Manifest, arena, json, .{ .allocate = .alloc_always }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidTenancyManifest,
+        };
+        // Required even with one tenant.
+        const model = manifest.isolation orelse return error.MissingIsolation;
+        if (manifest.project.len == 0 or manifest.tenants.len == 0) return error.InvalidTenancyManifest;
+        for (manifest.tenants, 0..) |tenant, index| {
+            if (tenant.id.len == 0 or tenant.target.len == 0) return error.InvalidTenancyManifest;
+            if (model == .schema) {
+                if (!isTenantSchema(tenant.schema)) return error.InvalidTenancyManifest;
+            } else if (tenant.schema.len != 0) return error.InvalidTenancyManifest;
+            for (manifest.tenants[0..index]) |previous| {
+                if (std.mem.eql(u8, previous.id, tenant.id)) return error.InvalidTenancyManifest;
+                // Two tenants in one place would read each other's rows,
+                // unless the project keeps them apart by row.
+                if (model != .shared and std.mem.eql(u8, previous.target, tenant.target) and
+                    std.mem.eql(u8, previous.schema, tenant.schema)) return error.InvalidTenancyManifest;
+            }
+        }
+        return manifest;
+    }
+
+    /// The places migrations go: each database, or each tenant's schema.
+    pub fn targets(self: *const Manifest, arena: std.mem.Allocator) std.mem.Allocator.Error![]const Target {
+        var out: std.ArrayListUnmanaged(Target) = .empty;
+        for (self.tenants) |tenant| {
+            const seen = for (out.items) |target| {
+                if (std.mem.eql(u8, target.name, tenant.target) and std.mem.eql(u8, target.schema, tenant.schema)) break true;
+            } else false;
+            if (!seen) try out.append(arena, .{ .name = tenant.target, .schema = tenant.schema });
+        }
+        return out.items;
+    }
+
+    pub const Target = struct { name: []const u8, schema: []const u8 };
 
     fn find(self: *const Manifest, id: []const u8) ?*const Tenant {
         for (self.tenants) |*tenant| if (std.mem.eql(u8, tenant.id, id)) return tenant;
@@ -224,7 +256,7 @@ pub const Manifest = struct {
 };
 
 const test_manifest =
-    \\{"project":"shop","serves":"north",
+    \\{"project":"shop","isolation":"database","serves":"north",
     \\ "tenants":[{"id":"north","target":"db-n","epoch":3},{"id":"south","target":"db-s","epoch":1},
     \\            {"id":"closed","target":"db-c","epoch":1,"state":"disabled"}],
     \\ "members":[
@@ -332,7 +364,7 @@ test "placing tables keeps their public names and refuses unsafe schemas" {
     metadata.tables = &.{"south.orders"};
     try std.testing.expectError(error.QualifiedTable, place(arena, metadata, "north"));
     try std.testing.expectError(error.InvalidTenancyManifest, Manifest.parse(arena,
-        \\{"project":"p","serves":"a","members":[],"tenants":[
+        \\{"project":"p","isolation":"database","serves":"a","members":[],"tenants":[
         \\ {"id":"a","target":"db","epoch":1,"schema":"s"},{"id":"b","target":"db","epoch":1,"schema":"s"}]}
     ));
 }

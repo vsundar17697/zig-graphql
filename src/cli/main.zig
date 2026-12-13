@@ -8,6 +8,9 @@
 //!   describe <metadata> <catalog> [--role r] [--after token] [--limit n]
 //!   plan     <current metadata> <candidate metadata> <catalog>
 //!   test     <metadata> <catalog> <cases.json>
+//! Against the project's databases, with PGPASSWORD:
+//!   setup    <tenancy.json> <targets.json>
+//!   migrate  <tenancy.json> <targets.json> <migrations dir>
 //! An application that owns its feature source:
 //!   new      <dir> --engine <engine checkout>
 //!   upgrade  <dir> [--engine <engine checkout>]
@@ -30,6 +33,7 @@ const importer = pg_gql.importer;
 const project = @import("project.zig");
 const scaffold = @import("scaffold.zig");
 const dev = @import("dev.zig");
+const setup = @import("setup.zig");
 const Remote = @import("remote.zig").Remote;
 
 const usage =
@@ -39,6 +43,8 @@ const usage =
     \\       pg-gql describe <metadata> <catalog> [--role r] [--after token] [--limit n]
     \\       pg-gql plan <current> <candidate> <catalog>
     \\       pg-gql test <metadata> <catalog> <cases.json>
+    \\       pg-gql setup <tenancy> <targets>
+    \\       pg-gql migrate <tenancy> <targets> <migrations dir>
     \\       pg-gql new <dir> --engine <path>
     \\       pg-gql upgrade <dir> [--engine <path>]
     \\       pg-gql dev <app> [--port n] [--management-port n] [--reset]
@@ -87,10 +93,19 @@ const Cli = struct {
         const eql = std.mem.eql;
         if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"));
         if (eql(u8, command, "tenants") and args.len == 3) {
-            const manifest = try std.json.parseFromSliceLeaky(pg_gql.engine.tenancy.Manifest, self.arena, try self.read(args[2]), .{ .allocate = .alloc_always });
+            const manifest = try pg_gql.engine.tenancy.Manifest.decode(self.arena, try self.read(args[2]));
             const report = try project.tenants(self.arena, try self.read(args[0]), try self.catalog(args[1]), manifest);
             try self.print(report);
             return if (report.compatible) 0 else 2;
+        }
+        const password = self.environment.get("PGPASSWORD") orelse "";
+        if (eql(u8, command, "setup") and args.len == 2) {
+            try self.print(try setup.setup(self.arena, try self.read(args[0]), try self.read(args[1]), password));
+            return 0;
+        }
+        if (eql(u8, command, "migrate") and args.len == 3) {
+            try self.print(try setup.migrate(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2]));
+            return 0;
         }
         if (eql(u8, command, "bundle") and args.len == 2) {
             try self.print((try self.compile(args[0], try self.catalog(args[1]))).manifest);
@@ -246,6 +261,16 @@ pub fn main(init: std.process.Init) !u8 {
             error.UnknownArgument,
             error.InvalidArguments,
             error.InvalidSession,
+            error.MissingIsolation,
+            error.ProjectNotSetUp,
+            error.ProjectMismatch,
+            error.IsolationMismatch,
+            error.TargetMismatch,
+            error.UnsupportedRecord,
+            error.ChecksumMismatch,
+            error.OutOfOrderMigration,
+            error.OlderRelease,
+            error.NontransactionalMigration,
             => 2,
             else => 1,
         };

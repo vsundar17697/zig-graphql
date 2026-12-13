@@ -269,6 +269,13 @@ pub const Server = struct {
             try std.Io.Dir.cwd().readFileAlloc(io, metadata_path, a, .limited(1024 * 1024))
         else
             null;
+        // Before the catalog or any tenant's table is read. A snapshot lets the
+        // server start while the database is away; it is then checked on each
+        // connection, which also notices one restored or replaced under it.
+        if (export_path.len == 0) {
+            self.admit(io, a) catch |err| if (err != error.ConnectionFailed or snapshot_path.len == 0) return err;
+            self.pool.check = .{ .context = self, .run = admitted };
+        }
         const generation = try self.compile(io, metadata);
         var published = false;
         defer if (!published) generation.destroy();
@@ -373,6 +380,26 @@ pub const Server = struct {
     }
 
     /// Everything a revision needs, checked against the database as it is now.
+    /// The database's project lock must agree with how it is about to be served.
+    fn admit(self: *Server, io: std.Io, arena: std.mem.Allocator) !void {
+        var lease = try self.pool.acquire(io);
+        defer lease.release(io);
+        const found = try pg_gql.engine.isolation.read(arena, lease.conn);
+        try pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null);
+    }
+
+    fn admitted(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {
+        const self: *Server = @ptrCast(@alignCast(context));
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const found = pg_gql.engine.isolation.read(arena.allocator(), connection) catch return false;
+        pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null) catch |err| {
+            std.log.warn("database refused: {t}", .{err});
+            return false;
+        };
+        return true;
+    }
+
     /// The caller owns the result until it publishes it.
     pub fn compile(self: *Server, io: std.Io, metadata: ?[]const u8) !*pg_gql.engine.revision.Generation {
         const generation = try pg_gql.engine.revision.Generation.create(self.allocator);

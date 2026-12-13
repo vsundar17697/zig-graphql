@@ -131,20 +131,19 @@ refused, as are `/query` and `/mutation` on the management listener. Commands
 read `Context.tenant`, and row policies can filter on the claim.
 
 ```json
-{"project":"shop","serves":"north",
+{"project":"shop","isolation":"database","serves":"north",
  "tenants":[{"id":"north","target":"db-north","epoch":1}],
  "members":[{"issuer":"https://id.example","subject":"ann","tenant":"north","roles":["member"]}]}
 ```
 
-A server serves one tenant, the manifest's `serves`. Tenants sharing tables
-need mandatory tenant predicates, which are not built. To serve another tenant,
+A server serves one tenant, the manifest's `serves`. To serve another tenant,
 run another server, or another `server.Server`.
 
 With a schema per tenant, the metadata names tables without a schema and each
 tenant says where they are:
 
 ```json
-{"project":"shop","serves":"north","contract":"<digest>",
+{"project":"shop","isolation":"schema","serves":"north","contract":"<digest>",
  "tenants":[{"id":"north","target":"db","epoch":1,"schema":"north"},
             {"id":"south","target":"db","epoch":1,"schema":"south"}],
  "members":[{"issuer":"https://id.example","subject":"ann","tenant":"north","roles":["seller"]}]}
@@ -160,6 +159,39 @@ pg-gql tenants metadata.json catalog.json tenancy.json
 With `contract` set, a server whose tenant differs in types, keys or
 relationships does not start, and cannot activate metadata that changes the
 contract.
+
+### Isolation
+
+A project chooses `database`, `schema` or `shared` once, even with one tenant,
+and every database it uses is locked to that choice before first use:
+
+```bash
+pg-gql setup tenancy.json targets.json
+pg-gql migrate tenancy.json targets.json migrations
+```
+
+`targets.json` says where each target is:
+`{"db-north":{"host":"db","port":5432,"user":"migrator","database":"shop"}}`.
+The password comes from `PGPASSWORD` or libpq's password file. Setup and
+migration use a role that may create schemas; the server's role needs no DDL.
+
+The lock is a row in `pggql_control.project` (project, model, target) that
+refuses updates. Setup is safe to repeat and to run twice at once; anything that
+disagrees with the lock is refused, and another model means a new project and
+moving the data. A database superuser can still remove the lock. `migrate` sends
+each `.sql` file, in name order, to every database (`database`, `shared`) or
+every tenant's schema (`schema`, with `search_path` set to it), and records it
+there with its checksum. It changes nothing unless every target agrees with the
+lock and the files. Each file runs in one transaction; one that commits for
+itself is reported and needs inspection. PostgreSQL 14 or later.
+
+The server refuses to start when the database has no lock under tenancy, when
+project, model or target differ, or when a `schema` project runs without
+tenancy. A server started from a schema snapshot while the database is away
+checks each connection before using it. Shared rows can be set up and migrated but not served: mandatory tenant
+predicates are not built. Embedded hosts that skip `server.Server` call
+`engine.isolation.read` and `admit` themselves.
+
 An embedded host calls `engine.tenancy.pin` and sets
 `project.model.requires_tenant`; C uses `pg_gql_require_tenancy`. A manifest is
 read once at start; supply `engine.tenancy.Directory` for live membership.

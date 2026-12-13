@@ -1,0 +1,201 @@
+//! One isolation model per project, chosen at setup and written into every
+//! database it uses. The record decides where migrations go and what a server
+//! accepts. Nothing updates it: another model is another project.
+
+const std = @import("std");
+const pg_wire = @import("pg_wire");
+const tenancy = @import("tenancy.zig");
+
+const Connection = pg_wire.Connection;
+
+pub const Model = enum { database, schema, shared };
+
+/// The server's own schema (PostgreSQL reserves `pg_`). Never tracked, never a
+/// tenant's.
+pub const control_schema = "pggql_control";
+
+/// What one database is bound to.
+pub const Record = struct { project: []const u8, model: Model, target: []const u8 };
+
+pub const Refusal = error{
+    ProjectNotSetUp,
+    ProjectMismatch,
+    IsolationMismatch,
+    TargetMismatch,
+    UnsupportedRecord,
+};
+
+pub fn compare(found: Record, wanted: Record) Refusal!void {
+    if (!std.mem.eql(u8, found.project, wanted.project)) return error.ProjectMismatch;
+    if (found.model != wanted.model) return error.IsolationMismatch;
+    if (!std.mem.eql(u8, found.target, wanted.target)) return error.TargetMismatch;
+}
+
+/// Whether a server may serve a database holding `record`.
+pub fn admit(record: ?Record, pinned: ?*const tenancy.Tenancy) (Refusal || error{ MissingIsolation, TenancyRequired, SharedRowsNotSupported })!void {
+    const serving = pinned orelse {
+        // Without membership checks only a database of one tenant is safe.
+        if (record) |found| if (found.model != .database) return error.TenancyRequired;
+        return;
+    };
+    const model = serving.isolation orelse return error.MissingIsolation;
+    // No mandatory tenant predicates yet.
+    if (model == .shared) return error.SharedRowsNotSupported;
+    try compare(record orelse return error.ProjectNotSetUp, .{ .project = serving.project, .model = model, .target = serving.target });
+    if ((model == .schema) != (serving.schema.len != 0)) return error.IsolationMismatch;
+}
+
+fn run(connection: *Connection, sql: []const u8, params: []const pg_wire.QueryParam) !void {
+    var result = try connection.query(sql, params);
+    result.deinit();
+}
+
+fn text(value: []const u8) pg_wire.QueryParam {
+    return .{ .text = value };
+}
+
+/// The database's record, or null if it was never set up.
+pub fn read(arena: std.mem.Allocator, connection: *Connection) !?Record {
+    var present = try connection.query("SELECT to_regclass('" ++ control_schema ++ ".project') IS NOT NULL", &.{});
+    defer present.deinit();
+    if (!std.mem.eql(u8, present.rows[0].columns[0].?, "t")) return null;
+    var found = try connection.query("SELECT format, id, isolation, target FROM " ++ control_schema ++ ".project", &.{});
+    defer found.deinit();
+    if (found.rows.len == 0) return null;
+    const columns = found.rows[0].columns;
+    // A later release's record may mean something this one does not know.
+    if (!std.mem.eql(u8, columns[0].?, "1")) return error.UnsupportedRecord;
+    return .{
+        .project = try arena.dupe(u8, columns[1].?),
+        .model = std.meta.stringToEnum(Model, columns[2].?) orelse return error.UnsupportedRecord,
+        .target = try arena.dupe(u8, columns[3].?),
+    };
+}
+
+/// Setup and migrations take turns. Taken before the transaction starts: one
+/// begun earlier can keep a stale "no such table" from the catalog cache.
+fn exclude(connection: *Connection) !void {
+    try run(connection, "SELECT pg_advisory_lock(7308900317716)", &.{});
+}
+
+fn release(connection: *Connection) void {
+    run(connection, "SELECT pg_advisory_unlock(7308900317716)", &.{}) catch {};
+}
+
+const create_control =
+    \\CREATE SCHEMA IF NOT EXISTS pggql_control;
+    \\CREATE TABLE IF NOT EXISTS pggql_control.project (
+    \\  one boolean PRIMARY KEY DEFAULT true CHECK (one), format integer NOT NULL DEFAULT 1,
+    \\  id text NOT NULL, isolation text NOT NULL, target text NOT NULL);
+    \\CREATE TABLE IF NOT EXISTS pggql_control.ledger (
+    \\  scope text NOT NULL, name text NOT NULL, sha256 text NOT NULL, PRIMARY KEY (scope, name));
+    \\CREATE OR REPLACE FUNCTION pggql_control.refuse() RETURNS trigger LANGUAGE plpgsql AS
+    \\  $$ BEGIN RAISE EXCEPTION 'the project lock is immutable'; END $$;
+    \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project
+    \\  FOR EACH STATEMENT EXECUTE FUNCTION pggql_control.refuse();
+    \\GRANT USAGE ON SCHEMA pggql_control TO PUBLIC;
+    \\GRANT SELECT ON pggql_control.project TO PUBLIC;
+;
+
+/// Binds the database to `wanted`, once. True if this call did it. A database
+/// already bound differently is left untouched.
+pub fn lock(arena: std.mem.Allocator, connection: *Connection, wanted: Record) !bool {
+    try exclude(connection);
+    defer release(connection);
+    try connection.begin();
+    errdefer connection.rollback() catch {};
+    if (try read(arena, connection)) |found| {
+        try compare(found, wanted);
+        try connection.commit();
+        return false;
+    }
+    try connection.script(create_control);
+    try run(connection, "INSERT INTO " ++ control_schema ++ ".project (id, isolation, target) VALUES ($1, $2, $3)", &.{ text(wanted.project), text(@tagName(wanted.model)), text(wanted.target) });
+    try connection.commit();
+    return true;
+}
+
+pub const Migration = struct {
+    name: []const u8,
+    sql: []const u8,
+
+    fn digest(self: Migration) [64]u8 {
+        var hash: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(self.sql, &hash, .{});
+        return std.fmt.bytesToHex(hash, .lower);
+    }
+};
+
+/// Which of `wanted`, in name order, `scope` still lacks. Refuses a ledger
+/// these cannot account for, before anything changes.
+pub fn pending(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, wanted: []const Migration) ![]const Migration {
+    var applied = try connection.query("SELECT name, sha256 FROM " ++ control_schema ++ ".ledger WHERE scope = $1", &.{text(scope)});
+    defer applied.deinit();
+    var recorded: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var last: []const u8 = "";
+    for (applied.rows) |row| {
+        const name = try arena.dupe(u8, row.columns[0].?);
+        try recorded.put(arena, name, try arena.dupe(u8, row.columns[1].?));
+        if (std.mem.lessThan(u8, last, name)) last = name;
+    }
+    var missing: std.ArrayListUnmanaged(Migration) = .empty;
+    var known: usize = 0;
+    for (wanted) |migration| {
+        if (recorded.get(migration.name)) |sha256| {
+            if (!std.mem.eql(u8, sha256, &migration.digest())) return error.ChecksumMismatch;
+            known += 1;
+        } else if (std.mem.lessThan(u8, migration.name, last)) {
+            return error.OutOfOrderMigration;
+        } else try missing.append(arena, migration);
+    }
+    // The database has run something this release has never heard of.
+    if (known != recorded.count()) return error.OlderRelease;
+    return missing.items;
+}
+
+/// Applies one migration to one scope, with its ledger entry, in one
+/// transaction. False if another runner got there first. An empty `scope` is
+/// the database; otherwise it is a tenant schema, created if absent.
+pub fn apply(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, migration: Migration) !bool {
+    if (scope.len != 0 and !tenancy.isTenantSchema(scope)) return error.UnsafeTenantSchema;
+    try exclude(connection);
+    defer release(connection);
+    try connection.begin();
+    errdefer connection.rollback() catch {};
+    const sha256 = migration.digest();
+    var done = try connection.query("SELECT sha256 FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name = $2", &.{ text(scope), text(migration.name) });
+    defer done.deinit();
+    if (done.rows.len != 0) {
+        if (!std.mem.eql(u8, done.rows[0].columns[0].?, &sha256)) return error.ChecksumMismatch;
+        try connection.commit();
+        return false;
+    }
+    if (scope.len != 0) try connection.script(try std.fmt.allocPrint(arena, "CREATE SCHEMA IF NOT EXISTS \"{s}\"; SET LOCAL search_path TO \"{s}\"", .{ scope, scope }));
+    try connection.script(migration.sql);
+    // A script that committed for itself may be half applied; say so.
+    if (!connection.inTransaction()) return error.NontransactionalMigration;
+    try run(connection, "INSERT INTO " ++ control_schema ++ ".ledger (scope, name, sha256) VALUES ($1, $2, $3)", &.{ text(scope), text(migration.name), text(&sha256) });
+    try connection.commit();
+    return true;
+}
+
+test "a server serves only what the database is bound to" {
+    const north: Record = .{ .project = "shop", .model = .schema, .target = "db" };
+    var serving: tenancy.Tenancy = .{ .project = "shop", .tenant = "north", .target = "db", .epoch = 1, .directory = undefined, .schema = "north", .isolation = .schema };
+    try admit(north, &serving);
+    try std.testing.expectError(error.ProjectNotSetUp, admit(null, &serving));
+    try std.testing.expectError(error.TenancyRequired, admit(north, null));
+    try admit(.{ .project = "shop", .model = .database, .target = "db" }, null);
+    serving.project = "other";
+    try std.testing.expectError(error.ProjectMismatch, admit(north, &serving));
+    serving.project = "shop";
+    serving.target = "db-south";
+    try std.testing.expectError(error.TargetMismatch, admit(north, &serving));
+    serving.target = "db";
+    serving.isolation = .database;
+    try std.testing.expectError(error.IsolationMismatch, admit(north, &serving));
+    serving.isolation = null;
+    try std.testing.expectError(error.MissingIsolation, admit(north, &serving));
+    serving.isolation = .shared;
+    try std.testing.expectError(error.SharedRowsNotSupported, admit(north, &serving));
+}

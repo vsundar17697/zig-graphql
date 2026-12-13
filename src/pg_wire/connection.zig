@@ -245,6 +245,22 @@ pub const Connection = struct {
         )));
     }
 
+    /// Runs statements that take no parameters, as one transaction unless
+    /// they say otherwise. For migrations, never for request input.
+    pub fn script(self: *Connection, sql: []const u8) Error!void {
+        const sql_z = try self.allocator.dupeSentinel(u8, sql, 0);
+        defer self.allocator.free(sql_z);
+        try self.checkDeadline();
+        const res = try self.receive(c.PQsendQuery(self.pg, sql_z.ptr)) orelse return self.transportFailure();
+        defer c.PQclear(res);
+        const status = c.PQresultStatus(res);
+        if (status != c.PGRES_COMMAND_OK and status != c.PGRES_TUPLES_OK) return self.resultFailure(res);
+    }
+
+    pub fn inTransaction(self: *Connection) bool {
+        return c.PQtransactionStatus(self.pg) == c.PQTRANS_INTRANS;
+    }
+
     /// The clock `deadline_ms` and pool ages are measured on.
     pub fn now() i64 {
         return monotonicMs();

@@ -117,6 +117,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "schema", .module = schema },
             .{ .name = "sql_gen", .module = sql_gen },
             .{ .name = "executor", .module = executor },
+            .{ .name = "pg_wire", .module = pg_wire },
             .{ .name = "graphql_parser", .module = graphql_parser },
             .{ .name = "graphql_schema", .module = graphql_schema },
         },

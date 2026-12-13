@@ -41,6 +41,7 @@ pub const Project = struct {
 
 pub const endpoints = @import("endpoints.zig");
 pub const tenancy = @import("tenancy.zig");
+pub const isolation = @import("isolation.zig");
 pub const bundle = @import("bundle.zig");
 pub const revision = @import("revision.zig");
 pub const Tenancy = tenancy.Tenancy;
@@ -52,6 +53,10 @@ fn admit(model: *const schema.SchemaModel, session: ?Session) error{TenantRequir
 /// The one way metadata becomes a schema: tracked tables, public names,
 /// relationships and roles, identically for the server and embedded hosts.
 pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, tables: ?[]const []const u8, metadata: ?schema.metadata.Metadata) !Project {
+    const tracked = if (metadata) |config| config.tables else tables;
+    for (tracked orelse &.{}) |table| {
+        if (std.mem.startsWith(u8, table, isolation.control_schema ++ ".")) return error.ReservedSchema;
+    }
     var model = try schema.buildTrackedSchemaModel(arena, rows, .{
         .tables = if (metadata) |config| config.tables else tables,
         .collection_names = if (metadata) |config| config.collection_names else .{},
@@ -181,6 +186,7 @@ test {
 test {
     _ = @import("drift_test.zig");
     _ = @import("bundle_test.zig");
+    _ = @import("isolation.zig");
     _ = @import("endpoints_test.zig");
     _ = revision;
 }

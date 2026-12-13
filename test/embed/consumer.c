@@ -173,7 +173,7 @@ int main(int argc, char **argv) {
     require(tenanted != NULL, "load tenanted");
     require(pg_gql_require_tenancy(tenanted, "{}") != 0, "empty manifest accepted");
     require(pg_gql_require_tenancy(tenanted,
-                "{\"project\":\"notes\",\"serves\":\"north\","
+                "{\"project\":\"notes\",\"isolation\":\"database\",\"serves\":\"north\","
                 "\"tenants\":[{\"id\":\"north\",\"target\":\"db-n\",\"epoch\":1}],"
                 "\"members\":[{\"issuer\":\"host\",\"subject\":\"ann\",\"tenant\":\"north\",\"roles\":[\"owner\"]}]}") == 0,
             "require tenancy");

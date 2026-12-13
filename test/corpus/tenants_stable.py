@@ -38,7 +38,7 @@ def token(secret, subject, tenant=None):
 
 def manifest(serves, contract=None, schemas=("north", "south")):
     return {
-        "project": "corpus", "serves": serves, "contract": contract,
+        "project": "corpus", "isolation": "schema", "serves": serves, "contract": contract,
         "tenants": [{"id": name, "target": "db", "epoch": 1, "schema": schema}
                     for name, schema in zip(("north", "south"), schemas)],
         "members": [{"issuer": "corpus", "subject": who, "tenant": tenant, "roles": ["seller"]}
@@ -76,7 +76,8 @@ def run(db, password, psql, cases, expected, stable_data):
         catalog = snapshot("stable", "catalog.json")
 
         def cli(*args, expect=0):
-            done = subprocess.run([str(BIN / "pg-gql"), *map(str, args)], capture_output=True, text=True, timeout=60)
+            done = subprocess.run([str(BIN / "pg-gql"), *map(str, args)], capture_output=True, text=True, timeout=60,
+                                  env=dict(clean, PGPASSWORD=password))
             assert done.returncode == expect, (args, done.returncode, done.stdout[-3000:], done.stderr[-2000:])
             return json.loads(done.stdout)
 
@@ -89,6 +90,13 @@ def run(db, password, psql, cases, expected, stable_data):
         logical = json.loads(native.read_text())
         assert logical["tables"] == ["order_line", "orders"] and [r["name"] for r in logical["roles"]] == ["seller"], logical
         assert "north" not in native.read_text() and "south" not in native.read_text()
+
+        def lock(database):
+            where = write(f"targets-{database}.json", {"db": {
+                "host": "127.0.0.1", "port": int(base["PG_GQL_DB_PORT"]), "user": "pggql", "database": database}})
+            cli("setup", write("project.json", manifest("north")), where)
+
+        lock("stable")
 
         def serve(tenant, pinned, schemas=("north", "south")):
             listen = free_port()
@@ -148,11 +156,11 @@ def run(db, password, psql, cases, expected, stable_data):
         placed = cli("tenants", native, catalog, write("tenancy.json", manifest("north", contract)))
         assert placed["compatible"] and placed["contract"] == contract, placed
 
-        refused = refusals(cli, write, directory, catalog, native, source, names, contract, psql, snapshot, serve, base, seed)
+        refused = refusals(cli, write, directory, catalog, native, source, names, contract, psql, snapshot, serve, base, seed, lock)
     print(f"tenant migration passed: {compared} stable cases, {len(cases) - compared} identity refusals, {refused} incompatibilities")
 
 
-def refusals(cli, write, directory, catalog, native, source, names, contract, psql, snapshot, serve, base, seed):
+def refusals(cli, write, directory, catalog, native, source, names, contract, psql, snapshot, serve, base, seed, lock):
     count = 0
 
     def blocked(metadata, mapping, expected_note):
@@ -187,6 +195,7 @@ def refusals(cli, write, directory, catalog, native, source, names, contract, ps
         psql(f"CREATE DATABASE {database}")
         psql(seed, "-d", database)
         psql(change, "-d", database)
+        lock(database)
         placed = cli("tenants", native, snapshot(database, database + ".json"),
                      write("tenancy.json", manifest("north", contract)), expect=2)
         states = {t["id"]: t["problem"] for t in placed["tenants"]}
