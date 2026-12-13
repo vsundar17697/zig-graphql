@@ -972,7 +972,7 @@ const project = {
     },
     {
      "id": "G1.03",
-     "state": "P0",
+     "state": "Verified",
      "name": "Transaction recovery",
      "test": "Preflight all roots. Discard uncertain leases. Never retry an unknown commit.",
      "edge": "Rollback failure, disconnect at commit, output failure after commit."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Injected deferred-commit rejection, backend kill in statement and at COMMIT (CommitUnknown), failed rollback, dirty lease and an allocation-failure sweep pass on PG16 locally. CI not run",
+   "lesson": "Nothing may allocate after COMMIT. Pool reuses only idle connections.",
+   "link": "../../test/integration/recovery_test.zig",
+   "id": "G1.03"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

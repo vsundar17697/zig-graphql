@@ -177,10 +177,13 @@ pub const Pool = struct {
     }
 
     fn releaseConnection(self: *Pool, io: std.Io, conn: *Connection, broken: bool) void {
+        // A lease returned mid-transaction or with a dead socket is never
+        // reused, whatever error the borrower reported.
+        const discard = broken or !conn.isIdle();
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
 
-        if (broken) {
+        if (discard) {
             conn.close();
             self.open_count -= 1;
         } else {

@@ -262,6 +262,11 @@ pub const Connection = struct {
         }
     };
 
+    /// Healthy and outside any transaction: the only state safe to share.
+    pub fn isIdle(self: *Connection) bool {
+        return c.PQstatus(self.pg) == c.CONNECTION_OK and c.PQtransactionStatus(self.pg) == c.PQTRANS_IDLE;
+    }
+
     /// Cheap liveness probe for the pool's validate-on-acquire (pool.zig):
     /// an empty-query round trip, the smallest thing that actually exercises
     /// the socket (PQstatus alone only reflects already-observed failures).

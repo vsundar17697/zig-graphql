@@ -323,7 +323,11 @@ fn handleMutationOperation(
 
     var result = pg_gql.executor.runMutation(a, lease.conn, &mutation_request, ctx.schema_model) catch |err| {
         lease.markBrokenUnless(err);
-        const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, try errMessage(a, "mutation failed", err));
+        const message = if (err == error.CommitUnknown)
+            "mutation outcome unknown: the commit was not confirmed; verify before retrying"
+        else
+            try errMessage(a, "mutation failed", err);
+        const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
         if (media == .graphql) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
@@ -332,8 +336,24 @@ fn handleMutationOperation(
         return respondEnvelope(request, a, media, .ok, envelope);
     };
     defer result.deinit();
+    // The writes are durable from here on; a failure below must not look like
+    // a rejected mutation in diagnostics.
+    respondMutation(a, request, media, ctx, root_fields, operations, result.value) catch |err| {
+        std.log.err("mutation committed but its response failed: {t}", .{err});
+        return err;
+    };
+}
 
-    const operation_results = result.value.object.get("operation_results").?.array;
+fn respondMutation(
+    a: std.mem.Allocator,
+    request: *std.http.Server.Request,
+    media: Media,
+    ctx: *const ServerContext,
+    root_fields: []const pg_gql.graphql_parser.Field,
+    operations: []const pg_gql.ndc_ir.MutationOperation,
+    result: std.json.Value,
+) !void {
+    const operation_results = result.object.get("operation_results").?.array;
     var data: std.json.ObjectMap = .empty;
     for (root_fields, operations, operation_results.items) |field, operation, op_result| {
         const procedure = try pg_gql.schema.resolveProcedure(ctx.schema_model, operation.name);

@@ -5,7 +5,13 @@ const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
 
 pub const Error = sql_gen.MutationError || pg_wire.Error || std.mem.Allocator.Error ||
-    std.json.ParseError(std.json.Scanner) || error{ UnexpectedResultShape, WriteCheckFailed };
+    std.json.ParseError(std.json.Scanner) || error{
+    UnexpectedResultShape,
+    WriteCheckFailed,
+    /// The connection failed during COMMIT: the writes may or may not be
+    /// durable. Callers must not retry.
+    CommitUnknown,
+};
 
 /// Mutation operations never produce a `variable_ref`/`array_variable_ref`
 /// param -- `mutation_to_sql.zig`'s argument translation only ever emits
@@ -23,26 +29,35 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
     };
 }
 
+const Statement = struct { sql: []const u8, params: []const pg_wire.QueryParam };
+
+/// Renders every operation before the transaction opens, so a request with one
+/// invalid operation never touches the database.
+fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel) Error![]const Statement {
+    const statements = try a.alloc(Statement, request.operations.len);
+    for (request.operations, statements) |*operation, *statement| {
+        const rendered = try sql_gen.generateMutation(a, operation, schema_model);
+        const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+        for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
+        statement.* = .{ .sql = rendered.sql, .params = params };
+    }
+    return statements;
+}
+
 /// Executes every operation's generated SQL in order, collecting each
 /// operation's decoded JSON result (`{"affected_rows": N, "returning": [...]}`
 /// -- see docs/decisions/0011-mutation-transactions.md). Does not itself
 /// BEGIN/COMMIT/ROLLBACK -- `runMutation` owns the transaction boundary so it
 /// can roll back on any error this raises.
 fn executeOperations(
-    a: std.mem.Allocator,
     ha: std.mem.Allocator,
     connection: *pg_wire.Connection,
     request: *const ndc_ir.MutationRequest,
-    schema_model: *const schema.SchemaModel,
+    statements: []const Statement,
 ) Error!std.json.Array {
     var results = try std.json.Array.initCapacity(ha, request.operations.len);
-    for (request.operations) |*operation| {
-        const rendered = try sql_gen.generateMutation(a, operation, schema_model);
-
-        const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
-        for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
-
-        var result = try connection.query(rendered.sql, params);
+    for (request.operations, statements) |*operation, statement| {
+        var result = try connection.query(statement.sql, statement.params);
         defer result.deinit();
 
         if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
@@ -57,6 +72,14 @@ fn executeOperations(
         try results.append(decoded);
     }
     return results;
+}
+
+/// A failed rollback keeps the original error; the connection is then not
+/// idle and the pool discards it.
+fn rollbackQuietly(connection: *pg_wire.Connection) void {
+    // A rejected COMMIT has already ended the transaction.
+    if (connection.isIdle()) return;
+    connection.rollback() catch |err| std.log.warn("rollback failed: {t}", .{err});
 }
 
 /// Runs an ndc_ir.MutationRequest as one all-or-nothing transaction: `BEGIN`,
@@ -84,17 +107,27 @@ pub fn runMutation(
     }
     const ha = heap_arena.allocator();
 
+    const statements = try prepareStatements(a, request, schema_model);
+    // Allocated before the transaction: nothing may fail after COMMIT.
+    var response_obj: std.json.ObjectMap = .empty;
+    try response_obj.ensureTotalCapacity(ha, 1);
+
     try connection.begin();
 
-    const results = executeOperations(a, ha, connection, request, schema_model) catch |err| {
-        connection.rollback() catch {}; // best-effort: propagate the original error either way
+    const results = executeOperations(ha, connection, request, statements) catch |err| {
+        rollbackQuietly(connection);
         return err;
     };
 
-    try connection.commit();
+    connection.commit() catch |err| switch (err) {
+        error.ConnectionLost => return error.CommitUnknown,
+        else => {
+            rollbackQuietly(connection);
+            return err;
+        },
+    };
 
-    var response_obj: std.json.ObjectMap = .empty;
-    try response_obj.put(ha, "operation_results", .{ .array = results });
+    response_obj.putAssumeCapacity("operation_results", .{ .array = results });
 
     return .{ .arena = heap_arena, .value = .{ .object = response_obj } };
 }
