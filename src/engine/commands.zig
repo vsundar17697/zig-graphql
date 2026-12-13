@@ -17,8 +17,24 @@ pub const Claims = executor.select_policy.SessionClaims;
 pub const Scalar = enum { Int, String, Boolean };
 pub const Field = struct { name: []const u8, type: Scalar };
 
+pub const Kind = enum {
+    /// May write. A GraphQL mutation field.
+    command,
+    /// Runs in a read-only transaction. A GraphQL query field.
+    query,
+};
+
+/// The REST binding of an operation.
+pub const Rest = struct {
+    method: std.http.Method = .POST,
+    /// Under `/api/v1/`. Arguments come from the JSON body, or for GET from
+    /// the query string.
+    path: []const u8,
+    status: std.http.Status = .ok,
+};
+
 pub const Command = struct {
-    /// The mutation field. Its result type is `<name>_result`.
+    /// The GraphQL field. Its result type is `<name>_result`.
     name: []const u8,
     /// All are required.
     arguments: []const Field = &.{},
@@ -29,6 +45,10 @@ pub const Command = struct {
     claims: []const []const u8 = &.{},
     /// Passed to the handler as `Context.state`: a service or its substitute.
     state: ?*anyopaque = null,
+    kind: Kind = .command,
+    /// An operation needs at least one of these bindings.
+    graphql: bool = true,
+    rest: ?Rest = null,
     run: *const fn (*Context) anyerror!void,
 };
 
@@ -131,6 +151,24 @@ pub const Commands = struct {
         }
         return null;
     }
+
+    /// The field GraphQL publishes under `name`.
+    pub fn field(self: *const Commands, name: []const u8) ?*const Published {
+        const published = self.find(name) orelse return null;
+        return if (published.command.graphql) published else null;
+    }
+
+    /// The operation bound to `path`, preferring one bound to `method`.
+    pub fn bound(self: *const Commands, method: std.http.Method, path: []const u8) ?*const Published {
+        var other: ?*const Published = null;
+        for (self.items) |*published| {
+            const rest = published.command.rest orelse continue;
+            if (!std.mem.eql(u8, rest.path, path)) continue;
+            if (rest.method == method) return published;
+            other = published;
+        }
+        return other;
+    }
 };
 
 pub const PublishError = std.mem.Allocator.Error || error{
@@ -140,6 +178,10 @@ pub const PublishError = std.mem.Allocator.Error || error{
     InvalidCommand,
     SchemaCollision,
     UnknownRole,
+    /// An operation no caller could reach.
+    UnboundOperation,
+    /// A GET that could write, or a path outside `/api/v1/`.
+    UnsafeBinding,
 };
 
 fn findModule(modules: []const Module, id: []const u8) ?usize {
@@ -195,8 +237,9 @@ fn typeRef(arena: std.mem.Allocator, scalar: Scalar) !graphql_schema.TypeRef {
     return .{ .non_null = inner };
 }
 
-/// Adds one command's mutation field and result type to a published schema.
+/// Adds one operation's field and result type to a published schema.
 fn addField(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, command: *const Command) PublishError!void {
+    if (!command.graphql) return;
     const result_name = try std.fmt.allocPrint(arena, "{s}_result", .{command.name});
     if (types.types.contains(result_name)) return error.SchemaCollision;
 
@@ -204,14 +247,17 @@ fn addField(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, command
     for (command.arguments, arguments) |argument, *out|
         out.* = .{ .name = argument.name, .type = try typeRef(arena, argument.type) };
     const results = try arena.alloc(graphql_schema.ObjectField, command.result.len);
-    for (command.result, results) |field, *out|
-        out.* = .{ .name = field.name, .type = try typeRef(arena, field.type) };
+    for (command.result, results) |result, *out|
+        out.* = .{ .name = result.name, .type = try typeRef(arena, result.type) };
     for (std.enums.values(Scalar)) |scalar|
         if (!types.types.contains(@tagName(scalar)))
             try types.types.put(arena, @tagName(scalar), .{ .scalar = @tagName(scalar) });
     try types.types.put(arena, result_name, .{ .object = .{ .name = result_name, .fields = results } });
 
-    const root = types.mutation_type_name orelse "mutation_root";
+    const root = switch (command.kind) {
+        .query => types.query_type_name,
+        .command => types.mutation_type_name orelse "mutation_root",
+    };
     const existing: []const graphql_schema.ObjectField = if (types.get(root)) |definition| definition.object.fields else &.{};
     const fields = try arena.alloc(graphql_schema.ObjectField, existing.len + 1);
     @memcpy(fields[0..existing.len], existing);
@@ -219,7 +265,22 @@ fn addField(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, command
     result_type.* = .{ .named = result_name };
     fields[existing.len] = .{ .name = command.name, .type = .{ .non_null = result_type }, .arguments = arguments };
     try types.types.put(arena, root, .{ .object = .{ .name = root, .fields = fields } });
-    types.mutation_type_name = root;
+    if (command.kind == .command) types.mutation_type_name = root;
+}
+
+fn checkBindings(command: *const Command, published: []const Published) PublishError!void {
+    const rest = command.rest orelse return if (command.graphql) {} else error.UnboundOperation;
+    if (!std.mem.startsWith(u8, rest.path, "/api/v1/") or std.mem.indexOfAny(u8, rest.path, "?# ") != null)
+        return error.UnsafeBinding;
+    switch (rest.method) {
+        .POST => {},
+        .GET => if (command.kind != .query) return error.UnsafeBinding,
+        else => return error.UnsafeBinding,
+    }
+    for (published) |other| {
+        const taken = other.command.rest orelse continue;
+        if (taken.method == rest.method and std.mem.eql(u8, taken.path, rest.path)) return error.SchemaCollision;
+    }
 }
 
 /// Validates the modules against the compiled schema and publishes their
@@ -242,6 +303,9 @@ pub fn publish(
             if (std.mem.startsWith(u8, command.name, prefix)) return error.SchemaCollision;
         if (hasField(types, types.query_type_name, command.name) or
             hasField(types, types.mutation_type_name orelse "mutation_root", command.name)) return error.SchemaCollision;
+        for (published.items) |other|
+            if (std.mem.eql(u8, other.command.name, command.name)) return error.SchemaCollision;
+        try checkBindings(command, published.items);
 
         try addField(arena, types, command);
         const allowed = try arena.alloc(*const Role, command.roles.len);
@@ -264,20 +328,42 @@ pub const Session = struct {
     claims: Claims,
 };
 
-/// Authorizes one call and lowers it to the operation `executor` will run.
-pub fn plan(arena: std.mem.Allocator, published: *const Published, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
-    if (session) |bound| {
-        for (published.allowed) |role| {
-            if (role == bound.role) break;
-        } else return error.CommandDenied;
+fn authorize(published: *const Published, session: ?Session) error{CommandDenied}!void {
+    const bound = session orelse return;
+    for (published.allowed) |role| {
+        if (role == bound.role) return;
     }
-    const operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, null);
-    const command = published.command;
-    if (operation.fields == null or operation.arguments.count() != command.arguments.len) return error.InvalidArgumentType;
+    return error.CommandDenied;
+}
+
+fn checkArguments(command: *const Command, arguments: *const ndc_ir.ArgumentMap) error{InvalidArgumentType}!void {
+    if (arguments.count() != command.arguments.len) return error.InvalidArgumentType;
     for (command.arguments) |argument| {
-        const value = operation.arguments.get(argument.name) orelse return error.InvalidArgumentType;
+        const value = arguments.get(argument.name) orelse return error.InvalidArgumentType;
         if (!matches(argument.type, value)) return error.InvalidArgumentType;
     }
+}
+
+/// Authorizes one GraphQL call and lowers it to what `executor` runs.
+pub fn plan(arena: std.mem.Allocator, published: *const Published, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
+    try authorize(published, session);
+    const operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, null);
+    if (operation.fields == null) return error.InvalidArgumentType;
+    try checkArguments(published.command, &operation.arguments);
+    return operation;
+}
+
+/// `plan` for a typed call: REST and Zig. Every result field is returned.
+pub fn planCall(arena: std.mem.Allocator, published: *const Published, arguments: std.json.ObjectMap, session: ?Session) !ndc_ir.MutationOperation {
+    try authorize(published, session);
+    var operation = ndc_ir.MutationOperation{ .name = published.command.name };
+    var entries = arguments.iterator();
+    while (entries.next()) |entry| try operation.arguments.put(arena, entry.key_ptr.*, entry.value_ptr.*);
+    try checkArguments(published.command, &operation.arguments);
+    var fields: ndc_ir.FieldSelection = .{};
+    for (published.command.result) |result|
+        try fields.put(arena, result.name, .{ .column = .{ .column = result.name } });
+    operation.fields = fields;
     return operation;
 }
 
@@ -286,6 +372,29 @@ fn matches(scalar: Scalar, value: std.json.Value) bool {
         .Int => value == .integer,
         .String => value == .string,
         .Boolean => value == .bool,
+    };
+}
+
+/// Runs one planned operation in its own transaction, read-only for a query.
+/// The result is `{"operation_results": [...]}`.
+pub fn run(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    commands: *const Commands,
+    invocation: *Invocation,
+    published: *const Published,
+    operation: ndc_ir.MutationOperation,
+    session: ?Session,
+    project: Surface,
+) !std.json.Parsed(std.json.Value) {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const operations = try arena.allocator().dupe(ndc_ir.MutationOperation, &.{operation});
+    const request = ndc_ir.MutationRequest{ .operations = operations };
+    const procedures = try invocation.bind(arena.allocator(), commands, operations, session, project);
+    return switch (published.command.kind) {
+        .command => executor.runMutationWith(allocator, connection, &request, project.model, procedures),
+        .query => executor.runReadOnlyWith(allocator, connection, &request, project.model, procedures),
     };
 }
 
@@ -387,6 +496,13 @@ test "commands: missing modules, cycles, collisions and unknown roles are refuse
         .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "insert_thing", .result = result, .run = testHandler }} }}, .expected = error.SchemaCollision },
         .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "bad name", .result = result, .run = testHandler }} }}, .expected = error.InvalidCommand },
         .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "x", .result = result, .roles = &.{"nobody"}, .run = testHandler }} }}, .expected = error.UnknownRole },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "x", .result = result, .graphql = false, .run = testHandler }} }}, .expected = error.UnboundOperation },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "x", .result = result, .rest = .{ .method = .GET, .path = "/api/v1/x" }, .run = testHandler }} }}, .expected = error.UnsafeBinding },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{.{ .name = "x", .result = result, .rest = .{ .path = "/hooks/x" }, .run = testHandler }} }}, .expected = error.UnsafeBinding },
+        .{ .modules = &.{.{ .id = "a", .commands = &.{
+            .{ .name = "x", .result = result, .rest = .{ .path = "/api/v1/x" }, .run = testHandler },
+            .{ .name = "y", .result = result, .rest = .{ .path = "/api/v1/x" }, .run = testHandler },
+        } }}, .expected = error.SchemaCollision },
     };
     for (cases) |case| {
         var types: graphql_schema.TypeSystem = .{};

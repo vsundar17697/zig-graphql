@@ -80,6 +80,58 @@ def code(response):
     return response["errors"][0].get("extensions", {}).get("code")
 
 
+def rest(port, method, path, body=None, role="member", user=7, content_type="application/json"):
+    head = {"x-hasura-admin-secret": SECRET, "x-hasura-role": role, "x-hasura-user-id": str(user)}
+    data = None
+    if body is not None:
+        head["Content-Type"] = content_type
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    request = Request(f"http://127.0.0.1:{port}{path}", data, head, method=method)
+    try:
+        with urlopen(request, timeout=10) as response:
+            return response.status, dict(response.headers), json.load(response)
+    except URLError as error:
+        return error.code, dict(error.headers), json.load(error)
+
+
+def check_rest(port, stock_port):
+    """The same operations over REST: one policy, one set of effects."""
+    sql("INSERT INTO seat VALUES (7, 1)")
+    availability = "/api/v1/availability?seat_id=7"
+    reservations = "/api/v1/reservations"
+    before = counts()
+    assert rest(port, "GET", availability, role="viewer")[::2] == (200, {"available": 1})
+    assert graphql(port, "{ seatAvailability(seat_id: 7) { available } }", role="viewer")["data"] == {
+        "seatAvailability": {"available": 1}}
+
+    status, _, body = rest(port, "POST", reservations, {"seat_id": 7, "quantity": 1}, role="viewer")
+    assert status == 403 and body["code"] == "forbidden", body
+    for body, expected in (({"seat_id": 7}, 422), ({"seat_id": "7", "quantity": 1}, 422),
+                           ({"seat_id": 7, "quantity": 1, "user_id": 1}, 422), (b"{", 400), ([1], 400)):
+        assert rest(port, "POST", reservations, body)[0] == expected, body
+    assert rest(port, "POST", reservations, {"seat_id": 7, "quantity": 1}, content_type="text/plain")[0] == 415
+    assert rest(port, "GET", "/api/v1/availability?seat_id=7&seat_id=7")[0] == 400
+    assert rest(port, "GET", "/api/v1/availability?seat_id=x")[0] == 400
+    # A write is never reachable by GET.
+    status, headers, _ = rest(port, "GET", reservations)
+    assert status == 405 and headers["allow"] == "POST", (status, headers)
+    assert counts() == before
+
+    status, headers, body = rest(port, "POST", reservations, {"seat_id": 7, "quantity": 1})
+    assert status == 201 and set(body) == {"reservation_id"}, (status, body)
+    status, headers, body = rest(port, "POST", reservations, {"seat_id": 7, "quantity": 1})
+    assert status == 409 and body["code"] == "seat_taken", (status, body)
+    assert headers["content-type"] == "application/problem+json"
+    assert body["requestId"] == headers["x-request-id"]
+    # One winner across both transports, with the same code and effects.
+    assert code(graphql(port, f"mutation {{ {reserve(7)} }}")) == "seat_taken"
+    assert rest(port, "GET", availability)[2] == {"available": 0}
+    status, _, body = rest(port, "GET", "/api/v1/availability?seat_id=999")
+    assert status == 409 and body["code"] == "unknown_seat", (status, body)
+    # Unregistered in the stock server.
+    assert rest(stock_port, "GET", availability)[0] == 404
+
+
 def check(port, stock_port):
     # One seat, two racing members: one wins, one gets a domain conflict.
     sql("INSERT INTO seat VALUES (1, 1), (2, 5), (3, 1)")
@@ -175,6 +227,7 @@ def main():
             plain, stock_port = serve(stock, log)
             try:
                 check(port, stock_port)
+                check_rest(port, stock_port)
                 sql("INSERT INTO seat VALUES (4, 1)")
                 assert "errors" not in graphql(single_port, f"mutation {{ {reserve(4)} }}")
             finally:

@@ -1,5 +1,6 @@
-//! The reserveSeat command. It is the only way a member can take a seat: the
-//! role has no generated write on any of these tables.
+//! The reserveSeat command and seatAvailability query, over GraphQL and REST.
+//! The command is the only way a member can take a seat: the role has no
+//! generated write on any of these tables.
 
 const std = @import("std");
 const pg_gql = @import("pg_gql");
@@ -8,14 +9,30 @@ const rules = @import("rules.zig");
 const engine = pg_gql.engine;
 const QueryParam = pg_gql.executor.QueryParam;
 
-pub const module: engine.Module = .{ .id = "reservations", .commands = &.{.{
+pub const module: engine.Module = .{ .id = "reservations", .commands = &.{ .{
     .name = "reserveSeat",
     .arguments = &.{ .{ .name = "seat_id", .type = .Int }, .{ .name = "quantity", .type = .Int } },
     .result = &.{.{ .name = "reservation_id", .type = .Int }},
     .roles = &.{"member"},
     .claims = &.{"x-hasura-user-id"},
+    .rest = .{ .path = "/api/v1/reservations", .status = .created },
     .run = reserveSeat,
-}} };
+}, .{
+    .name = "seatAvailability",
+    .arguments = &.{.{ .name = "seat_id", .type = .Int }},
+    .result = &.{.{ .name = "available", .type = .Int }},
+    .roles = &.{ "member", "viewer" },
+    .kind = .query,
+    .rest = .{ .method = .GET, .path = "/api/v1/availability" },
+    .run = seatAvailability,
+} } };
+
+fn seatAvailability(ctx: *engine.Context) !void {
+    var found = try ctx.query("SELECT available FROM seat WHERE seat_id = $1::int", &.{try number(ctx, ctx.int("seat_id"))});
+    defer found.deinit();
+    if (found.rows.len == 0) return ctx.reject("unknown_seat");
+    try ctx.set("available", .{ .integer = try std.fmt.parseInt(i64, found.rows[0].columns[0].?, 10) });
+}
 
 fn number(ctx: *engine.Context, value: i64) !QueryParam {
     return .{ .text = try std.fmt.allocPrint(ctx.arena, "{d}", .{value}) };

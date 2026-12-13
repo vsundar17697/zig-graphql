@@ -193,6 +193,14 @@ fn executeOperations(
     return results;
 }
 
+fn makeReadOnly(connection: anytype) Error!void {
+    // The SELECT takes the snapshot, after which the mode cannot be changed back.
+    for ([_][]const u8{ "SET TRANSACTION READ ONLY", "SELECT 1" }) |statement| {
+        var result = try connection.query(statement, &.{});
+        result.deinit();
+    }
+}
+
 /// A failed rollback keeps the original error; the connection is then not
 /// idle and the pool discards it.
 fn rollbackQuietly(connection: anytype) void {
@@ -227,6 +235,28 @@ pub fn runMutationWith(
     schema_model: *const schema.SchemaModel,
     procedures: []const Procedure,
 ) Error!std.json.Parsed(std.json.Value) {
+    return runTransaction(allocator, connection, request, schema_model, procedures, false);
+}
+
+/// `runMutationWith` in a transaction PostgreSQL refuses to write in.
+pub fn runReadOnlyWith(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    request: *const ndc_ir.MutationRequest,
+    schema_model: *const schema.SchemaModel,
+    procedures: []const Procedure,
+) Error!std.json.Parsed(std.json.Value) {
+    return runTransaction(allocator, connection, request, schema_model, procedures, true);
+}
+
+fn runTransaction(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    request: *const ndc_ir.MutationRequest,
+    schema_model: *const schema.SchemaModel,
+    procedures: []const Procedure,
+    read_only: bool,
+) Error!std.json.Parsed(std.json.Value) {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -245,6 +275,10 @@ pub fn runMutationWith(
     try response_obj.ensureTotalCapacity(ha, 1);
 
     try connection.begin();
+    if (read_only) makeReadOnly(connection) catch |err| {
+        rollbackQuietly(connection);
+        return err;
+    };
 
     const results = executeOperations(ha, connection, request, statements) catch |err| {
         rollbackQuietly(connection);

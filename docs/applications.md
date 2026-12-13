@@ -37,6 +37,24 @@ Grant a role no generated write on the tables a command guards, so the command
 is the only way in. Keep rules that need no I/O in their own files and test
 them with `zig test`.
 
+## REST and Zig bindings
+
+Set `Command.rest` to bind the same operation to `POST` or `GET` under
+`/api/v1/`. Authorization, transaction, limits and `x-request-id` are those of
+the GraphQL field. A success returns the result object with `Rest.status`.
+Errors are `application/problem+json` with a `code`: 400, 401, 403, 409 for
+`reject`, 415, 422, 500 and 503. A wrong method is 405. From Zig,
+`engine.call` runs it with a session and an argument map.
+
+`kind = .query` publishes a GraphQL query field and runs in a read-only
+transaction, so it cannot write. Only queries may bind `GET`. A query document
+cannot mix registered queries with collections. `graphql = false` on a command,
+or on `server.Config`, leaves REST only. A command bound to neither fails
+startup.
+
+There is no `Idempotency-Key`, OpenAPI export or `Location` header yet, so a
+client must not retry a `POST` whose outcome it does not know.
+
 ## Routes and services
 
 `server.Config.routes` mounts handlers on the public listener. They get the
@@ -57,5 +75,4 @@ process may run several, each with its own `Config.environment`.
 
 ## Not yet provided
 
-REST bindings, queries as commands, non-scalar arguments, signal handling in
-`run`, and applying migrations. Apply them with your own tool.
+Non-scalar arguments, signal handling in `run`, and applying migrations. Apply them with your own tool.

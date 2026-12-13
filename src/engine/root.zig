@@ -17,6 +17,8 @@ pub const Context = commands.Context;
 pub const Commands = commands.Commands;
 pub const Invocation = commands.Invocation;
 pub const planCommand = commands.plan;
+pub const planCall = commands.planCall;
+pub const run = commands.run;
 pub const Role = roles.Role;
 pub const Registry = roles.Registry;
 pub const compileRoles = roles.compile;
@@ -116,12 +118,30 @@ pub fn planProjectMutation(arena: std.mem.Allocator, project: *const Project, te
     return planMutation(arena, &project.model, &project.types, &project.commands, text, session);
 }
 
+/// The Zig binding of a registered operation: the same authorization,
+/// transaction and limits as its REST and GraphQL forms.
+pub fn call(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    project: *const Project,
+    invocation: *Invocation,
+    name: []const u8,
+    arguments: std.json.ObjectMap,
+    session: ?Session,
+) !std.json.Parsed(std.json.Value) {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const published = project.commands.find(name) orelse return error.UnknownOperation;
+    const operation = try planCall(arena.allocator(), published, arguments, session);
+    return run(allocator, connection, &project.commands, invocation, published, operation, session, surface(&project.model, &project.types));
+}
+
 fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, native: *const Commands, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
     const resolved = try resolveDocument(arena, admin_types, text, session);
     if (resolved.operation_type != .mutation) return error.ExpectedMutation;
     const operations = try arena.alloc(ndc_ir.MutationOperation, resolved.root_fields.len);
     for (resolved.root_fields, operations) |field, *operation|
-        operation.* = if (native.find(field.name)) |published|
+        operation.* = if (native.field(field.name)) |published|
             try planCommand(arena, published, field, session)
         else
             try planWrite(arena, model, field, session);

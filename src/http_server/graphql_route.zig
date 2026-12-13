@@ -27,6 +27,8 @@ pub const ServerContext = struct {
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
     routes: []const Route = &.{},
+    /// False serves REST bindings only.
+    graphql: bool = true,
     jwt: ?@import("jwt.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
@@ -157,11 +159,18 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     };
 
     if (resolved.operation_type == .mutation)
-        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline);
+        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline, false);
+    // Registered queries run like commands, in one read-only transaction.
+    var operations: usize = 0;
+    for (resolved.root_fields) |field| operations += @intFromBool(ctx.commands.field(field.name) != null);
+    if (operations > 0) {
+        if (operations != resolved.root_fields.len) return respondRequestError(request, a, media, planStatus(media, error.Mixed), "registered queries cannot be combined with other root fields");
+        return handleMutationOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline, true);
+    }
     return handleQueryOperation(a, io, request, media, ctx, resolved.root_fields, session, deadline);
 }
 
-fn hasJsonContentType(request: *std.http.Server.Request) bool {
+pub fn hasJsonContentType(request: *std.http.Server.Request) bool {
     var headers = request.iterateHeaders();
     var seen = false;
     while (headers.next()) |header| {
@@ -347,6 +356,7 @@ fn handleMutationOperation(
     root_fields: []const pg_gql.graphql_parser.Field,
     session: ?Session,
     deadline: i64,
+    read_only: bool,
 ) !void {
     // Every mutation root field in one GraphQL document becomes one NDC
     // MutationOperation in one MutationRequest -- the same all-or-nothing
@@ -355,7 +365,7 @@ fn handleMutationOperation(
     // from the already-resolved fields instead of re-parsing.
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, root_fields.len);
     for (root_fields, operations) |field, *out| {
-        const planned = if (ctx.commands.find(field.name)) |published|
+        const planned = if (ctx.commands.field(field.name)) |published|
             engine.planCommand(a, published, field, session)
         else
             engine.planWrite(a, ctx.schema_model, field, session);
@@ -373,7 +383,11 @@ fn handleMutationOperation(
     defer lease.release(io);
     lease.conn.deadline_ms = deadline;
 
-    var result = pg_gql.executor.runMutationWith(a, lease.conn, &mutation_request, ctx.schema_model, procedures) catch |err| {
+    const executed_result = if (read_only)
+        pg_gql.executor.runReadOnlyWith(a, lease.conn, &mutation_request, ctx.schema_model, procedures)
+    else
+        pg_gql.executor.runMutationWith(a, lease.conn, &mutation_request, ctx.schema_model, procedures);
+    var result = executed_result catch |err| {
         lease.markBrokenUnless(err);
         const message = if (invocation.rejection) |code|
             try std.fmt.allocPrint(a, "command rejected: {s}", .{code})
@@ -415,7 +429,7 @@ fn respondMutation(
     const operation_results = result.object.get("operation_results").?.array;
     var data: std.json.ObjectMap = .empty;
     for (root_fields, operations, operation_results.items) |field, operation, op_result| {
-        if (ctx.commands.find(operation.name) != null) {
+        if (ctx.commands.field(operation.name) != null) {
             // The executor already projected the selection.
             var shaped = op_result;
             for (field.selection_set) |selection| {

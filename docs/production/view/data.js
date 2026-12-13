@@ -1035,14 +1035,14 @@ const project = {
     },
     {
      "id": "G1.12",
-     "state": "Next",
+     "state": "Verified",
      "name": "Operation registry",
      "test": "Bind one typed operation to REST, GraphQL and Zig. Same policy, effects, budgets and trace context. Build a REST-only app.",
      "edge": "No GraphQL listener, unbound handler, hidden write, unsafe GET."
     },
     {
      "id": "G1.13",
-     "state": "Planned",
+     "state": "Next",
      "name": "Tenant resolver",
      "test": "Every adapter pins a verified tenant and placement epoch. Reject invalid membership before tenant checkout. Test a project with one tenant.",
      "edge": "Spoofed header, ambiguous claim, suspended member, admin, unavailable directory."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "reserveSeat and seatAvailability answer REST, GraphQL and Zig with one policy and effects; REST-only app opens no GraphQL path; queries run read-only and a write inside one fails; unbound or unsafe bindings fail startup. No Idempotency-Key, OpenAPI or Location (G3); JWT over REST untested; CI not run",
+   "lesson": "Let PostgreSQL enforce that a query cannot write.",
+   "link": "../applications.md",
+   "id": "G1.12"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

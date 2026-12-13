@@ -36,6 +36,8 @@ pub const Config = struct {
     /// Handlers on the public listener. Engine paths are reserved.
     routes: []const Route = &.{},
     services: []const Service = &.{},
+    /// False opens no GraphQL endpoint.
+    graphql: bool = true,
     /// `PG_GQL_*` settings; null reads the process environment. Must outlive
     /// the server.
     environment: ?*const std.StringArrayHashMapUnmanaged([]const u8) = null,
@@ -275,6 +277,7 @@ pub const Server = struct {
             .roles = roles,
             .commands = self.project.commands,
             .routes = app.routes,
+            .graphql = app.graphql,
             .anonymous_role = anonymous_role,
             .jwt = jwt,
             .cors_origins = cors_origins,

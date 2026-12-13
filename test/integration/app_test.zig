@@ -218,3 +218,37 @@ test "lifecycle: stopping finishes the request in progress before its services" 
     try expectContains(try pending.await(io), "finished");
     try std.testing.expectError(error.ConnectionRefused, send(a, io, port, "POST", "/slow", "{}"));
 }
+
+test "lifecycle: a REST-only application opens no GraphQL endpoint" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var events: Events = .{};
+    var probe: Probe = .{ .events = &events, .name = "r" };
+    const env = try environment(a, "0");
+    const running = (try server.Server.start(allocator, .{
+        .environment = &env,
+        .graphql = false,
+        .modules = &.{.{ .id = "counting", .commands = &.{.{
+            .name = "countCall",
+            .result = &.{.{ .name = "calls", .type = .Int }},
+            .state = &probe,
+            .graphql = false,
+            .rest = .{ .path = "/api/v1/calls" },
+            .run = count,
+        }} }},
+    })).?;
+    defer running.stop();
+    const port = portOf(running);
+
+    try expectContains(try send(a, io, port, "POST", "/api/v1/calls", "{}"), "{\"calls\":1}");
+    try expectContains(try send(a, io, port, "POST", "/graphql", "{\"query\":\"{__typename}\"}"), "404 Not Found");
+    try expectContains(try send(a, io, port, "POST", "/v1/graphql", "{\"query\":\"{__typename}\"}"), "404 Not Found");
+    try expectContains(try send(a, io, port, "GET", "/api/v1/calls", ""), "405 Method Not Allowed");
+    try std.testing.expectEqual(@as(i64, 1), probe.calls);
+}

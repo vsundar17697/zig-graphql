@@ -44,8 +44,8 @@ App-owned Zig executable. One planner for built-in and custom operations.
 | G1.09 | Verified | App composition | Build the stock server and a downstream Zig app from public packages. Add reserveSeat with no core patch or webhook. | Missing module, dependency cycle, schema collision. |
 | G1.10 | Verified | Native commands | Run a custom command under the same policy, transaction and trace as generated CRUD. Unit-test rules without HTTP. | Direct write bypass, nested checkout, late failure, cancellation. |
 | G1.11 | Verified | Feature lifecycle | Mount app routes and injectable services. Two app instances stay isolated. Unwind partial startup in reverse order. | Reserved route, initialization failure, shutdown mid-request. |
-| G1.12 | Next | Operation registry | Bind one typed operation to REST, GraphQL and Zig. Same policy, effects, budgets and trace context. Build a REST-only app. | No GraphQL listener, unbound handler, hidden write, unsafe GET. |
-| G1.13 | Planned | Tenant resolver | Every adapter pins a verified tenant and placement epoch. Reject invalid membership before tenant checkout. Test a project with one tenant. | Spoofed header, ambiguous claim, suspended member, admin, unavailable directory. |
+| G1.12 | Verified | Operation registry | Bind one typed operation to REST, GraphQL and Zig. Same policy, effects, budgets and trace context. Build a REST-only app. | No GraphQL listener, unbound handler, hidden write, unsafe GET. |
+| G1.13 | Next | Tenant resolver | Every adapter pins a verified tenant and placement epoch. Reject invalid membership before tenant checkout. Test a project with one tenant. | Spoofed header, ambiguous claim, suspended member, admin, unavailable directory. |
 
 Exit — Build and test one in-process business feature. Close all five production blockers. Prove identical policy outcomes and resource recovery across adapters.
 

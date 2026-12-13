@@ -19,6 +19,7 @@ pub const introspectTrackedLive = introspect_mod.introspectTrackedLive;
 pub const runMutation = mutation_mod.runMutation;
 pub const MutationError = mutation_mod.Error;
 pub const runMutationWith = mutation_mod.runMutationWith;
+pub const runReadOnlyWith = mutation_mod.runReadOnlyWith;
 pub const writeInTransaction = mutation_mod.writeInTransaction;
 pub const runInTransaction = run_mod.runInTransaction;
 pub const Transaction = mutation_mod.Transaction;

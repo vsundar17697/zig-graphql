@@ -54,6 +54,22 @@ fn slow(ctx: *engine.Context) !void {
     try ctx.set("seen", .{ .integer = 0 });
 }
 
+fn peek(ctx: *engine.Context) !void {
+    var result = try ctx.query("SELECT count(*) FROM command_probe", &.{});
+    defer result.deinit();
+    try ctx.set("seen", .{ .integer = try std.fmt.parseInt(i64, result.rows[0].columns[0].?, 10) });
+}
+
+/// Declared a query, but writes.
+fn sneaky(ctx: *engine.Context) !void {
+    try insertRaw(ctx, "from-a-query");
+    try ctx.set("seen", .{ .integer = 0 });
+}
+
+fn query(name: []const u8, run: *const fn (*engine.Context) anyerror!void) engine.Command {
+    return .{ .name = name, .result = &.{.{ .name = "seen", .type = .Int }}, .roles = &.{"writer"}, .kind = .query, .run = run };
+}
+
 fn command(name: []const u8, run: *const fn (*engine.Context) anyerror!void) engine.Command {
     return .{ .name = name, .result = &.{.{ .name = "seen", .type = .Int }}, .roles = &.{"writer"}, .run = run };
 }
@@ -64,6 +80,8 @@ const module: engine.Module = .{ .id = "probe", .commands = &.{
     command("swallow", swallow),
     command("escape", escape),
     command("slow", slow),
+    query("peek", peek),
+    query("sneaky", sneaky),
 } };
 
 fn call(a: std.mem.Allocator, conn: *Connection, project: *const engine.Project, document: []const u8) !std.json.Value {
@@ -116,6 +134,19 @@ test "commands: grants apply to their CRUD, and no failure leaves a write" {
     try std.testing.expectError(error.ServerError, call(a, conn, &project, "mutation{swallow{seen}}"));
     try std.testing.expect(conn.isIdle());
     try std.testing.expectError(error.TransactionEscaped, call(a, conn, &project, "mutation{escape{seen}}"));
+    try std.testing.expectEqual(@as(usize, 2), try count(observer));
+
+    // The typed binding: a query cannot write, whatever its handler does.
+    var claims: std.json.ObjectMap = .empty;
+    try claims.put(a, "x-hasura-user-id", .{ .string = "7" });
+    const session: engine.Session = .{ .role = project.roles.getPtr("writer").?, .claims = .{ .signed = claims } };
+    var invocation: engine.Invocation = .{};
+    var seen = try engine.call(std.testing.allocator, conn, &project, &invocation, "peek", .empty, session);
+    defer seen.deinit();
+    try std.testing.expectEqual(@as(i64, 2), seen.value.object.get("operation_results").?.array.items[0].object.get("seen").?.integer);
+    try std.testing.expectError(error.ServerError, engine.call(std.testing.allocator, conn, &project, &invocation, "sneaky", .empty, session));
+    try std.testing.expectError(error.UnknownOperation, engine.call(std.testing.allocator, conn, &project, &invocation, "missing", .empty, session));
+    try std.testing.expect(conn.isIdle());
     try std.testing.expectEqual(@as(usize, 2), try count(observer));
 
     conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 200;
