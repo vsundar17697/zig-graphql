@@ -5,6 +5,7 @@ const schema_json = @import("schema_json.zig");
 const graphql_route = @import("graphql_route.zig");
 const admin_auth = @import("admin_auth.zig");
 const jwt = @import("jwt.zig");
+const startup_policy = @import("startup_policy.zig");
 
 pub const ServerContext = graphql_route.ServerContext;
 
@@ -21,15 +22,41 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     const target = request.head.target;
     const method = request.head.method;
 
-    // CORS preflight -- without this, browser-based tools (GraphiQL, Apollo
-    // Sandbox) fail their very first request. Handled generically for every
-    // path, not just /graphql, since it's harmless for the NDC endpoints too.
+    var origin: ?[]const u8 = null;
+    var host: ?[]const u8 = null;
+    var request_headers = request.iterateHeaders();
+    while (request_headers.next()) |header| {
+        const slot = if (std.ascii.eqlIgnoreCase(header.name, "origin"))
+            &origin
+        else if (std.ascii.eqlIgnoreCase(header.name, "host"))
+            &host
+        else
+            continue;
+        if (slot.* != null) return respondJson(request, "{\"error\":\"duplicate header\"}", .bad_request);
+        slot.* = header.value;
+    }
+    // Without credentials, a rebound DNS name must not reach the dev server.
+    if (ctx.dev_mode) {
+        const name = startup_policy.authorityHost(host orelse "") orelse "";
+        if (name.len == 0 or !startup_policy.isLoopbackHost(name))
+            return respondJson(request, "{\"error\":\"host not allowed\"}", .forbidden);
+    }
+    if (origin) |value| {
+        if (!startup_policy.originAllowed(value, ctx.cors_origins, ctx.dev_mode))
+            return respondJson(request, "{\"error\":\"origin not allowed\"}", .forbidden);
+        // Copied: header memory is invalid once the body has been read.
+        @memcpy(cors_buffer[0..value.len], value);
+        cors_origin = cors_buffer[0..value.len];
+    }
+
     if (method == .OPTIONS) {
-        try respond(request, "", .{
+        return respond(request, "", .{
             .status = .no_content,
-            .extra_headers = corsHeaders(),
+            .extra_headers = &.{
+                .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" },
+                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role" },
+            },
         });
-        return;
     }
 
     if (method == .GET and std.mem.eql(u8, target, "/healthz")) {
@@ -39,11 +66,18 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return handleReadiness(io, request, ctx);
     }
 
+    const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+    const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
+    // Connector and telemetry routes exist only on the management listener,
+    // and application traffic only on the public one.
+    if ((ctx.surface == .public) != graphql)
+        return respondJson(request, "{\"error\":\"not found\"}", .not_found);
+    if (ctx.open_metrics and method == .GET and std.mem.eql(u8, target, "/metrics"))
+        return handleMetrics(allocator, io, request, ctx);
+
     var credentials: admin_auth.Credentials = .{};
     var headers = request.iterateHeaders();
     while (headers.next()) |header| credentials.add(header);
-    const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
-    const graphql = std.mem.eql(u8, path, "/graphql") or std.mem.eql(u8, path, "/v1/graphql");
     if (graphql and method != .GET and method != .POST)
         return methodNotAllowed(request, "{\"errors\":[{\"message\":\"unsupported GraphQL HTTP method\"}]}", "GET, POST, OPTIONS");
     if (credentials.authorization) |authorization| {
@@ -67,14 +101,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         }
     }
 
-    if (method == .GET and std.mem.eql(u8, target, "/metrics") and ctx.admin_secret != null) {
-        const rendered = try ctx.metrics.render(allocator, try ctx.pool.stats(io));
-        defer allocator.free(rendered);
-        return respond(request, rendered, .{ .extra_headers = &.{
-            .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
-            .{ .name = "cache-control", .value = "no-store" },
-        } });
-    }
+    if (method == .GET and std.mem.eql(u8, target, "/metrics") and ctx.admin_secret != null)
+        return handleMetrics(allocator, io, request, ctx);
 
     if (method == .GET and std.mem.eql(u8, target, "/capabilities")) {
         return respondJson(request, capabilities_json, .ok);
@@ -105,6 +133,15 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     }
 
     return respondJson(request, "{\"error\":\"not found\"}", .not_found);
+}
+
+fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
+    const rendered = try ctx.metrics.render(allocator, try ctx.pool.stats(io));
+    defer allocator.free(rendered);
+    return respond(request, rendered, .{ .extra_headers = &.{
+        .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
+        .{ .name = "cache-control", .value = "no-store" },
+    } });
 }
 
 fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
@@ -256,12 +293,12 @@ fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.S
     return respondJson(request, text, .ok);
 }
 
-fn corsHeaders() []const std.http.Header {
-    return &.{
-        .{ .name = "access-control-allow-origin", .value = "*" },
-        .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" },
-        .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role" },
-    };
+/// The allowed origin of the request this thread is serving.
+threadlocal var cors_origin: ?[]const u8 = null;
+threadlocal var cors_buffer: [startup_policy.max_origin]u8 = undefined;
+
+pub fn resetCors() void {
+    cors_origin = null;
 }
 
 /// An early response must not drain an unread request body or interpret its
@@ -277,7 +314,17 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         request.head.keep_alive = false;
         request.head.expect = null;
     }
-    return request.respond(body, options);
+    var with_cors = options;
+    var headers: [8]std.http.Header = undefined;
+    if (cors_origin) |origin| {
+        const count = options.extra_headers.len;
+        std.debug.assert(count + 2 <= headers.len);
+        @memcpy(headers[0..count], options.extra_headers);
+        headers[count] = .{ .name = "access-control-allow-origin", .value = origin };
+        headers[count + 1] = .{ .name = "vary", .value = "Origin" };
+        with_cors.extra_headers = headers[0 .. count + 2];
+    }
+    return request.respond(body, with_cors);
 }
 
 pub fn methodNotAllowed(request: *std.http.Server.Request, body: []const u8, allow: []const u8) !void {
@@ -287,7 +334,6 @@ pub fn methodNotAllowed(request: *std.http.Server.Request, body: []const u8, all
             .{ .name = "allow", .value = allow },
             .{ .name = "content-type", .value = "application/json" },
             .{ .name = "cache-control", .value = "no-store" },
-            .{ .name = "access-control-allow-origin", .value = "*" },
         },
     });
 }
@@ -299,7 +345,6 @@ pub fn respondJson(request: *std.http.Server.Request, body: []const u8, status: 
         .extra_headers = &.{
             .{ .name = "content-type", .value = "application/json" },
             .{ .name = "cache-control", .value = "no-store" },
-            .{ .name = "access-control-allow-origin", .value = "*" },
         },
     });
 }

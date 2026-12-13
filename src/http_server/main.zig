@@ -10,6 +10,7 @@
 const std = @import("std");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
+const startup_policy = @import("startup_policy.zig");
 const DeadlineReader = @import("deadline_reader.zig");
 const DeadlineWriter = @import("deadline_writer.zig");
 
@@ -101,7 +102,7 @@ pub fn main() !void {
     defer allocator.free(export_path);
     if (snapshot_path.len != 0 and export_path.len != 0) return error.ConflictingSchemaMode;
 
-    const bind_host = try getEnvOrDefault(allocator, "PG_GQL_LISTEN_HOST", "0.0.0.0");
+    const bind_host = try getEnvOrDefault(allocator, "PG_GQL_LISTEN_HOST", "127.0.0.1");
     defer allocator.free(bind_host);
     const admin_secret = if (std.c.getenv("PG_GQL_ADMIN_SECRET")) |value| blk: {
         const secret = std.mem.span(value);
@@ -118,16 +119,41 @@ pub fn main() !void {
     const jwt = try jwtConfig();
     if (jwt != null and admin_secret == null) return error.JwtRequiresAdminSecret;
 
+    const dev_mode = if (std.c.getenv("PG_GQL_DEV_MODE")) |value| blk: {
+        if (!std.mem.eql(u8, std.mem.span(value), "true")) return error.InvalidDevMode;
+        break :blk true;
+    } else false;
+    // Exporting a snapshot opens no listener, so it needs no caller identity.
+    if (export_path.len == 0) try startup_policy.checkAuth(admin_secret != null, dev_mode, bind_host);
+    const cors_origins = if (std.c.getenv("PG_GQL_CORS_ORIGINS")) |value| std.mem.span(value) else "";
+    try startup_policy.checkCorsOrigins(cors_origins);
+
+    const management_port: ?u16 = if (std.c.getenv("PG_GQL_MANAGEMENT_PORT")) |value|
+        try std.fmt.parseInt(u16, std.mem.span(value), 10)
+    else
+        null;
+    const management_host = if (std.c.getenv("PG_GQL_MANAGEMENT_HOST")) |value| std.mem.span(value) else "127.0.0.1";
+    const management_loopback = startup_policy.isLoopbackHost(management_host);
+    if (management_port != null and !management_loopback and admin_secret == null)
+        return error.ManagementListenerRequiresAdminSecret;
+
     const db_port = try std.fmt.parseInt(u16, db_port_str, 10);
     const listen_port = try std.fmt.parseInt(u16, listen_port_str, 10);
     const pool_size = try std.fmt.parseInt(usize, pool_size_str, 10);
 
     if (pool_size == 0) return error.InvalidPoolSize;
     const Options = pg_gql.pg_wire.Connection.Options;
-    const ssl_mode = if (std.c.getenv("PG_GQL_DB_SSLMODE")) |value|
+    const requested_ssl_mode: ?Options.SslMode = if (std.c.getenv("PG_GQL_DB_SSLMODE")) |value|
         Options.SslMode.parse(std.mem.span(value)) orelse return error.InvalidDatabaseSslMode
     else
-        .prefer;
+        null;
+    const ssl_root_cert: ?[]const u8 = if (std.c.getenv("PG_GQL_DB_SSLROOTCERT")) |value| std.mem.span(value) else null;
+    const ssl_mode = try startup_policy.databaseSslMode(
+        db_host,
+        if (std.c.getenv("PGHOSTADDR")) |value| std.mem.span(value) else null,
+        requested_ssl_mode,
+        ssl_root_cert,
+    );
     const db_options = Options{
         .host = db_host,
         .port = db_port,
@@ -136,7 +162,7 @@ pub fn main() !void {
         .database = db_name,
         .connect_timeout_s = db_connect_timeout,
         .ssl_mode = ssl_mode,
-        .ssl_root_cert = if (std.c.getenv("PG_GQL_DB_SSLROOTCERT")) |value| std.mem.span(value) else null,
+        .ssl_root_cert = ssl_root_cert,
         .statement_timeout_ms = if (std.c.getenv("PG_GQL_DB_STATEMENT_TIMEOUT_MS")) |value|
             try std.fmt.parseInt(u32, std.mem.span(value), 10)
         else
@@ -207,7 +233,12 @@ pub fn main() !void {
         .roles = roles,
         .anonymous_role = anonymous_role,
         .jwt = jwt,
+        .cors_origins = cors_origins,
+        .dev_mode = dev_mode,
     };
+    var management_ctx = ctx;
+    management_ctx.surface = .management;
+    management_ctx.open_metrics = management_loopback;
 
     const bind_addr = try std.Io.net.IpAddress.parse(bind_host, listen_port);
     var server = try std.Io.net.IpAddress.listen(&bind_addr, io, .{ .reuse_address = true });
@@ -236,6 +267,18 @@ pub fn main() !void {
     for (workers) |*worker| {
         worker.* = try std.Thread.spawn(.{}, connectionWorker, .{ allocator, &queue, &ctx, idle_ms, read_ms, write_ms, max_requests });
         started += 1;
+    }
+
+    var management_server: ?std.Io.net.Server = if (management_port) |port| blk: {
+        const address = try std.Io.net.IpAddress.parse(management_host, port);
+        break :blk try std.Io.net.IpAddress.listen(&address, io, .{ .reuse_address = true });
+    } else null;
+    defer if (management_server) |*listener| listener.deinit(io);
+    if (management_server) |*listener| {
+        // Its own thread, so diagnostics stay reachable when the public queue is full.
+        const thread = try std.Thread.spawn(.{}, managementWorker, .{ allocator, listener, &management_ctx, idle_ms, read_ms, write_ms });
+        thread.detach();
+        std.log.info("management listener on {s}:{d}", .{ management_host, management_port.? });
     }
 
     std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} pending connections, pool size {d})", .{
@@ -277,6 +320,26 @@ fn connectionWorker(allocator: std.mem.Allocator, queue: *ConnectionQueue, ctx: 
     }
 }
 
+/// One request per connection, served serially.
+fn managementWorker(allocator: std.mem.Allocator, listener: *std.Io.net.Server, ctx: *const routes.ServerContext, idle_ms: i32, read_ms: i64, write_ms: i64) void {
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    while (true) {
+        const stream = listener.accept(io) catch |err| {
+            std.log.err("management accept failed: {t}", .{err});
+            continue;
+        };
+        defer stream.close(io);
+        _ = ctx.metrics.active.fetchAdd(1, .monotonic);
+        defer _ = ctx.metrics.active.fetchSub(1, .monotonic);
+        handleConnection(allocator, io, stream, ctx, idle_ms, read_ms, write_ms, 1) catch |err| {
+            if (err != error.HttpConnectionClosing) std.log.err("management request failed: {t}", .{err});
+        };
+    }
+}
+
 fn handleConnection(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -310,6 +373,7 @@ fn handleConnection(
             return err;
         };
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
+        routes.resetCors();
         if (index + 1 == max_requests) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
@@ -336,4 +400,5 @@ test {
     std.testing.refAllDecls(@This());
     _ = routes;
     _ = @import("roles.zig");
+    _ = startup_policy;
 }

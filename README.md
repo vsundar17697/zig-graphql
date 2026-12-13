@@ -35,14 +35,28 @@ Choose one isolation model at setup. It permanently defines migration scope. CLI
 ```sh
 docker compose up -d --wait
 zig build
-PG_GQL_LISTEN_HOST=127.0.0.1 ./zig-out/bin/pg-gql-server &
-curl http://127.0.0.1:8080/schema
-curl -X POST http://127.0.0.1:8080/query -H 'Content-Type: application/json' -d '{
+PG_GQL_DEV_MODE=true PG_GQL_MANAGEMENT_PORT=8081 ./zig-out/bin/pg-gql-server &
+curl -X POST http://127.0.0.1:8080/graphql -H 'Content-Type: application/json' \
+  -d '{"query": "{ album(limit: 5) { title } }"}'
+curl http://127.0.0.1:8081/schema
+curl -X POST http://127.0.0.1:8081/query -H 'Content-Type: application/json' -d '{
   "collection": "album",
   "query": {"fields": {"title": {"type": "column", "column": "title"}}, "limit": 5},
   "arguments": {}, "collection_relationships": {}
 }'
 ```
+
+The server fails closed. It starts only with `PG_GQL_ADMIN_SECRET`, or with
+`PG_GQL_DEV_MODE=true` on a loopback listener. It listens on `127.0.0.1`
+unless `PG_GQL_LISTEN_HOST` says otherwise. The public listener serves
+GraphQL, `/healthz` and `/readyz`. `/schema`, `/capabilities`, `/query`,
+`/mutation` and `/metrics` exist only on the management listener
+(`PG_GQL_MANAGEMENT_PORT`, default host `127.0.0.1`). `/metrics` needs no
+secret on a loopback management listener. A non-loopback one requires the
+admin secret. Browser requests are refused unless their origin is listed in
+`PG_GQL_CORS_ORIGINS` (exact comma-separated origins, no wildcard). Dev mode
+also accepts loopback origins. A database that is not on this machine
+requires `PG_GQL_DB_SSLMODE=verify-full` with `PG_GQL_DB_SSLROOTCERT`.
 
 ## Requirements
 
@@ -160,9 +174,8 @@ Set
 `PG_GQL_ADMIN_SECRET` to protect the API routes. NDC routes require the
 `x-hasura-admin-secret` header with an implicit or explicit admin role.
 GraphQL also accepts configured scoped roles through the authentication
-options below. An explicitly empty secret is a startup error. Set
-`PG_GQL_LISTEN_HOST=127.0.0.1` to bind locally when deploying behind a TLS
-terminator.
+options below. An explicitly empty secret is a startup error. Keep the default
+loopback listener when deploying behind a TLS terminator on the same host.
 
 The HTTP server uses a fixed worker pool. `PG_GQL_HTTP_WORKERS` defaults
 to 16, and `PG_GQL_HTTP_QUEUE_CAPACITY` defaults to 32 waiting connections.

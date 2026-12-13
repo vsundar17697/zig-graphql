@@ -20,6 +20,8 @@ from uuid import uuid4
 
 JWT_KEY = "snapshot-e2e-local-signing-key-only"
 ADMIN_HEADERS = {"x-hasura-admin-secret": "snapshot-e2e-admin"}
+# Loopback management listener of each running server, keyed by its public port.
+MANAGEMENT = {}
 
 SERVER = Path(__file__).resolve().parents[2] / "zig-out/bin/pg-gql-server"
 
@@ -84,11 +86,14 @@ def request(port, path, payload=None, headers=None, method=None, expect_media=No
 
 @contextmanager
 def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready=True):
-    with socket.socket() as listener:
+    with socket.socket() as listener, socket.socket() as second:
         listener.bind(("127.0.0.1", 0))
+        second.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
+        management = MANAGEMENT[port] = second.getsockname()[1]
     process = subprocess.Popen([SERVER], env=dict(
         env, PG_GQL_SCHEMA_FILE=str(snapshot), PG_GQL_LISTEN_PORT=str(port),
+        PG_GQL_MANAGEMENT_PORT=str(management),
     ))
     try:
         deadline = time.monotonic() + 10
@@ -96,7 +101,8 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
             if process.poll() is not None:
                 raise RuntimeError(f"Server exited with code {process.returncode}")
             try:
-                schema = request(port, "/schema", headers=ADMIN_HEADERS)
+                request(port, "/healthz")
+                schema = request(management, "/schema", headers=ADMIN_HEADERS)
                 break
             except URLError as error:
                 if time.monotonic() >= deadline:
@@ -117,7 +123,9 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
             else:
                 raise AssertionError("Server reported ready with an unavailable database")
         if verify_http:
-            verify_ndc_access(port)
+            verify_ndc_access(management)
+            verify_isolation(port, management)
+            verify_origins(port)
             verify_get(port)
             verify_post_transport(port)
             verify_anonymous(port)
@@ -159,7 +167,7 @@ def verify_worker_limit(port):
             socket.create_connection(address, timeout=5) as queued, \
             socket.create_connection(address, timeout=5) as excess:
         queued.sendall((
-            "GET /schema HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
             f"x-hasura-admin-secret: {ADMIN_HEADERS['x-hasura-admin-secret']}\r\n\r\n"
         ).encode())
         try:
@@ -171,7 +179,7 @@ def verify_worker_limit(port):
             response.begin()
             assert response.status == 200, response.status
             assert response.getheader("Connection") == "close"
-            assert json.load(response)["collections"]
+            assert json.load(response) == {"status": "ok"}
 
 
 def verify_read_deadline(port):
@@ -195,9 +203,9 @@ def verify_read_deadline(port):
 def verify_keep_alive(port):
     connection = HTTPConnection("127.0.0.1", port, timeout=4)
     try:
-        connection.request("GET", "/schema", headers=ADMIN_HEADERS)
+        connection.request("GET", "/healthz")
         with connection.getresponse() as response:
-            assert response.status == 200 and json.load(response)["collections"]
+            assert response.status == 200 and json.load(response)["status"] == "ok"
         original = connection.sock
         assert original is not None
 
@@ -209,10 +217,10 @@ def verify_keep_alive(port):
             assert json.load(response) == {"data": {"task": [{"title": "Plan"}]}}
         assert connection.sock is original, "POST changed the socket"
 
-        connection.request("GET", "/schema", headers=ADMIN_HEADERS)
+        connection.request("GET", "/healthz")
         with connection.getresponse() as response:
             assert response.status == 200 and response.getheader("Connection") == "close"
-            assert json.load(response)["collections"]
+            assert json.load(response)["status"] == "ok"
         assert connection.sock is None, "Connection survived its request limit"
 
         connection.request("POST", "/graphql", body, headers={
@@ -240,7 +248,7 @@ def verify_write_deadline(port):
             assert response.status == 200 and response.length > 8388608
             # The only worker must finish the queued probe while the client
             # leaves the rest of the large response unread.
-            assert request(port, "/schema", headers=ADMIN_HEADERS)["collections"]
+            assert request(port, "/healthz") == {"status": "ok"}
             try:
                 response.read()
             except (IncompleteRead, ConnectionResetError):
@@ -250,17 +258,9 @@ def verify_write_deadline(port):
 
 
 def verify_metrics(port):
+    connection = HTTPConnection("127.0.0.1", MANAGEMENT[port], timeout=4)
     try:
-        request(port, "/metrics")
-    except HTTPError as error:
-        with error:
-            assert error.code == 401, error
-    else:
-        raise AssertionError("Unauthenticated metrics scrape succeeded")
-
-    connection = HTTPConnection("127.0.0.1", port, timeout=4)
-    try:
-        connection.request("GET", "/metrics", headers=ADMIN_HEADERS)
+        connection.request("GET", "/metrics")
         with connection.getresponse() as response:
             assert response.status == 200
             assert response.getheader("Content-Type").startswith("text/plain; version=0.0.4")
@@ -479,6 +479,110 @@ def verify_ndc_access(port):
                 assert error.code == status and json.load(error)["errors"], error
         else:
             raise AssertionError(f"NDC request succeeded, expected HTTP {status}")
+
+
+def status_of(port, path, headers=None, method=None, payload=None):
+    body = None if payload is None else json.dumps(payload).encode()
+    req = Request(f"http://127.0.0.1:{port}{path}", body,
+                  {"Content-Type": "application/json", **(headers or {})}, method=method)
+    try:
+        with urlopen(req, timeout=6) as response:
+            return response.status, response.headers
+    except HTTPError as error:
+        with error:
+            return error.code, error.headers
+
+
+def verify_isolation(public, management):
+    for path, method in (("/schema", None), ("/capabilities", None), ("/metrics", None),
+                         ("/query", "POST"), ("/mutation", "POST")):
+        status, _ = status_of(public, path, ADMIN_HEADERS, method, {} if method else None)
+        assert status == 404, (path, status)
+    probe = {"query": "{ __typename }"}
+    assert status_of(management, "/graphql", ADMIN_HEADERS, payload=probe)[0] == 404
+    assert status_of(management, "/metrics")[0] == 200
+    assert status_of(management, "/schema")[0] == 401
+
+
+def verify_origins(port):
+    probe = {"query": "{ __typename }"}
+    for origin in ("https://evil.test", "null", "http://localhost:5173",
+                   "https://app.example.com.evil.test"):
+        for method, payload in (("POST", probe), ("OPTIONS", None)):
+            status, headers = status_of(port, "/graphql", {**ADMIN_HEADERS, "Origin": origin}, method, payload)
+            assert status == 403 and headers["Access-Control-Allow-Origin"] is None, (origin, status)
+    allowed = "https://app.example.com"
+    for method, payload, expected in (("POST", probe, 200), ("OPTIONS", None, 204)):
+        status, headers = status_of(port, "/graphql", {**ADMIN_HEADERS, "Origin": allowed}, method, payload)
+        assert status == expected, status
+        assert headers["Access-Control-Allow-Origin"] == allowed, headers
+    assert status_of(port, "/graphql", ADMIN_HEADERS, payload=probe)[1]["Access-Control-Allow-Origin"] is None
+
+
+def verify_startup_matrix(env, snapshot):
+    """Every unsafe configuration exits before listening."""
+    base = dict(env, PG_GQL_SCHEMA_FILE=str(snapshot), PG_GQL_LISTEN_PORT="0")
+    for name in ("PG_GQL_ADMIN_SECRET", "PG_GQL_UNAUTHORIZED_ROLE", "PG_GQL_METADATA_FILE"):
+        base.pop(name, None)
+    for name in [key for key in base if key.startswith("PG_GQL_JWT_")]:
+        base.pop(name)
+    safe = {"PG_GQL_ADMIN_SECRET": "snapshot-e2e-admin"}
+    cases = (
+        ("UnconfiguredAuthentication", {}),
+        ("EmptyAdminSecret", {"PG_GQL_ADMIN_SECRET": ""}),
+        ("DevModeRequiresLoopbackListener", {"PG_GQL_DEV_MODE": "true", "PG_GQL_LISTEN_HOST": "0.0.0.0"}),
+        ("InvalidDevMode", {**safe, "PG_GQL_DEV_MODE": "1"}),
+        ("DevModeWithCredentials", {**safe, "PG_GQL_DEV_MODE": "true"}),
+        ("InvalidCorsOrigin", {**safe, "PG_GQL_CORS_ORIGINS": "*"}),
+        ("ManagementListenerRequiresAdminSecret", {
+            "PG_GQL_DEV_MODE": "true", "PG_GQL_MANAGEMENT_PORT": "0",
+            "PG_GQL_MANAGEMENT_HOST": "0.0.0.0"}),
+        ("RemoteDatabaseRequiresVerifyFull", {
+            **safe, "PG_GQL_DB_HOST": "db.invalid", "PG_GQL_DB_SSLMODE": "require"}),
+        ("RemoteDatabaseRequiresRootCertificate", {
+            **safe, "PG_GQL_DB_HOST": "db.invalid", "PG_GQL_DB_SSLMODE": "verify-full",
+            "PG_GQL_DB_SSLROOTCERT": ""}),
+    )
+    for error, overrides in cases:
+        result = subprocess.run([SERVER], env={**base, **overrides}, stderr=subprocess.PIPE,
+                                text=True, timeout=10)
+        assert result.returncode != 0 and error in result.stderr, (error, result.stderr[-400:])
+
+
+def verify_dev_mode(env, snapshot):
+    """Explicit local development: no credentials, loopback names and pages only."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env = dict(env, PG_GQL_SCHEMA_FILE=str(snapshot), PG_GQL_LISTEN_PORT=str(port), PG_GQL_DEV_MODE="true")
+    # Roles require credentials, so dev mode serves the same tables without them.
+    metadata = json.loads(Path(env["PG_GQL_METADATA_FILE"]).read_text())
+    local = snapshot.with_name("metadata-dev.json")
+    local.write_text(json.dumps(dict(metadata, roles=[])))
+    env["PG_GQL_METADATA_FILE"] = str(local)
+    for name in ("PG_GQL_ADMIN_SECRET", "PG_GQL_UNAUTHORIZED_ROLE"):
+        env.pop(name, None)
+    for name in [key for key in env if key.startswith("PG_GQL_JWT_")]:
+        env.pop(name)
+    process = subprocess.Popen([SERVER], env=env)
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                request(port, "/healthz")
+                break
+            except URLError:
+                assert process.poll() is None and time.monotonic() < deadline, "dev server not ready"
+                time.sleep(0.05)
+        probe = {"query": "{ __typename }"}
+        assert status_of(port, "/graphql", payload=probe)[0] == 200
+        assert status_of(port, "/graphql", {"Origin": "http://localhost:5173"}, payload=probe)[0] == 200
+        assert status_of(port, "/graphql", {"Origin": "https://evil.test"}, payload=probe)[0] == 403
+        assert status_of(port, "/graphql", {"Host": f"rebound.evil.test:{port}"}, payload=probe)[0] == 403
+        assert status_of(port, "/schema")[0] == 404
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
 
 
 def verify_analyst(graphql):
@@ -812,7 +916,9 @@ def main():
             assert "priority" not in task_fields(graphql)
 
         export(env, snapshot)
-        with serve(env, snapshot, verify_http=True) as graphql:
+        verify_startup_matrix(env, snapshot)
+        verify_dev_mode(env, snapshot)
+        with serve(dict(env, PG_GQL_CORS_ORIGINS="https://app.example.com"), snapshot, verify_http=True) as graphql:
             assert "priority" in task_fields(graphql)
             expect(graphql, """
                 mutation {

@@ -25,6 +25,13 @@ pub const ServerContext = struct {
     roles: roles.Registry = .{},
     anonymous_role: ?*const roles.Role = null,
     jwt: ?@import("jwt.zig").Config = null,
+    surface: enum { public, management } = .public,
+    /// Comma-separated, validated at startup. Empty serves no browser origin.
+    cors_origins: []const u8 = "",
+    /// Loopback-only, unauthenticated local development.
+    dev_mode: bool = false,
+    /// Set for a loopback-bound management listener.
+    open_metrics: bool = false,
 };
 
 const Session = struct {
@@ -383,7 +390,6 @@ fn respondEnvelope(request: *std.http.Server.Request, a: std.mem.Allocator, medi
             .{ .name = "content-type", .value = media.contentType() },
             .{ .name = "vary", .value = "Accept" },
             .{ .name = "cache-control", .value = "no-store" },
-            .{ .name = "access-control-allow-origin", .value = "*" },
         },
     });
 }
