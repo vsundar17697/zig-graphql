@@ -36,6 +36,7 @@ fn writeColumnRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator
     try writeIdent(buf, allocator, col.table_alias);
     try buf.append(allocator, '.');
     try writeIdent(buf, allocator, col.column);
+    if (col.as_text) try buf.appendSlice(allocator, "::pg_catalog.text");
 }
 
 fn pushParam(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Value) Error!usize {
@@ -71,6 +72,9 @@ fn binaryOpText(op: ast.BinaryOp) []const u8 {
         .has_key => "?",
         .has_keys_any => "?|",
         .has_keys_all => "?&",
+        // Rendered as calls, not infix.
+        .jsonb_path_exists => "pg_catalog.jsonb_path_exists",
+        .jsonb_path_match => "pg_catalog.jsonb_path_match",
     };
 }
 
@@ -99,6 +103,14 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try bufs.sql.appendSlice(allocator, ")");
         },
         .binary => |b| {
+            if (b.op == .jsonb_path_exists or b.op == .jsonb_path_match) {
+                try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
+                try bufs.sql.append(allocator, '(');
+                try writeColumnRef(&bufs.sql, allocator, b.column);
+                try bufs.sql.appendSlice(allocator, ", ");
+                try renderBinaryRhs(bufs, allocator, b.rhs);
+                return bufs.sql.appendSlice(allocator, "::pg_catalog.jsonpath)");
+            }
             try writeColumnRef(&bufs.sql, allocator, b.column);
             try bufs.sql.appendSlice(allocator, " ");
             try bufs.sql.appendSlice(allocator, binaryOpText(b.op));

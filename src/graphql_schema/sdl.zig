@@ -59,6 +59,10 @@ fn renderInputObjectType(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Al
         try buf.appendSlice(allocator, field.name);
         try buf.appendSlice(allocator, ": ");
         try renderTypeRef(buf, allocator, field.type);
+        if (field.default_value) |value| {
+            try buf.appendSlice(allocator, " = ");
+            try buf.appendSlice(allocator, value);
+        }
         try buf.append(allocator, '\n');
     }
     try buf.appendSlice(allocator, "}\n\n");

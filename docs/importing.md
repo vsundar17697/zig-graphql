@@ -109,6 +109,14 @@ Numeric values answer as strings, keeping their precision, where v2 answers
 JSON numbers. A `count` filter on related rows honours `distinct` and several
 `arguments`; v2 ignores the first and fails on the second.
 
+Where this engine is stricter than v2, or answers what v2 cannot:
+
+- An object relationship is nullable for a role, whose row filter may hide it.
+- Ordering by a related aggregate needs `allow_aggregates` on the target.
+- `update_many` answers one entry per update, also for one that sets nothing.
+  v2 answers none when all set nothing and fails when only some do.
+- `update_<t>_by_pk` with nothing to set answers `null`; v2 answers `{}`.
+
 ## Converted
 
 - One PostgreSQL source and its tables, with `custom_name`, enum tables,

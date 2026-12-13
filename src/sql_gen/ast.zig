@@ -33,9 +33,10 @@ pub const Value = union(enum) {
 pub const ColumnRef = struct {
     table_alias: []const u8,
     column: []const u8,
+    as_text: bool = false,
 };
 
-pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all };
+pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match };
 
 /// A binary comparison's right-hand side is either a bindable value (the common
 /// case: a WHERE-clause literal from GraphQL/query-builder input) or another

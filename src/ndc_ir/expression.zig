@@ -24,8 +24,10 @@ pub const BinaryOperator = enum {
     has_key,
     has_keys_any,
     has_keys_all,
+    jsonb_path_exists,
+    jsonb_path_match,
 
-    pub const jsonb_operators = [_]BinaryOperator{ .contains, .contained_in, .has_key, .has_keys_any, .has_keys_all };
+    pub const jsonb_operators = [_]BinaryOperator{ .contains, .contained_in, .has_key, .has_keys_any, .has_keys_all, .jsonb_path_exists, .jsonb_path_match };
 
     pub const text_patterns = [_]BinaryOperator{ .like, .nlike, .ilike, .nilike, .regex, .nregex, .iregex, .niregex, .similar, .nsimilar };
 };
@@ -47,6 +49,8 @@ test "binaryOperatorFromName maps known names and rejects unknown ones" {
 /// `path` is always empty in milestone 1 (no cross-relationship comparisons yet).
 pub const ComparisonTarget = struct {
     name: []const u8,
+    /// Compare a `jsonb` column as its text, as v2's `_cast`.
+    as_text: bool = false,
     path: []const []const u8 = &.{},
 };
 

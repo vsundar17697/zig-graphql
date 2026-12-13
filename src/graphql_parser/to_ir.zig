@@ -74,9 +74,7 @@ fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Va
     };
 }
 
-fn lowerComparison(allocator: std.mem.Allocator, column: []const u8, op_field: ast.ObjectField) Error!ndc_ir.Expression {
-    const target = ndc_ir.ComparisonTarget{ .name = column };
-
+fn lowerComparison(allocator: std.mem.Allocator, target: ndc_ir.ComparisonTarget, op_field: ast.ObjectField) Error!ndc_ir.Expression {
     if (std.mem.eql(u8, op_field.name, "_is_null")) {
         const want_null = try expectBool(op_field.value);
         const base = ndc_ir.Expression{ .unary_op = .{ .column = target, .operator = .is_null } };
@@ -140,7 +138,15 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
             const comparisons = try expectObject(field.value);
             if (reject_empty_column_filters and comparisons.len == 0) return Error.InvalidArgumentType;
             for (comparisons) |op_field| {
-                try clauses.append(allocator, try lowerComparison(allocator, field.name, op_field));
+                if (!std.mem.eql(u8, op_field.name, "_cast")) {
+                    try clauses.append(allocator, try lowerComparison(allocator, .{ .name = field.name }, op_field));
+                    continue;
+                }
+                for (try expectObject(op_field.value)) |cast| {
+                    if (!std.mem.eql(u8, cast.name, "String")) return Error.UnknownOperator;
+                    for (try expectObject(cast.value)) |inner|
+                        try clauses.append(allocator, try lowerComparison(allocator, .{ .name = field.name, .as_text = true }, inner));
+                }
             }
         }
     }
@@ -178,7 +184,7 @@ fn lowerAggregateFilter(
         if (std.mem.eql(u8, argument.name, "predicate")) {
             compared = true;
             for (try expectObject(argument.value)) |comparison|
-                try comparisons.append(allocator, try lowerComparison(allocator, ndc_ir.aggregate_value, comparison));
+                try comparisons.append(allocator, try lowerComparison(allocator, .{ .name = ndc_ir.aggregate_value }, comparison));
         } else if (std.mem.eql(u8, argument.name, "filter")) {
             const filter = try allocator.create(ndc_ir.Expression);
             filter.* = try lowerWhereObject(allocator, query, schema_model, target, try expectObject(argument.value), reject_empty_column_filters);

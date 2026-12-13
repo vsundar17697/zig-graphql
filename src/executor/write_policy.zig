@@ -214,7 +214,7 @@ fn matchesOwner(value: std.json.Value, expected: std.json.Value, uuid: bool) boo
 
 fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: schema.metadata.SelectGrant) Error!bool {
     if (options != .object) return error.UpdateDenied;
-    const selected = options.object.get("update_columns") orelse return error.UpdateDenied;
+    const selected = options.object.get("update_columns") orelse return false;
     const single = [_]std.json.Value{selected};
     const columns = switch (selected) {
         .string => &single,

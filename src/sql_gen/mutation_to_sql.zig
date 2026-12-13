@@ -88,7 +88,7 @@ fn databaseNames(allocator: std.mem.Allocator, names: []const []const u8, collec
 
 fn databaseRef(ref: ast.ColumnRef, alias: []const u8, collection: schema.Collection) ast.ColumnRef {
     if (!std.mem.eql(u8, ref.table_alias, alias)) return ref;
-    return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column) };
+    return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column), .as_text = ref.as_text };
 }
 
 fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const u8, collection: schema.Collection) Error!ast.SqlExpr {
@@ -154,9 +154,10 @@ fn translateConflict(
 ) Error!ast.InsertConflict {
     if (value != .object) return Error.UnexpectedArgumentShape;
     const filter = value.object.get("where");
-    if (value.object.count() != @as(usize, if (filter == null) 2 else 3)) return Error.UnexpectedArgumentShape;
+    const given = value.object.get("update_columns");
+    if (value.object.count() != 1 + @as(usize, @intFromBool(filter != null)) + @intFromBool(given != null)) return Error.UnexpectedArgumentShape;
     const constraint = value.object.get("constraint") orelse return Error.MissingArgument;
-    const columns = value.object.get("update_columns") orelse return Error.MissingArgument;
+    const columns: std.json.Value = given orelse .{ .array = .init(allocator) };
     if (constraint != .string) return Error.UnexpectedArgumentShape;
     if (!collection.conflict_constraints.contains(constraint.string)) return Error.UnknownConflictConstraint;
 

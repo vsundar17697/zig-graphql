@@ -34,6 +34,7 @@ pub const ObjectTypeDef = struct {
 pub const InputField = struct {
     name: []const u8,
     type: TypeRef,
+    default_value: ?[]const u8 = null,
 };
 
 pub const InputObjectTypeDef = struct {
@@ -164,7 +165,8 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
         });
         return ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = equality } });
     };
-    const fields = try allocator.alloc(InputField, 9 + extra_operators.len);
+    const casts = std.mem.eql(u8, scalar_name, "jsonb");
+    const fields = try allocator.alloc(InputField, 9 + extra_operators.len + @intFromBool(casts));
     fields[0] = .{ .name = "_eq", .type = scalar_ref };
     fields[1] = .{ .name = "_neq", .type = scalar_ref };
     fields[2] = .{ .name = "_gt", .type = scalar_ref };
@@ -174,13 +176,18 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
     fields[6] = .{ .name = "_in", .type = list_ref };
     fields[7] = .{ .name = "_nin", .type = list_ref };
     fields[8] = .{ .name = "_is_null", .type = named("Boolean") };
-    for (extra_operators, fields[9..]) |op, *field| {
+    for (extra_operators, fields[9..][0..extra_operators.len]) |op, *field| {
         const operand = switch (op) {
-            .has_key => named("String"),
+            .has_key, .jsonb_path_exists, .jsonb_path_match => named("String"),
             .has_keys_any, .has_keys_all => try listOf(allocator, try nonNull(allocator, named("String"))),
             else => scalar_ref,
         };
         field.* = .{ .name = try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), .type = operand };
+    }
+    if (casts) {
+        try ensureComparisonExpType(allocator, ts, "String");
+        try ts.register(allocator, "jsonb_cast_exp", .{ .input_object = .{ .name = "jsonb_cast_exp", .fields = try allocator.dupe(InputField, &.{.{ .name = "String", .type = named("String_comparison_exp") }}) } });
+        fields[fields.len - 1] = .{ .name = "_cast", .type = named("jsonb_cast_exp") };
     }
     try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
 }
@@ -437,7 +444,7 @@ fn buildConflictInput(
     } });
     const fields = try allocator.alloc(InputField, 3);
     fields[0] = .{ .name = "constraint", .type = try nonNull(allocator, named(constraint_name)) };
-    fields[1] = .{ .name = "update_columns", .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(column_name)))) };
+    fields[1] = .{ .name = "update_columns", .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(column_name)))), .default_value = "[]" };
     fields[2] = .{ .name = "where", .type = named(try concatName(allocator, "{s}_bool_exp", .{collection_name})) };
     try ts.register(allocator, input_name, .{ .input_object = .{ .name = input_name, .fields = fields } });
 }
@@ -588,7 +595,7 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
                             break;
                         }
                     }
-                    const field_type = if (all_non_null and scoped == null) try nonNull(allocator, target_ref) else target_ref;
+                    const field_type = if (all_non_null and !rel.declared and scoped == null) try nonNull(allocator, target_ref) else target_ref;
                     try fields.append(allocator, .{ .name = rel_name, .type = field_type });
                 },
             }

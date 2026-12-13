@@ -115,6 +115,14 @@ q("jsonb has key", authors('where: {meta: {_has_key: "n"}}, order_by: {id: asc}'
 q("jsonb any keys", authors('where: {meta: {_has_keys_any: ["n", "zz"]}}, order_by: {id: asc}'))
 q("jsonb all keys", authors('where: {meta: {_has_keys_all: ["n", "tags"]}}'))
 q("jsonb path", authors("order_by: {id: asc}", 'meta(path: "tags") first: meta(path: "$.tags[0]")'))
+q("jsonb cast", authors('where: {meta: {_cast: {String: {_ilike: "%TAGS%"}}}}, order_by: {id: asc}'))
+q("jsonb cast two operators", authors('where: {meta: {_cast: {String: {_like: "%n%", _nlike: "%tags%"}}}}'))
+q("jsonb cast in", authors('where: {meta: {_cast: {String: {_in: ["{\\"n\\": 2}"]}}}}'))
+q("jsonb path exists", authors('where: {meta: {_jsonb_path_exists: "$.tags[*]"}}, order_by: {id: asc}'))
+q("jsonb path match", authors('where: {meta: {_jsonb_path_match: "$.n > 1"}}'))
+q("jsonb path exists variable", "query($p: String!) { author(where: {meta: {_jsonb_path_exists: $p}}) { id } }",
+  variables={"p": "$.n"})
+q("jsonb path bad", authors('where: {meta: {_jsonb_path_exists: "nonsense ["}}'))
 q("date compare", authors('where: {born: {_gt: "1975-01-01"}}, order_by: {id: asc}', "id born"))
 q("jsonb path forms", authors("order_by: {id: asc}",
   'a: meta(path: "n") b: meta(path: "$.tags[1]") c: meta(path: "$[\'tags\']") d: meta(path: "missing.x") '

@@ -257,7 +257,7 @@ fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, i
         dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, type_ref, provided.value, depth, enum_from_json) };
     }
     for (input.fields) |field| {
-        if (field.type != .non_null) continue;
+        if (field.type != .non_null or field.default_value != null) continue;
         for (out) |provided| {
             if (std.mem.eql(u8, field.name, provided.name)) break;
         } else return Error.InvalidVariableValue;

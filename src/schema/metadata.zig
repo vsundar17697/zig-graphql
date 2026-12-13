@@ -184,8 +184,25 @@ pub fn compileRelationships(arena: std.mem.Allocator, schema: *model.SchemaModel
             if (mapping.found_existing) return error.DuplicateRelationshipColumn;
             mapping.value_ptr.* = pair.target;
         }
+        relationship.declared = !backedByForeignKey(relationships.value_ptr, relationship);
         try relationships.value_ptr.put(arena, declaration.name, relationship);
     }
+}
+
+/// Whether a relationship derived from a foreign key joins the same columns.
+fn backedByForeignKey(existing: anytype, relationship: ndc_ir.Relationship) bool {
+    var others = existing.valueIterator();
+    while (others.next()) |other| {
+        if (other.declared or other.relationship_type != relationship.relationship_type or
+            !std.mem.eql(u8, other.target_collection, relationship.target_collection) or
+            other.column_mapping.count() != relationship.column_mapping.count()) continue;
+        var pairs = relationship.column_mapping.iterator();
+        while (pairs.next()) |pair| {
+            const target = other.column_mapping.get(pair.key_ptr.*) orelse break;
+            if (!std.mem.eql(u8, target, pair.value_ptr.*)) break;
+        } else return true;
+    }
+    return false;
 }
 
 /// An enum table's values are text to PostgreSQL.

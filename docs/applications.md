@@ -114,6 +114,16 @@ row filter applies to both; its row limit caps the rows returned, not what is
 aggregated. A `jsonb` column takes a `path` argument. Array columns are not yet
 a supported type.
 
+## Writes
+
+A row may be inserted with the rows it points at (`author: {data: ...}`) and the
+rows that point at it (`books: {data: [...]}`), where the caller may insert into
+them. Each is one statement in the request's transaction, at most 10,000 rows.
+`update_<t>_many` takes a list of updates that run in order. A `returning`
+selection may follow relationships; it reads the database after the write, under
+the role's read rules. Native commands cannot yet use nested inserts,
+`update_many` or a relationship in `returning`.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

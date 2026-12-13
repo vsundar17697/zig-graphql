@@ -216,7 +216,7 @@ fn resolveInputFieldsList(allocator: std.mem.Allocator, ts: *const TypeSystem, r
         else => return .null,
     };
     var arr = std.json.Array.init(allocator);
-    for (input_def.fields) |field| try arr.append(try resolveInputValue(allocator, ts, field.name, field.type, null, selection_set));
+    for (input_def.fields) |field| try arr.append(try resolveInputValue(allocator, ts, field.name, field.type, field.default_value, selection_set));
     return .{ .array = arr };
 }
 

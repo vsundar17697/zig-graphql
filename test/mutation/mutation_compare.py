@@ -139,9 +139,13 @@ m("insert duplicate", 'insert_author_one(object: {name: "Ann"}) { id }')
 m("returning relationships", 'insert_book(objects: [{author_id: 1, title: "Delta", price: 5}]) '
   "{ affected_rows returning { title writer { name books(order_by: {id: asc}) { title } } } }")
 state("inserts")
+m("update where jsonb path", 'update_author(where: {meta: {_jsonb_path_exists: "$.tags"}}, _set: {note: "tagged"}) { affected_rows }')
+m("delete where jsonb cast", 'delete_book(where: {writer: {meta: {_cast: {String: {_like: "%zzz%"}}}}}) { affected_rows }')
 # Upserts.
 m("upsert updates", 'insert_author(objects: [{name: "Ann", rating: 9}, {name: "Fay", rating: 1}], '
   "on_conflict: {constraint: author_name_key, update_columns: [rating]}) { affected_rows returning { %s } }" % AUTHOR)
+m("upsert default columns", 'insert_author_one(object: {name: "Ann", rating: 3}, '
+  "on_conflict: {constraint: author_name_key}) { id }")
 m("upsert does nothing", 'insert_author_one(object: {name: "Ann", rating: 3}, '
   "on_conflict: {constraint: author_name_key, update_columns: []}) { %s }" % AUTHOR)
 m("upsert where", 'insert_author(objects: [{name: "Ann", rating: 1}], on_conflict: {constraint: author_name_key, '

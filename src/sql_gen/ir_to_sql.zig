@@ -58,6 +58,8 @@ fn toBinaryOp(op: ndc_ir.BinaryOperator) ast.BinaryOp {
         .has_key => .has_key,
         .has_keys_any => .has_keys_any,
         .has_keys_all => .has_keys_all,
+        .jsonb_path_exists => .jsonb_path_exists,
+        .jsonb_path_match => .jsonb_path_match,
         .in, .nin => unreachable, // Lowered as membership expressions.
     };
 }
@@ -121,13 +123,15 @@ pub fn translateExpr(
             return .{ .not_ = inner };
         },
         .binary_op => |b| {
-            const column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name };
-            const scalar_type = blk: {
+            const column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text };
+            const stored_type = blk: {
                 const collection = schema_model.collections.get(current_collection) orelse break :blk "";
                 const object = schema_model.object_types.get(collection.object_type) orelse break :blk "";
                 const field = object.fields.get(b.column.name) orelse break :blk "";
                 break :blk field.scalar_type;
             };
+            if (b.column.as_text and !std.mem.eql(u8, stored_type, "jsonb")) return Error.UnsupportedComparisonValue;
+            const scalar_type: []const u8 = if (b.column.as_text) "String" else stored_type;
             const jsonb = std.mem.eql(u8, scalar_type, "jsonb");
             const jsonb_operator = std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.jsonb_operators, b.operator) != null;
             if (jsonb_operator and !jsonb) return Error.UnsupportedComparisonValue;
@@ -156,6 +160,13 @@ pub fn translateExpr(
                     break :blk .{ .text_array = keys };
                 };
                 return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = rhs } };
+            }
+            if (b.operator == .jsonb_path_exists or b.operator == .jsonb_path_match) {
+                const path: ast.Value = switch (b.value) {
+                    .scalar => |s| if (s == .string) .{ .text = s.string } else return Error.UnsupportedComparisonValue,
+                    .variable => |name| .{ .typed_variable_ref = .{ .name = name, .encoding = .text } },
+                };
+                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = path } } };
             }
             if (b.operator == .in or b.operator == .nin) {
                 const negated = b.operator == .nin;
