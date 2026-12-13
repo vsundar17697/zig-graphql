@@ -1,13 +1,15 @@
 # Execution handoff
 
-**2026-12-13 · G0 · G0.04 · Partial**
+**2026-12-13 · G0 · G0.06 · Next**
 
-**Next action.** Establish a reproducible checkout. From the repository root run `git status --short`, `git rev-parse HEAD` and `zig version`. Compare `.zig-version`, `build.zig.zon` and `.github/workflows/ci.yml`. Identify local files required by the build. Preserve existing edits. Distinguish committed HEAD from the working candidate.
+**State.** Branch `g0/baseline` (local only). G0.04 and G0.05 pass locally; both stay Partial until CI runs. Zig 0.17.1 installed via brew.
 
-**Acceptance.** Prove a clean checkout builds the engine and console, links an external C consumer and passes TLS 1.2 and 1.3 checks on CI. Start with `zig build` and `zig build test` using the pinned compiler. Record failures and separate local results from CI evidence.
+**Blocker.** Push to the public repo is not authorized (user chose local commits). Needed for G0.04/G0.05 and G0 closure. Also `gh` is logged in as a non-owner account.
 
-**Evidence.** Baseline HEAD `31d39f6` had substantial local changes. [Review](review.md) records historical results for G0.01–03. Recheck assumptions against the current tree. No implementation work or running jobs from this planning session.
+**Next action.** G0.06: recreate Todo and UW Flow pilot fixtures (role schemas, operations, final rows) from [todo](../hasura-todo-pilot.md) and [uwflow](../hasura-uwflow-pilot.md), reusing `test/replay`. Independent alternative: G1.01 safe startup.
 
-**Open risks.** Required sources may be untracked. CI access and platform coverage remain unverified. Use disposable PostgreSQL fixtures only. If blocked on CI, proceed with G0.05 differential replay.
+**Verify.** `docker compose -p pggql-verify up -d --wait`, then `./scripts/verify-clean.sh`; `zig build && python3 test/replay/replay.py`.
 
-**Overwrite on checkpoint.** Keep date, phase, check ID, revision and changed paths, results and evidence links, open risks, failed approaches, running jobs and the next concrete command. Return to [MISSION.md](../../MISSION.md) on resume.
+**Open risks.** Linux x86-64 unverified. GraphQL HTTP audit skipped locally (npm packages not downloaded). No jobs running.
+
+Return to [MISSION.md](../../MISSION.md) on resume.

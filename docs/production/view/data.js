@@ -905,7 +905,7 @@ const project = {
     },
     {
      "id": "G0.05",
-     "state": "Next",
+     "state": "Partial",
      "name": "Differential replay",
      "test": "Pin images, SQL, sessions and flags. CI fails on new schema, status or data drift.",
      "edge": "Unordered rows, generated IDs, coercion status warning."
@@ -1551,6 +1551,30 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Clean clone passed the whole local gate at c284274 (macOS ARM64, Zig 0.17.1): 205 unit, 56 integration, C consumer, snapshot workflow, TLS 1.2/1.3, console build and lint. CI on Linux x86-64 not run: push not authorized. HTTP audit skipped",
+   "lesson": "Run `scripts/verify-clean.sh`. Commit before claiming reproducibility.",
+   "link": "../../scripts/verify-clean.sh",
+   "id": "G0.04"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Replay of 25 pinned requests against v2.50.3 at 6269027: 11 match, 14 recorded differences. A tampered golden fails. CI job added, not yet run",
+   "lesson": "Any response drift fails. Review `expected.json` before recording.",
+   "link": "../../test/replay/expected.json",
+   "id": "G0.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "v2 omits role relationships unless granted here; pg-gql derives extra array relationships, lacks update_many, and returns unstructured errors",
+   "lesson": "Importer must grant relationships explicitly.",
+   "link": "../../test/replay/expected.json",
+   "id": "G3.07"
+  },
   {
    "date": "2026-12-13",
    "kind": "Decision",
