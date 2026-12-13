@@ -96,6 +96,8 @@ pub const ObjectType = struct {
     fields: std.StringArrayHashMapUnmanaged(ObjectField) = .{},
 };
 
+pub const ColumnName = struct { db: []const u8, api: []const u8 };
+
 pub const Collection = struct {
     db_schema: []const u8,
     db_table: []const u8,
@@ -105,8 +107,21 @@ pub const Collection = struct {
     object_type: []const u8,
     primary_key: []const []const u8 = &.{},
     conflict_constraints: std.StringHashMapUnmanaged(void) = .{},
+    /// Every column, and only for a table with a renamed one. Everything above
+    /// SQL generation uses the API names.
+    columns: []const ColumnName = &.{},
     /// No column can be written: nothing may insert, update or delete.
     read_only: bool = false,
+
+    pub fn dbColumn(self: Collection, api: []const u8) []const u8 {
+        for (self.columns) |column| if (std.mem.eql(u8, column.api, api)) return column.db;
+        return api;
+    }
+
+    pub fn apiColumn(self: Collection, db: []const u8) []const u8 {
+        for (self.columns) |column| if (std.mem.eql(u8, column.db, db)) return column.api;
+        return db;
+    }
 
     pub fn hasVisiblePrimaryKey(self: Collection, object: ObjectType) bool {
         if (self.primary_key.len == 0) return false;

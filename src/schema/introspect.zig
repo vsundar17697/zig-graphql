@@ -71,7 +71,7 @@ pub const IntrospectionRows = struct {
     enum_values: []const EnumValueRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName } || std.mem.Allocator.Error;
 
 const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
@@ -132,6 +132,8 @@ pub const Tracking = struct {
     /// Null exposes the supplied catalog scope. Live discovery defaults to public.
     tables: ?[]const []const u8 = null,
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
+    /// Table (as `tables` names it) to database column to API name.
+    column_names: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{},
     /// Tracked tables whose rows name an enum's values, as `tables` names them.
     enum_tables: []const []const u8 = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
@@ -155,6 +157,46 @@ pub fn findCollection(schema: *const model.SchemaModel, namespace: []const u8, t
 }
 
 const ENUM_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .in, .nin };
+
+fn isName(value: []const u8) bool {
+    if (value.len == 0 or std.mem.startsWith(u8, value, "__")) return false;
+    for (value, 0..) |byte, index| {
+        if (byte != '_' and !std.ascii.isAlphabetic(byte) and (index == 0 or !std.ascii.isDigit(byte))) return false;
+    }
+    return true;
+}
+
+fn renamedColumn(schema: *const model.SchemaModel, namespace: []const u8, table: []const u8, column: []const u8) []const u8 {
+    const name = findCollection(schema, namespace, table) orelse return column;
+    return schema.collections.get(name).?.apiColumn(column);
+}
+
+/// Records each renamed table's columns, so that the rest of the compiler and
+/// SQL generation agree on what a column is called.
+fn applyColumnNames(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, tracking: Tracking) Error!void {
+    for (tracking.column_names.map.keys(), tracking.column_names.map.values()) |entry, names| {
+        const table = for (rows.tables) |table| {
+            if (matchesTracking(entry, table)) break table;
+        } else return Error.UnknownRenamedColumn;
+        const name = findCollection(schema, table.schema_name, table.table_name) orelse return Error.UnknownRenamedColumn;
+
+        var columns: std.ArrayListUnmanaged(model.ColumnName) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var renamed: usize = 0;
+        for (rows.columns) |column| {
+            if (!std.mem.eql(u8, column.schema_name, table.schema_name) or !std.mem.eql(u8, column.table_name, table.table_name)) continue;
+            const api = names.map.get(column.column_name) orelse column.column_name;
+            if (names.map.contains(column.column_name)) {
+                if (!isName(api)) return Error.InvalidColumnName;
+                renamed += 1;
+            }
+            if ((try seen.getOrPut(allocator, api)).found_existing) return Error.DuplicateColumnName;
+            try columns.append(allocator, .{ .db = column.column_name, .api = api });
+        }
+        if (renamed != names.map.count()) return Error.UnknownRenamedColumn;
+        schema.collections.getPtr(name).?.columns = columns.items;
+    }
+}
 
 fn isEnumValueName(value: []const u8) bool {
     if (value.len == 0 or std.mem.startsWith(u8, value, "__")) return false;
@@ -195,7 +237,7 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
     for (rows.foreign_keys) |reference| {
         if (!std.mem.eql(u8, reference.foreign_schema_name, table.schema_name) or
             !std.mem.eql(u8, reference.foreign_table_name, table.table_name) or
-            !std.mem.eql(u8, reference.foreign_column_name, key)) continue;
+            !std.mem.eql(u8, renamedColumn(schema, table.schema_name, table.table_name, reference.foreign_column_name), key)) continue;
         // A column of a composite key is not an enum on its own.
         var width: usize = 0;
         for (rows.foreign_keys) |other| {
@@ -205,7 +247,7 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
         if (width != 1) continue;
         const source = findCollection(schema, reference.schema_name, reference.table_name) orelse continue;
         const object = schema.object_types.getPtr(schema.collections.get(source).?.object_type).?;
-        const field = object.fields.getPtr(reference.column_name) orelse continue;
+        const field = object.fields.getPtr(renamedColumn(schema, reference.schema_name, reference.table_name, reference.column_name)) orelse continue;
         field.scalar_type = scalar;
     }
 }
@@ -249,6 +291,8 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         if (schema.collections.count() != names.len) return Error.UnknownTrackedTable;
     }
 
+    try applyColumnNames(allocator, &schema, rows, tracking);
+
     var unsupported = false;
     for (rows.columns) |col| {
         const name = (findCollection(&schema, col.schema_name, col.table_name)) orelse continue;
@@ -263,7 +307,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
             unsupported = true;
             continue;
         };
-        try object_type.fields.put(allocator, col.column_name, .{
+        try object_type.fields.put(allocator, schema.collections.get(name).?.apiColumn(col.column_name), .{
             .scalar_type = scalar_name,
             .nullable = col.nullable,
             .has_default = col.has_default,
@@ -287,7 +331,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
             const name = (findCollection(&schema, pk.schema_name, pk.table_name)) orelse continue;
             const gop = try pk_columns.getOrPut(allocator, name);
             if (!gop.found_existing) gop.value_ptr.* = .empty;
-            try gop.value_ptr.append(allocator, pk.column_name);
+            try gop.value_ptr.append(allocator, schema.collections.get(name).?.apiColumn(pk.column_name));
         }
         var pk_it = pk_columns.iterator();
         while (pk_it.next()) |entry| {
@@ -309,6 +353,8 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         var exposed = key;
         exposed.table_name = (findCollection(&schema, key.schema_name, key.table_name)) orelse continue;
         exposed.foreign_table_name = (findCollection(&schema, key.foreign_schema_name, key.foreign_table_name)) orelse continue;
+        exposed.column_name = renamedColumn(&schema, key.schema_name, key.table_name, key.column_name);
+        exposed.foreign_column_name = renamedColumn(&schema, key.foreign_schema_name, key.foreign_table_name, key.foreign_column_name);
         try exposed_keys.append(allocator, exposed);
     }
     const grouped = try groupForeignKeys(allocator, exposed_keys.items);

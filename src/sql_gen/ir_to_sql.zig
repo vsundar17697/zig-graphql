@@ -225,7 +225,7 @@ pub fn translateExpr(
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias },
+                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias, .columns = target_collection.columns },
                 .where = if (conjuncts.items.len > 0) .{ .and_ = try conjuncts.toOwnedSlice(allocator) } else null,
             };
             return .{ .exists = sub_select };
@@ -298,7 +298,7 @@ fn translateOrderValue(
     }
     const related = try allocator.create(ast.RelatedOrder);
     related.* = .{
-        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias },
+        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns },
         .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
         .value = try translateOrderValue(allocator, query, model, element, rel.target_collection, target_alias, depth + 1),
         .aggregate_limit = if (is_aggregate_target) element.aggregate_limit else null,
@@ -485,7 +485,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
     const select = try allocator.create(ast.Select);
     select.* = .{
         .items = try items.toOwnedSlice(allocator),
-        .from = .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias },
+        .from = .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns },
         .where = where,
         .order_by = order_by,
         .distinct_on = distinct_on,

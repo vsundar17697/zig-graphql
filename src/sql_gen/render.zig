@@ -202,7 +202,7 @@ fn renderOrderValue(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Ord
 
 fn renderRelatedOrderScan(bufs: *Buffers, allocator: std.mem.Allocator, related: *const ast.RelatedOrder) Error!void {
     try bufs.sql.appendSlice(allocator, " FROM ");
-    try writeTableRef(&bufs.sql, allocator, related.from);
+    try writeSource(&bufs.sql, allocator, related.from);
     try bufs.sql.appendSlice(allocator, " AS ");
     try writeIdent(&bufs.sql, allocator, related.from.alias);
     try bufs.sql.appendSlice(allocator, " WHERE ");
@@ -230,9 +230,7 @@ fn renderSelect(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast
     }
 
     try bufs.sql.appendSlice(allocator, " FROM ");
-    try writeIdent(&bufs.sql, allocator, select.from.schema);
-    try bufs.sql.appendSlice(allocator, ".");
-    try writeIdent(&bufs.sql, allocator, select.from.table);
+    try writeSource(&bufs.sql, allocator, select.from);
     try bufs.sql.appendSlice(allocator, " AS ");
     try writeIdent(&bufs.sql, allocator, select.from.alias);
 
@@ -390,6 +388,25 @@ fn writeTableRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator,
     try writeIdent(buf, allocator, table.table);
 }
 
+/// A table to read from, under the API's column names.
+fn writeSource(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
+    if (table.columns.len == 0) return writeTableRef(buf, allocator, table);
+    try buf.appendSlice(allocator, "(SELECT ");
+    try writeRenamed(buf, allocator, table);
+    try buf.appendSlice(allocator, " FROM ");
+    try writeTableRef(buf, allocator, table);
+    try buf.append(allocator, ')');
+}
+
+fn writeRenamed(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, table: ast.TableRef) Error!void {
+    for (table.columns, 0..) |column, index| {
+        if (index > 0) try buf.appendSlice(allocator, ", ");
+        try writeIdent(buf, allocator, column.db);
+        try buf.appendSlice(allocator, " AS ");
+        try writeIdent(buf, allocator, column.api);
+    }
+}
+
 fn renderInsert(bufs: *Buffers, allocator: std.mem.Allocator, ins: ast.InsertStatement) Error!void {
     try bufs.sql.appendSlice(allocator, "INSERT INTO ");
     try writeTableRef(&bufs.sql, allocator, ins.table);
@@ -541,7 +558,14 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         .update => |upd| try renderUpdate(&bufs, allocator, upd),
         .delete => |del| try renderDelete(&bufs, allocator, del),
     }
-    try bufs.sql.appendSlice(allocator, " RETURNING *) ");
+    const target = switch (stmt.op) {
+        inline else => |write| write.table,
+    };
+    try bufs.sql.appendSlice(allocator, " RETURNING ");
+    if (target.columns.len == 0) {
+        try bufs.sql.append(allocator, '*');
+    } else try writeRenamed(&bufs.sql, allocator, target);
+    try bufs.sql.appendSlice(allocator, ") ");
     const result_offset = bufs.sql.items.len;
     try bufs.sql.appendSlice(allocator, "SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated)");
 

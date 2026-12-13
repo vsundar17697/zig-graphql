@@ -112,6 +112,8 @@ pub const TableRef = struct {
     schema: []const u8,
     table: []const u8,
     alias: []const u8,
+    /// Set for a table with renamed columns: reads see the API names.
+    columns: []const @import("schema").ColumnName = &.{},
 };
 
 pub const ColumnItem = struct {

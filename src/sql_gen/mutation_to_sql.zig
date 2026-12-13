@@ -46,7 +46,90 @@ fn objectArgument(operation: *const ndc_ir.MutationOperation, key: []const u8) E
 }
 
 fn tableRefFor(collection: schema.Collection) ast.TableRef {
-    return .{ .schema = collection.db_schema, .table = collection.db_table, .alias = collection.db_table };
+    return .{ .schema = collection.db_schema, .table = collection.db_table, .alias = collection.db_table, .columns = collection.columns };
+}
+
+/// Statements are built with API column names. What names a column of the
+/// table being written must say what the database calls it; RETURNING renames
+/// it back, so everything that reads the result is unchanged.
+fn databaseColumns(allocator: std.mem.Allocator, op: ast.MutationOp, collection: schema.Collection) Error!ast.MutationOp {
+    var out = op;
+    switch (out) {
+        .insert => |*insert| {
+            insert.columns = try databaseNames(allocator, insert.columns, collection);
+            if (insert.conflict) |*conflict| {
+                conflict.update_columns = try databaseNames(allocator, conflict.update_columns, collection);
+                const presets = try allocator.dupe(ast.ConflictAssignment, conflict.presets);
+                for (presets) |*preset| preset.column = collection.dbColumn(preset.column);
+                conflict.presets = presets;
+                if (conflict.predicate) |predicate| conflict.predicate = try databaseExpr(allocator, predicate, ast.insert_target_alias, collection);
+            }
+        },
+        .update => |*update| {
+            const assignments = try allocator.dupe(ast.UpdateAssignment, update.assignments);
+            for (assignments) |*assignment| assignment.column = collection.dbColumn(assignment.column);
+            update.assignments = assignments;
+            update.pk_columns = try databaseNames(allocator, update.pk_columns, collection);
+            if (update.predicate) |predicate| update.predicate = try databaseExpr(allocator, predicate, collection.db_table, collection);
+        },
+        .delete => |*delete| {
+            delete.pk_columns = try databaseNames(allocator, delete.pk_columns, collection);
+            if (delete.predicate) |predicate| delete.predicate = try databaseExpr(allocator, predicate, collection.db_table, collection);
+        },
+    }
+    return out;
+}
+
+fn databaseNames(allocator: std.mem.Allocator, names: []const []const u8, collection: schema.Collection) Error![]const []const u8 {
+    const out = try allocator.alloc([]const u8, names.len);
+    for (names, out) |name, *database| database.* = collection.dbColumn(name);
+    return out;
+}
+
+fn databaseRef(ref: ast.ColumnRef, alias: []const u8, collection: schema.Collection) ast.ColumnRef {
+    if (!std.mem.eql(u8, ref.table_alias, alias)) return ref;
+    return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column) };
+}
+
+fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const u8, collection: schema.Collection) Error!ast.SqlExpr {
+    switch (expr) {
+        inline .and_, .or_ => |children, tag| {
+            const out = try allocator.alloc(ast.SqlExpr, children.len);
+            for (children, out) |child, *renamed| renamed.* = try databaseExpr(allocator, child, alias, collection);
+            return @unionInit(ast.SqlExpr, @tagName(tag), out);
+        },
+        .not_ => |child| {
+            const out = try allocator.create(ast.SqlExpr);
+            out.* = try databaseExpr(allocator, child.*, alias, collection);
+            return .{ .not_ = out };
+        },
+        .binary => |binary| {
+            var out = binary;
+            out.column = databaseRef(binary.column, alias, collection);
+            if (binary.rhs == .column) out.rhs = .{ .column = databaseRef(binary.rhs.column, alias, collection) };
+            return .{ .binary = out };
+        },
+        .in_ => |in| {
+            var out = in;
+            out.column = databaseRef(in.column, alias, collection);
+            return .{ .in_ = out };
+        },
+        .any_ => |any| {
+            var out = any;
+            out.column = databaseRef(any.column, alias, collection);
+            return .{ .any_ = out };
+        },
+        .is_null => |ref| return .{ .is_null = databaseRef(ref, alias, collection) },
+        .exists => |select| {
+            // A subquery under the same alias hides the written table.
+            const where = select.where orelse return expr;
+            if (std.mem.eql(u8, select.from.alias, alias)) return expr;
+            const out = try allocator.create(ast.Select);
+            out.* = select.*;
+            out.where = try databaseExpr(allocator, where, alias, collection);
+            return .{ .exists = out };
+        },
+    }
 }
 
 fn translateConflict(
@@ -436,7 +519,7 @@ pub fn translateMutation(
 
     const stmt = try allocator.create(ast.MutationStatement);
     stmt.* = .{
-        .op = op,
+        .op = if (collection.columns.len == 0) op else try databaseColumns(allocator, op, collection),
         .returning = returning,
         .post_check = if (operation.post_check) |expr|
             try translateBoundPredicate(allocator, expr, object_type, "mutated", proc.collection, schema_model)

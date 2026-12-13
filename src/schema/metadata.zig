@@ -55,6 +55,9 @@ pub const Metadata = struct {
     version: u32,
     tables: []const []const u8,
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
+    /// Table to database column to API name, as v2's `custom_name` of a column.
+    /// Everything else in this file names columns by their API names.
+    column_names: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{},
     /// Tracked tables whose rows are an enum's values, as v2's `is_enum`.
     enum_tables: []const []const u8 = &.{},
     relationships: []const Relationship = &.{},
@@ -91,6 +94,11 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
         for (metadata.tables) |tracked| {
             if (std.mem.eql(u8, table, tracked)) break;
         } else return error.UnknownCollectionNameTarget;
+    }
+    for (metadata.column_names.map.keys()) |table| {
+        for (metadata.tables) |tracked| {
+            if (std.mem.eql(u8, table, tracked)) break;
+        } else return error.UnknownTrackedTable;
     }
     for (metadata.enum_tables, 0..) |table, index| {
         for (metadata.enum_tables[0..index]) |previous| {

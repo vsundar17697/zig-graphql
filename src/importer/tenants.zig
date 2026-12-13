@@ -212,6 +212,11 @@ fn logical(arena: Allocator, json: []const u8, tenant_schema: []const u8) !schem
     }
     std.mem.sort([]const u8, enums, {}, lessString);
     metadata.enum_tables = enums;
+    var renames: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{};
+    for (metadata.column_names.map.keys(), metadata.column_names.map.values()) |name, renamed| {
+        try renames.map.put(arena, if (std.mem.startsWith(u8, name, qualifier)) name[qualifier.len..] else name, renamed);
+    }
+    metadata.column_names = renames;
     metadata.collection_names = names;
 
     const Relationship = schema.metadata.Metadata.Relationship;

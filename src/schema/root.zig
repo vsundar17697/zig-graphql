@@ -25,6 +25,7 @@ pub const PrimaryKeyRow = introspect.PrimaryKeyRow;
 pub const ConflictConstraintRow = introspect.ConflictConstraintRow;
 pub const IntrospectionRows = introspect.IntrospectionRows;
 pub const EnumValueRow = introspect.EnumValueRow;
+pub const ColumnName = model.ColumnName;
 pub const max_enum_values = introspect.max_enum_values;
 pub const matchesTracking = introspect.matchesTracking;
 pub const buildSchemaModel = introspect.build;

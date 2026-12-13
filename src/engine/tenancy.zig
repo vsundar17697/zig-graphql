@@ -90,7 +90,13 @@ pub fn place(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, tenan
     for (metadata.enum_tables, enums) |table, *placed| {
         placed.* = if (public) table else try std.fmt.allocPrint(arena, "{s}.{s}", .{ tenant_schema, table });
     }
+    var columns: std.json.ArrayHashMap(std.json.ArrayHashMap([]const u8)) = .{};
+    for (metadata.column_names.map.keys(), metadata.column_names.map.values()) |table, renamed| {
+        const placed = if (public) table else try std.fmt.allocPrint(arena, "{s}.{s}", .{ tenant_schema, table });
+        try columns.map.put(arena, placed, renamed);
+    }
     var out = metadata;
+    out.column_names = columns;
     out.enum_tables = enums;
     out.tables = tables;
     out.collection_names = names;
