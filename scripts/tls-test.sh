@@ -38,5 +38,15 @@ for version in TLSv1.3 TLSv1.2; do
   PGGQL_TEST_HOST=localhost PGGQL_TEST_PORT="$port" PGGQL_TEST_SSLMODE=verify-full \
     PGGQL_TEST_SSLROOTCERT="$certs/ca.crt" PGGQL_TEST_EXPECT_TLS_VERSION="$version" \
     zig build test-integration --summary all
+  # Wrong host: a remote name the certificate does not carry, pinned to this
+  # address, must fail verification before the server starts serving.
+  zig build
+  if PGHOSTADDR=127.0.0.1 PG_GQL_DB_HOST=db.invalid PG_GQL_DB_PORT="$port" \
+      PG_GQL_DB_SSLROOTCERT="$certs/ca.crt" PG_GQL_ADMIN_SECRET=tls-test \
+      PG_GQL_EXPORT_SCHEMA_FILE="$certs/schema.json" ./zig-out/bin/pg-gql-server >"$certs/wrong-host.log" 2>&1; then
+    echo "server accepted a certificate for another host" >&2
+    exit 1
+  fi
+  grep -q "does not match host name" "$certs/wrong-host.log" || { cat "$certs/wrong-host.log" >&2; exit 1; }
 done
 echo "TLS 1.3 and 1.2 passed"

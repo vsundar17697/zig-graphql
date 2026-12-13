@@ -1,6 +1,6 @@
 # Execution handoff
 
-**2026-12-13 · G0 · G1 · G1.01 · Active**
+**2026-12-13 · G0 · G1 · G1.04/G1.03 · Next**
 
 **State.** Branch `g0/baseline` (local only). G0.04 and G0.05 pass locally; both stay Partial until CI runs. Zig 0.17.1 installed via brew.
 
@@ -8,7 +8,9 @@
 
 **G0.06 blocked.** Upstream Todo (learn-graphql da7eeb0) and UW Flow (fa9f11d) sources are not on this machine; fetching needs user permission.
 
-**Next action.** G1.01 safe startup. Then G0.06: recreate Todo and UW Flow pilot fixtures (role schemas, operations, final rows) from [todo](../hasura-todo-pilot.md) and [uwflow](../hasura-uwflow-pilot.md), reusing `test/replay`.
+**Done.** G1.01 verified locally.
+
+**Next action.** G1.03 transaction recovery (review P0 3: src/executor/mutation.zig rollback, src/pg_wire/pool.zig reuse). Then G1.05 redaction, G1.04 limits, G1.02 session planner. G0.06 when unblocked: recreate Todo and UW Flow pilot fixtures (role schemas, operations, final rows) from [todo](../hasura-todo-pilot.md) and [uwflow](../hasura-uwflow-pilot.md), reusing `test/replay`.
 
 **Verify.** `docker compose -p pggql-verify up -d --wait`, then `./scripts/verify-clean.sh`; `zig build && python3 test/replay/replay.py`.
 

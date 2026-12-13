@@ -198,11 +198,12 @@ Deployment probes can use `GET /healthz` for HTTP liveness and
 pool slot is available or PostgreSQL cannot be reached. Both probes return
 status only and are accessible without credentials.
 
-With an admin secret configured, `GET /metrics` exposes Prometheus text
+On the management listener, `GET /metrics` exposes Prometheus text
 metrics for HTTP connections, queue rejection, active workers, requests, and
 read and write timeouts. Pool gauges report capacity, idle and reserved slots,
 and waiting requests. Reserved slots include connections being established or
-validated. Scrapers authenticate with `x-hasura-admin-secret`.
+validated. Loopback scrapes need no credential. A non-loopback management
+listener requires `x-hasura-admin-secret`.
 
 ### PostgreSQL bigint and numeric
 

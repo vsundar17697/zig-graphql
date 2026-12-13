@@ -4,6 +4,7 @@
 
 | Type | Finding | Lesson | Link | Work |
 |---|---|---|---|---|
+| Evidence | Startup matrix, listener isolation, CORS, dev-mode host check, exposed-management auth and TLS wrong-host pass locally (e2e, `scripts/tls-test.sh`, 209 unit tests). CI not run | Behavior changed: loopback default, dev mode is explicit, connector routes moved to the management port. | ../../test/integration/snapshot_e2e.py | G1.01 |
 | Evidence | Clean clone passed the whole local gate at c284274 (macOS ARM64, Zig 0.17.1): 205 unit, 56 integration, C consumer, snapshot workflow, TLS 1.2/1.3, console build and lint. CI on Linux x86-64 not run: push not authorized. HTTP audit skipped | Run `scripts/verify-clean.sh`. Commit before claiming reproducibility. | ../../scripts/verify-clean.sh | G0.04 |
 | Evidence | Replay of 25 pinned requests against v2.50.3 at 6269027: 11 match, 14 recorded differences. A tampered golden fails. CI job added, not yet run | Any response drift fails. Review `expected.json` before recording. | ../../test/replay/expected.json | G0.05 |
 | Evidence | v2 omits role relationships unless granted here; pg-gql derives extra array relationships, lacks update_many, and returns unstructured errors | Importer must grant relationships explicitly. | ../../test/replay/expected.json | G3.07 |

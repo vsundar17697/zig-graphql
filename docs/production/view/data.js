@@ -958,7 +958,7 @@ const project = {
    "tasks": [
     {
      "id": "G1.01",
-     "state": "P0",
+     "state": "Verified",
      "name": "Safe startup",
      "test": "Refuse unconfigured production auth. Isolate management, metrics and raw connector routes. Require verified remote DB TLS.",
      "edge": "Empty secret, wrong host, anonymous role, wildcard CORS."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Startup matrix, listener isolation, CORS, dev-mode host check, exposed-management auth and TLS wrong-host pass locally (e2e, `scripts/tls-test.sh`, 209 unit tests). CI not run",
+   "lesson": "Behavior changed: loopback default, dev mode is explicit, connector routes moved to the management port.",
+   "link": "../../test/integration/snapshot_e2e.py",
+   "id": "G1.01"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

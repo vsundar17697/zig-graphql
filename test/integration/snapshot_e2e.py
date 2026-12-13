@@ -918,6 +918,10 @@ def main():
         export(env, snapshot)
         verify_startup_matrix(env, snapshot)
         verify_dev_mode(env, snapshot)
+        with serve(dict(env, PG_GQL_MANAGEMENT_HOST="0.0.0.0"), snapshot) as graphql:
+            exposed = next(reversed(MANAGEMENT.values()))
+            assert status_of(exposed, "/metrics")[0] == 401
+            assert status_of(exposed, "/metrics", ADMIN_HEADERS)[0] == 200
         with serve(dict(env, PG_GQL_CORS_ORIGINS="https://app.example.com"), snapshot, verify_http=True) as graphql:
             assert "priority" in task_fields(graphql)
             expect(graphql, """
