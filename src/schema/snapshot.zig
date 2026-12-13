@@ -29,6 +29,7 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
         .conflict_constraints = try trackedRows(temporary, introspect.ConflictConstraintRow, rows.conflict_constraints, visible),
         .enum_values = try trackedRows(temporary, introspect.EnumValueRow, rows.enum_values, visible),
         .functions = try trackedFunctions(temporary, rows.functions, visible),
+        .native_columns = rows.native_columns,
     };
     const json = try std.json.Stringify.valueAlloc(allocator, Snapshot{ .version = 1, .rows = filtered }, .{ .whitespace = .indent_2 });
     if (json.len > max_bytes) {

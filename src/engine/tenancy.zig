@@ -70,6 +70,8 @@ pub fn isTenantSchema(name: []const u8) bool {
 
 pub const PlaceError = std.mem.Allocator.Error || error{
     UnsafeTenantSchema,
+    /// Native queries are not placed in a tenant's schema.
+    TenantNativeQuery,
     /// Placed metadata names tables without a schema.
     QualifiedTable,
 };
@@ -86,6 +88,8 @@ pub fn place(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, tenan
         const name = metadata.collection_names.map.get(table) orelse table;
         if (!std.mem.eql(u8, name, placed.*)) try names.map.put(arena, placed.*, name);
     }
+    // Its SQL would name one tenant's tables, or none.
+    if (metadata.native_queries.len != 0) return error.TenantNativeQuery;
     const enums = try arena.alloc([]const u8, metadata.enum_tables.len);
     for (metadata.enum_tables, enums) |table, *placed| {
         placed.* = if (public) table else try std.fmt.allocPrint(arena, "{s}.{s}", .{ tenant_schema, table });

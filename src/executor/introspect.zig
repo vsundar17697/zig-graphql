@@ -2,7 +2,7 @@ const std = @import("std");
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
 
-pub const Error = pg_wire.Error || schema.Error || std.mem.Allocator.Error || std.fmt.ParseIntError;
+pub const Error = pg_wire.Error || schema.Error || std.mem.Allocator.Error || std.fmt.ParseIntError || error{UnexpectedResultShape};
 
 /// `information_schema` does not list materialized views, so they are added.
 const tables_query =
@@ -152,11 +152,11 @@ pub fn introspectRows(allocator: std.mem.Allocator, connection: *pg_wire.Connect
 }
 
 pub fn introspectRowsWithScope(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {
-    return introspectCatalog(allocator, connection, include_other_schemas, &.{});
+    return introspectCatalog(allocator, connection, include_other_schemas, &.{}, &.{});
 }
 
 /// `enum_tables` are the only tables whose rows are read.
-pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8) Error!schema.IntrospectionRows {
+pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8, probes: []const schema.NativeProbe) Error!schema.IntrospectionRows {
     var begin = try connection.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", &.{});
     begin.deinit();
     errdefer {
@@ -169,7 +169,27 @@ pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Conn
     rows.enum_values = try readEnumValues(allocator, connection, rows, enum_tables);
     var commit = try connection.query("COMMIT", &.{});
     commit.deinit();
+    rows.native_columns = try readNativeColumns(allocator, connection, probes);
     return rows;
+}
+
+/// Outside the catalog's transaction, which one broken query would abort.
+fn readNativeColumns(allocator: std.mem.Allocator, connection: *pg_wire.Connection, probes: []const schema.NativeProbe) Error![]const schema.NativeColumnRow {
+    var rows: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
+    for (probes) |probe| {
+        var result = connection.query(probe.sql, &.{}) catch |err| {
+            std.log.err("native query {s} is not valid: {t}", .{ probe.query, err });
+            return err;
+        };
+        defer result.deinit();
+        if (result.rows.len != 1 or result.rows[0].columns.len != probe.columns.len) return error.UnexpectedResultShape;
+        for (probe.columns, result.rows[0].columns) |column, pg_type| try rows.append(allocator, .{
+            .query = probe.query,
+            .column = column,
+            .pg_type = try allocator.dupe(u8, pg_type orelse ""),
+        });
+    }
+    return rows.items;
 }
 
 fn readRows(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {

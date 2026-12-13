@@ -302,6 +302,10 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
     for (rows.functions) |row| {
         if (model.usesFunction(row.schema_name, row.function_name)) try signatures.append(arena, try canonical(arena, row));
     }
+    for (rows.native_columns) |row| try signatures.append(arena, try canonical(arena, row));
+    for (model.functions.values()) |function| if (function.template) |template| {
+        try signatures.append(arena, try canonical(arena, .{ .query = function.db_name, .template = template }));
+    };
     if (signatures.items.len != 0) {
         std.mem.sort([]const u8, signatures.items, {}, lessString);
         out.catalog = digest(try canonical(arena, .{ .base = out.catalog, .functions = signatures.items }));

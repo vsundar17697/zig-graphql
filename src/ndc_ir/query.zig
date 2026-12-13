@@ -79,12 +79,23 @@ pub const Field = union(enum) {
 /// pointers this type itself allocates (the fields map, the order_by slice,
 /// the relationships map, and boxed nested Query/Expression values).
 /// Reads the collection's rows from a function's result.
+/// A piece of a native query's SQL: text, then optionally one argument.
+pub const TemplatePart = struct {
+    text: []const u8,
+    /// Index into the call's arguments.
+    argument: ?u32 = null,
+    /// The PostgreSQL type the argument is cast to.
+    cast: []const u8 = "",
+};
+
 pub const FunctionCall = struct {
     schema: []const u8,
     name: []const u8,
     arguments: []const Argument = &.{},
     /// Receives the session variables, filled in when the session is known.
     session_argument: ?[]const u8 = null,
+    /// Set for a native query, which has no function: its SQL is the source.
+    template: ?[]const TemplatePart = null,
 
     pub const Argument = struct {
         name: []const u8,

@@ -574,6 +574,8 @@ const aggregate_suffix = "_aggregate";
 /// Lowers one already-resolved root field (fragment-free, directive-free,
 /// variable-free -- see `request.zig`) into an `ndc_ir.Query`.
 pub fn lowerRootField(allocator: std.mem.Allocator, root: ast.Field, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    // A logical model is no root of its own.
+    if (schema_model.collections.get(root.name)) |collection| if (collection.logical) return Error.UnknownCollection;
     if (schema_model.functionRoot(root.name)) |found| return lowerFunctionField(allocator, root, found, schema_model);
     if (schema.primaryKeyCollection(schema_model, root.name)) |name| {
         return lowerPrimaryKeyField(allocator, root, name, schema_model);
@@ -605,12 +607,25 @@ fn lowerFunctionField(allocator: std.mem.Allocator, root: ast.Field, found: sche
     else
         try lowerField(allocator, field, function.collection, schema_model);
 
-    const arguments = try functionArguments(allocator, supplied, function.arguments);
+    var arguments = try functionArguments(allocator, supplied, function.arguments);
+    if (function.template != null) {
+        // Every placeholder needs a value, in the declared order.
+        const all = try allocator.alloc(ndc_ir.FunctionCall.Argument, function.arguments.len);
+        for (function.arguments, all) |declared, *out| {
+            out.* = for (arguments) |given| {
+                if (!std.mem.eql(u8, given.name, declared.name)) continue;
+                if (given.value == .null and !declared.has_default) return Error.InvalidArgumentType;
+                break given;
+            } else .{ .name = declared.name, .value = .null, .scalar_type = declared.scalar_type };
+        }
+        arguments = all;
+    }
     query.function = .{
         .schema = function.db_schema,
         .name = function.db_name,
         .arguments = arguments,
         .session_argument = function.session_argument,
+        .template = function.template,
     };
     return query;
 }

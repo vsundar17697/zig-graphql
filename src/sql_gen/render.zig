@@ -542,7 +542,21 @@ fn writeSource(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef
         }
         try buf.appendSlice(allocator, " FROM ");
     }
-    if (table.function) |arguments| {
+    if (table.template) |parts| {
+        try buf.appendSlice(allocator, "(\n");
+        for (parts) |part| {
+            try buf.appendSlice(allocator, part.text);
+            if (part.argument) |index| {
+                try buf.appendSlice(allocator, "CAST(");
+                try writePlaceholder(bufs, allocator, table.function.?[index].value);
+                try buf.appendSlice(allocator, " AS ");
+                try buf.appendSlice(allocator, part.cast);
+                try buf.append(allocator, ')');
+            }
+        }
+        // A trailing line comment must not swallow the parenthesis.
+        try buf.appendSlice(allocator, "\n)");
+    } else if (table.function) |arguments| {
         try writeTableRef(buf, allocator, table);
         try writeCallArguments(bufs, allocator, table.function_row, arguments);
     } else if (table.written) {

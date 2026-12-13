@@ -2166,6 +2166,14 @@ const project = {
    "lesson": "A plain computed field is a column of the table's source, so existing filter, order and permission paths apply; fields with arguments are not aggregated and rows are not filtered by returned rows",
    "link": "../../test/function/function_compare.py",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Native queries over logical models: `function_compare.py` matches v2 on arguments, variables, filters, role grants and type names (93 calls in all); unit tests stop the load on a missing or retyped column and on placeholders or types that could inject SQL",
+   "lesson": "A native query is a function root whose source is the operator's SQL; the database reports its column types without running it, so the release digest covers them",
+   "link": "../../test/function/function_compare.py",
+   "id": "G3.07"
   }
  ],
  "reference": [

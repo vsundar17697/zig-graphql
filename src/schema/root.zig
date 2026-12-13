@@ -16,8 +16,12 @@ pub const isUuid = model.isUuid;
 pub const Function = model.Function;
 pub const TrackedFunction = model.TrackedFunction;
 pub const ComputedField = model.ComputedField;
+pub const NativeQuery = model.NativeQuery;
+pub const LogicalModel = model.LogicalModel;
 pub const TrackedComputedField = model.TrackedComputedField;
 pub const FunctionRow = introspect.FunctionRow;
+pub const NativeProbe = introspect.NativeProbe;
+pub const NativeColumnRow = introspect.NativeColumnRow;
 pub const isFloatScalar = model.isFloatScalar;
 pub const isJsonScalar = model.isJsonScalar;
 pub const isNumberScalar = model.isNumberScalar;
@@ -55,3 +59,4 @@ pub const listProcedureNames = procedures.listProcedureNames;
 test {
     @import("std").testing.refAllDecls(@This());
 }
+pub const nativeProbes = introspect.nativeProbes;

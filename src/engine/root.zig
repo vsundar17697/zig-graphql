@@ -66,6 +66,8 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .enum_tables = if (metadata) |config| config.enum_tables else &.{},
         .functions = if (metadata) |config| config.functions else &.{},
         .computed_fields = if (metadata) |config| config.computed_fields else &.{},
+        .logical_models = if (metadata) |config| config.logical_models else &.{},
+        .native_queries = if (metadata) |config| config.native_queries else &.{},
         .report_unsupported = executor.reportUnsupported,
     });
     if (metadata) |config| {

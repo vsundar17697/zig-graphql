@@ -143,6 +143,26 @@ pub const ObjectType = struct {
 
 pub const ColumnName = struct { db: []const u8, api: []const u8 };
 
+/// The shape of the rows a native query returns.
+pub const LogicalModel = struct {
+    name: []const u8,
+    fields: []const Field,
+
+    pub const Field = struct { name: []const u8, type: []const u8, nullable: bool = true };
+};
+
+/// SQL the operator wrote, published as a root field. `{{name}}` in it stands
+/// for an argument, which is always bound as a parameter.
+pub const NativeQuery = struct {
+    name: []const u8,
+    sql: []const u8,
+    arguments: []const Argument = &.{},
+    /// A logical model's name.
+    returns: []const u8,
+
+    pub const Argument = struct { name: []const u8, type: []const u8, nullable: bool = false };
+};
+
 /// A field a SQL function computes from a row of its table.
 pub const ComputedField = struct {
     name: []const u8,
@@ -179,6 +199,8 @@ pub const Collection = struct {
     /// No column can be written: nothing may insert, update or delete.
     read_only: bool = false,
     computed: []const ComputedField = &.{},
+    /// A logical model: rows only a native query produces, with no table.
+    logical: bool = false,
 
     pub fn computedField(self: Collection, name: []const u8) ?ComputedField {
         for (self.computed) |field| if (std.mem.eql(u8, field.name, name)) return field;
@@ -223,6 +245,8 @@ pub const Function = struct {
     mutation: bool,
     arguments: []const Argument = &.{},
     session_argument: ?[]const u8 = null,
+    /// A native query's SQL; its arguments are these, in order.
+    template: ?[]const @import("ndc_ir").TemplatePart = null,
 
     pub const Argument = struct {
         name: []const u8,
@@ -277,7 +301,7 @@ pub const SchemaModel = struct {
         if (self.functions.get(name)) |function| return .{ .function = function, .aggregate = false };
         if (!std.mem.endsWith(u8, name, "_aggregate")) return null;
         const function = self.functions.get(name[0 .. name.len - "_aggregate".len]) orelse return null;
-        return if (function.mutation) null else .{ .function = function, .aggregate = true };
+        return if (function.mutation or function.template != null) null else .{ .function = function, .aggregate = true };
     }
 };
 

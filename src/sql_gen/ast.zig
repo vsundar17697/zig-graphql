@@ -138,6 +138,8 @@ pub const TableRef = struct {
     written: bool = false,
     /// `table` is a function returning rows, called with these arguments.
     function: ?[]const FunctionArgument = null,
+    /// A native query: this SQL is the source and `function` its arguments.
+    template: ?[]const @import("ndc_ir").TemplatePart = null,
     /// The function's first argument, when it computes from a parent row.
     function_row: ?ColumnRef = null,
     /// The table's computed fields: the source then offers each one that reads

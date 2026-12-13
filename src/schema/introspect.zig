@@ -85,7 +85,23 @@ pub const FunctionRow = struct {
     argument_table: []const u8 = "",
 };
 
+/// What a native query's column turned out to be; empty when it has none.
+pub const NativeColumnRow = struct {
+    query: []const u8,
+    column: []const u8,
+    pg_type: []const u8,
+};
+
+/// Asks the database for the types of the columns a native query returns,
+/// without running it.
+pub const NativeProbe = struct {
+    query: []const u8,
+    columns: []const []const u8,
+    sql: []const u8,
+};
+
 pub const IntrospectionRows = struct {
+    native_columns: []const NativeColumnRow = &.{},
     tables: []const TableRow,
     columns: []const ColumnRow,
     foreign_keys: []const ForeignKeyRow = &.{},
@@ -95,7 +111,7 @@ pub const IntrospectionRows = struct {
     functions: []const FunctionRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource, InvalidLogicalModel, InvalidNativeQuery, NativeQueryColumnMismatch } || std.mem.Allocator.Error;
 
 const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
@@ -159,6 +175,8 @@ pub const Tracking = struct {
     enum_tables: []const []const u8 = &.{},
     functions: []const model.TrackedFunction = &.{},
     computed_fields: []const model.TrackedComputedField = &.{},
+    logical_models: []const model.LogicalModel = &.{},
+    native_queries: []const model.NativeQuery = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
 };
 
@@ -348,6 +366,122 @@ fn applyComputedField(allocator: std.mem.Allocator, schema: *model.SchemaModel, 
     });
 }
 
+/// The PostgreSQL name an argument or logical model field may declare.
+fn declaredType(name: []const u8) ?[]const u8 {
+    const aliases = [_]struct { []const u8, []const u8 }{
+        .{ "int", "integer" },  .{ "int2", "smallint" },   .{ "int4", "integer" },
+        .{ "int8", "bigint" },  .{ "float4", "real" },     .{ "float8", "double precision" },
+        .{ "bool", "boolean" }, .{ "decimal", "numeric" }, .{ "varchar", "character varying" },
+    };
+    const spelled = for (aliases) |pair| {
+        if (std.mem.eql(u8, pair[0], name)) break pair[1];
+    } else name;
+    return if (pgTypeToScalarName(spelled) != null) spelled else null;
+}
+
+/// Splits SQL at its `{{name}}` placeholders.
+pub fn parseTemplate(allocator: std.mem.Allocator, declared: model.NativeQuery) Error![]const ndc_ir.TemplatePart {
+    var parts: std.ArrayListUnmanaged(ndc_ir.TemplatePart) = .empty;
+    var rest = declared.sql;
+    while (std.mem.indexOf(u8, rest, "{{")) |open| {
+        const length = std.mem.indexOf(u8, rest[open + 2 ..], "}}") orelse return Error.InvalidNativeQuery;
+        const name = std.mem.trim(u8, rest[open + 2 ..][0..length], " ");
+        const index = for (declared.arguments, 0..) |argument, position| {
+            if (std.mem.eql(u8, argument.name, name)) break position;
+        } else return Error.InvalidNativeQuery;
+        const cast = declaredType(declared.arguments[index].type) orelse return Error.InvalidNativeQuery;
+        try parts.append(allocator, .{ .text = rest[0..open], .argument = @intCast(index), .cast = cast });
+        rest = rest[open + 2 + length + 2 ..];
+    }
+    try parts.append(allocator, .{ .text = rest });
+    return parts.items;
+}
+
+pub fn nativeProbes(allocator: std.mem.Allocator, logical_models: []const model.LogicalModel, native_queries: []const model.NativeQuery) Error![]const NativeProbe {
+    const probes = try allocator.alloc(NativeProbe, native_queries.len);
+    for (native_queries, probes) |declared, *probe| {
+        const shape = for (logical_models) |logical| {
+            if (std.mem.eql(u8, logical.name, declared.returns)) break logical;
+        } else return Error.InvalidNativeQuery;
+        const columns = try allocator.alloc([]const u8, shape.fields.len);
+        var sql: std.ArrayListUnmanaged(u8) = .empty;
+        try sql.appendSlice(allocator, "SELECT ");
+        for (shape.fields, columns, 0..) |field, *column, index| {
+            // Checked here because it is written into the SQL below.
+            if (!isName(field.name)) return Error.InvalidLogicalModel;
+            column.* = field.name;
+            if (index > 0) try sql.appendSlice(allocator, ", ");
+            try sql.appendSlice(allocator, try std.fmt.allocPrint(allocator, "(SELECT CASE WHEN b.typtype = 'e' THEN 'enum:' || b.typname ELSE pg_catalog.format_type(b.oid, NULL) END FROM pg_catalog.pg_type t JOIN pg_catalog.pg_type b ON b.oid = coalesce(nullif(t.typbasetype, 0), t.oid) WHERE t.oid = pg_catalog.pg_typeof(x.\"{s}\"))", .{field.name}));
+        }
+        try sql.appendSlice(allocator, " FROM (SELECT 1) AS one LEFT JOIN LATERAL (SELECT * FROM (\n");
+        for (try parseTemplate(allocator, declared)) |part| {
+            try sql.appendSlice(allocator, part.text);
+            if (part.argument != null)
+                try sql.appendSlice(allocator, try std.fmt.allocPrint(allocator, "CAST(NULL AS {s})", .{part.cast}));
+        }
+        try sql.appendSlice(allocator, "\n) AS q LIMIT 0) AS x ON true");
+        probe.* = .{ .query = declared.name, .columns = columns, .sql = sql.items };
+    }
+    return probes;
+}
+
+fn applyLogicalModel(allocator: std.mem.Allocator, schema: *model.SchemaModel, declared: model.LogicalModel) Error!void {
+    if (!isName(declared.name) or declared.fields.len == 0) return Error.InvalidLogicalModel;
+    if (schema.collections.contains(declared.name)) return Error.DuplicateCollectionName;
+    var object: model.ObjectType = .{};
+    for (declared.fields) |field| {
+        const scalar = pgTypeToScalarName(declaredType(field.type) orelse return Error.InvalidLogicalModel).?;
+        if (!isName(field.name) or object.fields.contains(field.name)) return Error.InvalidLogicalModel;
+        try object.fields.put(allocator, field.name, .{ .scalar_type = scalar, .nullable = field.nullable });
+    }
+    try schema.collections.put(allocator, declared.name, .{
+        .db_schema = "",
+        .db_table = declared.name,
+        .object_type = declared.name,
+        .logical = true,
+        .read_only = true,
+    });
+    try schema.object_types.put(allocator, declared.name, object);
+}
+
+fn applyNativeQuery(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, declared: model.NativeQuery, logical_models: []const model.LogicalModel) Error!void {
+    const shape = for (logical_models) |logical| {
+        if (std.mem.eql(u8, logical.name, declared.returns)) break logical;
+    } else return Error.InvalidNativeQuery;
+    if (!isName(declared.name)) return Error.InvalidNativeQuery;
+    if (schema.collections.contains(declared.name) or schema.functions.contains(declared.name)) return Error.DuplicateCollectionName;
+
+    // The database's columns must still be what the model declares.
+    for (shape.fields) |field| {
+        const expected = pgTypeToScalarName(declaredType(field.type).?).?;
+        const found = for (rows.native_columns) |row| {
+            if (std.mem.eql(u8, row.query, declared.name) and std.mem.eql(u8, row.column, field.name)) break row.pg_type;
+        } else return Error.NativeQueryColumnMismatch;
+        const actual = pgTypeToScalarName(found) orelse return Error.NativeQueryColumnMismatch;
+        if (!std.mem.eql(u8, actual, expected)) return Error.NativeQueryColumnMismatch;
+    }
+
+    const arguments = try allocator.alloc(model.Function.Argument, declared.arguments.len);
+    for (declared.arguments, arguments, 0..) |argument, *out, index| {
+        for (declared.arguments[0..index]) |previous| {
+            if (std.mem.eql(u8, previous.name, argument.name)) return Error.InvalidNativeQuery;
+        }
+        if (!isName(argument.name)) return Error.InvalidNativeQuery;
+        const spelled = declaredType(argument.type) orelse return Error.InvalidNativeQuery;
+        out.* = .{ .name = argument.name, .scalar_type = pgTypeToScalarName(spelled).?, .has_default = argument.nullable };
+    }
+    try schema.functions.put(allocator, declared.name, .{
+        .db_schema = "",
+        .db_name = declared.name,
+        .collection = declared.returns,
+        .returns_set = true,
+        .mutation = false,
+        .arguments = arguments,
+        .session_argument = null,
+        .template = try parseTemplate(allocator, declared),
+    });
+}
+
 pub fn matchesFunction(name: []const u8, row: FunctionRow) bool {
     return matchesTracking(name, .{ .schema_name = row.schema_name, .table_name = row.function_name });
 }
@@ -511,6 +645,8 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     for (tracking.enum_tables) |entry| try applyEnumTable(allocator, &schema, rows, entry);
     for (tracking.functions) |tracked| try applyFunction(allocator, &schema, rows, tracked);
     for (tracking.computed_fields) |tracked| try applyComputedField(allocator, &schema, rows, tracked);
+    for (tracking.logical_models) |declared| try applyLogicalModel(allocator, &schema, declared);
+    for (tracking.native_queries) |declared| try applyNativeQuery(allocator, &schema, rows, declared, tracking.logical_models);
     return schema;
 }
 
@@ -1071,4 +1207,36 @@ test "a computed field must read one row of its table and only that" {
     const schema = try buildTracked(a, rows, .{ .computed_fields = &.{.{ .source = "item", .name = "title", .function = "label" }} });
     const field = schema.object_types.get("item").?.fields.get("title").?;
     try std.testing.expect(field.computed and field.is_generated);
+}
+
+test "a native query must bind its placeholders and match its logical model" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const shapes = [_]model.LogicalModel{.{ .name = "hit", .fields = &.{.{ .name = "id", .type = "int4" }} }};
+    const query: model.NativeQuery = .{ .name = "find", .returns = "hit", .sql = "SELECT {{ q }}::int AS id, {{q}}", .arguments = &.{.{ .name = "q", .type = "int" }} };
+    const tracking: Tracking = .{ .logical_models = &shapes, .native_queries = &.{query} };
+    var rows: IntrospectionRows = .{ .tables = &.{}, .columns = &.{}, .native_columns = &.{.{ .query = "find", .column = "id", .pg_type = "integer" }} };
+
+    const schema = try buildTracked(a, rows, tracking);
+    const template = schema.functions.get("find").?.template.?;
+    try std.testing.expectEqual(@as(usize, 3), template.len);
+    try std.testing.expectEqualStrings("integer", template[1].cast);
+    const probes = try nativeProbes(a, &shapes, &.{query});
+    try std.testing.expect(std.mem.indexOf(u8, probes[0].sql, "CAST(NULL AS integer)::int") != null);
+
+    // The column changed type, or is gone.
+    rows.native_columns = &.{.{ .query = "find", .column = "id", .pg_type = "text" }};
+    try std.testing.expectError(Error.NativeQueryColumnMismatch, buildTracked(a, rows, tracking));
+    rows.native_columns = &.{};
+    try std.testing.expectError(Error.NativeQueryColumnMismatch, buildTracked(a, rows, tracking));
+
+    for ([_][]const u8{ "SELECT {{missing}}", "SELECT {{q" }) |sql| {
+        var broken = query;
+        broken.sql = sql;
+        try std.testing.expectError(Error.InvalidNativeQuery, parseTemplate(a, broken));
+    }
+    var injected = query;
+    injected.arguments = &.{.{ .name = "q", .type = "int); DROP TABLE item; --" }};
+    try std.testing.expectError(Error.InvalidNativeQuery, parseTemplate(a, injected));
 }

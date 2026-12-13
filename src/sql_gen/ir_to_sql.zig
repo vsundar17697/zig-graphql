@@ -655,11 +655,12 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         }
     }
 
+    if (collection.logical and query.function == null) return Error.UnknownCollection;
     const select = try allocator.create(ast.Select);
     select.* = .{
         .items = try items.toOwnedSlice(allocator),
         .from = if (query.function) |call|
-            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .computed = collection.computed, .function = try functionArguments(allocator, call) }
+            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .computed = collection.computed, .function = try functionArguments(allocator, call), .template = call.template }
         else
             .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns, .computed = collection.computed },
         .where = where,

@@ -651,7 +651,7 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
         if (field.isColumn() or !isGraphQLSafeName(field.name)) continue;
         var arguments: std.ArrayListUnmanaged(FieldArgument) = .empty;
         const input_name = try std.fmt.allocPrint(allocator, "{s}_{s}_args", .{ field.name, collection_name });
-        if (try argsArgument(allocator, ts, input_name, field.arguments)) |argument| try arguments.append(allocator, argument);
+        if (try argsArgument(allocator, ts, input_name, field.arguments, false)) |argument| try arguments.append(allocator, argument);
         const field_type = if (field.rows) |target| rows: {
             try arguments.appendSlice(allocator, try collectionArguments(allocator, ts, target));
             break :rows try listOf(allocator, try nonNull(allocator, named(target)));
@@ -908,13 +908,58 @@ fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaMod
     return ts;
 }
 
+fn renamedRef(allocator: std.mem.Allocator, ref: TypeRef, old: []const u8, new: []const u8) Error!TypeRef {
+    switch (ref) {
+        .named => |name| return named(if (std.mem.eql(u8, name, old)) new else name),
+        .list => |inner| return listOf(allocator, try renamedRef(allocator, inner.*, old, new)),
+        .non_null => |inner| return nonNull(allocator, try renamedRef(allocator, inner.*, old, new)),
+    }
+}
+
+fn renameArguments(allocator: std.mem.Allocator, arguments: []const FieldArgument, old: []const u8, new: []const u8) Error![]const FieldArgument {
+    const out = try allocator.dupe(FieldArgument, arguments);
+    for (out) |*argument| argument.type = try renamedRef(allocator, argument.type, old, new);
+    return out;
+}
+
+/// Gives a type another name, and every reference to it.
+fn renameType(allocator: std.mem.Allocator, ts: *TypeSystem, old: []const u8, new: []const u8) Error!void {
+    for (ts.types.values()) |*definition| switch (definition.*) {
+        .object => |*object| {
+            const fields = try allocator.dupe(ObjectField, object.fields);
+            for (fields) |*field| {
+                field.type = try renamedRef(allocator, field.type, old, new);
+                field.arguments = try renameArguments(allocator, field.arguments, old, new);
+            }
+            object.fields = fields;
+        },
+        .input_object => |*input| {
+            const fields = try allocator.dupe(InputField, input.fields);
+            for (fields) |*field| field.type = try renamedRef(allocator, field.type, old, new);
+            input.fields = fields;
+        },
+        else => {},
+    };
+    const removed = ts.types.fetchOrderedRemove(old) orelse return;
+    var definition = removed.value;
+    switch (definition) {
+        .input_object => |*input| input.name = new,
+        .enum_ => |*values| values.name = new,
+        else => {},
+    }
+    try ts.register(allocator, new, definition);
+}
+
 /// The `args` argument of a function that takes any, registering its type.
-fn argsArgument(allocator: std.mem.Allocator, ts: *TypeSystem, input_name: []const u8, declared: []const schema.Function.Argument) Error!?FieldArgument {
+fn argsArgument(allocator: std.mem.Allocator, ts: *TypeSystem, input_name: []const u8, declared: []const schema.Function.Argument, mark_required: bool) Error!?FieldArgument {
     if (declared.len == 0) return null;
     const inputs = try allocator.alloc(InputField, declared.len);
     var required = false;
     for (declared, inputs) |argument, *input| {
-        input.* = .{ .name = argument.name, .type = try operandScalar(allocator, ts, argument.scalar_type) };
+        var value_type = try operandScalar(allocator, ts, argument.scalar_type);
+        // As v2: a native query's argument says when it must be given.
+        if (mark_required and !argument.has_default) value_type = try nonNull(allocator, value_type);
+        input.* = .{ .name = argument.name, .type = value_type };
         required = required or !argument.has_default;
     }
     try ts.register(allocator, input_name, .{ .input_object = .{ .name = input_name, .fields = inputs } });
@@ -926,7 +971,11 @@ fn appendFunctions(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged
     for (schema_model.functions.keys(), schema_model.functions.values()) |name, function| {
         if (function.mutation != mutation or !isGraphQLSafeName(name)) continue;
         var arguments: std.ArrayListUnmanaged(FieldArgument) = .empty;
-        if (try argsArgument(allocator, ts, try concatName(allocator, "{s}_args", .{name}), function.arguments)) |argument|
+        const input_name = if (function.template == null)
+            try concatName(allocator, "{s}_args", .{name})
+        else
+            try concatName(allocator, "{s}_arguments", .{name});
+        if (try argsArgument(allocator, ts, input_name, function.arguments, function.template != null)) |argument|
             try arguments.append(allocator, argument);
         try arguments.appendSlice(allocator, try collectionArguments(allocator, ts, function.collection));
         const row = named(function.collection);
@@ -935,7 +984,7 @@ fn appendFunctions(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged
             .type = if (function.returns_set) try nonNull(allocator, try listOf(allocator, try nonNull(allocator, row))) else row,
             .arguments = arguments.items,
         });
-        if (mutation or !aggregatesAllowed(scoped, function.collection)) continue;
+        if (mutation or function.template != null or !aggregatesAllowed(scoped, function.collection)) continue;
         try fields.append(allocator, .{
             .name = try concatName(allocator, "{s}_aggregate", .{name}),
             .type = try nonNull(allocator, named(try concatName(allocator, "{s}_aggregate", .{function.collection}))),
@@ -994,13 +1043,16 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
             try buildPkColumnsInput(allocator, &ts, collection_name, collection, object_type);
         }
         if (aggregatesAllowed(scoped, collection_name)) {
-            try buildAggregateTypes(allocator, &ts, collection_name, object_type);
-            try buildAggregateOrderBy(allocator, &ts, collection_name, object_type);
+            if (!schema_model.collections.get(collection_name).?.logical) {
+                try buildAggregateTypes(allocator, &ts, collection_name, object_type);
+                try buildAggregateOrderBy(allocator, &ts, collection_name, object_type);
+            }
         }
     }
 
     var query_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
     for (collection_names) |collection_name| {
+        if (schema_model.collections.get(collection_name).?.logical) continue;
         try query_fields.append(allocator, .{
             .name = collection_name,
             .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(collection_name)))),
@@ -1031,6 +1083,12 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     }
     try appendFunctions(allocator, &query_fields, &ts, schema_model, false, scoped);
     try ts.register(allocator, ts.query_type_name, .{ .object = .{ .name = ts.query_type_name, .fields = try query_fields.toOwnedSlice(allocator) } });
+
+    for (collection_names) |collection_name| {
+        if (!schema_model.collections.get(collection_name).?.logical) continue;
+        try renameType(allocator, &ts, try concatName(allocator, "{s}_bool_exp", .{collection_name}), try concatName(allocator, "{s}_bool_exp_bool_exp", .{collection_name}));
+        try renameType(allocator, &ts, try concatName(allocator, "{s}_select_column", .{collection_name}), try concatName(allocator, "{s}_enum_name", .{collection_name}));
+    }
 
     if (scoped != null) {
         try buildScopedMutationFields(allocator, &ts, writes, schema_model, collection_names);

@@ -165,6 +165,28 @@ Unlike v2, fields with arguments are not aggregated, sums and averages type a
 computed number as they do a column, rows cannot be filtered by the rows a
 computed field returns, and computed fields take no session argument.
 
+## Native queries
+
+`logical_models` declares the shape of rows, and `native_queries` publishes SQL
+that returns that shape as a root field:
+
+```json
+"logical_models": [{"name": "hit", "fields": [{"name": "id", "type": "integer", "nullable": false}]}],
+"native_queries": [{"name": "find_hits", "returns": "hit",
+  "sql": "SELECT id FROM item WHERE name ILIKE {{q}}",
+  "arguments": [{"name": "q", "type": "text"}]}]
+```
+
+`{{name}}` is always bound as a parameter. The SQL runs inside a subquery, so it
+cannot hold a data-modifying statement, but any function it calls runs with the
+server's database role: treat it as operator code. At startup the database
+reports the column types without running the query, and a missing or retyped
+column stops the load. A role reads a native query through a `select` grant
+naming the logical model, with the same columns and row predicate as a table.
+
+Unlike v2, a role cannot filter or order by columns it was not granted. Logical
+models have no relationships or arrays, and tenant projects refuse native queries.
+
 ## GraphQL over HTTP
 
 `/v1/graphql` is the only GraphQL path. `POST` runs any operation; `GET` runs

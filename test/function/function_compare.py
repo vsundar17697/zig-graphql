@@ -60,6 +60,17 @@ COMPUTED = [
     {"source": "maker", "name": "cheap", "function": "maker_cheap"},
     {"source": "maker", "name": "first", "function": "maker_first"},
 ]
+LOGICAL = [{"name": "hit", "fields": [
+    {"name": "id", "type": "integer", "nullable": False},
+    {"name": "title", "type": "text"},
+    {"name": "price", "type": "int4"}]}]
+NATIVE = [
+    {"name": "find_hits", "returns": "hit",
+     "sql": "SELECT id, name AS title, price FROM item WHERE name ILIKE '%' || {{q}} || '%' "
+            "AND coalesce(price, 0) >= coalesce({{floor}}, 0) AND {{q}} <> 'none' -- trailing comment",
+     "arguments": [{"name": "q", "type": "text"}, {"name": "floor", "type": "int", "nullable": True}]},
+    {"name": "all_hits", "returns": "hit", "sql": "SELECT id, name AS title, price FROM item"},
+]
 FUNCTIONS = [
     {"name": "search_item"}, {"name": "all_items"}, {"name": "cheap_items"}, {"name": "first_item"},
     {"name": "my_items", "session_argument": "hasura_session"}, {"name": "picked"},
@@ -70,10 +81,13 @@ METADATA = {
     "tables": ["maker", "item", "note"],
     "functions": FUNCTIONS,
     "computed_fields": COMPUTED,
+    "logical_models": LOGICAL,
+    "native_queries": NATIVE,
     "roles": [
         {"name": "user", "functions": ["add_item"], "select": [
             {"collection": "item", "columns": ["id", "name", "price", "label", "scaled"], "allow_aggregates": True,
              "predicate": {"owner": {"_eq": {"session": "x-hasura-user"}}}},
+            {"collection": "hit", "columns": ["id", "title"], "predicate": {"id": {"_gt": 1}}},
         ]},
         {"name": "reader", "select": [{"collection": "item", "columns": ["id", "name"],
                                        "predicate": {"id": {"_gt": 1}}, "limit": 2}]},
@@ -91,12 +105,26 @@ def configure(metadata, admin):
         admin({"type": "pg_add_computed_field", "args": {
             "source": "default", "table": field["source"], "name": field["name"],
             "definition": {"function": field["function"]}}})
+    for logical in metadata["logical_models"]:
+        fields = [{"nullable": True, **field} for field in logical["fields"]]
+        admin({"type": "pg_track_logical_model", "args": {"source": "default", "name": logical["name"], "fields": fields}})
+    for query in metadata["native_queries"]:
+        admin({"type": "pg_track_native_query", "args": {
+            "source": "default", "type": "query", "root_field_name": query["name"], "code": query["sql"],
+            "arguments": {a["name"]: {"type": a["type"], "nullable": a.get("nullable", False)}
+                          for a in query.get("arguments", [])},
+            "returns": query["returns"]}})
     for function in metadata["functions"]:
         configuration = {k: v for k, v in function.items() if k != "name"}
         admin({"type": "pg_track_function", "args": {
             "source": "default", "function": function["name"], "configuration": configuration}})
     for role in metadata["roles"]:
         for grant in role["select"]:
+            if grant["collection"] == "hit":
+                admin({"type": "pg_create_logical_model_select_permission", "args": {
+                    "source": "default", "name": "hit", "role": role["name"],
+                    "permission": {"columns": grant["columns"], "filter": {"id": {"_gt": 1}}}}})
+                continue
             computed = [c["name"] for c in metadata["computed_fields"] if c["source"] == grant["collection"]]
             permission = {"columns": [c for c in grant["columns"] if c not in computed],
                           "computed_fields": [c for c in grant["columns"] if c in computed], "allow_aggregations": grant.get("allow_aggregates", False),
@@ -173,6 +201,23 @@ case("computed returning rows", 'mutation { update_item(where: {label: {_eq: "ka
 case("computed delete", 'mutation { delete_item(where: {label: {_eq: "kale:6"}}) { affected_rows returning { id label } } }')
 case("computed not writable", 'mutation { insert_item_one(object: {maker_id: 1, name: "x", label: "y"}) { id } }')
 case("computed not distinct", "{ item(distinct_on: label) { id } }")
+for role, headers in (("admin", None), ("user", USER), ("reader", READER)):
+    case(f"{role} native", '{ find_hits(args: {q: "a"}) { id title } all_hits(order_by: {id: asc}) { title __typename } }', headers)
+    case(f"{role} native filtered", '{ all_hits(where: {title: {_like: "%an%"}}, order_by: {title: desc}, limit: 1) { id title } }', headers)
+    case(f"{role} native ungranted", "{ all_hits(limit: 1) { price } }", headers)
+case("native args", '{ find_hits(args: {q: "a", floor: 4}) { title price } }')
+case("native null argument", '{ find_hits(args: {q: "a", floor: null}) { id } }')
+case("native quoting", """{ find_hits(args: {q: "' OR true --"}) { id } }""")
+case("native variables", "query($a: find_hits_arguments!, $w: hit_bool_exp_bool_exp, $o: [hit_order_by!]) { find_hits(args: $a, where: $w, order_by: $o) { id } }",
+     variables={"a": {"q": "a"}, "w": {"id": {"_lt": 3}}, "o": [{"id": "desc"}]})
+case("native distinct", "{ all_hits(distinct_on: price, order_by: {price: asc}, offset: 1) { price } }")
+case("native missing", "{ find_hits(args: {floor: 1}) { id } }")
+case("native null required", "{ find_hits(args: {q: null}) { id } }")
+case("native no args", "{ find_hits { id } }")
+case("native unknown argument", '{ find_hits(args: {q: "a", nope: 1}) { id } }')
+case("native has no aggregate", "{ all_hits_aggregate { aggregate { count } } }")
+case("model is no root", "{ hit { id } }")
+case("native is no mutation", "mutation { all_hits { id } }")
 case("stored", "{ item(order_by: {id: asc}) { name price } note { body } }")
 
 # v2 takes only the text form of an array argument; a list works here too. v2
@@ -184,10 +229,13 @@ DIFFERENT = {
     "admin mine as user": {"my_items": []},
 }
 
-def documented(type_name, field):
+def documented(role, type_name, field):
     """Where the computed-field schema knowingly differs: one with arguments is
     not aggregated, sums and averages keep the column rules, and rows cannot be
     filtered by the rows a computed field returns."""
+    # v2 lets a role filter and order by logical model columns it cannot read.
+    if role == "user" and type_name.startswith("hit_"):
+        return field == "price"
     if type_name.startswith("item_") and type_name.endswith("_fields"):
         return field == "scaled" or (field == "double" and type_name in ("item_sum_fields", "item_avg_fields"))
     return (type_name, field) == ("maker_bool_exp", "first")
@@ -206,20 +254,22 @@ def schema_differences():
         row_types = [t + s for t in ("item", "maker") for s in (
             "", "_bool_exp", "_order_by", "_max_fields", "_min_fields", "_sum_fields", "_avg_fields", "_select_column",
             "_insert_input", "_set_input", "_inc_input")]
+        row_types += ["hit" + s for s in ("", "_bool_exp_bool_exp", "_order_by", "_enum_name")]
+        row_types += [q["name"] + "_arguments" for q in NATIVE if q.get("arguments")]
         for name in ("query_root", "mutation_root", *row_types, *(n for n in types["hasura"] if n.endswith("_args"))):
             v2 = surface_compare.members(types["hasura"].get(name, {}))
             ours = surface_compare.members(types["zig"].get(name, {}))
-            functions = [f["name"] for f in FUNCTIONS]
+            functions = [f["name"] for f in FUNCTIONS + NATIVE] + ["hit"]
             if name.endswith("_root"):
                 wanted = functions + [f + "_aggregate" for f in functions]
                 v2 = {k: v for k, v in v2.items() if k in wanted}
                 ours = {k: v for k, v in ours.items() if k in wanted}
-            elif name in row_types:
+            elif name in row_types and name.startswith(("item", "maker")):
                 wanted = [c["name"] for c in COMPUTED]
                 v2 = {k: v for k, v in v2.items() if k in wanted}
                 ours = {k: v for k, v in ours.items() if k in wanted}
-            v2 = {k: v for k, v in v2.items() if not documented(name, k)}
-            ours = {k: v for k, v in ours.items() if not documented(name, k)}
+            v2 = {k: v for k, v in v2.items() if not documented(role, name, k)}
+            ours = {k: v for k, v in ours.items() if not documented(role, name, k)}
             if v2 != ours:
                 failed.append((role, name, {k: (v2.get(k), ours.get(k))
                                             for k in v2.keys() | ours.keys() if v2.get(k) != ours.get(k)}))
