@@ -1,0 +1,293 @@
+{
+ "host": {
+  "machine": "arm64",
+  "system": "macOS-26.6.2-arm64-arm-64bit",
+  "cpus": 8,
+  "load_before": [
+   2.9482421875,
+   2.66748046875,
+   2.78759765625
+  ],
+  "containers": 17,
+  "load_after": [
+   1.96484375,
+   2.083984375,
+   2.470703125
+  ]
+ },
+ "images": {
+  "postgres": "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",
+  "hasura": "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168"
+ },
+ "zig_binary_bytes": 1435680,
+ "seconds_per_paced_run": 20,
+ "connections": 16,
+ "workloads": {
+  "point": {
+   "rate": 200,
+   "sql": {
+    "single": {
+     "n": 300,
+     "p50": 0.14,
+     "p95": 0.19,
+     "p99": 0.23
+    },
+    "paced": {
+     "n": 4186,
+     "p50": 3.29,
+     "p95": 9.86,
+     "p99": 11.06
+    },
+    "db_cpu_ms_per_request": 0.239
+   },
+   "v2": {
+    "single": {
+     "n": 300,
+     "p50": 0.59,
+     "p95": 0.89,
+     "p99": 1.52,
+     "response_bytes": 50
+    },
+    "paced": {
+     "n": 4000,
+     "p50": 7.96,
+     "p95": 13.13,
+     "p99": 14.69,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 200.0
+    },
+    "engine_cpu_ms_per_request": 1.483,
+    "db_cpu_ms_per_request": 0.262,
+    "db_statements_per_request": 1.01,
+    "engine_rss_mb": 159.1
+   },
+   "zig": {
+    "single": {
+     "n": 300,
+     "p50": 0.32,
+     "p95": 0.47,
+     "p99": 0.66,
+     "response_bytes": 50
+    },
+    "paced": {
+     "n": 4000,
+     "p50": 8.0,
+     "p95": 12.16,
+     "p99": 13.34,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 199.9
+    },
+    "engine_cpu_ms_per_request": 0.297,
+    "db_cpu_ms_per_request": 0.628,
+    "db_statements_per_request": 1.01,
+    "engine_rss_mb": 23.1
+   }
+  },
+  "hot_tenant": {
+   "rate": 100,
+   "sql": {
+    "single": {
+     "n": 300,
+     "p50": 0.17,
+     "p95": 0.22,
+     "p99": 0.25
+    },
+    "paced": {
+     "n": 2048,
+     "p50": 4.66,
+     "p95": 10.68,
+     "p99": 11.37
+    },
+    "db_cpu_ms_per_request": 0.446
+   },
+   "v2": {
+    "single": {
+     "n": 300,
+     "p50": 0.8,
+     "p95": 1.09,
+     "p99": 2.1,
+     "response_bytes": 1158
+    },
+    "paced": {
+     "n": 2000,
+     "p50": 9.39,
+     "p95": 14.7,
+     "p99": 16.61,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 100.0
+    },
+    "engine_cpu_ms_per_request": 2.095,
+    "db_cpu_ms_per_request": 0.617,
+    "db_statements_per_request": 1.01,
+    "engine_rss_mb": 151.4
+   },
+   "zig": {
+    "single": {
+     "n": 300,
+     "p50": 0.43,
+     "p95": 0.53,
+     "p99": 0.6,
+     "response_bytes": 1109
+    },
+    "paced": {
+     "n": 2000,
+     "p50": 8.94,
+     "p95": 12.73,
+     "p99": 14.3,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 100.0
+    },
+    "engine_cpu_ms_per_request": 0.54,
+    "db_cpu_ms_per_request": 0.82,
+    "db_statements_per_request": 1.01,
+    "engine_rss_mb": 23.2
+   }
+  },
+  "uneven_join": {
+   "rate": 100,
+   "sql": {
+    "single": {
+     "n": 300,
+     "p50": 0.23,
+     "p95": 0.29,
+     "p99": 0.35
+    },
+    "paced": {
+     "n": 1961,
+     "p50": 5.07,
+     "p95": 11.1,
+     "p99": 12.26
+    },
+    "db_cpu_ms_per_request": 1.044
+   },
+   "v2": {
+    "single": {
+     "n": 300,
+     "p50": 0.92,
+     "p95": 1.18,
+     "p99": 1.46,
+     "response_bytes": 3558
+    },
+    "paced": {
+     "n": 2000,
+     "p50": 9.35,
+     "p95": 15.15,
+     "p99": 16.78,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 100.0
+    },
+    "engine_cpu_ms_per_request": 2.233,
+    "db_cpu_ms_per_request": 0.83,
+    "db_statements_per_request": 1.01,
+    "engine_rss_mb": 142.1
+   },
+   "zig": {
+    "single": {
+     "n": 300,
+     "p50": 0.73,
+     "p95": 0.83,
+     "p99": 0.97,
+     "response_bytes": 3459
+    },
+    "paced": {
+     "n": 2000,
+     "p50": 9.82,
+     "p95": 14.03,
+     "p99": 15.25,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 100.0
+    },
+    "engine_cpu_ms_per_request": 0.765,
+    "db_cpu_ms_per_request": 1.65,
+    "db_statements_per_request": 1.01,
+    "engine_rss_mb": 23.1
+   }
+  },
+  "large_json": {
+   "rate": 5,
+   "sql": {
+    "single": {
+     "n": 30,
+     "p50": 16.19,
+     "p95": 18.54,
+     "p99": 86.36
+    },
+    "paced": {
+     "n": 110,
+     "p50": 44.0,
+     "p95": 74.31,
+     "p99": 85.55
+    },
+    "db_cpu_ms_per_request": 39.778
+   },
+   "v2": {
+    "single": {
+     "n": 30,
+     "p50": 22.75,
+     "p95": 23.26,
+     "p99": 23.33,
+     "response_bytes": 835127
+    },
+    "paced": {
+     "n": 100,
+     "p50": 66.71,
+     "p95": 75.18,
+     "p99": 83.38,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 5.0
+    },
+    "engine_cpu_ms_per_request": 5.875,
+    "db_cpu_ms_per_request": 48.968,
+    "db_statements_per_request": 1.26,
+    "engine_rss_mb": 151.2
+   },
+   "zig": {
+    "single": {
+     "n": 30,
+     "p50": 31.97,
+     "p95": 32.61,
+     "p99": 33.31,
+     "response_bytes": 815128
+    },
+    "paced": {
+     "n": 100,
+     "p50": 93.66,
+     "p95": 102.55,
+     "p99": 104.46,
+     "failures": 0,
+     "first_failure": null,
+     "achieved_rps": 5.0
+    },
+    "engine_cpu_ms_per_request": 27.1,
+    "db_cpu_ms_per_request": 50.917,
+    "db_statements_per_request": 1.24,
+    "engine_rss_mb": 25.1
+   }
+  }
+ },
+ "cold_first_request_ms": {
+  "point": {
+   "v2": 4.31,
+   "zig": 1.78
+  },
+  "hot_tenant": {
+   "v2": 4.73,
+   "zig": 4.33
+  },
+  "uneven_join": {
+   "v2": 4.69,
+   "zig": 2.63
+  },
+  "large_json": {
+   "v2": 94.8,
+   "zig": 91.14
+  }
+ }
+}

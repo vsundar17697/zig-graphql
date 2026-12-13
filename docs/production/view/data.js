@@ -926,7 +926,7 @@ const project = {
     },
     {
      "id": "G0.08",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Performance baseline",
      "test": "Record CPU, RSS, DB calls and p50/p95/p99 for raw SQL, v2 and Zig.",
      "edge": "Cold cache, hot tenant, large JSON, uneven joins."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Baseline",
+   "finding": "CPU, RSS, statements and p50/p95/p99 for SQL, v2 and pg-gql on 100k/1M rows, four workloads plus cold start. pg-gql: 4.6x v2 CPU and +37% p95 on 815 KB results; 2x DB CPU on small reads; lower engine CPU and RSS elsewhere. Release builds moved off the debug allocator. Partial: shared macOS host, not dedicated",
+   "lesson": "Record before optimizing; large results and prepared statements are the targets.",
+   "link": "performance.md",
+   "id": "G0.08"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

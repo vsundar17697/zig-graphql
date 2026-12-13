@@ -1,0 +1,47 @@
+# Performance baseline
+
+Recorded 13 December 2026 with `test/perf/baseline.py`
+([raw report](../../test/perf/baseline-macos-arm64.json)). PostgreSQL 16,
+100k orders and 1M lines, 100 tenants: one holds 30%, and 100 orders hold half
+the lines. Each engine has 16 database connections. Latency is in ms, from the
+scheduled send time, at a matched rate for 20 s.
+
+**Read with care.** A shared MacBook (8 CPUs, load about 3, 17 containers), not
+a dedicated host. pg-gql ran natively on macOS; Hasura v2.50.3 and PostgreSQL ran
+in the Linux VM. CPU figures come from different kernels. Raw SQL is `pgbench`
+with prepared statements and no HTTP. Treat these as a shape, not a benchmark.
+
+| Workload, rate | Engine | p50 / p95 / p99 | Engine CPU ms | DB CPU ms | RSS MB |
+|---|---|---|---|---|---|
+| Point read, 200/s | SQL | 3.3 / 9.9 / 11.1 | – | 0.24 | – |
+| | v2 | 8.0 / 13.1 / 14.7 | 1.48 | 0.26 | 159 |
+| | pg-gql | 8.0 / 12.2 / 13.3 | 0.30 | 0.63 | 23 |
+| Hot tenant, 100/s | SQL | 4.7 / 10.7 / 11.4 | – | 0.45 | – |
+| | v2 | 9.4 / 14.7 / 16.6 | 2.10 | 0.62 | 151 |
+| | pg-gql | 8.9 / 12.7 / 14.3 | 0.54 | 0.82 | 23 |
+| Uneven join, 100/s | SQL | 5.1 / 11.1 / 12.3 | – | 1.04 | – |
+| | v2 | 9.4 / 15.2 / 16.8 | 2.23 | 0.83 | 142 |
+| | pg-gql | 9.8 / 14.0 / 15.3 | 0.77 | 1.65 | 23 |
+| Large JSON (815 KB), 5/s | SQL | 44 / 74 / 86 | – | 39.8 | – |
+| | v2 | 67 / 75 / 83 | 5.9 | 49.0 | 151 |
+| | pg-gql | 94 / 103 / 104 | 27.1 | 50.9 | 25 |
+
+Sequential p50 (one connection): point 0.14 SQL, 0.59 v2, 0.32 pg-gql; large
+22.8 v2, 32.0 pg-gql. Each engine sends about one statement per request (1.25
+for large JSON). First request after restarting PostgreSQL and the engine: point
+4.3 v2, 1.8 pg-gql; large 95 v2, 91 pg-gql. The OS page cache stayed warm.
+
+## Findings
+
+- **Large results cost pg-gql 4.6 times v2's CPU** and put p95 37% above it,
+  outside the 10% target in [delivery](delivery.md). Likely cause, not profiled:
+  the executor parses PostgreSQL's JSON into a value tree and serializes it
+  again.
+- **pg-gql costs PostgreSQL about twice v2's CPU on small reads.** Likely cause:
+  its queries are not prepared, so each one is planned.
+- **Fixed:** the server used the debug allocator in release builds. Switching
+  release builds to `smp_allocator` cut CPU on a point read from 0.58 to 0.33 ms
+  in a 5 s run.
+
+Not measured: writes, mixed load, overload, soak, concurrency 64, and a
+dedicated host. Targets stay uncalibrated until then.

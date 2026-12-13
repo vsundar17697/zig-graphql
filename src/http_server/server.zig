@@ -427,9 +427,14 @@ pub const Server = struct {
 /// Serves until the process is stopped. Configuration comes from the
 /// `PG_GQL_*` environment variables.
 pub fn run(app: Config) !void {
+    // Debug builds keep leak and use-after-free detection; release builds
+    // must not pay for it on every allocation.
+    const debug = @import("builtin").mode == .debug;
     var gpa: std.heap.DebugAllocator(.{}) = .{};
-    defer _ = gpa.deinit();
-    const server = try Server.start(gpa.allocator(), app) orelse return;
+    defer if (debug) {
+        _ = gpa.deinit();
+    };
+    const server = try Server.start(if (debug) gpa.allocator() else std.heap.smp_allocator, app) orelse return;
     server.wait();
     server.stop();
 }
