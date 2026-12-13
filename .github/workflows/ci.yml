@@ -156,6 +156,8 @@ jobs:
 
       - run: python3 test/import/import_e2e.py
 
+      - run: python3 test/cli/cli_e2e.py
+
   # Milestone 6 TLS exit tests, per docs/roadmap-v1.md: the whole integration
   # suite against (a) a TLS-required Postgres negotiating TLS 1.3 and (b) the
   # same server pinned to TLS 1.2 (the RDS/Azure scenario that motivated

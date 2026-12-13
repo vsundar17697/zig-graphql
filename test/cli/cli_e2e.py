@@ -1,0 +1,139 @@
+"""Describe, plan, test, apply, export and revert through `pg-gql` (G2.05).
+
+    zig build && python3 test/cli/cli_e2e.py
+"""
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "test/replay"))
+from replay import POSTGRES, docker, free_port, http_ok, port, wait  # noqa: E402
+
+
+def project(*columns):
+    return {"version": 1, "tables": ["todo"], "roles": [{"name": "user", "select": [
+        {"collection": "todo", "columns": list(columns),
+         "predicate": {"user_id": {"_eq": {"session": "x-hasura-user-id"}}}}]}]}
+
+
+def main():
+    key = secrets.token_hex(32)
+    with contextlib.ExitStack() as scope, tempfile.TemporaryDirectory() as directory:
+        directory = Path(directory)
+        db = docker("run", "-d", "-p", "127.0.0.1::5432", "--name", "pg-gql-cli-" + uuid.uuid4().hex,
+                    "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + key, POSTGRES)
+        scope.callback(docker, "rm", "-f", "-v", db)
+        wait(lambda: subprocess.run(
+            ["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]
+        ).returncode == 0, "database startup")
+        subprocess.run(["docker", "exec", "-i", db, "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "pggql"],
+                       input="CREATE TABLE todo (id integer PRIMARY KEY, user_id integer NOT NULL, title text, done boolean);",
+                       text=True, check=True, timeout=60)
+
+        def write(name, value):
+            path = directory / name
+            path.write_text(json.dumps(value))
+            return path
+
+        first, second = write("first.json", project("id", "title")), write("second.json", project("id", "title", "done"))
+        served = write("served.json", project("id", "title"))
+        catalog = directory / "catalog.json"
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
+        base = dict(clean, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_ADMIN_SECRET=key,
+                    PG_GQL_LISTEN_HOST="127.0.0.1")
+        server = str(ROOT / "zig-out/bin/pg-gql-server")
+        subprocess.run([server], env=dict(base, PG_GQL_EXPORT_SCHEMA_FILE=str(catalog)), check=True,
+                       stderr=subprocess.DEVNULL, timeout=60)
+        public, management = free_port(), free_port()
+        process = subprocess.Popen(
+            [server], env=dict(base, PG_GQL_METADATA_FILE=str(served), PG_GQL_LISTEN_PORT=public,
+                               PG_GQL_MANAGEMENT_PORT=management),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        scope.callback(process.wait, timeout=10)
+        scope.callback(process.terminate)
+        url = "http://127.0.0.1:" + management
+        wait(lambda: process.poll() is None and http_ok("http://127.0.0.1:" + public + "/readyz"), "startup")
+
+        def cli(*args, expect=0, secret=key):
+            env = dict(clean) if secret is None else dict(clean, PG_GQL_ADMIN_SECRET=secret)
+            done = subprocess.run([str(ROOT / "zig-out/bin/pg-gql"), *map(str, args)], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            assert done.returncode == expect, (args, done.returncode, done.stdout, done.stderr)
+            assert key not in done.stdout + done.stderr, args
+            return json.loads(done.stdout) if done.stdout.strip() else None
+
+        # describe: only what the role can see, one revision per listing.
+        page = cli("describe", first, catalog, "--role", "user", "--limit", 1)
+        roots = [root["name"] for root in page["roots"]]
+        token = page["next"]
+        while page["next"]:
+            page = cli("describe", first, catalog, "--role", "user", "--limit", 1, "--after", page["next"])
+            roots += [root["name"] for root in page["roots"]]
+        assert roots == sorted(roots) and "todo" in roots and not [r for r in roots if r.startswith(("insert", "delete"))], roots
+        operator = [root["name"] for root in cli("describe", first, catalog, "--limit", 100)["roots"]]
+        assert "delete_todo" in operator, operator
+        stale = cli("describe", second, catalog, "--role", "user", "--after", token, expect=2)
+        assert stale == {"error": "StalePageToken"}, stale
+        assert cli("describe", first, catalog, "--role", "nobody", expect=2) == {"error": "UnknownRole"}
+
+        # plan: changed paths by name, and the roles they reach.
+        plan = cli("plan", first, second, catalog)
+        assert plan["paths"] == [{"path": "roles.user.select.todo.columns.done", "change": "added"}], plan
+        assert plan["roles"] == [{"path": "user", "change": "changed"}], plan
+        assert cli("plan", first, write("same.json", project("title", "id")), catalog)["paths"] == []
+
+        # test: what each role may and may not do, without a database.
+        session = {"x-hasura-user-id": 1}
+        cases = write("cases.json", [
+            {"name": "reads done", "role": "user", "session": session, "query": "{ todo { done } }", "expect": "allowed"},
+            {"name": "cannot delete", "role": "user", "session": session,
+             "query": "mutation { delete_todo(where: {}) { affected_rows } }", "expect": "denied"},
+            {"name": "needs identity", "role": "user", "query": "{ todo { id } }", "expect": "denied"},
+        ])
+        assert cli("test", second, catalog, cases)["failed"] == 0
+        report = cli("test", first, catalog, cases, expect=2)
+        assert [case["name"] for case in report["cases"] if not case["passed"]] == ["reads done"], report
+        cli("test", second, catalog, write("none.json", []), expect=2)
+
+        # apply, export and revert by revision.
+        start = cli("status", url)
+        assert start["drift"] == "none" and start["revision"] == cli("bundle", first, catalog)["bundle"], start
+        applied = cli("apply", url, second, "--expect", start["revision"])
+        assert applied["previous"] == start["revision"] and applied["revision"] == plan["to"], applied
+        assert cli("apply", url, second, "--expect", start["revision"])["revision"] == plan["to"]
+        lost = cli("apply", url, first, "--expect", "0" * 64, expect=2)
+        assert lost["error"] == "RevisionConflict", lost
+        assert json.loads(served.read_text()) == project("id", "title", "done")
+        assert cli("export", url) == project("id", "title", "done")
+        assert cli("export", url, start["revision"]) == project("id", "title")
+        assert cli("revert", url, start["revision"], "--expect", plan["to"])["revision"] == start["revision"]
+        assert cli("export", url) == project("id", "title")
+        cli("revert", url, "f" * 64, "--expect", start["revision"], expect=2)
+
+        # Only the operator, only over a channel that keeps the secret.
+        cli("apply", url, second, "--expect", start["revision"], expect=2, secret="wrong")
+        cli("status", url, expect=1, secret=None)
+        refused = cli("status", "http://db.example.com:9000", expect=1)
+        assert refused == {"error": "PlainHttpToRemoteHost"}, refused
+        for path in ("/revision/..%2F..%2Fserved.json", "/revision/../served.json", "/revision/" + "g" * 64):
+            request = urllib.request.Request(url + path, headers={"x-hasura-admin-secret": key})
+            try:
+                urllib.request.urlopen(request, timeout=10)
+                raise AssertionError("read outside the history: " + path)
+            except urllib.error.HTTPError as error:
+                assert error.code == 404, (path, error.code)
+        assert cli("status", url)["revision"] == start["revision"]
+    print("cli e2e passed")
+
+
+if __name__ == "__main__":
+    main()

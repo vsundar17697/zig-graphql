@@ -137,6 +137,36 @@ A request finishes under the revision it started with. Wait for
 `none`, `additive` or `breaking`, and is computed when you ask. It does not
 affect readiness. Each replica is activated separately.
 
+### From the command line
+
+`pg-gql` reviews a change offline, from metadata and a catalog snapshot:
+
+```bash
+pg-gql describe metadata.json catalog.json --role user --limit 20
+```
+
+```bash
+pg-gql plan current.json candidate.json catalog.json
+```
+
+```bash
+pg-gql test candidate.json catalog.json cases.json
+```
+
+A case is `{"name", "role", "session", "query", "expect": "allowed" | "denied"}`;
+it is planned, not executed. Against the management listener, with
+`PG_GQL_ADMIN_SECRET` set:
+
+```bash
+pg-gql apply http://127.0.0.1:9000 candidate.json --expect <revision>
+```
+
+`status`, `export <url> [revision]` and `revert <url> <revision> --expect
+<current>` complete the set. Repeating an apply that already happened succeeds.
+Activated revisions are kept in `<metadata file>.revisions/`; keep that with the
+file. Revert compiles the old metadata against today's database, so it can be
+refused. Plain HTTP is accepted only to the loopback host.
+
 ## Coming from Hasura v2
 
 [Import the metadata](importing.md).

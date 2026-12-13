@@ -303,6 +303,8 @@ pub const Server = struct {
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             .dev_mode = dev_mode,
         };
+        // A read-only directory still serves; it just cannot restore this one.
+        if (export_path.len == 0) self.remember(io, generation) catch |err| std.log.warn("revision not kept: {t}", .{err});
         self.revisions = .{ .current = generation };
         published = true;
         errdefer self.revisions.deinit();
@@ -399,23 +401,45 @@ pub const Server = struct {
         self.publishing.lockUncancelable(io);
         defer self.publishing.unlock(io);
         const status = self.revisions.status(io);
-        if (!std.mem.eql(u8, &status.revision, expected)) return error.RevisionConflict;
-        if (status.draining) return error.RevisionDraining;
+        const stale = !std.mem.eql(u8, &status.revision, expected);
+        if (!stale and status.draining) return error.RevisionDraining;
 
         const candidate = try self.compile(io, metadata);
         var published = false;
         defer if (!published) candidate.destroy();
+        const revision = candidate.manifest.bundle;
+        // Repeating an activation that already happened is not a conflict.
+        if (stale) return if (std.mem.eql(u8, &status.revision, &revision)) revision else error.RevisionConflict;
+        // Kept before it is served, so that it can always be restored.
+        try self.remember(io, candidate);
         var file = try std.Io.Dir.cwd().createFileAtomic(io, self.metadata_path, .{ .replace = true });
         defer file.deinit(io);
         try file.file.writeStreamingAll(io, metadata);
         try file.file.sync(io);
-        const revision = candidate.manifest.bundle;
         try file.replace(io);
         // Only activation publishes, and it holds `publishing`.
         self.revisions.publish(io, candidate, expected) catch unreachable;
         published = true;
         std.log.info("bundle {s}", .{revision});
         return revision;
+    }
+
+    /// Every activated revision's metadata, beside the metadata file.
+    pub fn revisionPath(self: *const Server, arena: std.mem.Allocator, revision: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}.revisions/{s}.json", .{ self.metadata_path, revision });
+    }
+
+    fn remember(self: *Server, io: std.Io, generation: *const pg_gql.engine.revision.Generation) !void {
+        const metadata = generation.metadata orelse return;
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const path = try self.revisionPath(arena.allocator(), &generation.manifest.bundle);
+        try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
+        var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+        defer file.deinit(io);
+        try file.file.writeStreamingAll(io, metadata);
+        try file.file.sync(io);
+        try file.replace(io);
     }
 
     /// Stops admitting, finishes the requests in progress, then stops services
@@ -642,7 +666,8 @@ fn handleConnection(
 /// One request sees one revision, from routing to the last byte.
 fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ctx: *const routes.ServerContext) !void {
     // Pins for itself: activation must not wait for its own request.
-    if (ctx.surface == .management and std.mem.eql(u8, request.head.target, "/revision"))
+    const target = request.head.target;
+    if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or std.mem.startsWith(u8, target, "/revision/")))
         return @import("revision_route.zig").handle(self, io, request);
     const generation = self.revisions.pin(io);
     defer self.revisions.unpin(io, generation);

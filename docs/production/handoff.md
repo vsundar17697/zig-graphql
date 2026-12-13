@@ -1,13 +1,13 @@
 # Execution handoff
 
-**2026-12-13 · G0/G2 · Next: G2.05**
+**2026-12-13 · G0/G2 · Next: G2.06**
 
-**State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.07, G0.10, G1.01–G1.13, G2.01–G2.04. Partial: G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback.
+**State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.07, G0.10, G1.01–G1.13, G2.01–G2.05. Partial: G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback.
 
 **Blockers.** Push not authorized (CI). G0.06, and with it G0.09, needs permission to fetch Todo (learn-graphql da7eeb0) and UW Flow (fa9f11d) sources.
 
-**Next action.** G2.05 agent CLI in `src/cli/`: describe, plan, test, apply, export and revert by revision, JSON diagnostics naming changed paths. Activation is `POST /revision`; keeping history for revert is new.
+**Next action.** G2.06 Todo migration: converted signed CRUD matches source effects for two users; new columns stay hidden until granted. The real Todo source is blocked (G0.06), so only a synthetic stand-in can be tested; do not mark G2.06 on it. Otherwise continue with G2.07 editable feature source.
 
-**Verify.** `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; `python3 test/replay/replay.py`; `python3 test/corpus/tenants.py`; `python3 test/import/import_e2e.py`.
+**Verify.** `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; `python3 test/replay/replay.py`; `python3 test/corpus/tenants.py`; `python3 test/import/import_e2e.py`; `python3 test/cli/cli_e2e.py`.
 
 **Jobs.** None. Return to [MISSION.md](../../MISSION.md) on resume.

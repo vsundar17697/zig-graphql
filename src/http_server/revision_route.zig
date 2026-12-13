@@ -1,5 +1,6 @@
 //! `GET` and `POST /revision` on the management listener: what is active, how
 //! far the database has moved from it, and activation of new metadata.
+//! `GET /revision/<id>` returns the metadata of an activated revision.
 //! Activation names the revision it replaces, so two publishers cannot both win.
 
 const std = @import("std");
@@ -60,6 +61,22 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
         return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
 
+    if (request.head.target.len > "/revision".len) {
+        if (method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
+        const id = request.head.target["/revision/".len..];
+        // Exactly a digest, so it cannot name another file.
+        const digest = id.len == @sizeOf(Digest) and for (id) |byte| {
+            if (!std.ascii.isDigit(byte) and !(byte >= 'a' and byte <= 'f')) break false;
+        } else true;
+        if (!digest or server.metadata_path.len == 0) return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
+        var arena = std.heap.ArenaAllocator.init(server.allocator);
+        defer arena.deinit();
+        const path = try server.revisionPath(arena.allocator(), id);
+        const metadata = std.Io.Dir.cwd().readFileAlloc(io, path, arena.allocator(), .limited(max_body)) catch
+            return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
+        return routes.respondJson(request, metadata, .ok);
+    }
+
     if (method == .GET) {
         const active = server.revisions.pin(io);
         defer server.revisions.unpin(io, active);
@@ -92,5 +109,9 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
             return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err) });
         },
     };
-    return reply(request, .ok, .{ .revision = revision, .draining = server.revisions.status(io).draining });
+    return reply(request, .ok, .{
+        .revision = revision,
+        .previous = parsed.expected[0..@min(parsed.expected.len, @sizeOf(Digest))],
+        .draining = server.revisions.status(io).draining,
+    });
 }

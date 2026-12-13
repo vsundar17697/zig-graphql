@@ -1,77 +1,178 @@
 //! pg-gql <command>
 //!
-//!   import <metadata dir or .json> <catalog snapshot> <output.json>
-//!     Converts Hasura v2 metadata. Prints a report classifying every path and
-//!     writes the output only when nothing is blocked (exit 2 otherwise).
-//!   bundle <metadata.json> <catalog snapshot>
-//!     Compiles the project and prints its manifest of digests.
+//! Offline, from metadata and a catalog snapshot (written by the server with
+//! PG_GQL_EXPORT_SCHEMA_FILE):
+//!   import   <metadata dir or .json> <catalog> <output.json>
+//!   bundle   <metadata> <catalog>
+//!   describe <metadata> <catalog> [--role r] [--after token] [--limit n]
+//!   plan     <current metadata> <candidate metadata> <catalog>
+//!   test     <metadata> <catalog> <cases.json>
+//! Against a management listener, with PG_GQL_ADMIN_SECRET:
+//!   status   <url>
+//!   export   <url> [revision]
+//!   apply    <url> <metadata> --expect <revision>
+//!   revert   <url> <revision> --expect <revision>
 //!
-//! The catalog snapshot is what the server writes with PG_GQL_EXPORT_SCHEMA_FILE.
-//! Exit 1: unreadable input.
+//! Every answer is JSON on stdout. Exit 0: done. 2: refused, blocked or a
+//! failed case. 1: bad usage or unreadable input.
 
 const std = @import("std");
 const pg_gql = @import("pg_gql");
 const importer = pg_gql.importer;
+const project = @import("project.zig");
+const Remote = @import("remote.zig").Remote;
 
 const usage =
-    \\usage: pg-gql import <metadata dir or .json> <catalog snapshot> <output.json>
-    \\       pg-gql bundle <metadata.json> <catalog snapshot>
+    \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json>
+    \\       pg-gql bundle <metadata> <catalog>
+    \\       pg-gql describe <metadata> <catalog> [--role r] [--after token] [--limit n]
+    \\       pg-gql plan <current> <candidate> <catalog>
+    \\       pg-gql test <metadata> <catalog> <cases.json>
+    \\       pg-gql status|export <url> [revision]
+    \\       pg-gql apply <url> <metadata> --expect <revision>
+    \\       pg-gql revert <url> <revision> --expect <revision>
 ;
+
+const Cli = struct {
+    arena: std.mem.Allocator,
+    io: std.Io,
+    out: *std.Io.Writer,
+    environment: *const std.process.Environ.Map,
+
+    fn read(self: Cli, path: []const u8) ![]u8 {
+        return std.Io.Dir.cwd().readFileAlloc(self.io, path, self.arena, .limited(pg_gql.schema.snapshot.max_bytes));
+    }
+
+    fn print(self: Cli, value: anytype) !void {
+        try std.json.Stringify.value(value, .{ .whitespace = .indent_1 }, self.out);
+        try self.out.writeByte('\n');
+    }
+
+    fn catalog(self: Cli, path: []const u8) !pg_gql.schema.IntrospectionRows {
+        return pg_gql.schema.snapshot.parse(self.arena, try self.read(path));
+    }
+
+    fn compile(self: Cli, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows) !*project.Compiled {
+        return project.compile(self.arena, try self.read(metadata), rows);
+    }
+
+    fn remote(self: Cli, url: []const u8) !Remote {
+        const secret = self.environment.get("PG_GQL_ADMIN_SECRET") orelse return error.MissingAdminSecret;
+        return Remote.init(self.arena, self.io, url, secret);
+    }
+
+    fn answer(self: Cli, response: Remote.Response) !u8 {
+        try self.out.writeAll(response.body);
+        try self.out.writeByte('\n');
+        return if (response.status == .ok) 0 else 2;
+    }
+
+    fn run(self: Cli, command: []const u8, args: []const []const u8, options: std.StringHashMapUnmanaged([]const u8)) !u8 {
+        const eql = std.mem.eql;
+        if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2]);
+        if (eql(u8, command, "bundle") and args.len == 2) {
+            try self.print((try self.compile(args[0], try self.catalog(args[1]))).manifest);
+            return 0;
+        }
+        if (eql(u8, command, "describe") and args.len == 2) {
+            const limit = if (options.get("limit")) |text| try std.fmt.parseInt(usize, text, 10) else 50;
+            const compiled = try self.compile(args[0], try self.catalog(args[1]));
+            try self.print(try project.describe(self.arena, compiled, options.get("role"), options.get("after"), limit));
+            return 0;
+        }
+        if (eql(u8, command, "plan") and args.len == 3) {
+            const rows = try self.catalog(args[2]);
+            try self.print(try project.plan(self.arena, try self.compile(args[0], rows), try self.compile(args[1], rows)));
+            return 0;
+        }
+        if (eql(u8, command, "test") and args.len == 3) {
+            const compiled = try self.compile(args[0], try self.catalog(args[1]));
+            const cases = try std.json.parseFromSliceLeaky([]const project.Case, self.arena, try self.read(args[2]), .{ .allocate = .alloc_always });
+            const outcomes = try project.check(self.arena, compiled, cases);
+            var failed: usize = 0;
+            for (outcomes) |outcome| failed += @intFromBool(!outcome.passed);
+            try self.print(.{ .revision = compiled.manifest.bundle, .failed = failed, .cases = outcomes });
+            // No cases prove nothing.
+            return if (failed == 0 and outcomes.len != 0) 0 else 2;
+        }
+        if (eql(u8, command, "status") and args.len == 1)
+            return self.answer(try (try self.remote(args[0])).send("/revision", null));
+        if (eql(u8, command, "export") and (args.len == 1 or args.len == 2)) {
+            const server = try self.remote(args[0]);
+            const revision = if (args.len == 2) args[1] else try server.current();
+            return self.answer(try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", revision }), null));
+        }
+        const expected = options.get("expect");
+        if (eql(u8, command, "apply") and args.len == 2 and expected != null)
+            return self.answer(try (try self.remote(args[0])).publish(expected.?, try self.read(args[1])));
+        if (eql(u8, command, "revert") and args.len == 2 and expected != null) {
+            const server = try self.remote(args[0]);
+            const earlier = try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", args[1] }), null);
+            if (earlier.status != .ok) return self.answer(earlier);
+            // Compiled again against the database as it is now.
+            return self.answer(try server.publish(expected.?, earlier.body));
+        }
+        std.log.err("{s}", .{usage});
+        return 1;
+    }
+
+    fn import(self: Cli, source: []const u8, snapshot: []const u8, output: []const u8) !u8 {
+        var failure: importer.load.Failure = .{};
+        const input = importer.load.load(self.arena, self.io, source, &failure) catch |err| {
+            std.log.err("cannot read the metadata: {t} {s}:{d} {s}", .{ err, failure.file, failure.line, failure.reason });
+            return 1;
+        };
+        const report = try importer.convert(self.arena, input, try self.catalog(snapshot));
+        try self.print(.{
+            .ok = report.metadata != null,
+            .blocked = report.blocked(),
+            .environment = report.environment,
+            .entries = report.entries,
+        });
+
+        const metadata = report.metadata orelse return 2;
+        var file = try std.Io.Dir.cwd().createFileAtomic(self.io, output, .{ .replace = true });
+        defer file.deinit(self.io);
+        try file.file.writeStreamingAll(self.io, metadata);
+        try file.replace(self.io);
+        return 0;
+    }
+};
 
 pub fn main(init: std.process.Init) !u8 {
     var arena = std.heap.ArenaAllocator.init(init.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const arguments = try init.minimal.args.toSlice(a);
-    const command = if (arguments.len > 1) arguments[1] else "";
+
+    var positional: std.ArrayListUnmanaged([]const u8) = .empty;
+    var options: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var index: usize = 2;
+    while (index < arguments.len) : (index += 1) {
+        const argument: []const u8 = arguments[index];
+        if (std.mem.startsWith(u8, argument, "--")) {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect" }) |name| {
+                if (std.mem.eql(u8, argument, name)) break true;
+            } else false;
+            if (!known or index + 1 == arguments.len) {
+                std.log.err("{s}", .{usage});
+                return 1;
+            }
+            index += 1;
+            try options.put(a, argument[2..], arguments[index]);
+        } else try positional.append(a, argument);
+    }
 
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     defer stdout.interface.flush() catch {};
-    if (std.mem.eql(u8, command, "import") and arguments.len == 5)
-        return import(a, init.io, &stdout.interface, arguments[2], arguments[3], arguments[4]);
-    if (std.mem.eql(u8, command, "bundle") and arguments.len == 4)
-        return bundle(a, init.io, &stdout.interface, arguments[2], arguments[3]);
-    std.log.err("{s}", .{usage});
-    return 1;
-}
-
-fn read(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(pg_gql.schema.snapshot.max_bytes));
-}
-
-fn print(out: *std.Io.Writer, value: anytype) !void {
-    try std.json.Stringify.value(value, .{ .whitespace = .indent_1 }, out);
-    try out.writeByte('\n');
-}
-
-fn import(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, source: []const u8, snapshot: []const u8, output: []const u8) !u8 {
-    var failure: importer.load.Failure = .{};
-    const input = importer.load.load(a, io, source, &failure) catch |err| {
-        std.log.err("cannot read the metadata: {t} {s}:{d} {s}", .{ err, failure.file, failure.line, failure.reason });
-        return 1;
+    const cli: Cli = .{ .arena = a, .io = init.io, .out = &stdout.interface, .environment = init.environ_map };
+    return cli.run(if (arguments.len > 1) arguments[1] else "", positional.items, options) catch |err| {
+        // A diagnostic a program can read, not a trace.
+        try cli.print(.{ .@"error" = @errorName(err) });
+        return switch (err) {
+            error.StalePageToken, error.UnknownRole => 2,
+            else => 1,
+        };
     };
-    const catalog = try pg_gql.schema.snapshot.parse(a, try read(a, io, snapshot));
-    const report = try importer.convert(a, input, catalog);
-    try print(out, .{
-        .ok = report.metadata != null,
-        .blocked = report.blocked(),
-        .environment = report.environment,
-        .entries = report.entries,
-    });
-
-    const metadata = report.metadata orelse return 2;
-    var file = try std.Io.Dir.cwd().createFileAtomic(io, output, .{ .replace = true });
-    defer file.deinit(io);
-    try file.file.writeStreamingAll(io, metadata);
-    try file.replace(io);
-    return 0;
-}
-
-fn bundle(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, metadata_path: []const u8, snapshot: []const u8) !u8 {
-    const metadata = try pg_gql.schema.metadata.parse(a, try read(a, io, metadata_path));
-    const catalog = try pg_gql.schema.snapshot.parse(a, try read(a, io, snapshot));
-    const project = try pg_gql.engine.compileProject(a, catalog, null, metadata);
-    try print(out, try pg_gql.engine.bundle.manifest(a, &project, catalog));
-    return 0;
 }

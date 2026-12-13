@@ -1088,7 +1088,7 @@ const project = {
     },
     {
      "id": "G2.05",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Agent CLI · C3",
      "test": "Describe, plan, test, apply, export and revert by revision. JSON diagnostics identify changed paths.",
      "edge": "Repeated apply, stale page token, restricted caller."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`pg-gql` describes (role-scoped, pages bound to one revision), plans (named metadata paths and affected roles), tests authorization cases offline, and applies, exports and reverts by revision. `test/cli/cli_e2e.py`: repeated apply succeeds, stale apply and page token are refused, a wrong or absent secret changes nothing, plain HTTP to a remote host and history path traversal are refused. No build or migration step yet. macOS ARM64; CI not run",
+   "lesson": "Make the review artifact the same thing the server activates.",
+   "link": "../../test/cli/cli_e2e.py",
+   "id": "G2.05"
   },
   {
    "date": "2026-12-13",
