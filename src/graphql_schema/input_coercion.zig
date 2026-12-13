@@ -18,7 +18,7 @@ pub fn resolveOperation(
     });
 }
 
-pub const ArgumentError = Error || error{ InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType, UnsetFilterVariable };
+pub const ArgumentError = Error || error{ MissingSelection, InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType, UnsetFilterVariable };
 
 fn isFilter(type_name: []const u8) bool {
     return std.mem.endsWith(u8, type_name, "_bool_exp") or std.mem.endsWith(u8, type_name, "_comparison_exp");
@@ -96,6 +96,8 @@ fn validateFields(
             } else return error.InvalidFieldArgument;
         }
         field.arguments = args;
+        const result = types.get(namedType(declared.type));
+        if (result != null and result.? == .object and !field.hasSelection()) return error.MissingSelection;
         if (field.hasSelection()) {
             const child = namedType(declared.type);
             field.selection_set = try validateFields(allocator, types, child, field.selection_set, operation, depth + 1);

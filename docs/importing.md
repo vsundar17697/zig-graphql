@@ -145,6 +145,17 @@ none.
 Set these on the server: the database connection, the admin secret, JWT, CORS
 and the anonymous role (`PG_GQL_UNAUTHORIZED_ROLE`).
 
+Clients that relied on these need a change:
+
+| Request | v2 | Here |
+|---|---|---|
+| A string for an `Int` variable | Accepted | Refused |
+| A fragment on another type | Ignored | Refused |
+| A variable the operation does not declare | Refused | Ignored |
+| Object relationship type | Non-null when the key is | Nullable, since a row filter can hide the target |
+| Errors | `extensions.path` and `code` | Same common codes, no `extensions.path`, other messages |
+| `@cached`, subscription and stream types | Offered | Absent |
+
 A converted project does not promise identical responses. Error bodies differ,
 `update_*_many` is absent, and [other known differences](../test/replay/expected.json)
 remain. Replay your client's operations before cutover.

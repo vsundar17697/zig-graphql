@@ -145,5 +145,190 @@
  {
   "name": "update many",
   "query": "mutation{update_artist_many(updates:[{where:{artist_id:{_eq:2}},_set:{name:\"B\"}}]){affected_rows}}"
+ },
+ {
+  "name": "unused fragment",
+  "query": "{ album_by_pk(album_id: 1) { title } } fragment U on album { title }"
+ },
+ {
+  "name": "unused fragment with unknown field",
+  "query": "{ album_by_pk(album_id: 1) { title } } fragment U on album { nope }"
+ },
+ {
+  "name": "unknown fragment",
+  "query": "{ album_by_pk(album_id: 1) { ...Z } }"
+ },
+ {
+  "name": "fragment cycle",
+  "query": "{ album_by_pk(album_id: 1) { ...A } } fragment A on album { ...B } fragment B on album { ...A }"
+ },
+ {
+  "name": "fragment on another type",
+  "query": "{ album_by_pk(album_id: 1) { ...A title } } fragment A on artist { name }"
+ },
+ {
+  "name": "duplicate fragment",
+  "query": "{ album_by_pk(album_id: 1) { ...A } } fragment A on album { title } fragment A on album { album_id }"
+ },
+ {
+  "name": "duplicate operation name",
+  "query": "query A { __typename } query A { __typename }"
+ },
+ {
+  "name": "aliases of one column",
+  "query": "{ album_by_pk(album_id: 1) { t: title t2: title title } }"
+ },
+ {
+  "name": "alias named like internal SQL",
+  "query": "{ album(order_by: {album_id: asc}, limit: 1) { t: title disp: album_id ret: title } }"
+ },
+ {
+  "name": "alias conflict",
+  "query": "{ album_by_pk(album_id: 1) { x: title x: album_id } }"
+ },
+ {
+  "name": "root alias argument conflict",
+  "query": "{ album_by_pk(album_id: 1) { title } album_by_pk(album_id: 2) { title } }"
+ },
+ {
+  "name": "typename at every level",
+  "query": "{ __typename album_by_pk(album_id: 1) { __typename artist { __typename } } album_aggregate { __typename aggregate { __typename count } nodes { __typename } } }"
+ },
+ {
+  "name": "missing required variable",
+  "query": "query($id: Int!) { album_by_pk(album_id: $id) { title } }",
+  "variables": {}
+ },
+ {
+  "name": "null required variable",
+  "query": "query($id: Int!) { album_by_pk(album_id: $id) { title } }",
+  "variables": {
+   "id": null
+  }
+ },
+ {
+  "name": "extra variable",
+  "query": "query($id: Int!) { album_by_pk(album_id: $id) { title } }",
+  "variables": {
+   "id": 1,
+   "other": 2
+  }
+ },
+ {
+  "name": "undeclared variable",
+  "query": "{ album_by_pk(album_id: $id) { title } }"
+ },
+ {
+  "name": "omitted optional variable",
+  "query": "query($n: Int) { album(limit: $n, order_by: {album_id: asc}) { album_id } }",
+  "variables": {}
+ },
+ {
+  "name": "null optional variable",
+  "query": "query($n: Int) { album(limit: $n, order_by: {album_id: asc}) { album_id } }",
+  "variables": {
+   "n": null
+  }
+ },
+ {
+  "name": "omitted filter variable",
+  "query": "query($t: String) { album(where: {title: {_eq: $t}}) { album_id } }",
+  "variables": {}
+ },
+ {
+  "name": "default variable",
+  "query": "query($id: Int = 2) { album_by_pk(album_id: $id) { title } }",
+  "variables": {}
+ },
+ {
+  "name": "string for Int",
+  "query": "query($id: Int!) { album_by_pk(album_id: $id) { title } }",
+  "variables": {
+   "id": "1"
+  }
+ },
+ {
+  "name": "wrong variable type",
+  "query": "query($id: String!) { album_by_pk(album_id: $id) { title } }",
+  "variables": {
+   "id": "1"
+  }
+ },
+ {
+  "name": "skip and include",
+  "query": "query($s: Boolean!) { album_by_pk(album_id: 1) { title @skip(if: $s) album_id @include(if: $s) } }",
+  "variables": {
+   "s": true
+  }
+ },
+ {
+  "name": "skipped root",
+  "query": "{ album_by_pk(album_id: 1) @skip(if: true) { title } }"
+ },
+ {
+  "name": "unknown directive",
+  "query": "{ album_by_pk(album_id: 1) { title @nope } }"
+ },
+ {
+  "name": "repeated directive",
+  "query": "{ album_by_pk(album_id: 1) { title @skip(if: false) @skip(if: false) } }"
+ },
+ {
+  "name": "leaf with selection",
+  "query": "{ album_by_pk(album_id: 1) { title { x } } }"
+ },
+ {
+  "name": "object without selection",
+  "query": "{ album_by_pk(album_id: 1) { artist } }"
+ },
+ {
+  "name": "empty selection",
+  "query": "{ }"
+ },
+ {
+  "name": "unknown argument",
+  "query": "{ album_by_pk(album_id: 1, z: 2) { title } }"
+ },
+ {
+  "name": "missing argument",
+  "query": "{ album_by_pk { title } }"
+ },
+ {
+  "name": "ambiguous operation",
+  "query": "query A { __typename } query B { __typename }"
+ },
+ {
+  "name": "negative limit",
+  "query": "{ a: album_by_pk(album_id: 1) { title } b: album(limit: -1) { title } }"
+ },
+ {
+  "name": "role schema roots",
+  "query": "{__schema{queryType{fields{name args{name} type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} mutationType{name}}}",
+  "unordered": true,
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "role object types",
+  "query": "{album:__type(name:\"album\"){fields{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} artist:__type(name:\"artist\"){fields{name type{kind name ofType{kind name ofType{kind name ofType{kind name}}}}}} where:__type(name:\"album_bool_exp\"){inputFields{name}} order:__type(name:\"album_order_by\"){inputFields{name}} columns:__type(name:\"album_select_column\"){enumValues{name}}}",
+  "unordered": true,
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "role cannot see a column it was not granted",
+  "query": "{__type(name:\"query_root\"){name} album_by_pk(album_id: 3) { title }}",
+  "headers": {
+   "x-hasura-role": "artist",
+   "x-hasura-artist-id": "1"
+  }
+ },
+ {
+  "name": "duplicate key",
+  "query": "mutation { insert_artist_one(object: {artist_id: 1, name: \"dup\"}) { name } }"
  }
 ]

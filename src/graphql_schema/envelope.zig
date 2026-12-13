@@ -85,13 +85,19 @@ pub fn projectMutationRow(allocator: std.mem.Allocator, field: ast.Field, result
     const returning = result.object.get("returning") orelse return .null;
     const rows = returning.array.items;
     if (rows.len == 0) return .null;
-    var row = rows[0];
-    for (field.selection_set) |selection| {
+    return inSelectionOrder(allocator, field.selection_set, rows[0], collection);
+}
+
+/// `row` with its keys in the order selected, and `__typename` filled in.
+pub fn inSelectionOrder(allocator: std.mem.Allocator, selections: []const ast.Field, row: std.json.Value, type_name: []const u8) Error!std.json.Value {
+    var ordered: std.json.ObjectMap = .empty;
+    for (selections) |selection| {
+        const key = selection.responseKey();
         if (std.mem.eql(u8, selection.name, "__typename")) {
-            try row.object.put(allocator, selection.responseKey(), .{ .string = collection });
-        }
+            try ordered.put(allocator, key, .{ .string = type_name });
+        } else if (row.object.get(key)) |value| try ordered.put(allocator, key, value);
     }
-    return row;
+    return .{ .object = ordered };
 }
 
 fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
@@ -208,20 +214,24 @@ fn reshapeRow(
     selection_set: []const ast.Field,
     row: *std.json.Value,
 ) Error!void {
+    // Rebuilt so that keys answer in the order they were selected.
+    var ordered: std.json.ObjectMap = .empty;
     for (selection_set) |field| {
+        const key = field.responseKey();
         if (std.mem.eql(u8, field.name, "__typename")) {
-            try row.object.put(allocator, field.responseKey(), .{ .string = collection });
+            try ordered.put(allocator, key, .{ .string = collection });
             continue;
         }
-        if (!field.hasSelection()) continue; // plain column, nothing to reshape
-
-        const collection_relationships = schema_model.relationships.get(collection) orelse continue;
-        const rel = collection_relationships.get(field.name) orelse continue;
-        const nested_value = row.object.get(field.responseKey()) orelse continue;
-
-        const reshaped = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, nested_value, rel.relationship_type == .array);
-        try row.object.put(allocator, field.responseKey(), reshaped);
+        var value = row.object.get(key) orelse continue;
+        if (field.hasSelection()) {
+            if (schema_model.relationships.get(collection)) |relationships| {
+                if (relationships.get(field.name)) |rel|
+                    value = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
+            }
+        }
+        try ordered.put(allocator, key, value);
     }
+    row.* = .{ .object = ordered };
 }
 
 fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {

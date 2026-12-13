@@ -40,7 +40,7 @@ def persisted(text, **extra):
 
 
 METADATA = {
-    "version": 1, "tables": ["todo"], "persisted": [READ, ADD, DONE],
+    "version": 1, "tables": ["todo", "gone"], "persisted": [READ, ADD, DONE],
     "roles": [{"name": "user", "select": [{
         "collection": "todo", "columns": ["id", "title"], "insert_columns": ["id", "title"],
         "predicate": {"user_id": {"_eq": {"session": "x-hasura-user-id"}}},
@@ -65,6 +65,7 @@ def main():
                 input=statement, text=True, check=True, timeout=60, capture_output=True).stdout.strip()
 
         psql("CREATE TABLE todo (id integer PRIMARY KEY, user_id integer NOT NULL, title text, done boolean);"
+             "CREATE TABLE gone (id integer PRIMARY KEY);"
              "INSERT INTO todo SELECT n, 1, repeat('seeded ', 4), false FROM generate_series(1, 40) n;")
         bind("pggql", "127.0.0.1", port(db, 5432), "pggql", key)
         served = directory / "metadata.json"
@@ -158,7 +159,7 @@ def main():
         assert status == 200 and headers.get_content_type() == JSON and len(answers) == len(batch), answers
         assert answers[0]["data"]["todo_by_pk"] == row and answers[1]["data"]["insert_todo_one"] == {"id": 101}
         assert "syntax" in message(answers[2]) and "data" not in answers[2], answers[2]
-        assert answers[3].get("errors"), "the second insert of one key must fail"
+        assert answers[3]["errors"][0]["extensions"]["code"] == "constraint-violation", answers[3]
         assert answers[4]["data"]["insert_todo_one"] == {"id": 102}, answers[4]
         assert [r["id"] for r in answers[5]["data"]["todo"]][-2:] == [101, 102] and count() == 42
         # A malformed or oversized batch runs nothing.
@@ -201,6 +202,17 @@ def main():
         status, _, answers = send([big, big, big, {"query": ADD, "variables": {"id": 104}}])
         assert status == 200 and all("data" in answer for answer in answers[:3]), answers[:3]
         assert "not run" in message(answers[3]) and "data" not in answers[3] and count() == 42, answers[3]
+
+        # A failed field answers null where the schema allows it, and takes
+        # the whole data with it where it does not.
+        psql("DROP TABLE gone")
+        admin = {"x-hasura-role": None, "x-hasura-user-id": None}
+        status, _, answer = send({"query": "{ z: __typename gone_by_pk(id: 1) { id } a: todo_by_pk(id: 1) { title id } }"},
+                                 headers=admin)
+        assert list(answer["data"]) == ["z", "gone_by_pk", "a"] and answer["data"]["gone_by_pk"] is None, answer
+        assert list(answer["data"]["a"]) == ["title", "id"] and answer["errors"][0]["path"] == ["gone_by_pk"], answer
+        status, _, answer = send({"query": "{ gone { id } a: todo_by_pk(id: 1) { id } }"}, headers=admin)
+        assert answer["data"] is None and answer["errors"][0]["path"] == ["gone"], answer
 
         # A batch cannot borrow an identity or a role the request lacks.
         status, _, answer = send([first], headers={"x-hasura-admin-secret": "wrong"})

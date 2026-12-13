@@ -235,11 +235,13 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     } else null;
 
     const document = pg_gql.graphql_parser.parse(a, query_text) catch |err| {
-        return respondRequestError(reply, a, if (media != .legacy) .bad_request else .ok, try errMessage(a, "invalid GraphQL syntax", err));
+        // v2 reports a directive it does not accept as a validation failure.
+        const code = if (err == error.UnknownDirective or err == error.DuplicateDirective) "validation-failed" else "parse-failed";
+        return respondCodedError(reply, a, if (media != .legacy) .bad_request else .ok, code, try errMessage(a, "invalid GraphQL syntax", err));
     };
     if (is_get) {
         const operation = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch |err| {
-            return respondRequestError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "failed to select operation", err));
+            return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "failed to select operation", err));
         };
         if (operation.operation_type == .mutation) {
             return routes.methodNotAllowed(reply.request, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
@@ -248,11 +250,11 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const coerced = pg_gql.graphql_schema.resolveOperation(a, &document, operation_name, variables, inputs) catch |err| {
         // GraphQL over HTTP asks for 400 when variables cannot be coerced.
-        return respondRequestError(reply, a, if (media != .legacy) .bad_request else .ok, try errMessage(a, "failed to resolve operation", err));
+        return respondCodedError(reply, a, if (media != .legacy) .bad_request else .ok, "validation-failed", try errMessage(a, "failed to resolve operation", err));
     };
 
     const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| {
-        return respondRequestError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, try errMessage(a, "invalid GraphQL selection", err));
+        return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "invalid GraphQL selection", err));
     };
 
     if (resolved.operation_type == .mutation)
@@ -391,7 +393,7 @@ fn handleQueryOperation(
     const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
     for (data_fields.items, queries) |field, *query| {
         query.* = engine.planRead(a, ctx.schema_model, field, session) catch |err| {
-            return respondRequestError(reply, a, planStatus(reply.media, err), try errMessage(a, "request rejected", err));
+            return respondPlanError(reply, a, err);
         };
     }
 
@@ -411,10 +413,16 @@ fn handleQueryOperation(
     var parsed_results: std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)) = .empty;
     defer for (parsed_results.items) |*p| p.deinit();
 
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     var outcomes: std.ArrayListUnmanaged(pg_gql.graphql_schema.FieldOutcome) = .empty;
-    for (queries) |*query| {
+    // One per failed field, in the order of the envelope's errors.
+    var codes: std.ArrayListUnmanaged(?[]const u8) = .empty;
+    var non_null_failed = false;
+    for (queries, data_fields.items) |*query, field| {
         const outcome = executeDataField(a, ctx, lease.?.conn, query, &parsed_results) catch |err| blk: {
             if (lease) |*connection| connection.markBrokenUnless(err);
+            try codes.append(a, databaseCode(err));
+            non_null_failed = non_null_failed or isNonNullRoot(types, field.name);
             break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try errMessage(a, "execution failed", err) };
         };
         try outcomes.append(a, outcome);
@@ -423,15 +431,51 @@ fn handleQueryOperation(
     const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
     const envelope_value = try pg_gql.graphql_schema.buildQueryEnvelope(a, visible, data_fields.items, outcomes.items);
 
+    if (envelope_value.object.get("errors")) |errors| {
+        for (errors.array.items, codes.items) |*item, code| if (code) |found| try setCode(a, item, found);
+    }
+
     if (introspection_fields.items.len > 0) {
-        const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, if (session) |scoped| &scoped.role.type_system else ctx.type_system, introspection_fields.items) catch |err| {
+        const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, types, introspection_fields.items) catch |err| {
             return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
         };
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
+        const data = envelope_value.object.getPtr("data").?;
+        var ordered: std.json.ObjectMap = .empty;
+        for (root_fields) |field| {
+            if (data.object.get(field.responseKey())) |value| try ordered.put(a, field.responseKey(), value);
+        }
+        data.* = .{ .object = ordered };
     }
+    // A failed field that may not be null takes its parent with it.
+    if (non_null_failed) envelope_value.object.getPtr("data").?.* = .null;
 
     return respondEnvelope(reply, a, .ok, envelope_value);
+}
+
+fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, name: []const u8) bool {
+    const root = types.types.get(types.query_type_name) orelse return false;
+    for (root.object.fields) |field| {
+        if (std.mem.eql(u8, field.name, name)) return field.type == .non_null;
+    }
+    return false;
+}
+
+/// Hasura v2's code for a database refusal. The message never quotes a row.
+fn databaseCode(err: anyerror) ?[]const u8 {
+    if (err != error.ServerError) return null;
+    const state = pg_gql.pg_wire.trace.sqlstate() orelse return null;
+    if (std.mem.eql(u8, state[0..2], "23")) return "constraint-violation";
+    if (std.mem.eql(u8, state[0..2], "22")) return "data-exception";
+    if (std.mem.eql(u8, &state, "42501")) return "permission-error";
+    return null;
+}
+
+fn setCode(a: std.mem.Allocator, item: *std.json.Value, code: []const u8) !void {
+    var extensions: std.json.ObjectMap = .empty;
+    try extensions.put(a, "code", .{ .string = code });
+    try item.object.put(a, "extensions", .{ .object = extensions });
 }
 
 /// Policy denials are 403; anything else wrong with the request is 422.
@@ -484,7 +528,7 @@ fn handleMutationOperation(
         else
             engine.planWrite(a, ctx.schema_model, field, session);
         out.* = planned catch |err| {
-            return respondRequestError(reply, a, planStatus(reply.media, err), try errMessage(a, "request rejected", err));
+            return respondPlanError(reply, a, err);
         };
     }
 
@@ -510,11 +554,8 @@ fn handleMutationOperation(
         else
             try errMessage(a, "mutation failed", err);
         const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
-        if (invocation.rejection) |code| {
-            var extensions: std.json.ObjectMap = .empty;
-            try extensions.put(a, "code", .{ .string = code });
-            try envelope.object.get("errors").?.array.items[0].object.put(a, "extensions", .{ .object = extensions });
-        }
+        if (invocation.rejection orelse databaseCode(err)) |code|
+            try setCode(a, &envelope.object.get("errors").?.array.items[0], code);
         if (reply.media != .legacy) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
@@ -544,11 +585,7 @@ fn respondMutation(
     for (root_fields, operations, operation_results.items) |field, operation, op_result| {
         if (ctx.commands.field(operation.name) != null) {
             // The executor already projected the selection.
-            var shaped = op_result;
-            for (field.selection_set) |selection| {
-                if (std.mem.eql(u8, selection.name, "__typename"))
-                    try shaped.object.put(a, selection.responseKey(), .{ .string = try std.fmt.allocPrint(a, "{s}_result", .{field.name}) });
-            }
+            const shaped = try pg_gql.graphql_schema.inSelectionOrder(a, field.selection_set, op_result, try std.fmt.allocPrint(a, "{s}_result", .{field.name}));
             try data.put(a, field.responseKey(), shaped);
             continue;
         }
@@ -724,6 +761,21 @@ pub fn handleEndpoint(
     if (endpoint.mutation)
         return handleMutationOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline, false);
     return handleQueryOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline);
+}
+
+fn respondCodedError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, code: []const u8, message: []const u8) !void {
+    const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
+    try setCode(a, &envelope.object.get("errors").?.array.items[0], code);
+    return respondEnvelope(reply, a, status, envelope);
+}
+
+fn respondPlanError(reply: Reply, a: std.mem.Allocator, err: anyerror) !void {
+    const status = planStatus(reply.media, err);
+    const message = try errMessage(a, "request rejected", err);
+    // A REST problem names the refusal itself.
+    if (reply.media == .endpoint) return respondRequestError(reply, a, status, message);
+    const denied = planStatus(.graphql, err) == .forbidden;
+    return respondCodedError(reply, a, status, if (denied) "access-denied" else "validation-failed", message);
 }
 
 fn respondRequestError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, message: []const u8) !void {

@@ -1169,7 +1169,7 @@ const project = {
     },
     {
      "id": "G3.02",
-     "state": "Planned",
+     "state": "Partial",
      "name": "GraphQL semantics · A2",
      "test": "Match role introspection, validation, directives, variables, fragments, paths and null propagation.",
      "edge": "Omitted vs null, unused fragments, aliases, non-null root failure."
@@ -1630,6 +1630,22 @@ const project = {
    "lesson": "An alias kept for convenience is a second contract.",
    "link": "../../test/http/graphql_http_e2e.py",
    "id": "G3.01"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "36 GraphQL edge cases pinned against v2 in `test/replay` (fragments, aliases, variables, directives, omitted and null, error codes, role introspection). Fixed: keys answer in selection order; empty selections, duplicate fragment or operation names and objects without a selection are refused; a failed list root nulls `data`; errors carry v2 codes; `__schema.types` lists the introspection types and `graphql-js` accepts the schema. Partial: write-role introspection waits for G3.05's inputs. Deliberate differences are in `docs/importing.md`. CI not run",
+   "lesson": "Compare the whole answer, order included; equal JSON objects hid it.",
+   "link": "../../test/replay/expected.json",
+   "id": "G3.02"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "A response alias or column named `t`, `disp` or `ret` shadowed the generator's row alias, so `{ album { t: title } }` failed. Fixed with whole-row references (`\"t\".*`)",
+   "lesson": "Never let a client name reach an unqualified SQL identifier.",
+   "link": "../../src/sql_gen/render.zig",
+   "id": "G3.02"
   },
   {
    "date": "2026-12-13",

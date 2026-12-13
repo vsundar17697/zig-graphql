@@ -188,6 +188,8 @@ pub const Parser = struct {
         while (self.current.type != .brace_r) {
             try selections.append(self.allocator, try self.parseSelection());
         }
+        // The grammar asks for at least one.
+        if (selections.items.len == 0) return Error.UnexpectedToken;
         _ = try self.expect(.brace_r);
         return selections.toOwnedSlice(self.allocator);
     }

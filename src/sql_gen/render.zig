@@ -329,7 +329,7 @@ fn appendRowSet(bufs: *Buffers, allocator: std.mem.Allocator, rsq: *const ast.Ro
         // don't leak into row output. Skipped entirely if there are zero
         // display fields (a pure-aggregate query).
         if (aliases.len > 0) {
-            try bufs.sql.appendSlice(allocator, "'rows', coalesce(json_agg((SELECT row_to_json(\"disp\") FROM (SELECT ");
+            try bufs.sql.appendSlice(allocator, "'rows', coalesce(json_agg((SELECT row_to_json(\"disp\".*) FROM (SELECT ");
             for (aliases, 0..) |alias, i| {
                 if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
                 try writeColumnRef(&bufs.sql, allocator, .{ .table_alias = "t", .column = alias });
@@ -342,7 +342,7 @@ fn appendRowSet(bufs: *Buffers, allocator: std.mem.Allocator, rsq: *const ast.Ro
     } else if (rsq.select.items.len > 0 or rsq.aggregates.len == 0) {
         // Common case: every column in `select.items` is already a display
         // field (row_field_aliases is null), so "t" needs no re-projection.
-        try bufs.sql.appendSlice(allocator, "'rows', coalesce(json_agg(row_to_json(\"t\")), '[]'::json)");
+        try bufs.sql.appendSlice(allocator, "'rows', coalesce(json_agg(row_to_json(\"t\".*)), '[]'::json)");
         wrote_any = true;
     }
 
@@ -552,7 +552,7 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
     }
 
     if (stmt.returning) |columns| {
-        try bufs.sql.appendSlice(allocator, ", 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\")), '[]'::json) FROM (SELECT ");
+        try bufs.sql.appendSlice(allocator, ", 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\".*)), '[]'::json) FROM (SELECT ");
         for (columns, 0..) |c, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
             try writeColumnRef(&bufs.sql, allocator, c.column);
@@ -756,7 +756,7 @@ test "renders rows and aggregates together, computed over the same wrapped subqu
 
     // Exactly one FROM-subquery scan ("t"), referenced by both 'rows' and 'aggregates'.
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rendered.sql, "FROM ("));
-    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'rows', coalesce(json_agg(row_to_json(\"t\")), '[]'::json)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'rows', coalesce(json_agg(row_to_json(\"t\".*)), '[]'::json)") != null);
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'aggregates', json_build_object('count', count(*), 'max_id', max(\"t\".\"AlbumId\"))") != null);
 }
 
@@ -800,7 +800,7 @@ test "row_field_aliases re-projects 't' so an aggregate-only column doesn't leak
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
-    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'rows', coalesce(json_agg((SELECT row_to_json(\"disp\") FROM (SELECT \"t\".\"Title\" AS \"Title\") AS \"disp\")), '[]'::json)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'rows', coalesce(json_agg((SELECT row_to_json(\"disp\".*) FROM (SELECT \"t\".\"Title\" AS \"Title\") AS \"disp\")), '[]'::json)") != null);
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "max(\"t\".\"AlbumId\")") != null);
 }
 
@@ -822,7 +822,7 @@ test "renders an insert with RETURNING data as one always-one-row statement" {
     defer allocator.free(rendered.params);
 
     try std.testing.expectEqualStrings(
-        "WITH mutated AS (INSERT INTO \"public\".\"album\" (\"Title\", \"ArtistId\") VALUES ($1, $2) RETURNING *) SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated), 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\")), '[]'::json) FROM (SELECT \"mutated\".\"AlbumId\" AS \"AlbumId\" FROM mutated) AS \"ret\"))",
+        "WITH mutated AS (INSERT INTO \"public\".\"album\" (\"Title\", \"ArtistId\") VALUES ($1, $2) RETURNING *) SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated), 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\".*)), '[]'::json) FROM (SELECT \"mutated\".\"AlbumId\" AS \"AlbumId\" FROM mutated) AS \"ret\"))",
         rendered.sql,
     );
     try std.testing.expectEqual(@as(usize, 2), rendered.params.len);

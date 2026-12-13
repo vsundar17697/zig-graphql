@@ -11,6 +11,8 @@ pub const Error = field_merge.Error || error{
     AmbiguousOperation,
     UnknownFragment,
     FragmentCycle,
+    DuplicateFragment,
+    DuplicateOperation,
     MissingDirectiveArgument,
     InvalidDirectiveArgumentType,
     DocumentTooComplex,
@@ -127,6 +129,21 @@ fn pruneSelections(allocator: std.mem.Allocator, fields: []const ast.Field) Erro
 }
 
 pub fn selectOperation(document: *const ast.Document, operation_name: ?[]const u8) Error!*const ast.Operation {
+    // Names are unique, and an anonymous operation is alone in its document.
+    for (document.operations, 0..) |op, index| {
+        const name = op.name orelse {
+            if (document.operations.len != 1) return Error.AmbiguousOperation;
+            continue;
+        };
+        for (document.operations[0..index]) |previous| {
+            if (previous.name != null and std.mem.eql(u8, previous.name.?, name)) return Error.DuplicateOperation;
+        }
+    }
+    for (document.fragments, 0..) |fragment, index| {
+        for (document.fragments[0..index]) |previous| {
+            if (std.mem.eql(u8, previous.name, fragment.name)) return Error.DuplicateFragment;
+        }
+    }
     if (operation_name) |name| {
         for (document.operations) |*op| {
             if (op.name != null and std.mem.eql(u8, op.name.?, name)) return op;

@@ -1,6 +1,7 @@
 const std = @import("std");
 const graphql_parser = @import("graphql_parser");
 const type_system = @import("type_system.zig");
+const meta_types = @import("meta_types.zig");
 
 const ast = graphql_parser;
 const TypeSystem = type_system.TypeSystem;
@@ -16,7 +17,9 @@ pub const Error = std.mem.Allocator.Error || error{UnknownRootField};
 /// executor -- it only ever answers the fixed, well-known introspection
 /// field names (`__Schema`/`__Type`/`__Field`/`__InputValue`/`__EnumValue`/
 /// `__Directive`), which is all `__schema`/`__type` ever ask for.
-pub fn execute(allocator: std.mem.Allocator, ts: *const TypeSystem, root_fields: []const ast.Field) Error!std.json.Value {
+pub fn execute(allocator: std.mem.Allocator, types: *const TypeSystem, root_fields: []const ast.Field) Error!std.json.Value {
+    const described = try meta_types.added(allocator, types);
+    const ts = &described;
     var data: std.json.ObjectMap = .empty;
     for (root_fields) |field| {
         if (std.mem.eql(u8, field.name, "__schema")) {

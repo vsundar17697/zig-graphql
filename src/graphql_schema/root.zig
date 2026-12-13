@@ -34,6 +34,7 @@ pub const executeIntrospection = introspection.execute;
 pub const IntrospectionError = introspection.Error;
 pub const FieldOutcome = envelope.FieldOutcome;
 pub const projectMutationRow = envelope.projectMutationRow;
+pub const inSelectionOrder = envelope.inSelectionOrder;
 pub const buildQueryEnvelope = envelope.buildQueryEnvelope;
 pub const buildRequestErrorEnvelope = envelope.buildRequestErrorEnvelope;
 
