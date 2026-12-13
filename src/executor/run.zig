@@ -140,6 +140,10 @@ pub fn run(
 
     const heap_arena = try allocator.create(std.heap.ArenaAllocator);
     heap_arena.* = std.heap.ArenaAllocator.init(allocator);
+    errdefer {
+        heap_arena.deinit();
+        allocator.destroy(heap_arena);
+    }
     const row_set = try executeAndDecodeOne(heap_arena.allocator(), connection, rendered.sql, params);
 
     var response_array = std.json.Array.init(heap_arena.allocator());
@@ -171,6 +175,10 @@ pub fn runWithVariables(
 
     const heap_arena = try allocator.create(std.heap.ArenaAllocator);
     heap_arena.* = std.heap.ArenaAllocator.init(allocator);
+    errdefer {
+        heap_arena.deinit();
+        allocator.destroy(heap_arena);
+    }
     const ha = heap_arena.allocator();
 
     const prepared = try connection.prepare(rendered.sql);

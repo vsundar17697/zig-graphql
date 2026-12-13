@@ -4,6 +4,7 @@
 
 | Type | Finding | Lesson | Link | Work |
 |---|---|---|---|---|
+| Evidence | Failing each allocation in turn in reads, batches, mutations, connections and the C ABI, plus server cancellation, leaves no leaks. Fixed leaked result arenas in run.zig and a lost result at C handle allocation | Sweep every new owner with `FailingAllocator`. | ../../test/integration/ownership_test.zig | G1.06 |
 | Evidence | Nesting, expansion, root-field, pool-wait, statement-time and result-byte limits pass with the next request succeeding. Open: row budget, one request-wide deadline, and libpq buffers a result before the byte check | Count expanded selections, not document bytes. | ../../test/integration/snapshot_e2e.py | G1.04 |
 | Evidence | Server log checked for markers across FK failure, trigger NOTICE/WARNING, bad headers and HTTP 200 errors: none leaked, trace id and SQLSTATE present. No telemetry exporter exists, so the exporter-outage case is open | Log fixed vocabularies, never libpq messages. | ../../test/integration/snapshot_e2e.py | G1.05 |
 | Evidence | Injected deferred-commit rejection, backend kill in statement and at COMMIT (CommitUnknown), failed rollback, dirty lease and an allocation-failure sweep pass on PG16 locally. CI not run | Nothing may allocate after COMMIT. Pool reuses only idle connections. | ../../test/integration/recovery_test.zig | G1.03 |

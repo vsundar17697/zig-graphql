@@ -181,6 +181,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "pg_gql", .module = pg_gql },
+            .{ .name = "c_abi", .module = c_abi_mod },
         },
     });
 

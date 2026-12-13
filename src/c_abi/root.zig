@@ -19,6 +19,9 @@ const pg_wire = @import("pg_wire");
 const graphql_parser = @import("graphql_parser");
 const executor = @import("executor");
 
+/// Replaced only by allocation-failure tests.
+pub var handle_allocator: std.mem.Allocator = std.heap.c_allocator;
+
 threadlocal var last_error_buf: [512]u8 = undefined;
 threadlocal var last_error_len: usize = 0;
 
@@ -31,7 +34,7 @@ fn setLastError(comptime fmt: []const u8, args: anytype) void {
     last_error_len = msg.len;
 }
 
-export fn pg_gql_last_error() [*:0]const u8 {
+pub export fn pg_gql_last_error() [*:0]const u8 {
     last_error_buf[last_error_len] = 0;
     return @ptrCast(&last_error_buf);
 }
@@ -40,14 +43,14 @@ pub const PgGqlConnection = struct {
     conn: *pg_wire.Connection,
 };
 
-export fn pg_gql_connect(
+pub export fn pg_gql_connect(
     host: [*:0]const u8,
     port: u16,
     user: [*:0]const u8,
     password: [*:0]const u8,
     database: [*:0]const u8,
 ) ?*PgGqlConnection {
-    const allocator = std.heap.c_allocator;
+    const allocator = handle_allocator;
     const conn = pg_wire.Connection.connect(allocator, .{
         .host = std.mem.span(host),
         .port = port,
@@ -68,9 +71,9 @@ export fn pg_gql_connect(
     return handle;
 }
 
-export fn pg_gql_close(handle: *PgGqlConnection) void {
+pub export fn pg_gql_close(handle: *PgGqlConnection) void {
     handle.conn.close();
-    std.heap.c_allocator.destroy(handle);
+    handle_allocator.destroy(handle);
 }
 
 pub const PgGqlSchema = struct {
@@ -78,8 +81,8 @@ pub const PgGqlSchema = struct {
     model: schema.SchemaModel,
 };
 
-export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
-    const allocator = std.heap.c_allocator;
+pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
+    const allocator = handle_allocator;
     const schema_handle = allocator.create(PgGqlSchema) catch {
         setLastError("out of memory allocating schema handle", .{});
         return null;
@@ -94,9 +97,9 @@ export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
     return schema_handle;
 }
 
-export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
+pub export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
     handle.arena.deinit();
-    std.heap.c_allocator.destroy(handle);
+    handle_allocator.destroy(handle);
 }
 
 pub const PgGqlQueryResult = struct {
@@ -106,12 +109,12 @@ pub const PgGqlQueryResult = struct {
     json_text: ?[:0]u8 = null,
 };
 
-export fn pg_gql_query_graphql(
+pub export fn pg_gql_query_graphql(
     conn_handle: *PgGqlConnection,
     schema_handle: *PgGqlSchema,
     query_text: [*:0]const u8,
 ) ?*PgGqlQueryResult {
-    const allocator = std.heap.c_allocator;
+    const allocator = handle_allocator;
 
     var query_arena = std.heap.ArenaAllocator.init(allocator);
     defer query_arena.deinit();
@@ -127,6 +130,7 @@ export fn pg_gql_query_graphql(
     };
 
     const result_handle = allocator.create(PgGqlQueryResult) catch {
+        parsed.deinit();
         setLastError("out of memory allocating result handle", .{});
         return null;
     };
@@ -134,9 +138,9 @@ export fn pg_gql_query_graphql(
     return result_handle;
 }
 
-export fn pg_gql_result_json(handle: *PgGqlQueryResult) ?[*:0]const u8 {
+pub export fn pg_gql_result_json(handle: *PgGqlQueryResult) ?[*:0]const u8 {
     if (handle.json_text == null) {
-        const allocator = std.heap.c_allocator;
+        const allocator = handle_allocator;
         const text = std.json.Stringify.valueAlloc(allocator, handle.parsed.value, .{}) catch |err| {
             setLastError("failed to serialize result: {t}", .{err});
             return null;
@@ -153,8 +157,8 @@ export fn pg_gql_result_json(handle: *PgGqlQueryResult) ?[*:0]const u8 {
     return handle.json_text.?.ptr;
 }
 
-export fn pg_gql_free_result(handle: *PgGqlQueryResult) void {
-    const allocator = std.heap.c_allocator;
+pub export fn pg_gql_free_result(handle: *PgGqlQueryResult) void {
+    const allocator = handle_allocator;
     if (handle.json_text) |text| allocator.free(text);
     handle.parsed.deinit();
     allocator.destroy(handle);

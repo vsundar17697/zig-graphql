@@ -993,7 +993,7 @@ const project = {
     },
     {
      "id": "G1.06",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Allocator ownership",
      "test": "Zero leaked arenas and handles under failure injection at every allocation.",
      "edge": "Mid-batch decode, C handle allocation, cancellation."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Failing each allocation in turn in reads, batches, mutations, connections and the C ABI, plus server cancellation, leaves no leaks. Fixed leaked result arenas in run.zig and a lost result at C handle allocation",
+   "lesson": "Sweep every new owner with `FailingAllocator`.",
+   "link": "../../test/integration/ownership_test.zig",
+   "id": "G1.06"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",
