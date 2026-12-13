@@ -71,7 +71,7 @@ pub fn handle(
     published: *const engine.commands.Published,
     access: ?graphql_route.Access,
 ) !void {
-    const deadline = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
+    const deadline = pg_gql.pg_wire.monotonicMs() + graphql_route.requestTimeout(ctx, access);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -79,6 +79,7 @@ pub fn handle(
 
     const session: ?engine.Session = if (access) |scoped| .{
         .role = scoped.role,
+        .tenant = scoped.tenant,
         .claims = if (scoped.signed_claims) |claims|
             .{ .signed = claims }
         else

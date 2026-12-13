@@ -27,6 +27,8 @@ pub const ServerContext = struct {
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
     routes: []const Route = &.{},
+    /// Non-null requires a signed identity and a pinned tenant.
+    tenancy: ?*const engine.tenancy.Tenancy = null,
     /// False serves REST bindings only.
     graphql: bool = true,
     jwt: ?@import("jwt.zig").Config = null,
@@ -77,10 +79,18 @@ pub const RouteContext = struct {
 pub const Access = struct {
     role: *const engine.Role,
     signed_claims: ?std.json.ObjectMap = null,
+    tenant: ?engine.tenancy.Pinned = null,
 };
 
+/// A request also ends within the time its tenant placement may be relied on.
+pub fn requestTimeout(ctx: *const ServerContext, access: ?Access) i64 {
+    const limit: i64 = ctx.request_timeout_ms;
+    const scoped = access orelse return limit;
+    return if (scoped.tenant) |pinned| @min(limit, pinned.valid_ms) else limit;
+}
+
 pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext, access: ?Access) !void {
-    const deadline = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
+    const deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -93,6 +103,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
 
     const session: ?Session = if (access) |scoped| .{
         .role = scoped.role,
+        .tenant = scoped.tenant,
         .claims = if (scoped.signed_claims) |claims|
             .{ .signed = claims }
         else

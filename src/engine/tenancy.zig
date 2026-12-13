@@ -1,0 +1,268 @@
+//! A verified identity is pinned to one tenant and placement epoch before
+//! anything is planned or a connection is taken. See
+//! docs/production/tenancy.md.
+//!
+//! One target holds one tenant: separating several in one database needs
+//! mandatory tenant predicates, which the engine does not add yet.
+
+const std = @import("std");
+const commands = @import("commands.zig");
+const Session = commands.Session;
+
+/// The signed claim that selects a tenant, and the claim row policies read.
+pub const claim_name = "x-hasura-tenant-id";
+
+/// Who the caller verifiably is.
+pub const Identity = struct { issuer: []const u8, subject: []const u8 };
+
+pub const Query = struct {
+    project: []const u8,
+    identity: Identity,
+    /// The signed tenant claim. Null lets the directory use the only membership.
+    tenant: ?[]const u8,
+    role: []const u8,
+};
+
+pub const Placement = struct {
+    tenant: []const u8,
+    target: []const u8,
+    epoch: u64,
+    /// How long the answer may be relied on. A request ends within it.
+    valid_ms: u32,
+};
+
+pub const ResolveError = error{ Denied, Ambiguous, Unavailable, OutOfMemory };
+
+/// The source of membership and placement. An application may supply its own.
+pub const Directory = struct {
+    context: *anyopaque,
+    resolveFn: *const fn (*anyopaque, std.mem.Allocator, Query) ResolveError!Placement,
+};
+
+pub const Tenancy = struct {
+    project: []const u8,
+    /// The tenant this target holds, and where and when it was placed there.
+    tenant: []const u8,
+    target: []const u8,
+    epoch: u64,
+    directory: Directory,
+};
+
+/// What a session is pinned to for one request or batch.
+pub const Pinned = struct { id: []const u8, epoch: u64, valid_ms: u32 };
+
+pub const PinError = ResolveError || error{ AmbiguousTenant, InvalidIdentity, WrongPlacement, StalePlacement };
+
+/// Returns `session` pinned to the caller's tenant, with the tenant claim set
+/// to it. `session.claims` must be verified claims, never request headers.
+pub fn pin(arena: std.mem.Allocator, tenancy: *const Tenancy, identity: Identity, session: Session) PinError!Session {
+    if (identity.issuer.len == 0 or identity.subject.len == 0) return error.InvalidIdentity;
+    const claims: std.json.ObjectMap = switch (session.claims) {
+        .signed => |signed| signed,
+        .values => |values| values.*,
+        .headers => return error.InvalidIdentity,
+    };
+
+    var claimed: ?[]const u8 = null;
+    var bound: std.json.ObjectMap = .empty;
+    var entries = claims.iterator();
+    while (entries.next()) |entry| {
+        if (!std.ascii.eqlIgnoreCase(entry.key_ptr.*, claim_name)) {
+            try bound.put(arena, entry.key_ptr.*, entry.value_ptr.*);
+            continue;
+        }
+        if (claimed != null or entry.value_ptr.* != .string or entry.value_ptr.string.len == 0) return error.AmbiguousTenant;
+        claimed = entry.value_ptr.string;
+    }
+
+    const placement = try tenancy.directory.resolveFn(tenancy.directory.context, arena, .{
+        .project = tenancy.project,
+        .identity = identity,
+        .tenant = claimed,
+        .role = session.role.name,
+    });
+    // Checked here too, so an application's own resolver cannot widen access.
+    if (claimed) |value| if (!std.mem.eql(u8, value, placement.tenant)) return error.Denied;
+    if (!std.mem.eql(u8, placement.tenant, tenancy.tenant) or !std.mem.eql(u8, placement.target, tenancy.target))
+        return error.WrongPlacement;
+    if (placement.epoch != tenancy.epoch or placement.valid_ms == 0) return error.StalePlacement;
+
+    const id = try arena.dupe(u8, placement.tenant);
+    try bound.put(arena, claim_name, .{ .string = id });
+    var pinned = session;
+    pinned.claims = .{ .signed = bound };
+    pinned.tenant = .{ .id = id, .epoch = placement.epoch, .valid_ms = placement.valid_ms };
+    return pinned;
+}
+
+/// A pinned local directory:
+/// `{"project", "serves", "tenants": [{"id","target","epoch"}],
+///   "members": [{"issuer","subject","tenant","roles"}]}`.
+pub const Manifest = struct {
+    project: []const u8,
+    /// The tenant held by the database this process connects to.
+    serves: []const u8,
+    tenants: []const Tenant,
+    members: []const Member,
+
+    pub const Tenant = struct {
+        id: []const u8,
+        target: []const u8,
+        epoch: u64,
+        state: enum { ready, disabled } = .ready,
+    };
+
+    pub const Member = struct {
+        issuer: []const u8,
+        subject: []const u8,
+        tenant: []const u8,
+        roles: []const []const u8,
+        suspended: bool = false,
+    };
+
+    pub const Error = std.mem.Allocator.Error || error{InvalidTenancyManifest};
+
+    /// The result and what it points to live in `arena`.
+    pub fn parse(arena: std.mem.Allocator, json: []const u8) Error!Tenancy {
+        const manifest = try arena.create(Manifest);
+        manifest.* = std.json.parseFromSliceLeaky(Manifest, arena, json, .{ .allocate = .alloc_always }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidTenancyManifest,
+        };
+        if (manifest.project.len == 0) return error.InvalidTenancyManifest;
+        for (manifest.tenants, 0..) |tenant, index| {
+            if (tenant.id.len == 0 or tenant.target.len == 0) return error.InvalidTenancyManifest;
+            for (manifest.tenants[0..index]) |previous|
+                if (std.mem.eql(u8, previous.id, tenant.id)) return error.InvalidTenancyManifest;
+        }
+        const served = manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest;
+        return .{
+            .project = manifest.project,
+            .tenant = served.id,
+            .target = served.target,
+            .epoch = served.epoch,
+            .directory = .{ .context = manifest, .resolveFn = resolve },
+        };
+    }
+
+    fn find(self: *const Manifest, id: []const u8) ?*const Tenant {
+        for (self.tenants) |*tenant| if (std.mem.eql(u8, tenant.id, id)) return tenant;
+        return null;
+    }
+
+    fn resolve(context: *anyopaque, _: std.mem.Allocator, query: Query) ResolveError!Placement {
+        const self: *const Manifest = @ptrCast(@alignCast(context));
+        if (!std.mem.eql(u8, query.project, self.project)) return error.Denied;
+        var found: ?*const Member = null;
+        for (self.members) |*member| {
+            if (!std.mem.eql(u8, member.issuer, query.identity.issuer) or
+                !std.mem.eql(u8, member.subject, query.identity.subject)) continue;
+            if (query.tenant) |tenant| if (!std.mem.eql(u8, member.tenant, tenant)) continue;
+            if (found != null) return error.Ambiguous;
+            found = member;
+        }
+        const member = found orelse return error.Denied;
+        if (member.suspended) return error.Denied;
+        for (member.roles) |role| {
+            if (std.mem.eql(u8, role, query.role)) break;
+        } else return error.Denied;
+        const tenant = self.find(member.tenant) orelse return error.Unavailable;
+        if (tenant.state != .ready) return error.Unavailable;
+        return .{ .tenant = tenant.id, .target = tenant.target, .epoch = tenant.epoch, .valid_ms = 30_000 };
+    }
+};
+
+const test_manifest =
+    \\{"project":"shop","serves":"north",
+    \\ "tenants":[{"id":"north","target":"db-n","epoch":3},{"id":"south","target":"db-s","epoch":1},
+    \\            {"id":"closed","target":"db-c","epoch":1,"state":"disabled"}],
+    \\ "members":[
+    \\  {"issuer":"idp","subject":"ann","tenant":"north","roles":["member"]},
+    \\  {"issuer":"idp","subject":"sam","tenant":"south","roles":["member"]},
+    \\  {"issuer":"idp","subject":"sus","tenant":"north","roles":["member"],"suspended":true},
+    \\  {"issuer":"idp","subject":"two","tenant":"north","roles":["member"]},
+    \\  {"issuer":"idp","subject":"two","tenant":"south","roles":["member"]},
+    \\  {"issuer":"idp","subject":"cal","tenant":"closed","roles":["member"]}]}
+;
+
+test "only a current member of the served tenant is pinned" {
+    const roles = @import("roles.zig");
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tenancy = try Manifest.parse(arena, test_manifest);
+    const member: roles.Role = .{ .name = "member", .schema_model = .{}, .type_system = .{ .types = .empty, .query_type_name = "query_root", .mutation_type_name = null } };
+    var other = member;
+    other.name = "auditor";
+
+    const Case = struct {
+        subject: []const u8 = "ann",
+        issuer: []const u8 = "idp",
+        claims: []const u8 = "{}",
+        role: *const roles.Role,
+        expected: ?PinError = null,
+    };
+    const cases = [_]Case{
+        .{ .role = &member },
+        .{ .role = &member, .claims = "{\"x-hasura-tenant-id\":\"north\"}" },
+        .{ .role = &member, .subject = "two", .claims = "{\"X-Hasura-Tenant-Id\":\"north\"}" },
+        .{ .role = &member, .subject = "nobody", .expected = error.Denied },
+        .{ .role = &member, .issuer = "other-idp", .expected = error.Denied },
+        .{ .role = &member, .subject = "sus", .expected = error.Denied },
+        .{ .role = &other, .expected = error.Denied },
+        .{ .role = &member, .claims = "{\"x-hasura-tenant-id\":\"south\"}", .expected = error.Denied },
+        .{ .role = &member, .subject = "sam", .expected = error.WrongPlacement },
+        .{ .role = &member, .subject = "two", .expected = error.Ambiguous },
+        .{ .role = &member, .subject = "cal", .expected = error.Unavailable },
+        .{ .role = &member, .claims = "{\"x-hasura-tenant-id\":[\"north\",\"south\"]}", .expected = error.AmbiguousTenant },
+        .{ .role = &member, .claims = "{\"x-hasura-tenant-id\":\"\"}", .expected = error.AmbiguousTenant },
+        .{ .role = &member, .claims = "{\"x-hasura-tenant-id\":\"north\",\"X-HASURA-TENANT-ID\":\"south\"}", .expected = error.AmbiguousTenant },
+        .{ .role = &member, .subject = "", .expected = error.InvalidIdentity },
+    };
+    for (cases) |case| {
+        const claims = try std.json.parseFromSliceLeaky(std.json.Value, arena, case.claims, .{});
+        const result = pin(arena, &tenancy, .{ .issuer = case.issuer, .subject = case.subject }, .{
+            .role = case.role,
+            .claims = .{ .signed = claims.object },
+        });
+        if (case.expected) |expected| {
+            try std.testing.expectError(expected, result);
+            continue;
+        }
+        const session = try result;
+        try std.testing.expectEqualStrings("north", session.tenant.?.id);
+        try std.testing.expectEqual(@as(u64, 3), session.tenant.?.epoch);
+        try std.testing.expectEqual(@as(usize, 1), session.claims.signed.count());
+        try std.testing.expectEqualStrings("north", session.claims.signed.get(claim_name).?.string);
+    }
+
+    // Headers are not a verified identity.
+    try std.testing.expectError(error.InvalidIdentity, pin(arena, &tenancy, .{ .issuer = "idp", .subject = "ann" }, .{ .role = &member, .claims = .{ .headers = .{} } }));
+    // A placement newer than the one this process serves is not followed.
+    tenancy.epoch = 2;
+    try std.testing.expectError(error.StalePlacement, pin(arena, &tenancy, .{ .issuer = "idp", .subject = "ann" }, .{ .role = &member, .claims = .{ .signed = .empty } }));
+}
+
+test "an application's resolver cannot choose another tenant" {
+    const roles = @import("roles.zig");
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Lying = struct {
+        fn resolve(context: *anyopaque, _: std.mem.Allocator, _: Query) ResolveError!Placement {
+            return @as(*const Placement, @ptrCast(@alignCast(context))).*;
+        }
+    };
+    const role: roles.Role = .{ .name = "member", .schema_model = .{}, .type_system = .{ .types = .empty, .query_type_name = "query_root", .mutation_type_name = null } };
+    var claims: std.json.ObjectMap = .empty;
+    try claims.put(arena, claim_name, .{ .string = "north" });
+    for ([_]struct { placement: Placement, expected: PinError }{
+        .{ .placement = .{ .tenant = "south", .target = "db-s", .epoch = 1, .valid_ms = 1 }, .expected = error.Denied },
+        .{ .placement = .{ .tenant = "north", .target = "db-s", .epoch = 1, .valid_ms = 1 }, .expected = error.WrongPlacement },
+        .{ .placement = .{ .tenant = "north", .target = "db-n", .epoch = 1, .valid_ms = 0 }, .expected = error.StalePlacement },
+    }) |case| {
+        var placement = case.placement;
+        const tenancy: Tenancy = .{ .project = "shop", .tenant = "north", .target = "db-n", .epoch = 1, .directory = .{ .context = &placement, .resolveFn = Lying.resolve } };
+        try std.testing.expectError(case.expected, pin(arena, &tenancy, .{ .issuer = "idp", .subject = "ann" }, .{ .role = &role, .claims = .{ .signed = claims } }));
+    }
+}

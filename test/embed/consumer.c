@@ -168,6 +168,32 @@ int main(int argc, char **argv) {
     expect(pg_gql_query_graphql(conn, owner, "{embed_note(where:{body:{_eq:\"slow\"}}){body}}"),
            "\"rows\":[]", NULL, "cancelled write left nothing");
 
+    /* One tenant: every call needs a current member of it. */
+    PgGqlSchema *tenanted = pg_gql_load_project(conn, read_file(argv[1]));
+    require(tenanted != NULL, "load tenanted");
+    require(pg_gql_require_tenancy(tenanted, "{}") != 0, "empty manifest accepted");
+    require(pg_gql_require_tenancy(tenanted,
+                "{\"project\":\"notes\",\"serves\":\"north\","
+                "\"tenants\":[{\"id\":\"north\",\"target\":\"db-n\",\"epoch\":1}],"
+                "\"members\":[{\"issuer\":\"host\",\"subject\":\"ann\",\"tenant\":\"north\",\"roles\":[\"owner\"]}]}") == 0,
+            "require tenancy");
+    const char *ann = "{\"iss\":\"host\",\"sub\":\"ann\",\"x-hasura-user-id\":\"2\"}";
+    expect(pg_gql_query_graphql_as(conn, tenanted, "owner", ann, "{embed_note{body}}"),
+           "\"theirs\"", NULL, "member read");
+    require(!pg_gql_query_graphql(conn, tenanted, "{embed_note{body}}"), "operator read without a tenant");
+    require(!pg_gql_query_graphql_as(conn, tenanted, "owner", "{\"x-hasura-user-id\":\"2\"}", "{embed_note{body}}"),
+            "read without an identity");
+    require(!pg_gql_query_graphql_as(conn, tenanted, "owner",
+                                     "{\"iss\":\"host\",\"sub\":\"bob\",\"x-hasura-user-id\":\"2\"}",
+                                     "{embed_note{body}}"),
+            "read by a stranger");
+    require(!pg_gql_mutate_graphql_as(conn, tenanted, "owner",
+                                      "{\"iss\":\"host\",\"sub\":\"ann\",\"x-hasura-user-id\":\"2\","
+                                      "\"x-hasura-tenant-id\":\"south\"}",
+                                      "mutation{delete_embed_note(where:{}){affected_rows}}"),
+            "wrote to another tenant");
+    pg_gql_free_schema(tenanted);
+
     /* Results do not borrow from the schema or the connection. */
     PgGqlQueryResult *kept = pg_gql_query_graphql_as(conn, owner, "owner", "{\"x-hasura-user-id\":\"2\"}",
                                                      "{embed_note{body}}");

@@ -167,6 +167,11 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
         return handleBearer(allocator, io, request, ctx, credentials, authorization, bound);
     }
+    // With tenants, an admin secret or an anonymous caller names no member.
+    if (api and ctx.tenancy != null) {
+        if (bound != null) return rest_route.problem(request, .unauthorized, "identity_required");
+        return respondJson(request, "{\"errors\":[{\"message\":\"a signed identity is required\"}]}", .unauthorized);
+    }
     if (!credentials.authenticate(ctx.admin_secret)) {
         if (api and credentials.secret == null and credentials.role == null and !credentials.duplicate) {
             if (ctx.anonymous_role) |role| {
@@ -204,6 +209,10 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         };
         return respondJson(request, text, .ok);
     }
+
+    // Raw connector access has no tenant to pin.
+    if (ctx.tenancy != null and method == .POST and (std.mem.eql(u8, target, "/query") or std.mem.eql(u8, target, "/mutation")))
+        return respondJson(request, "{\"error\":\"not available with tenants\"}", .forbidden);
 
     if (method == .POST and std.mem.eql(u8, target, "/query")) {
         return handleQuery(allocator, io, request, ctx);
@@ -277,7 +286,29 @@ fn handleBearer(
         error.OutOfMemory => return err,
     };
     const role = ctx.roles.getPtr(session.role) orelse return respondJson(request, forbidden, .forbidden);
-    return serve(allocator, io, request, ctx, bound, .{ .role = role, .signed_claims = session.claims });
+    var access: graphql_route.Access = .{ .role = role, .signed_claims = session.claims };
+    if (ctx.tenancy) |tenancy| {
+        // Pinned before the request is read or a connection is taken.
+        const pinned = pg_gql.engine.tenancy.pin(arena.allocator(), tenancy, .{
+            .issuer = config.issuer,
+            .subject = session.subject orelse "",
+        }, .{ .role = role, .claims = .{ .signed = session.claims } }) catch |err| {
+            std.log.warn("tenant resolution failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
+            const status: std.http.Status, const code: []const u8 = switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidIdentity => .{ .unauthorized, "identity_required" },
+                error.Unavailable, error.StalePlacement => .{ .service_unavailable, "tenant_unavailable" },
+                error.Denied, error.Ambiguous, error.AmbiguousTenant, error.WrongPlacement => .{ .forbidden, "tenant_denied" },
+            };
+            if (bound != null) return rest_route.problem(request, status, code);
+            var buffer: [128]u8 = undefined;
+            const body = try std.fmt.bufPrint(&buffer, "{{\"errors\":[{{\"message\":\"{s}\"}}]}}", .{code});
+            return respondJson(request, body, status);
+        };
+        access.signed_claims = pinned.claims.signed;
+        access.tenant = pinned.tenant;
+    }
+    return serve(allocator, io, request, ctx, bound, access);
 }
 
 /// Reads the request body into `arena`, requiring Content-Length -- the

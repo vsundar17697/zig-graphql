@@ -38,6 +38,13 @@ pub const Project = struct {
     }
 };
 
+pub const tenancy = @import("tenancy.zig");
+pub const Tenancy = tenancy.Tenancy;
+
+fn admit(model: *const schema.SchemaModel, session: ?Session) error{TenantRequired}!void {
+    if (model.requires_tenant and (session == null or session.?.tenant == null)) return error.TenantRequired;
+}
+
 /// The one way metadata becomes a schema: tracked tables, public names,
 /// relationships and roles, identically for the server and embedded hosts.
 pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, tables: ?[]const []const u8, metadata: ?schema.metadata.Metadata) !Project {
@@ -61,6 +68,7 @@ pub const Session = commands.Session;
 /// Lowers, authorizes and renders one query root. Touches no database, so a
 /// rejected request never takes a connection.
 pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
+    try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
     var query = try graphql_parser.lowerRootField(arena, field, visible);
     if (session) |bound|
@@ -71,6 +79,7 @@ pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, fiel
 
 /// The write counterpart of `planRead`, for one mutation root.
 pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
+    try admit(model, session);
     var operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, model);
     if (session) |bound|
         operation = try executor.write_policy.applyForRole(arena, operation, model, bound.role.grants, bound.claims);
@@ -132,7 +141,15 @@ pub fn call(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const published = project.commands.find(name) orelse return error.UnknownOperation;
+    try admit(&project.model, session);
     const operation = try planCall(arena.allocator(), published, arguments, session);
+    // The work ends within the time the placement may be relied on.
+    const deadline = connection.deadline_ms;
+    defer connection.deadline_ms = deadline;
+    if (session) |bound| if (bound.tenant) |pinned| {
+        const until = executor.monotonicMs() + pinned.valid_ms;
+        connection.deadline_ms = if (deadline) |value| @min(value, until) else until;
+    };
     return run(allocator, connection, &project.commands, invocation, published, operation, session, surface(&project.model, &project.types));
 }
 
@@ -151,4 +168,5 @@ fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admi
 test {
     _ = roles;
     _ = commands;
+    _ = tenancy;
 }

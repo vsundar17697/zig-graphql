@@ -55,6 +55,30 @@ startup.
 There is no `Idempotency-Key`, OpenAPI export or `Location` header yet, so a
 client must not retry a `POST` whose outcome it does not know.
 
+## Tenants
+
+Set `Config.tenancy`, or `PG_GQL_TENANCY_PATH` to a manifest, to require a
+member of one tenant for every application request. JWT is required, and the
+token needs `sub`. `x-hasura-tenant-id` in the signed Hasura claims selects a
+membership; request headers never do. The directory is asked before the request
+is read or a connection is taken. Admin-secret and anonymous callers are
+refused, as are `/query` and `/mutation` on the management listener. Commands
+read `Context.tenant`, and row policies can filter on the claim.
+
+```json
+{"project":"shop","serves":"north",
+ "tenants":[{"id":"north","target":"db-north","epoch":1}],
+ "members":[{"issuer":"https://id.example","subject":"ann","tenant":"north","roles":["member"]}]}
+```
+
+One server's database holds one tenant, the manifest's `serves`. Several tenants
+in one database need mandatory tenant predicates, which are not built. To serve
+another tenant, run another server, or another `server.Server`, on its database.
+An embedded host calls `engine.tenancy.pin` and sets
+`project.model.requires_tenant`; C uses `pg_gql_require_tenancy`. A manifest is
+read once at start; supply `engine.tenancy.Directory` for live membership.
+Application routes are not covered: their handlers authenticate themselves.
+
 ## Routes and services
 
 `server.Config.routes` mounts handlers on the public listener. They get the

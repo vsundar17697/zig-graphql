@@ -1042,7 +1042,7 @@ const project = {
     },
     {
      "id": "G1.13",
-     "state": "Next",
+     "state": "Verified",
      "name": "Tenant resolver",
      "test": "Every adapter pins a verified tenant and placement epoch. Reject invalid membership before tenant checkout. Test a project with one tenant.",
      "edge": "Spoofed header, ambiguous claim, suspended member, admin, unavailable directory."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "`engine.tenancy` pins a verified identity to tenant and epoch over GraphQL, REST, Zig and C; spoofed header, ambiguous claim, suspended member, admin secret, unavailable directory and stale epoch refused with the only connection held. Planted bypasses fail the tests. One database holds one tenant: shared targets, per-tenant routing and the model lock are G2.11/G3.22. No membership selection by header; management `/query` off with tenants. CI not run",
+   "lesson": "Without mandatory predicates, a shared target would leak; refuse it.",
+   "link": "../../src/engine/tenancy.zig",
+   "id": "G1.13"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

@@ -36,6 +36,10 @@ pub const Config = struct {
     /// Handlers on the public listener. Engine paths are reserved.
     routes: []const Route = &.{},
     services: []const Service = &.{},
+    /// Membership and placement. Null reads the manifest at
+    /// `PG_GQL_TENANCY_PATH`, if set. Needs JWT, and every application request
+    /// is then pinned to the tenant this server's database holds.
+    tenancy: ?pg_gql.engine.Tenancy = null,
     /// False opens no GraphQL endpoint.
     graphql: bool = true,
     /// `PG_GQL_*` settings; null reads the process environment. Must outlive
@@ -101,6 +105,7 @@ pub const Server = struct {
     pool: pg_gql.pg_wire.Pool,
     project: pg_gql.engine.Project = undefined,
     metrics: @import("metrics.zig").Metrics = .{},
+    tenancy: pg_gql.engine.Tenancy = undefined,
     context: routes.ServerContext = undefined,
     management_context: routes.ServerContext = undefined,
     services_started: usize = 0,
@@ -257,6 +262,16 @@ pub const Server = struct {
             if (role.claim_names.count() != 0) return error.AnonymousRoleRequiresSessionClaims;
             break :blk role;
         } else null;
+        const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
+            const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1024 * 1024));
+            break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);
+        } else null;
+        if (tenancy) |value| {
+            if (jwt == null) return error.TenancyRequiresJwt;
+            if (anonymous_role != null) return error.TenancyRefusesAnonymous;
+            self.tenancy = value;
+            self.project.model.requires_tenant = true;
+        }
         if (export_path.len != 0) {
             const json = try pg_gql.schema.snapshot.serialize(a, rows, &self.project.model);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
@@ -277,6 +292,7 @@ pub const Server = struct {
             .roles = roles,
             .commands = self.project.commands,
             .routes = app.routes,
+            .tenancy = if (tenancy != null) &self.tenancy else null,
             .graphql = app.graphql,
             .anonymous_role = anonymous_role,
             .jwt = jwt,

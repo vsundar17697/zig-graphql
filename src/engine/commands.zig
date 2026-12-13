@@ -71,6 +71,8 @@ pub const Context = struct {
     project: Surface,
     session: ?Session,
     state: ?*anyopaque,
+    /// The pinned tenant. Raw SQL must scope itself to it.
+    tenant: ?[]const u8,
     output: std.json.ObjectMap = .empty,
     rejection: ?[]const u8 = null,
 
@@ -326,6 +328,8 @@ pub fn publish(
 pub const Session = struct {
     role: *const Role,
     claims: Claims,
+    /// Set by `tenancy.pin`. Required when the project has tenants.
+    tenant: ?@import("tenancy.zig").Pinned = null,
 };
 
 fn authorize(published: *const Published, session: ?Session) error{CommandDenied}!void {
@@ -418,6 +422,7 @@ pub const Invocation = struct {
         session: ?Session,
         project: Surface,
     ) ![]const executor.Procedure {
+        if (project.model.requires_tenant and (session == null or session.?.tenant == null)) return error.TenantRequired;
         var procedures: std.ArrayListUnmanaged(executor.Procedure) = .empty;
         for (operations) |operation| {
             const published = commands.find(operation.name) orelse continue;
@@ -445,6 +450,7 @@ pub const Invocation = struct {
             .transaction = transaction,
             .project = binding.project,
             .session = binding.session,
+            .tenant = if (binding.session) |session| if (session.tenant) |pinned| pinned.id else null else null,
             .state = command.state,
         };
         const outcome = command.run(&context);

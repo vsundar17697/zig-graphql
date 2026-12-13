@@ -89,6 +89,10 @@ fn portOf(running: *const server.Server) u16 {
 
 /// One request, returning the whole response.
 fn send(a: std.mem.Allocator, io: std.Io, port: u16, method: []const u8, path: []const u8, body: []const u8) ![]u8 {
+    return exchange(a, io, port, method, path, "x-hasura-admin-secret: app-secret\r\n", body);
+}
+
+fn exchange(a: std.mem.Allocator, io: std.Io, port: u16, method: []const u8, path: []const u8, headers: []const u8, body: []const u8) ![]u8 {
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
     const stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
@@ -96,8 +100,8 @@ fn send(a: std.mem.Allocator, io: std.Io, port: u16, method: []const u8, path: [
     var writer = stream.writer(io, &write_buffer);
     try writer.interface.print(
         "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\n" ++
-            "x-hasura-admin-secret: app-secret\r\nContent-Length: {d}\r\n\r\n{s}",
-        .{ method, path, body.len, body },
+            "{s}Content-Length: {d}\r\n\r\n{s}",
+        .{ method, path, headers, body.len, body },
     );
     try writer.interface.flush();
     var read_buffer: [1024]u8 = undefined;
@@ -251,4 +255,124 @@ test "lifecycle: a REST-only application opens no GraphQL endpoint" {
     try expectContains(try send(a, io, port, "POST", "/v1/graphql", "{\"query\":\"{__typename}\"}"), "404 Not Found");
     try expectContains(try send(a, io, port, "GET", "/api/v1/calls", ""), "405 Method Not Allowed");
     try std.testing.expectEqual(@as(i64, 1), probe.calls);
+}
+
+const jwt_key = "test-signing-key-of-32-bytes-or-more";
+
+fn token(a: std.mem.Allocator, subject: []const u8, extra_claims: []const u8) ![]u8 {
+    const encoder = std.base64.url_safe_no_pad.Encoder;
+    const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
+    const payload = try std.fmt.allocPrint(a,
+        \\{{"iss":"idp","aud":"shop","sub":"{s}","exp":4102444800,"https://hasura.io/jwt/claims":{{"x-hasura-default-role":"member","x-hasura-allowed-roles":["member"]{s}}}}}
+    , .{ subject, extra_claims });
+    var signing: std.ArrayListUnmanaged(u8) = .empty;
+    for ([_][]const u8{ "{\"alg\":\"HS256\"}", payload }, 0..) |part, index| {
+        const encoded = try a.alloc(u8, encoder.calcSize(part.len));
+        if (index != 0) try signing.append(a, '.');
+        try signing.appendSlice(a, encoder.encode(encoded, part));
+    }
+    var mac: [Hmac.mac_length]u8 = undefined;
+    Hmac.create(&mac, signing.items, jwt_key);
+    var signature: [encoder.calcSize(Hmac.mac_length)]u8 = undefined;
+    return std.fmt.allocPrint(a, "{s}.{s}", .{ signing.items, encoder.encode(&signature, &mac) });
+}
+
+/// A directory that can be switched off.
+const Outage = struct {
+    inner: engine.tenancy.Directory,
+    down: std.atomic.Value(bool) = .init(false),
+
+    fn resolve(context: *anyopaque, arena: std.mem.Allocator, query: engine.tenancy.Query) engine.tenancy.ResolveError!engine.tenancy.Placement {
+        const self: *Outage = @ptrCast(@alignCast(context));
+        if (self.down.load(.acquire)) return error.Unavailable;
+        return self.inner.resolveFn(self.inner.context, arena, query);
+    }
+};
+
+fn whoami(ctx: *engine.Context) anyerror!void {
+    try ctx.set("tenant", .{ .string = ctx.tenant.? });
+}
+
+test "tenancy: only a pinned member reaches a connection, over every HTTP binding" {
+    const allocator = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var threaded: std.Io.Threaded = .init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "metadata.json", .data =
+        \\{"version":1,"tables":["artist"],"roles":[{"name":"member","select":[{"collection":"artist","columns":["artist_id","name"]}]}]}
+    });
+    var env = try environment(a, "0");
+    _ = env.swapRemove("PG_GQL_TRACKED_TABLES");
+    try env.put(a, "PG_GQL_METADATA_FILE", try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/metadata.json", .{tmp.sub_path}));
+    try env.put(a, "PG_GQL_JWT_HS256_KEY", jwt_key);
+    try env.put(a, "PG_GQL_JWT_ISSUER", "idp");
+    try env.put(a, "PG_GQL_JWT_AUDIENCE", "shop");
+    try env.put(a, "PG_GQL_POOL_SIZE", "1");
+    try env.put(a, "PG_GQL_POOL_WAIT_MS", "100");
+
+    var tenancy = try engine.tenancy.Manifest.parse(a,
+        \\{"project":"shop","serves":"north","tenants":[{"id":"north","target":"db-n","epoch":1}],
+        \\ "members":[{"issuer":"idp","subject":"ann","tenant":"north","roles":["member"]},
+        \\            {"issuer":"idp","subject":"sus","tenant":"north","roles":["member"],"suspended":true}]}
+    );
+    var outage: Outage = .{ .inner = tenancy.directory };
+    tenancy.directory = .{ .context = &outage, .resolveFn = Outage.resolve };
+
+    // Tenants need a verifiable identity.
+    var unsigned = try environment(a, "0");
+    try std.testing.expectError(error.TenancyRequiresJwt, server.Server.start(allocator, .{ .environment = &unsigned, .tenancy = tenancy }));
+
+    const running = (try server.Server.start(allocator, .{
+        .environment = &env,
+        .tenancy = tenancy,
+        .modules = &.{.{ .id = "who", .commands = &.{.{
+            .name = "whoami",
+            .result = &.{.{ .name = "tenant", .type = .String }},
+            .roles = &.{"member"},
+            .rest = .{ .path = "/api/v1/whoami" },
+            .run = whoami,
+        }} }},
+    })).?;
+    defer running.stop();
+    const port = portOf(running);
+    const ann = try token(a, "ann", "");
+    const read = "{\"query\":\"{artist(limit:1){name}}\"}";
+    const who = "{\"query\":\"mutation{whoami{tenant}}\"}";
+
+    try expectContains(try sendBearer(a, io, port, "/graphql", ann, read), "\"artist\"");
+    try expectContains(try sendBearer(a, io, port, "/graphql", ann, who), "\"tenant\":\"north\"");
+    try expectContains(try sendBearer(a, io, port, "/api/v1/whoami", ann, "{}"), "{\"tenant\":\"north\"}");
+
+    // With the only connection taken, a refusal still answers at once.
+    var lease = try running.pool.acquire(io);
+    defer lease.release(io);
+    const Refusal = struct { token: []const u8, status: []const u8 };
+    for ([_]Refusal{
+        .{ .token = try token(a, "sus", ""), .status = "403 Forbidden" },
+        .{ .token = try token(a, "nobody", ""), .status = "403 Forbidden" },
+        .{ .token = try token(a, "ann", ",\"x-hasura-tenant-id\":\"south\""), .status = "403 Forbidden" },
+        .{ .token = try token(a, "ann", ",\"x-hasura-tenant-id\":[\"north\"]"), .status = "403 Forbidden" },
+        .{ .token = try token(a, "", ""), .status = "401 Unauthorized" },
+    }) |refusal| {
+        try expectContains(try sendBearer(a, io, port, "/graphql", refusal.token, read), refusal.status);
+        try expectContains(try sendBearer(a, io, port, "/api/v1/whoami", refusal.token, "{}"), refusal.status);
+    }
+    // An admin secret, with or without headers naming a tenant, is no member.
+    try expectContains(try send(a, io, port, "POST", "/graphql", read), "401 Unauthorized");
+    try expectContains(try send(a, io, port, "POST", "/api/v1/whoami", "{}"), "401 Unauthorized");
+    outage.down.store(true, .release);
+    try expectContains(try sendBearer(a, io, port, "/graphql", ann, read), "503 Service Unavailable");
+    try expectContains(try sendBearer(a, io, port, "/api/v1/whoami", ann, "{}"), "tenant_unavailable");
+}
+
+/// A bearer request that also claims another tenant in a header.
+fn sendBearer(a: std.mem.Allocator, io: std.Io, port: u16, path: []const u8, bearer: []const u8, body: []const u8) ![]u8 {
+    const headers = try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\nx-hasura-tenant-id: south\r\n", .{bearer});
+    return exchange(a, io, port, "POST", path, headers, body);
 }

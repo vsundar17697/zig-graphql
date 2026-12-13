@@ -113,6 +113,8 @@ pub const Collection = struct {
 /// This sidesteps fine-grained ownership tracking for a data structure whose
 /// entire lifecycle is "build once, read many times, discard as a whole."
 pub const SchemaModel = struct {
+    /// Plans and commands are refused without a session pinned to a tenant.
+    requires_tenant: bool = false,
     scalar_types: std.StringHashMapUnmanaged(ScalarType) = .{},
     object_types: std.StringHashMapUnmanaged(ObjectType) = .{},
     collections: std.StringHashMapUnmanaged(Collection) = .{},

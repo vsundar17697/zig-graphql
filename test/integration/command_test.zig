@@ -149,6 +149,16 @@ test "commands: grants apply to their CRUD, and no failure leaves a write" {
     try std.testing.expect(conn.isIdle());
     try std.testing.expectEqual(@as(usize, 2), try count(observer));
 
+    // With tenants, the typed binding needs a pinned session.
+    project.model.requires_tenant = true;
+    try std.testing.expectError(error.TenantRequired, engine.call(std.testing.allocator, conn, &project, &invocation, "peek", .empty, session));
+    try std.testing.expectError(error.TenantRequired, engine.call(std.testing.allocator, conn, &project, &invocation, "peek", .empty, null));
+    var pinned = session;
+    pinned.tenant = .{ .id = "north", .epoch = 1, .valid_ms = 10_000 };
+    var tenanted = try engine.call(std.testing.allocator, conn, &project, &invocation, "peek", .empty, pinned);
+    tenanted.deinit();
+    project.model.requires_tenant = false;
+
     conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 200;
     try std.testing.expectError(error.DeadlineExceeded, call(a, conn, &project, "mutation{slow{seen}}"));
     try std.testing.expectEqual(@as(usize, 2), try count(observer));

@@ -13,6 +13,7 @@ pub const Config = struct {
 pub const Session = struct {
     role: []const u8,
     claims: std.json.ObjectMap,
+    subject: ?[]const u8 = null,
 };
 
 pub const Error = std.mem.Allocator.Error || error{ InvalidToken, InvalidRole };
@@ -71,7 +72,8 @@ pub fn verify(
     if (!default_allowed) return error.InvalidToken;
     if (!selected_allowed or std.mem.eql(u8, selected, "admin")) return error.InvalidRole;
 
-    return .{ .role = selected, .claims = claims };
+    const subject: ?[]const u8 = if (payload.get("sub")) |value| if (value == .string) value.string else null else null;
+    return .{ .role = selected, .claims = claims, .subject = subject };
 }
 
 fn matchesAudience(aud: std.json.Value, expected: []const u8) bool {
