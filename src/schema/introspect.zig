@@ -372,8 +372,7 @@ fn buildPendingRelationships(allocator: std.mem.Allocator, grouped: []const Grou
 
 /// Resolves naming collisions and inserts every relationship into `schema`.
 /// A `preferred_name` collision (with a column of the owning object type, or
-/// with another relationship being added to the same collection in this same
-/// call) falls back to `qualified_name` if one exists; a collision there, or
+/// with another relationship wanting it on the same collection) falls back to `qualified_name` if one exists; a collision there, or
 /// a `preferred_name` collision with no fallback available (the reverse
 /// direction), is a hard `Error.DuplicateRelationshipName` -- silently
 /// overwriting or dropping a relationship would be worse than refusing to
@@ -391,17 +390,21 @@ fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pe
         const collection_name = entry.key_ptr.*;
         const object_type = schema.object_types.get(collection_name);
         var chosen_names: std.StringHashMapUnmanaged(void) = .{};
+        // A short name two keys want goes to neither: handing it to whichever
+        // sorts first would let a new constraint repoint an existing grant.
+        var wanted: std.StringHashMapUnmanaged(u32) = .{};
+        for (entry.value_ptr.items) |p| {
+            const count = try wanted.getOrPutValue(allocator, p.preferred_name, 0);
+            count.value_ptr.* += 1;
+        }
 
         for (entry.value_ptr.items) |p| {
             var name = p.preferred_name;
-            var collides = (object_type != null and object_type.?.fields.contains(name)) or chosen_names.contains(name);
-            if (collides) {
-                if (p.qualified_name) |qualified| {
-                    name = qualified;
-                    collides = (object_type != null and object_type.?.fields.contains(name)) or chosen_names.contains(name);
-                }
+            if ((object_type != null and object_type.?.fields.contains(name)) or wanted.get(name).? > 1) {
+                name = p.qualified_name orelse return Error.DuplicateRelationshipName;
             }
-            if (collides) return Error.DuplicateRelationshipName;
+            if ((object_type != null and object_type.?.fields.contains(name)) or chosen_names.contains(name))
+                return Error.DuplicateRelationshipName;
 
             try chosen_names.put(allocator, name, {});
 

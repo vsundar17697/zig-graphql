@@ -2,7 +2,7 @@ const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 
-pub const Error = std.mem.Allocator.Error || schema.ProcedureError || error{DuplicateGraphQLTypeName};
+pub const Error = std.mem.Allocator.Error || schema.ProcedureError || error{ DuplicateGraphQLTypeName, DuplicateGraphQLFieldName };
 
 /// A type reference as it appears in a field's type, an argument's type, or
 /// an input field's type -- may be wrapped in NON_NULL and/or LIST any
@@ -68,6 +68,12 @@ pub const TypeSystem = struct {
     fn register(self: *TypeSystem, allocator: std.mem.Allocator, name: []const u8, definition: TypeDef) Error!void {
         const entry = try self.types.getOrPut(allocator, name);
         if (entry.found_existing) return error.DuplicateGraphQLTypeName;
+        // A repeated field would answer with whichever table came first.
+        switch (definition) {
+            .object => |object| try distinct(allocator, object.fields),
+            .input_object => |input| try distinct(allocator, input.fields),
+            else => {},
+        }
         entry.value_ptr.* = definition;
     }
 
@@ -75,6 +81,14 @@ pub const TypeSystem = struct {
         return self.types.get(name);
     }
 };
+
+fn distinct(allocator: std.mem.Allocator, fields: anytype) Error!void {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(allocator);
+    for (fields) |field| {
+        if ((try seen.getOrPut(allocator, field.name)).found_existing) return error.DuplicateGraphQLFieldName;
+    }
+}
 
 fn named(name: []const u8) TypeRef {
     return .{ .named = name };

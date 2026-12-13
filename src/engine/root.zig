@@ -170,3 +170,7 @@ test {
     _ = commands;
     _ = tenancy;
 }
+
+test {
+    _ = @import("drift_test.zig");
+}

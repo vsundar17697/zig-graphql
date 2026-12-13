@@ -32,6 +32,11 @@ INSERT INTO note VALUES (1, 1, 'on ada'), (2, 2, 'on bo'), (3, NULL, 'loose'), (
   (6, 1, 'ada third');
 CREATE TABLE shared (id integer PRIMARY KEY, body text NOT NULL);
 INSERT INTO shared VALUES (1, 'one');
+CREATE TABLE slot (room integer, hour integer, label text NOT NULL, PRIMARY KEY (room, hour));
+CREATE TABLE booking (id integer PRIMARY KEY, room integer NOT NULL, hour integer NOT NULL,
+  FOREIGN KEY (room, hour) REFERENCES slot);
+INSERT INTO slot VALUES (1, 9, 'a'), (1, 10, 'b'), (2, 9, 'c'), (2, 10, 'd');
+INSERT INTO booking VALUES (1, 1, 9), (2, 2, 10), (3, 1, 10);
 """
 
 OWN = {"user_id": {"_eq": "X-Hasura-User-Id"}}
@@ -72,6 +77,15 @@ SOURCE = {"version": 3, "sources": [{
          "insert_permissions": [permission("user", {"columns": ["id", "body"], "check": {}})],
          "update_permissions": [permission("user", {"columns": ["body"], "filter": {}, "check": {}})],
          "delete_permissions": [permission("user", {"filter": {}})]},
+        # A two-column foreign key, followed both ways.
+        {"table": {"schema": "public", "name": "slot"},
+         "array_relationships": [{"name": "bookings", "using": {"foreign_key_constraint_on": {
+             "table": {"schema": "public", "name": "booking"}, "columns": ["room", "hour"]}}}],
+         "select_permissions": [permission("user", {"columns": ["room", "hour", "label"], "filter": {}})]},
+        {"table": {"schema": "public", "name": "booking"},
+         "object_relationships": [{"name": "slot", "using": {"foreign_key_constraint_on": ["room", "hour"]}}],
+         "select_permissions": [permission("user", {"columns": ["id", "room", "hour"],
+                                                    "filter": {"slot": {"label": {"_neq": "d"}}}})]},
     ]}]}
 
 CASES = [
@@ -92,6 +106,8 @@ CASES = [
     "mutation { insert_shared_one(object: {id: ID, body: \"new\"}) { id body } }",
     "mutation { update_shared(where: {}, _set: {body: \"all\"}) { affected_rows } }",
     "{ shared(order_by: {id: asc}) { id body } }",
+    "{ booking(order_by: {id: asc}) { id slot { label } } }",
+    "{ slot(order_by: [{room: asc}, {hour: asc}]) { label bookings(order_by: {id: asc}) { id } } }",
     "mutation { delete_shared(where: {id: {_eq: 1}}) { affected_rows } }",
 ]
 
@@ -230,7 +246,7 @@ def main():
                     refusals.append((user, CASES.index(case)))
                 if answers[0] != answers[1]:
                     differences.append((user, query, answers))
-        rows = [f"SELECT json_agg(t ORDER BY id) FROM {name} t" for name in ("account", "todo", "note", "shared")]
+        rows = [f"SELECT json_agg(t ORDER BY id) FROM {name} t" for name in ("account", "todo", "note", "shared", "booking")]
         for query in rows:
             if psql("hge", query) != psql("zig", query):
                 differences.append(("rows", query, [psql("hge", query), psql("zig", query)]))

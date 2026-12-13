@@ -1067,7 +1067,7 @@ const project = {
     },
     {
      "id": "G2.02",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Catalog and dependencies",
      "test": "Validate keys, relations and names. Untracked changes leave explicit grants unchanged.",
      "edge": "Composite FK, duplicate alias, wildcard grants, missing type."
@@ -1582,6 +1582,14 @@ const project = {
    "lesson": "Recording takes a mutex and never waits for the sink.",
    "link": "../../test/integration/app_test.zig",
    "id": "G1.05"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Drift tests: untracked tables, keys and new columns leave role SDL byte-identical; dropped columns or tables, unreadable types and wildcards stop the start. Fixed three defects the tests reproduced: a second FK on a column silently repointed the short relationship name (and any row filter using it), a mutation root could appear twice, and declared joins accepted incompatible types. Composite FK agrees with v2.50.3 (40 requests). macOS ARM64; CI not run",
+   "lesson": "Never let catalog order pick a name a grant depends on.",
+   "link": "../../src/engine/drift_test.zig",
+   "id": "G2.02"
   },
   {
    "date": "2026-12-13",

@@ -101,15 +101,27 @@ pub fn compileRelationships(arena: std.mem.Allocator, schema: *model.SchemaModel
             .relationship_type = declaration.kind,
         };
         for (declaration.columns) |pair| {
-            if (!source.fields.contains(pair.source) or !target.fields.contains(pair.target)) {
-                return error.UnknownRelationshipColumn;
-            }
+            const from = source.fields.get(pair.source) orelse return error.UnknownRelationshipColumn;
+            const to = target.fields.get(pair.target) orelse return error.UnknownRelationshipColumn;
+            if (!comparable(from.scalar_type, to.scalar_type)) return error.IncompatibleRelationshipColumns;
             const mapping = try relationship.column_mapping.getOrPut(arena, pair.source);
             if (mapping.found_existing) return error.DuplicateRelationshipColumn;
             mapping.value_ptr.* = pair.target;
         }
         try relationships.value_ptr.put(arena, declaration.name, relationship);
     }
+}
+
+/// Whether PostgreSQL can join the two without a cast.
+fn comparable(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b) or (numberScalar(a) and numberScalar(b));
+}
+
+fn numberScalar(name: []const u8) bool {
+    for ([_][]const u8{ "Int", "bigint", "numeric", "Float" }) |number| {
+        if (std.mem.eql(u8, name, number)) return true;
+    }
+    return false;
 }
 
 fn validGraphQLName(name: []const u8) bool {

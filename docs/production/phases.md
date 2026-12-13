@@ -57,7 +57,7 @@ Compile Hasura projects into immutable, reviewable revisions.
 | ID | State | Feature | Acceptance | Edge cases |
 |---|---|---|---|---|
 | G2.01 | Verified | v2 import · C1 | Load JSON and split YAML. Classify every path. Block unsupported permissions and scheduled jobs. | Include cycles, unknown keys, env references, partial import. |
-| G2.02 | Planned | Catalog and dependencies | Validate keys, relations and names. Untracked changes leave explicit grants unchanged. | Composite FK, duplicate alias, wildcard grants, missing type. |
+| G2.02 | Verified | Catalog and dependencies | Validate keys, relations and names. Untracked changes leave explicit grants unchanged. | Composite FK, duplicate alias, wildcard grants, missing type. |
 | G2.03 | Planned | Reproducible bundles | Same inputs yield identical role SDL, policy and bundle hashes across hosts. | Map order, local OIDs, secret rotation, ordered mutations. |
 | G2.04 | Planned | Revision activation | Stale apply conflicts. Invalid candidate leaves prior generation active. Bound old generations. | Concurrent publishers, slow reader, revoked role, drift. |
 | G2.05 | Planned | Agent CLI · C3 | Describe, plan, test, apply, export and revert by revision. JSON diagnostics identify changed paths. | Repeated apply, stale page token, restricted caller. |
