@@ -12,6 +12,7 @@ pub const QueryResult = connection.QueryResult;
 pub const Row = connection.Row;
 pub const Error = connection.Error;
 pub const Pool = pool.Pool;
+pub const PoolOf = pool.PoolOf;
 pub const monotonicMs = connection.monotonicMs;
 
 test {

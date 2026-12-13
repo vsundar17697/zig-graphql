@@ -1000,14 +1000,14 @@ const project = {
     },
     {
      "id": "G1.07",
-     "state": "Next",
+     "state": "Verified",
      "name": "Deterministic simulator",
      "test": "Replay a recorded seed. After faults stop, all leases return or close.",
      "edge": "Clock advance, duplicate completions, cancelled borrower."
     },
     {
      "id": "G1.08",
-     "state": "Planned",
+     "state": "Next",
      "name": "Embedded API",
      "test": "External Zig and C programs run nested reads, filtered writes and denials. Publish ownership rules.",
      "edge": "Two engines, concurrent callers, early host shutdown."
@@ -1551,6 +1551,14 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "The real pool and runMutation run against a fake database and clock: 300 seeds, ten fault classes, clock jumps, abandoned transactions, duplicate releases; a cancelled waiter is a threaded test. Planted bugs (dirty reuse, no release guard, lost COMMIT as rejected) each fail. A second release now does nothing. No trace shrinking; reads, generations and events are not simulated",
+   "lesson": "Count resources and writes in the fake, never from the pool.",
+   "link": "../../test/sim/pool_transaction.zig",
+   "id": "G1.07"
+  },
   {
    "date": "2026-12-13",
    "kind": "Evidence",

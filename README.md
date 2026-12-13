@@ -73,6 +73,7 @@ zig version            # should match .zig-version (0.17.1)
 zig build              # builds the library, the C ABI shared library, and pg-gql-server
 zig build test         # fast unit tests, pure logic only, no Docker/network required
 zig build test -Doptimize=safe  # optimized tests with safety checks
+zig build sim -Dsim-seed=7  # replay one simulated pool/transaction run
 zig build test --fuzz=200K -Dfuzz  # bounded LLVM fuzz run
 docker compose up -d --wait
 zig build test-integration   # Postgres-backed integration tests

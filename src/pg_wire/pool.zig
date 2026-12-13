@@ -1,7 +1,7 @@
 const std = @import("std");
 const connection_mod = @import("connection.zig");
 
-const Connection = connection_mod.Connection;
+pub const Pool = PoolOf(connection_mod.Connection);
 
 /// A fixed-size pool of `*Connection`, matching `Connection.connect`'s
 /// heap-allocated handle API -- a stable address keeps outstanding leases
@@ -22,196 +22,208 @@ const Connection = connection_mod.Connection;
 /// instance, so every `acquire`/lease-`release` call passes whichever `io`
 /// belongs to the calling thread. The underlying futex-based state is shared
 /// across all of them regardless of which `Io` instance issued a given call.
-pub const Pool = struct {
-    const ping_timeout_ms = 2 * std.time.ms_per_s;
-    allocator: std.mem.Allocator,
-    options: Connection.Options,
-    max: usize,
-    /// Recycle a connection older than this on acquire, regardless of
-    /// health -- bounds the blast radius of server-side per-connection state
-    /// (and, before milestone 6's TLS work is complete, of anything a
-    /// long-lived session accumulates). Overridable after `init`.
-    max_lifetime_ms: i64 = 30 * std.time.ms_per_min,
-    /// Ping a connection on acquire only if it has sat idle longer than
-    /// this; fresher connections are handed out unpinged. Overridable
-    /// after `init`.
-    validate_after_idle_ms: i64 = 30 * std.time.ms_per_s,
-    /// Longest a caller waits for a slot before `error.PoolTimeout`.
-    acquire_timeout_ms: i64 = 5 * std.time.ms_per_s,
-    mutex: std.Io.Mutex = .init,
-    cond: std.Io.Condition = .init,
-    idle: std.ArrayListUnmanaged(Idle) = .empty,
-    open_count: usize = 0,
-    waiting: usize = 0,
+///
+/// Generic over the connection so the deterministic simulator
+/// (test/sim) runs this code against a fake database and clock.
+pub fn PoolOf(comptime Conn: type) type {
+    return struct {
+        const Self = @This();
 
-    pub const Stats = struct {
-        capacity: usize,
-        idle: usize,
-        reserved: usize,
-        waiting: usize,
-    };
+        const ping_timeout_ms = 2 * std.time.ms_per_s;
+        allocator: std.mem.Allocator,
+        options: Conn.Options,
+        max: usize,
+        /// Recycle a connection older than this on acquire, regardless of
+        /// health -- bounds the blast radius of server-side per-connection state
+        /// (and, before milestone 6's TLS work is complete, of anything a
+        /// long-lived session accumulates). Overridable after `init`.
+        max_lifetime_ms: i64 = 30 * std.time.ms_per_min,
+        /// Ping a connection on acquire only if it has sat idle longer than
+        /// this; fresher connections are handed out unpinged. Overridable
+        /// after `init`.
+        validate_after_idle_ms: i64 = 30 * std.time.ms_per_s,
+        /// Longest a caller waits for a slot before `error.PoolTimeout`.
+        acquire_timeout_ms: i64 = 5 * std.time.ms_per_s,
+        mutex: std.Io.Mutex = .init,
+        cond: std.Io.Condition = .init,
+        idle: std.ArrayListUnmanaged(Idle) = .empty,
+        open_count: usize = 0,
+        waiting: usize = 0,
 
-    /// Counts checked-out connections and in-progress connection setup as reserved.
-    pub fn stats(self: *Pool, io: std.Io) std.Io.Cancelable!Stats {
-        try self.mutex.lock(io);
-        defer self.mutex.unlock(io);
-        return .{
-            .capacity = self.max,
-            .idle = self.idle.items.len,
-            .reserved = self.open_count - self.idle.items.len,
-            .waiting = self.waiting,
+        pub const Stats = struct {
+            capacity: usize,
+            idle: usize,
+            reserved: usize,
+            waiting: usize,
         };
-    }
 
-    const Idle = struct {
-        conn: *Connection,
-        idle_since_ms: i64,
-    };
-
-    pub fn init(allocator: std.mem.Allocator, options: Connection.Options, max: usize) Pool {
-        return .{ .allocator = allocator, .options = options, .max = max };
-    }
-
-    /// Closes every idle connection. Leases still outstanding when this is
-    /// called are the caller's bug, not something this guards against --
-    /// matches every other resource in this codebase (e.g. `Connection`
-    /// itself has no use-after-close protection).
-    pub fn deinit(self: *Pool) void {
-        for (self.idle.items) |entry| entry.conn.close();
-        self.idle.deinit(self.allocator);
-    }
-
-    /// A checked-out connection. The caller must call `release` exactly
-    /// once, setting `broken = true` first if any operation on `conn`
-    /// returned a transport-level error -- see `markBrokenUnless`'s doc
-    /// comment for exactly which errors count.
-    pub const Lease = struct {
-        pool: *Pool,
-        conn: *Connection,
-        broken: bool = false,
-
-        /// A connection is safe to return to the idle pool after an
-        /// `error.ServerError` (a healthy connection correctly reporting a
-        /// SQL-level failure -- libpq resyncs after errors, which is exactly
-        /// what makes this true) but not after anything else: a
-        /// transport-level error means the connection's protocol state is
-        /// unknown, so this pool deliberately does not attempt to
-        /// distinguish "probably still fine" from "definitely broken"
-        /// beyond that one case -- closing and reconnecting is cheap;
-        /// silently reusing a corrupted connection for the next request is
-        /// not. OR's into `broken` rather than overwriting it -- safe to
-        /// call once per operation on a lease shared across several
-        /// operations (e.g. one `/graphql` request's several root fields);
-        /// once broken, stays broken regardless of what a later, unrelated
-        /// operation on the same lease reports.
-        pub fn markBrokenUnless(self: *Lease, err: anyerror) void {
-            self.broken = self.broken or (err != error.ServerError and err != error.ResultTooLarge);
+        /// Counts checked-out connections and in-progress connection setup as reserved.
+        pub fn stats(self: *Self, io: std.Io) std.Io.Cancelable!Stats {
+            try self.mutex.lock(io);
+            defer self.mutex.unlock(io);
+            return .{
+                .capacity = self.max,
+                .idle = self.idle.items.len,
+                .reserved = self.open_count - self.idle.items.len,
+                .waiting = self.waiting,
+            };
         }
 
-        pub fn release(self: *Lease, io: std.Io) void {
-            self.pool.releaseConnection(io, self.conn, self.broken);
+        const Idle = struct {
+            conn: *Conn,
+            idle_since_ms: i64,
+        };
+
+        pub fn init(allocator: std.mem.Allocator, options: Conn.Options, max: usize) Self {
+            return .{ .allocator = allocator, .options = options, .max = max };
         }
-    };
 
-    /// Blocks (without holding the pool lock across the blocking I/O) until
-    /// a connection is available: an idle one is handed out immediately --
-    /// after passing the staleness policy above -- otherwise, if
-    /// `open_count < max`, a new one is dialed; otherwise this waits on
-    /// `cond` for a release.
-    pub fn acquire(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!Lease {
-        return (try self.acquireInternal(io, true)).?;
-    }
+        /// Closes every idle connection. Leases still outstanding when this is
+        /// called are the caller's bug, not something this guards against --
+        /// matches every other resource in this codebase (e.g. `Connection`
+        /// itself has no use-after-close protection).
+        pub fn deinit(self: *Self) void {
+            for (self.idle.items) |entry| entry.conn.close();
+            self.idle.deinit(self.allocator);
+        }
 
-    /// Returns null when all slots are in use. A reserved slot can still
-    /// require connection validation or a new connection.
-    pub fn acquireIfAvailable(self: *Pool, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
-        return self.acquireInternal(io, false);
-    }
+        /// A checked-out connection. The caller must call `release` exactly
+        /// once, setting `broken = true` first if any operation on `conn`
+        /// returned a transport-level error -- see `markBrokenUnless`'s doc
+        /// comment for exactly which errors count.
+        pub const Lease = struct {
+            pool: *Self,
+            conn: *Conn,
+            broken: bool = false,
+            released: bool = false,
 
-    fn acquireInternal(self: *Pool, io: std.Io, wait: bool) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
-        const deadline = (std.Io.Timeout{ .duration = .{
-            .raw = .fromMilliseconds(self.acquire_timeout_ms),
-            .clock = .awake,
-        } }).toDeadline(io);
-        try self.mutex.lock(io);
-        while (true) {
-            if (self.idle.pop()) |entry| {
-                self.mutex.unlock(io);
-                if (self.validateOutsideLock(entry)) return Lease{ .pool = self, .conn = entry.conn };
-                // Stale or dead: already closed; give back its capacity and
-                // go around again (this thread will typically consume that
-                // capacity itself by dialing fresh).
-                self.mutex.lockUncancelable(io);
-                self.open_count -= 1;
-                continue;
+            /// A connection is safe to return to the idle pool after an
+            /// `error.ServerError` (a healthy connection correctly reporting a
+            /// SQL-level failure -- libpq resyncs after errors, which is exactly
+            /// what makes this true) but not after anything else: a
+            /// transport-level error means the connection's protocol state is
+            /// unknown, so this pool deliberately does not attempt to
+            /// distinguish "probably still fine" from "definitely broken"
+            /// beyond that one case -- closing and reconnecting is cheap;
+            /// silently reusing a corrupted connection for the next request is
+            /// not. OR's into `broken` rather than overwriting it -- safe to
+            /// call once per operation on a lease shared across several
+            /// operations (e.g. one `/graphql` request's several root fields);
+            /// once broken, stays broken regardless of what a later, unrelated
+            /// operation on the same lease reports.
+            pub fn markBrokenUnless(self: *Lease, err: anyerror) void {
+                self.broken = self.broken or (err != error.ServerError and err != error.ResultTooLarge);
             }
-            if (self.open_count < self.max) {
-                self.open_count += 1;
-                self.mutex.unlock(io);
-                const conn = Connection.connect(self.allocator, self.options) catch |err| {
+
+            /// A repeated completion for the same lease does nothing: the
+            /// connection may already belong to another borrower.
+            pub fn release(self: *Lease, io: std.Io) void {
+                if (self.released) return;
+                self.released = true;
+                self.pool.releaseConnection(io, self.conn, self.broken);
+            }
+        };
+
+        /// Blocks (without holding the pool lock across the blocking I/O) until
+        /// a connection is available: an idle one is handed out immediately --
+        /// after passing the staleness policy above -- otherwise, if
+        /// `open_count < max`, a new one is dialed; otherwise this waits on
+        /// `cond` for a release.
+        pub fn acquire(self: *Self, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!Lease {
+            return (try self.acquireInternal(io, true)).?;
+        }
+
+        /// Returns null when all slots are in use. A reserved slot can still
+        /// require connection validation or a new connection.
+        pub fn acquireIfAvailable(self: *Self, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
+            return self.acquireInternal(io, false);
+        }
+
+        fn acquireInternal(self: *Self, io: std.Io, wait: bool) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
+            const deadline = (std.Io.Timeout{ .duration = .{
+                .raw = .fromMilliseconds(self.acquire_timeout_ms),
+                .clock = .awake,
+            } }).toDeadline(io);
+            try self.mutex.lock(io);
+            while (true) {
+                if (self.idle.pop()) |entry| {
+                    self.mutex.unlock(io);
+                    if (self.validateOutsideLock(entry)) return Lease{ .pool = self, .conn = entry.conn };
+                    // Stale or dead: already closed; give back its capacity and
+                    // go around again (this thread will typically consume that
+                    // capacity itself by dialing fresh).
                     self.mutex.lockUncancelable(io);
                     self.open_count -= 1;
-                    self.cond.signal(io);
+                    continue;
+                }
+                if (self.open_count < self.max) {
+                    self.open_count += 1;
                     self.mutex.unlock(io);
-                    return err;
+                    const conn = Conn.connect(self.allocator, self.options) catch |err| {
+                        self.mutex.lockUncancelable(io);
+                        self.open_count -= 1;
+                        self.cond.signal(io);
+                        self.mutex.unlock(io);
+                        return err;
+                    };
+                    return Lease{ .pool = self, .conn = conn };
+                }
+                if (!wait) {
+                    self.mutex.unlock(io);
+                    return null;
+                }
+                self.waiting += 1;
+                const result = self.cond.waitTimeout(io, &self.mutex, deadline);
+                self.waiting -= 1;
+                result catch |err| {
+                    self.mutex.unlock(io);
+                    return switch (err) {
+                        error.Timeout => error.PoolTimeout,
+                        error.Canceled => error.Canceled,
+                    };
                 };
-                return Lease{ .pool = self, .conn = conn };
             }
-            if (!wait) {
-                self.mutex.unlock(io);
-                return null;
-            }
-            self.waiting += 1;
-            const result = self.cond.waitTimeout(io, &self.mutex, deadline);
-            self.waiting -= 1;
-            result catch |err| {
-                self.mutex.unlock(io);
-                return switch (err) {
-                    error.Timeout => error.PoolTimeout,
-                    error.Canceled => error.Canceled,
-                };
-            };
         }
-    }
 
-    /// True if the idle connection may be handed out; closes it and returns
-    /// false otherwise. Runs without the pool lock -- the ping is a network
-    /// round trip.
-    fn validateOutsideLock(self: *Pool, entry: Idle) bool {
-        const now = connection_mod.monotonicMs();
-        const expired = now - entry.conn.created_ms > self.max_lifetime_ms;
-        const needs_ping = now - entry.idle_since_ms > self.validate_after_idle_ms;
-        entry.conn.deadline_ms = now + ping_timeout_ms;
-        const usable = !expired and (!needs_ping or entry.conn.ping());
-        entry.conn.deadline_ms = null;
-        if (usable) return true;
-        entry.conn.close();
-        return false;
-    }
+        /// True if the idle connection may be handed out; closes it and returns
+        /// false otherwise. Runs without the pool lock -- the ping is a network
+        /// round trip.
+        fn validateOutsideLock(self: *Self, entry: Idle) bool {
+            const now = Conn.now();
+            const expired = now - entry.conn.created_ms > self.max_lifetime_ms;
+            const needs_ping = now - entry.idle_since_ms > self.validate_after_idle_ms;
+            entry.conn.deadline_ms = now + ping_timeout_ms;
+            const usable = !expired and (!needs_ping or entry.conn.ping());
+            entry.conn.deadline_ms = null;
+            if (usable) return true;
+            entry.conn.close();
+            return false;
+        }
 
-    fn releaseConnection(self: *Pool, io: std.Io, conn: *Connection, broken: bool) void {
-        // A lease returned mid-transaction or with a dead socket is never
-        // reused, whatever error the borrower reported.
-        const discard = broken or !conn.isIdle();
-        conn.deadline_ms = null;
-        conn.row_budget = null;
-        self.mutex.lockUncancelable(io);
-        defer self.mutex.unlock(io);
+        fn releaseConnection(self: *Self, io: std.Io, conn: *Conn, broken: bool) void {
+            // A lease returned mid-transaction or with a dead socket is never
+            // reused, whatever error the borrower reported.
+            const discard = broken or !conn.isIdle();
+            conn.deadline_ms = null;
+            conn.row_budget = null;
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
 
-        if (discard) {
-            conn.close();
-            self.open_count -= 1;
-        } else {
-            self.idle.append(self.allocator, .{
-                .conn = conn,
-                .idle_since_ms = connection_mod.monotonicMs(),
-            }) catch {
-                // Can't grow the idle list -- closing rather than leaking
-                // the connection is the safe default under OOM.
+            if (discard) {
                 conn.close();
                 self.open_count -= 1;
-            };
+            } else {
+                self.idle.append(self.allocator, .{
+                    .conn = conn,
+                    .idle_since_ms = Conn.now(),
+                }) catch {
+                    // Can't grow the idle list -- closing rather than leaking
+                    // the connection is the safe default under OOM.
+                    conn.close();
+                    self.open_count -= 1;
+                };
+            }
+            self.cond.signal(io);
         }
-        self.cond.signal(io);
-    }
-};
+    };
+}

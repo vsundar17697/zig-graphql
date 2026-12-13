@@ -189,6 +189,22 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
 
+    // --- Simulator: the real pool and transaction code against a fake database
+    //     and clock, from recorded seeds. Part of `zig build test`. ---
+
+    const sim_options = b.addOptions();
+    sim_options.addOption(?u64, "seed", b.option(u64, "sim-seed", "Replay one simulator seed and print its trace"));
+    const sim_mod = b.createModule(.{
+        .root_source_file = b.path("test/sim/pool_transaction.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},
+    });
+    sim_mod.addOptions("sim_options", sim_options);
+    const sim_test = b.addRunArtifact(b.addTest(.{ .root_module = sim_mod }));
+    test_step.dependOn(&sim_test.step);
+    b.step("sim", "Run the deterministic simulator (-Dsim-seed=N replays one)").dependOn(&sim_test.step);
+
     // --- Integration tests: require `docker compose up -d --wait` first. Separate step
     //     so the default `test` step never touches Docker or the network. ---
 

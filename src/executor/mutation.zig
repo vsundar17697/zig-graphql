@@ -51,7 +51,7 @@ fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationReques
 /// can roll back on any error this raises.
 fn executeOperations(
     ha: std.mem.Allocator,
-    connection: *pg_wire.Connection,
+    connection: anytype,
     request: *const ndc_ir.MutationRequest,
     statements: []const Statement,
 ) Error!std.json.Array {
@@ -82,12 +82,14 @@ fn executeOperations(
 
 /// A failed rollback keeps the original error; the connection is then not
 /// idle and the pool discards it.
-fn rollbackQuietly(connection: *pg_wire.Connection) void {
+fn rollbackQuietly(connection: anytype) void {
     // A rejected COMMIT has already ended the transaction.
     if (connection.isIdle()) return;
     connection.rollback() catch |err| std.log.warn("rollback failed trace={s}: {t}", .{ pg_wire.trace.id(), err });
 }
 
+/// `connection` is a `*pg_wire.Connection`, or the simulator's stand-in.
+///
 /// Runs an ndc_ir.MutationRequest as one all-or-nothing transaction: `BEGIN`,
 /// each operation's generated SQL in order, `COMMIT`; any operation failing
 /// rolls back the whole request (see docs/decisions/0011-mutation-transactions.md).
@@ -97,7 +99,7 @@ fn rollbackQuietly(connection: *pg_wire.Connection) void {
 /// calls `.deinit()` on it.
 pub fn runMutation(
     allocator: std.mem.Allocator,
-    connection: *pg_wire.Connection,
+    connection: anytype,
     request: *const ndc_ir.MutationRequest,
     schema_model: *const schema.SchemaModel,
 ) Error!std.json.Parsed(std.json.Value) {

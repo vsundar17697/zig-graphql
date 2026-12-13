@@ -245,6 +245,11 @@ pub const Connection = struct {
         )));
     }
 
+    /// The clock `deadline_ms` and pool ages are measured on.
+    pub fn now() i64 {
+        return monotonicMs();
+    }
+
     pub fn expired(self: *const Connection) bool {
         return if (self.deadline_ms) |deadline| monotonicMs() >= deadline else false;
     }
