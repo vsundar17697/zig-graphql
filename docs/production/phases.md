@@ -81,7 +81,7 @@ Ship REST and GraphQL on one PostgreSQL engine.
 |---|---|---|---|---|
 | G3.01 | Verified | GraphQL HTTP · A1 | Verify /v1/graphql methods, batching, persisted queries, headers, errors and compression. Reject legacy aliases. | GET mutations, invalid media, partial batch, coercion status. |
 | G3.02 | Partial | GraphQL semantics · A2 | Match role introspection, validation, directives, variables, fragments, paths and null propagation. | Omitted vs null, unused fragments, aliases, non-null root failure. |
-| G3.03 | Planned | Schema generation · A3 | Match tables, views, enums, naming, manual relationships and composite keys. | Read-only views, schema collisions, nullable joins. |
+| G3.03 | Partial | Schema generation · A3 | Match tables, views, enums, naming, manual relationships and composite keys. | Read-only views, schema collisions, nullable joins. |
 | G3.04 | Planned | Query compiler · A4 | Match nested filters, ordering, distinct, search and aggregate results. DB calls independent of parent count. | Ties, empty aggregates, restricted targets, null ordering. |
 | G3.05 | Planned | Mutation compiler · A5 | Match nested inserts, upserts, update-many, JSONB operators, deletes and returning. Compare final DB state. | Split insert/update checks, zero matches, default omission, last-root failure. |
 | G3.06 | Planned | Scalar registry · A6 | Round-trip numeric, bigint, UUID, JSONB, arrays, enum, network, range, time and extension types. | DST, overflow, JS precision, null elements, missing PostGIS. |

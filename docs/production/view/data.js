@@ -1176,7 +1176,7 @@ const project = {
     },
     {
      "id": "G3.03",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Schema generation · A3",
      "test": "Match tables, views, enums, naming, manual relationships and composite keys.",
      "edge": "Read-only views, schema collisions, nullable joins."
@@ -1646,6 +1646,22 @@ const project = {
    "lesson": "Never let a client name reach an unqualified SQL identifier.",
    "link": "../../src/sql_gen/render.zig",
    "id": "G3.02"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "G3.03: `test/schema/schema_compare.py` matches v2 on 17 cases (view, materialized view, PostgreSQL enum, enum table, manual and composite relationships); `schema_e2e.py` covers read-only writes, name collisions and null joins. `verify-clean` and every end-to-end suite pass at 118f378, macOS ARM64",
+   "lesson": "Partial: custom column and root field names are neither served nor imported",
+   "link": "phases.md",
+   "id": "G3.03"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "An enum column stopped startup, a tracked materialized view was unknown, and a read-only view was offered mutations",
+   "lesson": "Probe each catalog object kind against v2 before claiming parity",
+   "link": "architecture.md",
+   "id": "G3.03"
   },
   {
    "date": "2026-12-13",
