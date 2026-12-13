@@ -3068,7 +3068,7 @@
      ]
     },
     "media": "application/graphql-response+json",
-    "status": 422
+    "status": 400
    }
   },
   "variables": {
