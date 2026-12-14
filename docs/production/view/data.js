@@ -1468,14 +1468,14 @@ const project = {
     },
     {
      "id": "G6.06",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Control APIs · C1–C3",
      "test": "Cover metadata bulk modes, reload, inconsistencies, schema/query APIs, saved operations and native tooling equivalents.",
      "edge": "Resource conflict, partial bulk, unsupported legacy calls."
     },
     {
      "id": "G6.07",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Deployment · C7",
      "test": "Signed packages, health, config, version, dump and explain controls pass upgrade, failover and restore drills.",
      "edge": "Lost notification, incompatible downgrade, maintenance, active requests."
@@ -2614,6 +2614,22 @@ const project = {
    "lesson": "Not Verified: the identity provider is the test's own. No real provider or directory bridge has been used, since their images need permission to download",
    "link": "../../test/operations/operators_e2e.py",
    "id": "G6.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.06: at 910c473 all 55 suites and the clean checkout pass; metadata replaces atomically or not at all, stale writers conflict, reload and inconsistency reports name what changed, explain runs nothing and v2 calls say their replacement ([0028](../decisions/0028-one-replacement-and-native-controls.md))",
+   "lesson": "One document makes partial bulk a refusal by design. No keep-going mode; explain covers query roots",
+   "link": "../../test/operations/control_e2e.py",
+   "id": "G6.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.07: at 910c473 a signed archive installs, drains, restores and guards downgrade, replicas follow a published revision without notifications, and at 498ada9 the previous local release reads and writes the same database ([0029](../decisions/0029-replicas-follow-the-published-revision.md))",
+   "lesson": "macOS arm64 only, signed with a throwaway key: the project's release key and a Linux build are not exercised. Maintenance is draining; there is no read-only mode",
+   "link": "../../test/operations/release_e2e.py",
+   "id": "G6.07"
   }
  ],
  "reference": [
