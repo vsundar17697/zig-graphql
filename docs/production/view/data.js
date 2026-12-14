@@ -1288,7 +1288,7 @@ const project = {
     },
     {
      "id": "G3.19",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Global IDs",
      "test": "Refetch one object by opaque ID across both native APIs. Preserve stable identity through renames.",
      "edge": "Composite key, wrong type, inaccessible tenant, old codec, keyless view."
@@ -2286,6 +2286,22 @@ const project = {
    "lesson": "A page lowers to the ordinary planner, so grants apply unchanged; tables opt in, so existing schemas keep their shape.",
    "link": "../../test/http/pages_e2e.py",
    "id": "G3.20"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Global IDs: one composite, 64-bit key row refetched by ID over GraphQL and REST; the same ID from list, key, relationship, page and every mutation result; stable through table, key-column and type renames; refused for another type, tenant (signed request on a schema-per-tenant target), codec, arity or key kind; hidden and deleted rows answer alike; half a key gives none; keyless view refused at start. At bd02824: 26 suites and `verify-clean.sh` pass; a write filtered by `globalId` added after",
+   "lesson": "The ID is computed in SQL so every read path carries it without its own code.",
+   "link": "../../test/http/global_ids_e2e.py",
+   "id": "G3.19"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "Under a composed role that hid cells, a computed column was selected twice and any read of its table failed. Fixed and covered",
+   "lesson": "A mask listed object-type fields and computed fields separately, though the first includes the second.",
+   "link": "../../src/sql_gen/root.zig",
+   "id": "G3.09"
   }
  ],
  "reference": [

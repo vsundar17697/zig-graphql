@@ -171,6 +171,9 @@ def main():
         assert lookup("item", made, "id") == {"id": 10} and lookup("item", many["insert_item"]["returning"][0]["globalId"], "id") == {"id": 11}
         changed = data("mutation { update_item(where:{id:{_eq:10}}, _set:{owner:1}) { returning { globalId } } }", role=None)
         assert changed["update_item"]["returning"] == [{"globalId": made}], changed
+        narrowed = data("mutation($id:String){ update_item(where:{globalId:{_eq:$id}}, _set:{owner:1}) { affected_rows returning { id } } }",
+                        {"id": made}, role=None)["update_item"]
+        assert narrowed == {"affected_rows": 1, "returning": [{"id": 10}]}, narrowed
         by_key = data("mutation { delete_item_by_pk(id:11) { globalId } }", role=None)["delete_item_by_pk"]["globalId"]
         assert lookup("item", by_key, "id", role=None) is None
         data("mutation { delete_item(where:{id:{_eq:10}}) { affected_rows } }", role=None)
