@@ -274,7 +274,8 @@ fn document(arena: Allocator, operation: Operation, arguments: Value) ![]const u
 pub const Caller = struct { arguments: []const u8 = "{}", role: ?[]const u8 = null, session: []const u8 = "{}" };
 
 pub fn call(arena: Allocator, io: Io, state: State, id: []const u8, caller: Caller) !struct { ok: bool, body: []const u8 } {
-    const listing = try std.json.parseFromSliceLeaky([]const Operation, arena, try operations(arena, io, state), .{});
+    // A newer server may describe more than this reads.
+    const listing = try std.json.parseFromSliceLeaky([]const Operation, arena, try operations(arena, io, state), .{ .ignore_unknown_fields = true });
     const operation = for (listing) |candidate| {
         if (std.mem.eql(u8, candidate.id, id)) break candidate;
     } else return error.UnknownOperation;
