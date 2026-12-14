@@ -11,6 +11,8 @@ pub const Error = sql_gen.MutationError || pg_wire.Error || std.mem.Allocator.Er
     /// The connection failed during COMMIT: the writes may or may not be
     /// durable. Callers must not retry.
     CommitUnknown,
+    /// The database no longer places this server's tenant here.
+    StalePlacement,
     /// A nested insert needs the keys of a row that was not written.
     NestedInsertWroteNothing,
     /// A nested insert also supplied the column its relationship sets.
@@ -424,6 +426,22 @@ fn bindSession(connection: anytype, variables: []const u8) Error!void {
     result.deinit();
 }
 
+/// Asked inside each write's transaction, so a server left behind by a move or
+/// a later epoch writes nothing. The lock, held to COMMIT, makes setup wait for
+/// writes already past the check; the check is a statement of its own to see
+/// what setup committed while this one waited.
+fn checkPlacement(connection: anytype, schema_model: *const schema.SchemaModel) Error!void {
+    const fence = schema_model.fence orelse return;
+    var held = try connection.query("SELECT pg_advisory_xact_lock_shared(" ++ pg_wire.placement_lock ++ ")", &.{});
+    held.deinit();
+    var buffer: [24]u8 = undefined;
+    var result = try connection.query("SELECT pggql_control.serves($1, $2, $3::bigint)", &.{
+        .{ .text = fence.scope }, .{ .text = fence.tenant }, .{ .text = std.fmt.bufPrint(&buffer, "{d}", .{fence.epoch}) catch unreachable },
+    });
+    defer result.deinit();
+    if (result.rows.len != 1 or !std.mem.eql(u8, result.rows[0].columns[0] orelse "f", "t")) return error.StalePlacement;
+}
+
 /// A failed rollback keeps the original error; the connection is then not
 /// idle and the pool discards it.
 fn rollbackQuietly(connection: anytype) void {
@@ -498,6 +516,10 @@ fn runTransaction(
     try response_obj.ensureTotalCapacity(ha, 1);
 
     try connection.begin();
+    if (!read_only) checkPlacement(connection, schema_model) catch |err| {
+        rollbackQuietly(connection);
+        return err;
+    };
     if (read_only) makeReadOnly(connection) catch |err| {
         rollbackQuietly(connection);
         return err;

@@ -19,3 +19,6 @@ test {
     @import("std").testing.refAllDecls(@This());
     _ = pool;
 }
+
+/// The advisory lock that orders tenant writes against a change of placement.
+pub const placement_lock = "7308900317717";

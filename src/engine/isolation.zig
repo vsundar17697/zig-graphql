@@ -208,6 +208,8 @@ pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []co
     defer release(connection);
     try connection.begin();
     errdefer connection.rollback() catch {};
+    // Once this commits, no write checked against an earlier placement can.
+    try run(connection, "SELECT pg_advisory_xact_lock(" ++ pg_wire.placement_lock ++ ")", &.{});
     var listed: std.ArrayListUnmanaged([]const u8) = .empty;
     for (placements) |placement| {
         try listed.append(arena, placement.scope);

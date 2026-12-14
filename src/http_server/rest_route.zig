@@ -287,6 +287,7 @@ pub fn handle(
         return switch (err) {
             error.CommitUnknown => problem(request, .internal_server_error, "commit_unknown"),
             error.DeadlineExceeded => problem(request, .service_unavailable, "deadline_exceeded"),
+            error.StalePlacement => problem(request, .service_unavailable, "tenant_unavailable"),
             else => problem(request, .internal_server_error, "operation_failed"),
         };
     };

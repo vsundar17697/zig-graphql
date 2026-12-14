@@ -294,6 +294,9 @@ pub const Function = struct {
 pub const SchemaModel = struct {
     /// Plans and commands are refused without a session pinned to a tenant.
     requires_tenant: bool = false,
+    /// Set on a server placed for one tenant: it writes only while the database
+    /// places that tenant there, at that epoch.
+    fence: ?struct { scope: []const u8, tenant: []const u8, epoch: u64 } = null,
     /// Keyed by root field name.
     functions: std.StringArrayHashMapUnmanaged(Function) = .empty,
     scalar_types: std.StringHashMapUnmanaged(ScalarType) = .{},

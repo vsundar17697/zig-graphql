@@ -714,6 +714,10 @@ With `contract` set, a server whose tenant differs in types, keys or
 relationships does not start, and cannot activate metadata that changes the
 contract.
 
+Each tenant has an `epoch`. To move a tenant or replace its primary, raise it,
+run `pg-gql setup`, then start the new server. Setup waits for writes under way;
+after it, a server still at the old epoch writes nothing (`StalePlacement`).
+
 ### Isolation
 
 A project chooses `database`, `schema` or `shared` once, even with one tenant,
