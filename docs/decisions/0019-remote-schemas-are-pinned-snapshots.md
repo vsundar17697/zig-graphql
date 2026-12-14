@@ -1,6 +1,6 @@
 # 0019: Remote schemas are pinned snapshots
 
-Status: accepted; steps 1 to 5 implemented. Covers G5.02. Remote joins are G5.03.
+Status: accepted and implemented. Covers G5.02. Remote joins are G5.03.
 
 ## Context
 
@@ -53,6 +53,12 @@ is not asked of the service; `x-forwarded-host`, `x-forwarded-user-agent` and
 parents' permissions differ only in how they are written has none of the
 service, where v2 compares what they mean.
 
+A representation is one by-key read, so it is bounded as an alias is: it counts
+against a node limit, and equal keys are read once. Unlike v2, a role that cannot
+read a key has no entity: v2 reads by it, telling which keys exist. v2 also
+refuses a representation whose type no fragment names; here it answers what was
+selected.
+
 ## Order of work
 
 1. Interfaces and unions in the type system, introspection and validation; an
@@ -64,7 +70,7 @@ service, where v2 compares what they mean.
    with namespaces shaped as v2 names them.
 6. Federation subgraph.
 
-G5.02 is not Verified until all six pass.
+G5.02 is Verified when all six pass.
 
 ## Consequences
 

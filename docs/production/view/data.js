@@ -2526,6 +2526,14 @@ const project = {
    "lesson": "A signed caller's own `x-hasura-*` header would have reached a service as a session claim, as it does in v2; none is forwarded now.",
    "link": "../../test/remote/remote_compare.py",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G5.02 step 6: listed tables are Federation entities; `_entities` reads each row under the caller's grants and `_service` gives its schema with `@key`. Answers, refusals and entity shapes match v2 from the same metadata",
+   "lesson": "v2 reads an entity by a key the role cannot see, which tells which keys exist; such a role has no entity here. `_service` is introspection and is refused where that is, and representations count against the node limit.",
+   "link": "../../test/federation/federation_compare.py",
+   "id": "G5.02"
   }
  ],
  "reference": [

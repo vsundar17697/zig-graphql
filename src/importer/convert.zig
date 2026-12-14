@@ -108,6 +108,8 @@ const Table = struct {
     collection: []const u8,
     renamed: bool = false,
     is_enum: bool = false,
+    /// An Apollo Federation entity.
+    is_entity: bool = false,
     /// Database column to API name, and root operation to name, where v2 sets one.
     columns: std.json.ArrayHashMap([]const u8) = .{},
     roots: std.json.ArrayHashMap([]const u8) = .{},
@@ -1979,8 +1981,15 @@ const Converter = struct {
             for ([_]struct { []const u8, []const u8 }{
                 .{ "event_triggers", "event triggers are not imported" },
                 .{ "remote_relationships", "remote relationships are not imported" },
-                .{ "apollo_federation_config", "federation is not supported" },
             }) |feature| try table.fields.unused(feature[0], feature[1]);
+            if (try table.fields.take("apollo_federation_config")) |given| {
+                const enabled = if (given == .object and given.object.count() == 1) given.object.get("enable") else null;
+                table.is_entity = enabled != null and enabled.? == .string and std.mem.eql(u8, enabled.?.string, "v1");
+                if (table.is_entity)
+                    try table.fields.mark("apollo_federation_config", .converted, "a role that cannot read the whole key does not have the entity")
+                else
+                    try table.fields.mark("apollo_federation_config", if (isEmpty(given)) .ignored else .blocked, if (isEmpty(given)) "empty" else "only enable: v1 is read");
+            }
             try table.fields.finish();
         }
         for (self.model_grants.items) |granted| {
@@ -2023,6 +2032,9 @@ const Converter = struct {
         var enums: std.ArrayListUnmanaged([]const u8) = .empty;
         for (self.tables.items) |table| if (table.is_enum) try enums.append(self.arena, table.tracked);
         metadata.enum_tables = enums.items;
+        var entities: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (self.tables.items) |table| if (table.is_entity) try entities.append(self.arena, table.collection);
+        metadata.entities = entities.items;
         if (tracked.len == 0) {
             try self.mark("sources", .blocked, "no tracked tables");
             return null;

@@ -577,3 +577,21 @@ test "a remote schema converts whole, or stops the import" {
         };
     }
 }
+
+test "a federated table is an entity, and only version 1 is read" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const base = try (Parts{}).text(arena);
+    for ([_][]const u8{ "v1", "v2" }, [_]bool{ true, false }) |version, accepted| {
+        const added = try std.fmt.allocPrint(arena, "\"apollo_federation_config\":{{\"enable\":\"{s}\"}},\"object_relationships\":[{{\"name\":\"user\",", .{version});
+        const source = try std.mem.replaceOwned(u8, arena, base, "\"object_relationships\":[{\"name\":\"user\",", added);
+        const report = try convertText(arena, source);
+        if (!accepted) {
+            try expectBlocked(report, "apollo_federation_config");
+            continue;
+        }
+        const metadata = try schema.metadata.parse(arena, report.metadata.?);
+        try std.testing.expectEqual(@as(usize, 1), metadata.entities.len);
+    }
+}

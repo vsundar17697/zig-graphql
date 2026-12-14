@@ -36,6 +36,8 @@ pub const coerceValue = input_coercion.coerceValue;
 pub const validateArguments = input_coercion.validateArguments;
 
 pub const renderSdl = sdl.render;
+pub const renderFederatedSdl = sdl.renderFederated;
+pub const Keys = sdl.Keys;
 pub const executeIntrospection = introspection.execute;
 pub const IntrospectionError = introspection.Error;
 pub const FieldOutcome = envelope.FieldOutcome;

@@ -38,13 +38,18 @@ fn renderArguments(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocato
     try buf.append(allocator, ')');
 }
 
-fn renderObjectType(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, keyword: []const u8, def: type_system.ObjectTypeDef) Error!void {
+fn renderObjectType(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, keyword: []const u8, def: type_system.ObjectTypeDef, key: ?[]const u8) Error!void {
     try buf.appendSlice(allocator, keyword);
     try buf.appendSlice(allocator, " ");
     try buf.appendSlice(allocator, def.name);
     for (def.interfaces, 0..) |name, index| {
         try buf.appendSlice(allocator, if (index == 0) " implements " else " & ");
         try buf.appendSlice(allocator, name);
+    }
+    if (key) |fields| {
+        try buf.appendSlice(allocator, " @key(fields: \"");
+        try buf.appendSlice(allocator, fields);
+        try buf.appendSlice(allocator, "\")");
     }
     try buf.appendSlice(allocator, " {\n");
     for (def.fields) |field| {
@@ -104,6 +109,14 @@ fn isBuiltinScalar(name: []const u8) bool {
 /// output is deterministic regardless of `TypeSystem.types`' insertion order
 /// (itself partly derived from unordered `SchemaModel` maps).
 pub fn render(allocator: std.mem.Allocator, ts: *const TypeSystem) Error![]const u8 {
+    return renderFederated(allocator, ts, .empty);
+}
+
+/// The key fields of each Federation entity, by type name.
+pub const Keys = std.StringHashMapUnmanaged([]const u8);
+
+/// `render`, with `@key` on each type `keys` names.
+pub fn renderFederated(allocator: std.mem.Allocator, ts: *const TypeSystem, keys: Keys) Error![]const u8 {
     var buf: std.ArrayListUnmanaged(u8) = .empty;
 
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -133,10 +146,10 @@ pub fn render(allocator: std.mem.Allocator, ts: *const TypeSystem) Error![]const
                 try buf.appendSlice(allocator, scalar_name);
                 try buf.appendSlice(allocator, "\n\n");
             },
-            .object => |object_def| try renderObjectType(&buf, allocator, "type", object_def),
+            .object => |object_def| try renderObjectType(&buf, allocator, "type", object_def, keys.get(name)),
             .input_object => |input_def| try renderInputObjectType(&buf, allocator, input_def),
             .enum_ => |enum_def| try renderEnumType(&buf, allocator, enum_def),
-            .interface => |interface| try renderObjectType(&buf, allocator, "interface", interface),
+            .interface => |interface| try renderObjectType(&buf, allocator, "interface", interface, null),
             .union_ => |union_| {
                 try buf.appendSlice(allocator, "union ");
                 try buf.appendSlice(allocator, union_.name);

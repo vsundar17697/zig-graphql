@@ -218,6 +218,8 @@ pub const Metadata = struct {
     allowlist: ?[]const Allowed = null,
     /// Roles that may not read the schema.
     introspection_disabled: []const []const u8 = &.{},
+    /// Tables, by collection name, that are Apollo Federation entities.
+    entities: []const []const u8 = &.{},
     /// A role's own value replaces the global one.
     limits: struct {
         global: Limits = .{},

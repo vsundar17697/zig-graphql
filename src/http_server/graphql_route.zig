@@ -32,6 +32,7 @@ pub const ServerContext = struct {
     commands: engine.Commands = .{},
     actions: engine.actions.Actions = .{},
     remotes: engine.remotes.Remotes = .{},
+    entities: engine.federation.Entities = .empty,
     endpoints: []const engine.endpoints.Endpoint = &.{},
     documents: engine.persisted.Documents = .empty,
     /// A batch stops executing once its answers reach this many bytes.
@@ -470,9 +471,13 @@ fn handleQueryOperation(
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var page_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var object_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
+    var federation_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     for (root_fields) |field| {
         if (isIntrospectionField(field))
             try introspection_fields.append(a, field)
+        else if (ctx.entities.count() != 0 and (std.mem.eql(u8, field.name, engine.federation.service_field) or
+            std.mem.eql(u8, field.name, engine.federation.entities_field)))
+            try federation_fields.append(a, field)
         else if (ctx.remotes.find(.query, field.name) != null)
             try remote_fields.append(a, field)
         else if (engine.pages.table(ctx.pages, field.name) != null)
@@ -514,6 +519,19 @@ fn handleQueryOperation(
         };
     }
     const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    // Every representation is planned before any row is read.
+    const federated = try a.alloc(Federated, federation_fields.items.len);
+    var lookups: usize = 0;
+    for (federation_fields.items, federated) |field, *out| {
+        out.* = .{ .field = field };
+        if (!std.mem.eql(u8, field.name, engine.federation.entities_field)) continue;
+        out.rows = planEntities(a, ctx, types, field, session) catch |err| return respondPlanError(reply, a, err);
+        for (out.rows) |row| switch (row) {
+            .refused => |why| return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "validation-failed", why),
+            .read => lookups += 1,
+            .absent => {},
+        };
+    }
     // Before a connection is taken: a service may be slow.
     const remote: remote_forward.Answered = if (remote_fields.items.len == 0)
         .{}
@@ -522,7 +540,7 @@ fn handleQueryOperation(
             error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
             else => return err,
         };
-    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0)
+    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0 and lookups == 0)
         null
     else
         ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
@@ -586,6 +604,43 @@ fn handleQueryOperation(
         try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
     }
 
+    // One row is read once, however often it is named.
+    var seen: std.StringHashMapUnmanaged(std.json.Value) = .empty;
+    for (federated) |*planned| {
+        const field = planned.field;
+        var value: std.json.Value = undefined;
+        if (std.mem.eql(u8, field.name, engine.federation.service_field)) {
+            var out: std.json.ObjectMap = .empty;
+            for (field.selection_set) |child| try out.put(a, child.responseKey(), .{ .string = if (std.mem.eql(u8, child.name, "sdl"))
+                try engine.federation.sdl(a, ctx.schema_model, types)
+            else
+                "_Service" });
+            value = .{ .object = out };
+        } else {
+            var rows: std.json.Array = .init(a);
+            for (planned.rows) |*row| switch (row.*) {
+                .read => |*read| {
+                    const found = seen.get(read.key) orelse blk: {
+                        const answered = runObject(a, ctx, lease.?.conn, &read.query, read.table, read.field, visible, &parsed_results) catch |err| {
+                            if (lease) |*connection| connection.markBrokenUnless(err);
+                            // A key of the wrong kind for its column.
+                            if (databaseCode(err)) |code|
+                                return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, code, try errMessage(a, "request rejected", err));
+                            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "execution failed", err));
+                        };
+                        try seen.put(a, read.key, answered);
+                        break :blk answered;
+                    };
+                    try rows.append(found);
+                },
+                .absent => try rows.append(.null),
+                .refused => unreachable,
+            };
+            value = .{ .array = rows };
+        }
+        try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
+    }
+
     if (introspection_fields.items.len > 0) {
         const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, types, introspection_fields.items) catch |err| {
             return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
@@ -593,7 +648,7 @@ fn handleQueryOperation(
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
     }
-    if (introspection_fields.items.len > 0 or page_fields.items.len > 0 or object_fields.items.len > 0 or remote_fields.items.len > 0) {
+    if (introspection_fields.items.len > 0 or page_fields.items.len > 0 or object_fields.items.len > 0 or remote_fields.items.len > 0 or federation_fields.items.len > 0) {
         const data = envelope_value.object.getPtr("data").?;
         var ordered: std.json.ObjectMap = .empty;
         for (root_fields) |field| {
@@ -605,6 +660,51 @@ fn handleQueryOperation(
     if (non_null_failed) envelope_value.object.getPtr("data").?.* = .null;
 
     return respondEnvelope(reply, a, .ok, envelope_value);
+}
+
+/// One of `_service` and `_entities`, with what the latter reads.
+const Federated = struct { field: pg_gql.graphql_parser.Field, rows: []Representation = &.{} };
+
+const Representation = union(enum) {
+    read: struct {
+        table: []const u8,
+        field: pg_gql.graphql_parser.Field,
+        query: pg_gql.ndc_ir.Query,
+        /// Which row of which fields: equal keys read once.
+        key: []const u8,
+    },
+    absent,
+    refused: []const u8,
+};
+
+fn planEntities(
+    a: std.mem.Allocator,
+    ctx: *const ServerContext,
+    types: *const pg_gql.graphql_schema.TypeSystem,
+    field: pg_gql.graphql_parser.Field,
+    session: ?Session,
+) ![]Representation {
+    const given = for (field.arguments) |argument| {
+        if (std.mem.eql(u8, argument.name, "representations")) break argument.value;
+    } else return error.InvalidArgumentType;
+    const items: []const pg_gql.graphql_parser.ast.Value = if (given == .list) given.list else &.{given};
+    const out = try a.alloc(Representation, items.len);
+    for (items, out) |item, *row| {
+        row.* = switch (try engine.federation.lookup(a, ctx.schema_model, types, item, field.selection_set)) {
+            .absent => .absent,
+            .refused => |why| .{ .refused = why },
+            .lookup => |found| .{
+                .read = .{
+                    .table = found.table,
+                    .field = found.field,
+                    .query = try engine.planRead(a, ctx.schema_model, found.field, session),
+                    // Each item's fields are the selection's, so the key is its values.
+                    .key = try std.json.Stringify.valueAlloc(a, .{ field.responseKey(), found.table, found.field.arguments }, .{}),
+                },
+            },
+        };
+    }
+    return out;
 }
 
 fn addErrors(a: std.mem.Allocator, envelope: *std.json.Value, errors: []const std.json.Value) !void {

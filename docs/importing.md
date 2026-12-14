@@ -147,6 +147,9 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 
 - Actions and their custom types
   ([applications.md](applications.md#actions)).
+- Apollo Federation tables (`apollo_federation_config`), as
+  [entities](applications.md#apollo-federation). Unlike v2, a role that cannot
+  read a table's whole key does not have it as one.
 - Remote schemas, their role permissions, namespaces, type names and renamed
   query and mutation fields. An export does not hold a service's schema, so
   fetch each one first, review and commit it, then name the directory:

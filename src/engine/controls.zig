@@ -56,13 +56,22 @@ pub const Controls = struct {
                 if (!self.introspection) return .introspection;
                 continue;
             }
+            // Federation's `_service` answers the whole schema as text.
+            if (std.mem.eql(u8, field.name, "_service") and !self.introspection) return .introspection;
             if (self.limits.depth) |limit| if (depth(field) > limit) return .depth;
-            nodes += count(field);
+            nodes +|= count(field) *| batched(field);
         }
         if (self.limits.nodes) |limit| if (nodes > limit) return .nodes;
         return null;
     }
 };
+
+/// `_entities` reads a row for each representation, as so many aliases would.
+fn batched(field: ast.Field) u64 {
+    if (!std.mem.eql(u8, field.name, "_entities")) return 1;
+    for (field.arguments) |argument| if (argument.value == .list) return @max(1, argument.value.list.len);
+    return 1;
+}
 
 fn depth(field: ast.Field) u32 {
     var below: u32 = 0;

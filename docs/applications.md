@@ -909,7 +909,22 @@ field. Presets on input fields are refused, and an interface's field and its
 implementers' must be preset alike, since either way of selecting it must fill
 the same values.
 
-Not yet: joins between a table and a service, and Apollo Federation.
+Not yet: joins between a table and a service.
+
+## Apollo Federation
+
+`entities` makes pg-gql a subgraph. Each listed table needs a primary key:
+
+```json
+{"entities": ["author", "line"]}
+```
+
+`_service { sdl }` answers the caller's own schema with `@key` on each entity,
+and is refused where introspection is disabled. `_entities(representations:)`
+reads each named row as `<table>_by_pk` would for the caller, so a row it may
+not see is `null`. A role has an entity only where it can read every column of
+the key. Representations count against a role's node limit as aliases would.
+Compose from the schema of a role that may read what the graph is to offer.
 
 ## Telemetry
 
