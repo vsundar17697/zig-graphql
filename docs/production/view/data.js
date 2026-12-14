@@ -1380,7 +1380,7 @@ const project = {
    "tasks": [
     {
      "id": "G5.01",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Actions · C4",
      "test": "Typed sync and async Actions enforce permissions, HTTP transforms and result ownership. Verify OpenAPI import.",
      "edge": "Malformed result, retry ambiguity, worker restart, wrong owner."
@@ -2485,6 +2485,14 @@ const project = {
    "finding": "Actions step 6: `openapi-actions` writes declarations and types for an OpenAPI 3 document; its output serves with only a role and a credential added, and the service receives what the document describes. Review of G5.01 then refused logical-model join targets and path values that would collapse or climb a URL",
    "lesson": "A required property that is no GraphQL name, or a body that is not JSON, cannot be said and is skipped by name.",
    "link": "../../test/cli/openapi_actions_e2e.py",
+   "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G5.01 met: at 55e7a81 all 37 suites and the clean checkout pass on macOS ARM64; not run on Linux. Parity C4 stays Partial: handler code generation is not built",
+   "lesson": "A check's own words can be narrower than the parity row it serves; record the difference.",
+   "link": "../../test/mutation/action_delivery_e2e.py",
    "id": "G5.01"
   }
  ],

@@ -1,0 +1,59 @@
+# 0019: Remote schemas are pinned snapshots
+
+Status: accepted, not yet implemented. Covers G5.02. Remote joins are G5.03.
+
+## Context
+
+v2 introspects each remote GraphQL service when it loads metadata, so what
+clients see changes when the service does. A v2 export holds the URL, headers
+and role permissions, not the schema. pg-gql publishes a contract that changes
+only when metadata does (ADR 0018), and has no interfaces or unions, which
+remote services and Apollo Federation both use.
+
+## Decisions
+
+**The schema is committed.** A `remote_schemas` entry holds the service's SDL
+beside its URL, headers, timeout and customization. A command writes the SDL
+from the service, and reports where the live service differs from the
+committed one. The server does not introspect at start, so a service that is
+away stops its own fields and nothing else.
+
+**Composition refuses collisions.** A root field or type name a table, command,
+action or other remote already has fails compilation. A namespace or prefix
+resolves it, as v2's customization does.
+
+**A role sees only what its SDL declares.** The role's SDL is a subset of the
+committed one; `@preset` fixes an argument from a literal or a session
+variable, and the argument leaves the role's schema. A role without an entry
+has no remote field. The operator has all of them.
+
+**One request per service per operation.** The fields of one remote go in one
+document, with fragments expanded and variables written in. Its errors are
+returned with their paths, beside what local fields answered. A mutation with
+local and remote fields is refused: nothing makes the two one transaction.
+
+**Destinations are declared.** HTTPS or loopback, no redirects, header values
+from the metadata or the environment under the same rules as an action's, and
+client headers only where declared.
+
+**Federation is a subgraph.** A table with a primary key may be declared an
+entity, which adds `_service` and `_entities`. `_entities` reads under the
+caller's permissions like any other query.
+
+## Order of work
+
+1. Interfaces and unions in the type system, introspection and validation; an
+   SDL reader and writer.
+2. Declarations, the snapshot and drift command, composition and collisions.
+3. Forwarding: one document per service, timeouts, headers, errors.
+4. Role SDL and presets.
+5. Import from v2 with its SDL files, compared with v2 against one service.
+6. Federation subgraph.
+
+G5.02 is not Verified until all six pass.
+
+## Consequences
+
+A service that changes its schema needs its snapshot written again and the
+change reviewed. An import from v2 needs each service reachable once to write
+its SDL.

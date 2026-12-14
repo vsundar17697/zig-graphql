@@ -127,7 +127,7 @@ Add remote logic and database events. No scheduler.
 
 | ID | State | Feature | Acceptance | Edge cases |
 |---|---|---|---|---|
-| G5.01 | Partial | Actions · C4 | Typed sync and async Actions enforce permissions, HTTP transforms and result ownership. Verify OpenAPI import. | Malformed result, retry ambiguity, worker restart, wrong owner. |
+| G5.01 | Verified | Actions · C4 | Typed sync and async Actions enforce permissions, HTTP transforms and result ownership. Verify OpenAPI import. | Malformed result, retry ambiguity, worker restart, wrong owner. |
 | G5.02 | Planned | Remote schemas · C5 | Compose schemas and Apollo Federation entities under role restrictions. Validate outbound destinations. | Name collisions, changed schema, timeout, sensitive headers. |
 | G5.03 | Planned | Remote joins · C5 | Batch duplicate keys. Restore order, nulls and paths. Explain partial mutation effects. | Fanout cap, missing key, downstream failure after local commit. |
 | G5.04 | Planned | Database events · C6 | Capture external and API writes in the source transaction. Rollback emits nothing. | Bulk updates, trigger changes, deleted rows, worker outage. |
