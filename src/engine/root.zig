@@ -39,6 +39,7 @@ pub const Project = struct {
     documents: persisted.Documents = .empty,
     /// Tables that answer `<table>_page`.
     pages: []const []const u8 = &.{},
+    actions: actions.Actions = .{},
 
     /// Publishes application commands. Call once, before serving.
     pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
@@ -47,6 +48,7 @@ pub const Project = struct {
     }
 };
 
+pub const actions = @import("actions.zig");
 pub const endpoints = @import("endpoints.zig");
 pub const openapi = @import("openapi.zig");
 
@@ -145,7 +147,12 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
     try pages.publish(arena, &model, &types, &compiled, paged);
     try identity.publish(arena, &types, &compiled, identified);
+    const published: actions.Actions = if (metadata) |config|
+        try actions.publish(arena, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
+    else
+        .{};
     return .{
+        .actions = published,
         .pages = paged,
         .model = model,
         .types = types,
@@ -557,5 +564,6 @@ test {
     _ = @import("bundle_test.zig");
     _ = @import("isolation.zig");
     _ = @import("endpoints_test.zig");
+    _ = @import("actions_test.zig");
     _ = revision;
 }

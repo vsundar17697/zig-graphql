@@ -1,0 +1,141 @@
+//! Which actions compile, who sees them, and what an answer must look like.
+
+const std = @import("std");
+const schema = @import("schema");
+const graphql_parser = @import("graphql_parser");
+const graphql_schema = @import("graphql_schema");
+const engine = @import("root.zig");
+const actions = engine.actions;
+
+const rows: schema.IntrospectionRows = .{
+    .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
+    .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false }},
+    .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
+    .foreign_keys = &.{},
+};
+
+const Type = schema.metadata.ActionType;
+
+const custom: []const Type = &.{
+    .{ .name = "In", .kind = .input, .fields = &.{.{ .name = "a", .type = "Int!" }} },
+    .{ .name = "Out", .kind = .object, .fields = &.{
+        .{ .name = "id", .type = "Int!" },
+        .{ .name = "tags", .type = "[Kind!]" },
+    } },
+    .{ .name = "Kind", .kind = .@"enum", .values = &.{"A"} },
+};
+
+const sound: actions.Declaration = .{
+    .name = "act",
+    .operation = .mutation,
+    .arguments = &.{.{ .name = "in", .type = "In!" }},
+    .output = "Out",
+    .url = "https://handler.invalid/act",
+    .roles = &.{"writer"},
+};
+
+fn compile(arena: std.mem.Allocator, types: []const Type, declarations: []const actions.Declaration) !engine.Project {
+    var metadata = try schema.metadata.parse(arena,
+        \\{"version":1,"tables":["todo"],"roles":[
+        \\ {"name":"writer","select":[{"collection":"todo","columns":["id"]}]},
+        \\ {"name":"reader","select":[{"collection":"todo","columns":["id"]}]}],
+        \\ "inherited_roles":[{"name":"both","roles":["reader","writer"]}]}
+    );
+    metadata.action_types = types;
+    metadata.actions = declarations;
+    return engine.compileProject(arena, rows, null, metadata);
+}
+
+test "a role sees only the actions it may call, and their types" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const project = try compile(arena_state.allocator(), custom, &.{sound});
+
+    try std.testing.expectEqualStrings("mutation_root", project.types.mutation_type_name.?);
+    for ([_][]const u8{ "writer", "both" }) |name| {
+        const role = project.roles.get(name).?;
+        try std.testing.expect(role.type_system.types.contains("In"));
+        try std.testing.expect(role.type_system.types.contains("Kind"));
+    }
+    const reader = project.roles.get("reader").?;
+    try std.testing.expect(reader.type_system.mutation_type_name == null);
+    try std.testing.expect(!reader.type_system.types.contains("Out"));
+}
+
+test "a declaration that cannot work is refused" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Case = struct { expected: anyerror, types: []const Type = custom, action: actions.Declaration = sound };
+    var cases: std.ArrayListUnmanaged(Case) = .empty;
+    const edit = struct {
+        fn of(comptime field: []const u8, value: anytype) actions.Declaration {
+            var changed = sound;
+            @field(changed, field) = value;
+            return changed;
+        }
+    }.of;
+    try cases.appendSlice(arena, &.{
+        .{ .expected = error.InvalidAction, .action = edit("url", "http://handler.invalid/act") },
+        .{ .expected = error.InvalidAction, .action = edit("timeout_seconds", 0) },
+        .{ .expected = error.InvalidAction, .action = edit("name", "__act") },
+        .{ .expected = error.InvalidAction, .action = edit("headers", &[_]schema.metadata.Validation.Header{.{ .name = "a", .value_from_env = "PGPASSWORD" }}) },
+        // A table's field, and a generated write's name.
+        .{ .expected = error.SchemaCollision, .action = edit("name", "todo") },
+        .{ .expected = error.SchemaCollision, .action = edit("name", "insert_todo") },
+        .{ .expected = error.UnknownRole, .action = edit("roles", &[_][]const u8{"nobody"}) },
+        // Undeclared, a table's type, and each kind in the other position.
+        .{ .expected = error.InvalidActionType, .action = edit("output", "Missing") },
+        .{ .expected = error.InvalidActionType, .action = edit("output", "todo") },
+        .{ .expected = error.InvalidActionType, .action = edit("output", "In") },
+        .{ .expected = error.InvalidActionType, .action = edit("output", "Out!!") },
+        .{ .expected = error.SchemaCollision, .types = custom ++ &[_]Type{.{ .name = "todo", .kind = .scalar }} },
+        .{ .expected = error.SchemaCollision, .types = custom ++ &[_]Type{.{ .name = "In", .kind = .scalar }} },
+        .{ .expected = error.InvalidActionType, .types = custom ++ &[_]Type{.{ .name = "Empty", .kind = .object }} },
+    });
+    for (cases.items) |case| try std.testing.expectError(case.expected, compile(arena, case.types, &.{case.action}));
+    try std.testing.expectError(error.SchemaCollision, compile(arena, custom, &.{ sound, sound }));
+}
+
+test "an answer must have the declared type" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const project = try compile(arena, custom, &.{sound});
+    const document = try graphql_parser.parse(arena, "mutation { act(in: {a: 1}) { key: id tags } }");
+    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, &project.types);
+    const field = (try graphql_schema.validateArguments(arena, coerced, &project.types)).root_fields[0];
+    const output = project.actions.find("act").?.output;
+
+    const Case = struct { answer: []const u8, becomes: ?[]const u8 };
+    for ([_]Case{
+        // Undeclared fields are dropped, and a nullable one may be absent.
+        .{ .answer = "{\"id\":1,\"secret\":2}", .becomes = "{\"key\":1,\"tags\":null}" },
+        .{ .answer = "{\"id\":1,\"tags\":[\"A\"]}", .becomes = "{\"key\":1,\"tags\":[\"A\"]}" },
+        .{ .answer = "null", .becomes = "null" },
+        .{ .answer = "{}", .becomes = null },
+        .{ .answer = "{\"id\":\"1\"}", .becomes = null },
+        .{ .answer = "{\"id\":2147483648}", .becomes = null },
+        .{ .answer = "{\"id\":1,\"tags\":[\"B\"]}", .becomes = null },
+        .{ .answer = "{\"id\":1,\"tags\":[null]}", .becomes = null },
+        .{ .answer = "[{\"id\":1}]", .becomes = null },
+    }) |case| {
+        const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, case.answer, .{});
+        switch (try actions.shape(arena, &project.types, output, field.selection_set, answer)) {
+            .value => |value| try std.testing.expectEqualStrings(case.becomes.?, try std.json.Stringify.valueAlloc(arena, value, .{})),
+            .invalid => try std.testing.expect(case.becomes == null),
+        }
+    }
+}
+
+test "only a handler's own words reach the caller" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const given = (try actions.refusal(arena, 400, "{\"message\":\"no\",\"extensions\":{\"code\":\"x\"}}")).?;
+    try std.testing.expectEqualStrings("{\"code\":\"x\"}", try std.json.Stringify.valueAlloc(arena, given.extensions, .{}));
+    const bare = (try actions.refusal(arena, 409, "{\"message\":\"no\",\"code\":\"stock\"}")).?;
+    try std.testing.expectEqualStrings("{\"path\":\"$\",\"code\":\"stock\"}", try std.json.Stringify.valueAlloc(arena, bare.extensions, .{}));
+    for ([_]struct { u16, []const u8 }{ .{ 500, "{\"message\":\"trace\"}" }, .{ 400, "trace" }, .{ 400, "{\"error\":1}" }, .{ 302, "{}" } }) |answer|
+        try std.testing.expect(try actions.refusal(arena, answer[0], answer[1]) == null);
+}

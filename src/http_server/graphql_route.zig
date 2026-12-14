@@ -13,6 +13,7 @@ const graphql_media = @import("graphql_media.zig");
 const Media = graphql_media.Media;
 const engine = pg_gql.engine;
 const session_headers = @import("session_headers.zig");
+const handler_call = @import("handler_call.zig");
 
 /// Bundles what every request needs. `pool` is a lease source (see
 /// docs/decisions/0015-connection-pool.md) -- every handler acquires exactly
@@ -27,6 +28,7 @@ pub const ServerContext = struct {
     roles: engine.Registry = .{},
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
+    actions: engine.actions.Actions = .{},
     endpoints: []const engine.endpoints.Endpoint = &.{},
     documents: engine.persisted.Documents = .empty,
     /// A batch stops executing once its answers reach this many bytes.
@@ -277,6 +279,19 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
 
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |refusal|
         return respondCodedError(reply, a, refused, "validation-failed", refusalMessage(refusal));
+    var acted: usize = 0;
+    var other: usize = 0;
+    for (resolved.root_fields) |field| {
+        if (ctx.actions.find(field.name) != null) acted += 1 else if (!std.mem.eql(u8, field.name, "__typename")) other += 1;
+    }
+    if (acted > 0) {
+        // A handler cannot join the database's transaction.
+        if (other > 0) return respondCodedError(reply, a, refused, "validation-failed", "an operation with an action can select only actions");
+        // No receipt is kept, so a repeat would call the handler again.
+        if (routes.idempotency_key != null or routes.invalid_key)
+            return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover actions");
+        return handleActions(a, work.io, reply, ctx, resolved, query_text, session, work.deadline);
+    }
     if (resolved.operation_type == .mutation)
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
     // Registered queries run like commands, in one read-only transaction.
@@ -854,24 +869,7 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
     const remaining = deadline - pg_gql.pg_wire.monotonicMs();
     if (remaining <= 0) return .{ .failed = false };
 
-    var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
-    try headers.append(a, .{ .name = "content-type", .value = "application/json" });
-    for (call.hook.headers) |header| {
-        const value = header.value orelse environmentValue(a, ctx, header.value_from_env.?) orelse return .{ .failed = false };
-        try headers.append(a, .{ .name = header.name, .value = value });
-    }
-    if (call.hook.forward_client_headers) {
-        var sent = std.http.HeaderIterator.init(routes.client_head);
-        client: while (sent.next()) |header| {
-            if (!@import("auth_hook.zig").forwarded(header.name)) continue;
-            for ([_][]const u8{ "x-hasura-admin-secret", "origin", "referer", "accept-language", "cache-control" }) |kept_back| {
-                if (std.ascii.eqlIgnoreCase(header.name, kept_back)) continue :client;
-            }
-            // The definition's own header wins.
-            for (headers.items) |set| if (std.ascii.eqlIgnoreCase(set.name, header.name)) continue :client;
-            try headers.append(a, header);
-        }
-    }
+    const headers = try handler_call.headers(a, ctx, call.hook.headers, call.hook.forward_client_headers) orelse return .{ .failed = false };
 
     var data: std.json.ObjectMap = .empty;
     try data.put(a, "input", call.input);
@@ -883,7 +881,7 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
     }, .{});
     const answer = @import("outbound.zig").fetch(io, a, .{
         .url = call.hook.url,
-        .headers = headers.items,
+        .headers = headers,
         .payload = payload,
         .deadline_seconds = @min(call.hook.timeout_seconds, @divFloor(remaining + 999, 1000)),
     }) catch |err| {
@@ -893,10 +891,47 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
     return engine.validation.verdict(a, @backingInt(answer.status), answer.body);
 }
 
-fn environmentValue(a: std.mem.Allocator, ctx: *const ServerContext, name: []const u8) ?[]const u8 {
-    if (ctx.environment) |map| return map.get(name);
-    const terminated = a.dupeSentinel(u8, name, 0) catch return null;
-    return std.mem.span(std.c.getenv(terminated) orelse return null);
+/// Actions answer in document order, and the first that fails ends the request.
+fn handleActions(
+    a: std.mem.Allocator,
+    io: std.Io,
+    reply: Reply,
+    ctx: *const ServerContext,
+    resolved: pg_gql.graphql_parser.ResolvedOperation,
+    request_query: []const u8,
+    session: ?Session,
+    deadline: i64,
+) !void {
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const writes = resolved.operation_type == .mutation;
+    if (writes) routes.observed.write = true;
+    var data: std.json.ObjectMap = .empty;
+    for (resolved.root_fields) |field| {
+        const declared = ctx.actions.find(field.name) orelse {
+            const root = if (writes) types.mutation_type_name.? else types.query_type_name;
+            try data.put(a, field.responseKey(), .{ .string = root });
+            continue;
+        };
+        routes.observed.operation = declared.declared.name;
+        const outcome = try handler_call.action(a, io, ctx, session, declared, field, types, request_query, deadline);
+        const message, const extensions = switch (outcome) {
+            .value => |value| {
+                try data.put(a, field.responseKey(), value);
+                continue;
+            },
+            .refused => |refused| .{ refused.message, refused.extensions },
+            .failed => .{ "action failed", null },
+        };
+        const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
+        const item = &envelope.object.get("errors").?.array.items[0];
+        if (extensions) |found| try item.object.put(a, "extensions", found) else try setCode(a, item, "unexpected");
+        var answered = envelope;
+        if (reply.media != .legacy) try answered.object.put(a, "data", .null);
+        return respondEnvelope(reply, a, .ok, answered);
+    }
+    var envelope: std.json.ObjectMap = .empty;
+    try envelope.put(a, "data", .{ .object = data });
+    return respondEnvelope(reply, a, .ok, .{ .object = envelope });
 }
 
 fn handleMutationOperation(

@@ -177,6 +177,7 @@ jobs:
       - run: python3 test/http/relay_migration_e2e.py
       - run: python3 test/cli/cutover_e2e.py
       - run: python3 test/mutation/validation_compare.py
+      - run: python3 test/mutation/action_compare.py
       - run: python3 test/cli/openapi_e2e.py
       - run: python3 test/permission/permission_compare.py
       - run: python3 test/permission/controls_e2e.py

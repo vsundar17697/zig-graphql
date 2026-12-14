@@ -321,6 +321,13 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         .operations = out.operations,
         .endpoints = out.endpoints,
     }));
+    // Where a handler is and what it is sent are the deployment's, not the
+    // client's: they change the bundle and not the contract.
+    if (project.actions.items.len != 0) {
+        const definitions = try arena.alloc([]const u8, project.actions.items.len);
+        for (project.actions.items, definitions) |action, *entry| entry.* = try canonical(arena, action.declared);
+        out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .actions = try sorted(arena, definitions) }));
+    }
     // Folded in only when there are some, so other projects keep their digests.
     const enum_values = try rowSet(arena, schema.EnumValueRow, rows.enum_values, model);
     if (enum_values.len != 0) {

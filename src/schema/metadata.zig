@@ -104,6 +104,32 @@ pub const Role = struct {
     functions: []const []const u8 = &.{},
 };
 
+/// A type only actions use, as v2's custom types.
+pub const ActionType = struct {
+    name: []const u8,
+    kind: enum { input, object, @"enum", scalar },
+    /// Of an input or an object, each type written as GraphQL writes it.
+    fields: []const Field = &.{},
+    /// Of an enum.
+    values: []const []const u8 = &.{},
+
+    pub const Field = struct { name: []const u8, type: []const u8 };
+};
+
+/// A field an HTTP handler answers. See `engine.actions`.
+pub const Action = struct {
+    name: []const u8,
+    operation: enum { query, mutation },
+    arguments: []const ActionType.Field = &.{},
+    output: []const u8,
+    url: []const u8,
+    headers: []const Validation.Header = &.{},
+    forward_client_headers: bool = false,
+    timeout_seconds: u32 = 30,
+    /// Roles that may call it. The trusted operator always may.
+    roles: []const []const u8 = &.{},
+};
+
 /// A REST binding of one stored operation. See `engine.endpoints`.
 pub const Endpoint = struct {
     name: []const u8,
@@ -146,6 +172,8 @@ pub const Metadata = struct {
     roles: []const Role = &.{},
     inherited_roles: []const InheritedRole = &.{},
     endpoints: []const Endpoint = &.{},
+    action_types: []const ActionType = &.{},
+    actions: []const Action = &.{},
     /// GraphQL documents clients may name by hash. See `engine.persisted`.
     persisted: []const []const u8 = &.{},
 

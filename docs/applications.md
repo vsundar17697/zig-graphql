@@ -699,6 +699,45 @@ and names starting `PG` are refused. The admin secret is never forwarded.
 Administrators without a role are not checked. A native command cannot write
 through a grant that has a hook.
 
+## Actions
+
+An action is a typed query or mutation field that your HTTP handler answers:
+
+```json
+"action_types": [
+  {"name": "OrderInput", "kind": "input", "fields": [{"name": "sku", "type": "String!"}]},
+  {"name": "OrderResult", "kind": "object", "fields": [{"name": "id", "type": "Int!"}]}
+],
+"actions": [{
+  "name": "place_order", "operation": "mutation",
+  "arguments": [{"name": "order", "type": "OrderInput!"}], "output": "OrderResult",
+  "url": "https://orders.internal/place", "roles": ["user"]
+}]
+```
+
+`action_types` kinds are `input`, `object`, `enum` (with `values`) and `scalar`.
+A `url` must be HTTPS or loopback. `headers`, `forward_client_headers` and
+`value_from_env` work as for input validation. `timeout_seconds` defaults to 30,
+at most 300, and never outlasts the request.
+
+Only the operator and the listed roles see the field. An inherited role may call
+what any parent may.
+
+The handler receives v2's body: `action.name`, `input`, `session_variables` and
+`request_query`. A 2xx answer must be JSON of the declared type. Undeclared
+fields are dropped; a missing non-null field, or a value of the wrong type or
+outside its enum, fails the request. v2 passes some wrong scalar and enum values
+on to the client. A 4xx answer `{"message": …, "extensions": …}` reaches the
+caller. Anything else is one opaque error, logged with the trace ID.
+
+The handler runs outside any database transaction, so an operation that selects
+an action can select only actions and `__typename`. Actions run in order and the
+first failure ends the request; earlier calls are not undone. There is no
+`Idempotency-Key` receipt, so a request with the header is refused.
+
+Not yet: asynchronous actions, request and response transforms, relationships
+from an action's output, OpenAPI import, and conversion of v2 action metadata.
+
 ## Telemetry
 
 Every request has a trace id: the caller's `traceparent`, or a new one. The

@@ -1380,7 +1380,7 @@ const project = {
    "tasks": [
     {
      "id": "G5.01",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Actions · C4",
      "test": "Typed sync and async Actions enforce permissions, HTTP transforms and result ownership. Verify OpenAPI import.",
      "edge": "Malformed result, retry ambiguity, worker restart, wrong owner."
@@ -2426,10 +2426,18 @@ const project = {
   {
    "date": "2026-12-14",
    "kind": "Evidence",
-   "finding": "At b280a26: 31 suites, with the Relay and cutover checks, and `verify-clean.sh` pass",
+   "finding": "At b280a26: 31 suites, with the Relay check, `cutover_e2e.py` run on its own, and `verify-clean.sh` pass",
    "lesson": "Fixture evidence: certified clients are still G4.06.",
    "link": "../../test/cli/cutover_e2e.py",
    "id": "G4.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Actions step 1: typed query and mutation actions with role permissions. One handler behind v2 and pg-gql: 13 requests answer alike, 9 are refused by both, 23 handler calls match. v2 returns a wrong scalar or enum value to the client; pg-gql refuses it. Async, transforms, relationships, OpenAPI and import are not built",
+   "lesson": "v2 adds session headers for the operator and passes a handler's `extensions` through unchanged.",
+   "link": "../../test/mutation/action_compare.py",
+   "id": "G5.01"
   }
  ],
  "reference": [

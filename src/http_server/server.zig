@@ -583,6 +583,10 @@ pub const Server = struct {
                 }
             };
         }
+        for (generation.project.actions.items) |action| for (action.declared.headers) |header| {
+            const name = header.value_from_env orelse continue;
+            if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
+        };
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
             if (role.claim_names.count() != 0 or role.takes_session) return error.AnonymousRoleRequiresSessionClaims;
@@ -995,6 +999,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     pinned.type_system = &generation.project.types;
     pinned.roles = generation.project.roles;
     pinned.commands = generation.project.commands;
+    pinned.actions = generation.project.actions;
     pinned.endpoints = generation.project.endpoints;
     pinned.documents = generation.project.documents;
     pinned.pages = generation.project.pages;

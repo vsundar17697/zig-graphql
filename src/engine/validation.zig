@@ -29,15 +29,21 @@ pub fn check(grant: Grant) error{InvalidGrant}!void {
     for ([_]?Validation{ grant.insert_validation, grant.update_validation, grant.delete_validation }) |declared| {
         const hook = declared orelse continue;
         if (!secureUrl(hook.url) or hook.timeout_seconds == 0 or hook.timeout_seconds > max_timeout_seconds) return error.InvalidGrant;
-        for (hook.headers) |header| {
-            if ((header.value == null) == (header.value_from_env == null)) return error.InvalidGrant;
-            if (header.name.len == 0) return error.InvalidGrant;
-            // Otherwise metadata could send the server's own secrets anywhere.
-            if (header.value_from_env) |name| if (name.len == 0 or std.mem.startsWith(u8, name, "PG")) return error.InvalidGrant;
-            for (header.name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return error.InvalidGrant;
-            if (header.value) |value| if (std.mem.indexOfAny(u8, value, "\r\n") != null) return error.InvalidGrant;
-        }
+        if (!soundHeaders(hook.headers)) return error.InvalidGrant;
     }
+}
+
+/// Headers an outgoing call may carry: each named, with one source of a value.
+pub fn soundHeaders(headers: []const Validation.Header) bool {
+    for (headers) |header| {
+        if ((header.value == null) == (header.value_from_env == null)) return false;
+        if (header.name.len == 0) return false;
+        // Otherwise metadata could send the server's own secrets anywhere.
+        if (header.value_from_env) |name| if (name.len == 0 or std.mem.startsWith(u8, name, "PG")) return false;
+        for (header.name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return false;
+        if (header.value) |value| if (std.mem.indexOfAny(u8, value, "\r\n") != null) return false;
+    }
+    return true;
 }
 
 pub const Call = struct {
