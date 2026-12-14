@@ -183,6 +183,7 @@ jobs:
       - run: python3 test/mutation/relation_compare.py
       - run: python3 test/cli/openapi_actions_e2e.py
       - run: python3 test/remote/remote_schema_e2e.py
+      - run: python3 test/remote/remote_compare.py
       - run: python3 test/cli/openapi_e2e.py
       - run: python3 test/permission/permission_compare.py
       - run: python3 test/permission/controls_e2e.py

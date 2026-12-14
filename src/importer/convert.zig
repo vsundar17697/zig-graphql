@@ -157,6 +157,8 @@ const Converter = struct {
     action_types: std.ArrayListUnmanaged(schema.metadata.ActionType) = .empty,
     links: std.ArrayListUnmanaged(Link) = .empty,
     actions: std.ArrayListUnmanaged(schema.metadata.Action) = .empty,
+    remotes: std.ArrayListUnmanaged(struct { path: []const u8, declared: schema.metadata.RemoteSchema }) = .empty,
+    remote_sdls: load.Files = .empty,
     arena: Allocator,
     catalog: schema.IntrospectionRows,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
@@ -222,7 +224,6 @@ const Converter = struct {
         for ([_]struct { []const u8, []const u8 }{
             .{ "cron_triggers", "scheduled jobs are not supported" },
             .{ "action_types_sdl", "action types are not imported" },
-            .{ "remote_schemas", "remote schemas are not imported" },
             .{ "allow_list", "the older allow list form is not imported; export again" },
             .{ "api_limits", "API limits are deployment settings" },
             .{ "network", "network settings are not imported" },
@@ -235,6 +236,8 @@ const Converter = struct {
         try self.customTypes(try root.take("custom_types"));
         for (try self.items(try root.take("actions"), "actions"), 0..) |item, index|
             try self.action(item, try self.print("actions[{d}]", .{index}));
+        for (try self.items(try root.take("remote_schemas"), "remote_schemas"), 0..) |item, index|
+            try self.remoteSchema(item, try self.print("remote_schemas[{d}]", .{index}));
         for (try self.items(try root.take("inherited_roles"), "inherited_roles"), 0..) |item, index|
             try self.inheritedRole(item, try self.print("inherited_roles[{d}]", .{index}));
 
@@ -479,6 +482,157 @@ const Converter = struct {
             .response_transform = response,
             .roles = roles.items,
         });
+    }
+
+    fn remoteSchema(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const name = try self.required(&object, "name") orelse return;
+        try object.mark("name", .converted, "");
+        try object.ignore("comment", "comments are not published");
+        try object.unused("remote_relationships", "remote relationships are not imported");
+
+        var roles: std.ArrayListUnmanaged(schema.metadata.RemoteSchema.Permission) = .empty;
+        const listed = try object.at("permissions");
+        for (try self.items(try object.take("permissions"), listed), 0..) |item, index| {
+            var entry = try self.fields(item, try self.print("{s}[{d}]", .{ listed, index })) orelse continue;
+            const role = try self.required(&entry, "role") orelse continue;
+            try entry.mark("role", .converted, "");
+            try entry.ignore("comment", "comments are not published");
+            var granted = try self.fields(try entry.take("definition") orelse .null, try entry.at("definition")) orelse continue;
+            try entry.finish();
+            const sdl = try self.required(&granted, "schema") orelse continue;
+            try granted.mark("schema", .converted, "");
+            try granted.finish();
+            try roles.append(self.arena, .{ .role = role, .sdl = sdl });
+        }
+
+        var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse return;
+        try object.finish();
+        if (definition.map.contains("url_from_env")) {
+            try definition.ignore("url_from_env", "");
+            try self.mark(try definition.at("url_from_env"), .blocked, "the URL is read from the environment; state it as url");
+            return;
+        }
+        const url = try self.required(&definition, "url") orelse return;
+        const refused: ?[]const u8 = if (std.mem.indexOf(u8, url, "{{") != null)
+            "the URL is an environment template; state it"
+        else if (!engine.validation.secureUrl(url)) "the service must be https or loopback" else null;
+        try definition.mark("url", if (refused == null) .converted else .blocked, refused orelse "");
+
+        var headers: []const schema.metadata.Validation.Header = &.{};
+        if (try definition.take("headers")) |given| {
+            headers = std.json.parseFromValueLeaky([]const schema.metadata.Validation.Header, self.arena, given, .{}) catch |err| blk: {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                break :blk &.{.{ .name = "" }};
+            };
+            const sound = engine.validation.soundHeaders(headers);
+            try definition.mark("headers", if (sound) .converted else .blocked, if (sound) "" else "expected named headers, none reading a PG variable");
+            if (sound) for (headers) |header| if (header.value_from_env) |variable| try self.environment.put(self.arena, variable, {});
+        }
+        const forwards = try definition.take("forward_client_headers") orelse Value{ .bool = false };
+        try definition.mark("forward_client_headers", if (forwards == .bool) .converted else .blocked, if (forwards == .bool) "" else "expected true or false");
+        const timeout = try definition.take("timeout_seconds") orelse Value{ .integer = 60 };
+        const bounded = timeout == .integer and timeout.integer > 0 and timeout.integer <= engine.remotes.max_timeout_seconds;
+        try definition.mark("timeout_seconds", if (bounded) .converted else .blocked, if (bounded) "" else "expected 1 to 600 seconds");
+
+        const sdl = self.remote_sdls.get(name) orelse {
+            try self.mark(path, .blocked, try self.print("give the service's schema as {s}.graphql under --remote-sdls", .{name}));
+            return;
+        };
+        var declared: schema.metadata.RemoteSchema = .{ .name = name, .url = url, .sdl = sdl, .headers = headers, .roles = roles.items };
+        try self.customization(&definition, &declared);
+        try definition.finish();
+        if (!bounded or forwards != .bool) return;
+        declared.forward_client_headers = forwards.bool;
+        declared.timeout_seconds = @intCast(timeout.integer);
+        try self.remotes.append(self.arena, .{ .path = path, .declared = declared });
+    }
+
+    /// v2's names for a service's fields and types.
+    fn customization(self: *Converter, definition: *Fields, declared: *schema.metadata.RemoteSchema) Allocator.Error!void {
+        const value = try definition.take("customization") orelse return;
+        const path = try definition.at("customization");
+        if (isEmpty(value)) return self.mark(path, .ignored, "empty");
+        const Renamed = struct {
+            prefix: ?[]const u8 = null,
+            suffix: ?[]const u8 = null,
+            mapping: ?std.json.ArrayHashMap([]const u8) = null,
+        };
+        const Declared = struct {
+            root_fields_namespace: ?[]const u8 = null,
+            type_names: ?Renamed = null,
+            field_names: ?[]const struct {
+                parent_type: []const u8,
+                prefix: ?[]const u8 = null,
+                suffix: ?[]const u8 = null,
+                mapping: ?std.json.ArrayHashMap([]const u8) = null,
+            } = null,
+        };
+        const given = std.json.parseFromValueLeaky(Declared, self.arena, value, .{}) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return self.mark(path, .blocked, "not a known customization");
+        };
+        declared.namespace = given.root_fields_namespace orelse "";
+        if (given.type_names) |typed| declared.type_names = .{ .prefix = typed.prefix orelse "", .suffix = typed.suffix orelse "", .mapping = typed.mapping orelse .{} };
+        if (given.field_names) |entries| {
+            const roots = engine.remotes.rootNames(self.arena, declared.sdl) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                return self.mark(path, .blocked, "the service's schema cannot be read");
+            };
+            var query: ?schema.metadata.RemoteSchema.Renaming = null;
+            var mutation: ?schema.metadata.RemoteSchema.Renaming = null;
+            for (entries) |entry| {
+                const slot = if (std.mem.eql(u8, entry.parent_type, roots.query))
+                    &query
+                else if (roots.mutation != null and std.mem.eql(u8, entry.parent_type, roots.mutation.?))
+                    &mutation
+                else
+                    return self.mark(path, .blocked, "only query and mutation fields can be renamed");
+                if (slot.* != null) return self.mark(path, .blocked, "a type is named twice");
+                slot.* = .{ .prefix = entry.prefix orelse "", .suffix = entry.suffix orelse "", .mapping = entry.mapping orelse .{} };
+            }
+            declared.root_fields = query orelse .{};
+            declared.mutation_fields = mutation orelse .{};
+        }
+        try self.mark(path, .converted, "");
+    }
+
+    /// What `role` may use of a service: its own permission, or as v2 gives an
+    /// inherited role, the one its parents agree on.
+    fn remotePermission(self: *Converter, declared: []const schema.metadata.RemoteSchema.Permission, role: []const u8, depth: usize) union(enum) { none, one: []const u8, differ } {
+        for (declared) |permission| if (std.mem.eql(u8, permission.role, role)) return .{ .one = permission.sdl };
+        const composed = for (self.inherited.items) |item| {
+            if (std.mem.eql(u8, item.name, role)) break item;
+        } else return .none;
+        if (depth > self.inherited.items.len) return .none;
+        var agreed: ?[]const u8 = null;
+        for (composed.roles) |parent| switch (self.remotePermission(declared, parent, depth + 1)) {
+            .none => {},
+            .differ => return .differ,
+            .one => |sdl| {
+                if (agreed) |first| if (!std.mem.eql(u8, first, sdl)) return .differ;
+                agreed = sdl;
+            },
+        };
+        return if (agreed) |sdl| .{ .one = sdl } else .none;
+    }
+
+    fn inheritRemotes(self: *Converter) Allocator.Error!void {
+        for (self.remotes.items) |*remote| {
+            const declared = remote.declared.roles;
+            var all: std.ArrayListUnmanaged(schema.metadata.RemoteSchema.Permission) = .empty;
+            try all.appendSlice(self.arena, declared);
+            for (self.inherited.items) |composed| {
+                for (declared) |permission| {
+                    if (std.mem.eql(u8, permission.role, composed.name)) break;
+                } else switch (self.remotePermission(declared, composed.name, 0)) {
+                    .none => {},
+                    .one => |sdl| try all.append(self.arena, .{ .role = composed.name, .sdl = sdl }),
+                    .differ => try self.mark(remote.path, .ignored, try self.print("role {s} has none of it: its parents' permissions differ", .{composed.name})),
+                }
+            }
+            remote.declared.roles = all.items;
+        }
     }
 
     /// v2's `request_transform`, version 2, or null once absent or blocked.
@@ -1843,6 +1997,15 @@ const Converter = struct {
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
             }
         };
+        for (self.remotes.items) |remote| for (remote.declared.roles) |permission| {
+            for (self.inherited.items) |composed| {
+                if (std.mem.eql(u8, composed.name, permission.role)) break;
+            } else {
+                const entry = try roles.getOrPut(self.arena, permission.role);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+            }
+        };
+        try self.inheritRemotes();
         if (self.blocked != 0) return null;
         return self.assemble(roles);
     }
@@ -1914,6 +2077,9 @@ const Converter = struct {
         metadata.inherited_roles = self.inherited.items;
         metadata.action_types = self.action_types.items;
         metadata.actions = self.actions.items;
+        const remotes = try self.arena.alloc(schema.metadata.RemoteSchema, self.remotes.items.len);
+        for (self.remotes.items, remotes) |remote, *out| out.* = remote.declared;
+        metadata.remote_schemas = remotes;
         // Only roles that have permissions here can be named.
         var defined: std.StringHashMapUnmanaged(void) = .empty;
         for (list) |role| try defined.put(self.arena, role.name, {});
@@ -2066,7 +2232,7 @@ fn keeps(scope: Value, reads: Reads, writable: []const []const u8, preset: Objec
 
 /// `bundle` and `catalog` must outlive the report, which lives in `arena`.
 pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.IntrospectionRows) Allocator.Error!Report {
-    var converter: Converter = .{ .arena = arena, .catalog = catalog };
+    var converter: Converter = .{ .arena = arena, .catalog = catalog, .remote_sdls = bundle.remote_sdls };
     const metadata = try converter.run(bundle);
     return .{
         .entries = converter.entries.items,

@@ -308,7 +308,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
             continue;
         }
         const isolated = try isolate(&rewrite, metadata, tenant) orelse continue;
-        const report = try conversion.convert(arena, .{ .metadata = isolated, .unread = bundle.unread }, catalog);
+        const report = try conversion.convert(arena, .{ .metadata = isolated, .unread = bundle.unread, .remote_sdls = bundle.remote_sdls }, catalog);
         // Every tenant must declare the same, so one table of routes serves.
         if (routes.len == 0) routes = report.routes;
         for (report.entries) |entry| try rewrite.entries.append(arena, .{

@@ -178,7 +178,12 @@ pub const RemoteSchema = struct {
     timeout_seconds: u32 = 60,
     /// New names for its query and mutation fields, and for its types.
     root_fields: Renaming = .{},
+    /// For mutation fields, where they are renamed unlike the query's.
+    mutation_fields: ?Renaming = null,
     type_names: Renaming = .{},
+    /// Where given, the service's root fields sit under a field of this name,
+    /// as v2's namespace does.
+    namespace: []const u8 = "",
     /// A role without one of these has none of this service.
     roles: []const Permission = &.{},
 

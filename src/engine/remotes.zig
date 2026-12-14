@@ -38,7 +38,8 @@ pub const Remote = struct {
 pub const Root = struct {
     /// Index into `Remotes.items`.
     remote: usize,
-    /// The field's name at the service.
+    /// The field's name at the service. Empty for a namespace, which is no
+    /// field of it.
     name: []const u8,
 };
 
@@ -61,8 +62,11 @@ pub const Remotes = struct {
     items: []const Remote = &.{},
     /// Each permitted role's presets, one map for each of `items`.
     presets: std.StringHashMapUnmanaged([]Presets) = .empty,
+    /// By published name, those under a namespace as `namespace.name`.
     query: std.StringHashMapUnmanaged(Root) = .empty,
     mutation: std.StringHashMapUnmanaged(Root) = .empty,
+    /// The type names that are a remote's, which another may share.
+    types: std.StringHashMapUnmanaged(void) = .empty,
 
     pub fn find(self: *const Remotes, operation: graphql_parser.OperationType, name: []const u8) ?Root {
         return switch (operation) {
@@ -162,6 +166,7 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
     var composed: Remotes = .{};
     const items = try arena.alloc(Remote, declarations.len);
     for (declarations, items, 0..) |declared, *remote, index| {
+        if (declared.namespace.len != 0 and !isName(declared.namespace)) return error.InvalidRemoteSchema;
         if (declared.name.len == 0 or declared.timeout_seconds == 0 or declared.timeout_seconds > max_timeout_seconds)
             return error.InvalidRemoteSchema;
         for (declarations[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, declared.name)) return error.InvalidRemoteSchema;
@@ -191,12 +196,16 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
             back.value_ptr.* = name;
         }
 
-        try compose(arena, types, remote, index, &composed.query, &composed.mutation);
-        const root_names = declared.root_fields.mapping.map.keys();
-        for (root_names) |name| {
+        try compose(arena, types, &composed.types, remote, index, &composed.query, &composed.mutation);
+        // A name to be changed must be one there is.
+        const mutations = own.mutation_type_name orelse own.query_type_name;
+        for (declared.root_fields.mapping.map.keys()) |name| {
             if (!hasField(own, own.query_type_name, name) and
-                !hasField(own, own.mutation_type_name orelse own.query_type_name, name)) return error.InvalidRemoteSchema;
+                (declared.mutation_fields != null or !hasField(own, mutations, name))) return error.InvalidRemoteSchema;
         }
+        if (declared.mutation_fields) |renaming| for (renaming.mapping.map.keys()) |name| {
+            if (own.mutation_type_name == null or !hasField(own, mutations, name)) return error.InvalidRemoteSchema;
+        };
     }
     composed.items = items;
     return composed;
@@ -206,6 +215,7 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
 fn compose(
     arena: Allocator,
     types: *Types,
+    remote_types: *std.StringHashMapUnmanaged(void),
     remote: *const Remote,
     index: usize,
     query_roots: *std.StringHashMapUnmanaged(Root),
@@ -219,22 +229,29 @@ fn compose(
     for (own.types.keys(), own.types.values()) |name, definition| {
         if (isRoot(own, name) or isBuiltin(name)) continue;
         const other = mapped(remote, name);
+        const made = try publishedType(arena, remote, other, definition);
         if (types.get(other)) |existing| {
-            if (existing == .scalar and definition == .scalar) continue;
+            // As v2, one definition from two places is one type. Only between
+            // services where it has fields, which a table's type does not share.
+            const leaf = made == .scalar or made == .enum_ or made == .input_object;
+            if ((made == .scalar and existing == .scalar) or
+                ((leaf or remote_types.contains(other)) and sameType(existing, made))) continue;
             return taken(remote, "type", other);
         }
         if (definition == .scalar) try types.open_scalars.put(arena, other, {});
-        try types.register(arena, other, try publishedType(arena, remote, other, definition));
+        try types.register(arena, other, made);
+        try remote_types.put(arena, other, {});
     }
 
-    try publishRoots(arena, types, query_roots, remote, index, own.query_type_name, types.query_type_name);
+    const declared = &remote.declared;
+    try publishRoots(arena, types, query_roots, remote, index, own.query_type_name, types.query_type_name, declared.root_fields);
     if (own.mutation_type_name) |root| {
         const name = types.mutation_type_name orelse "mutation_root";
         if (types.mutation_type_name == null) {
             try types.register(arena, name, .{ .object = .{ .name = name, .fields = &.{} } });
             types.mutation_type_name = name;
         }
-        try publishRoots(arena, types, mutation_roots, remote, index, root, name);
+        try publishRoots(arena, types, mutation_roots, remote, index, root, name, declared.mutation_fields orelse declared.root_fields);
     }
 }
 
@@ -440,7 +457,7 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                 const scoped = target orelse continue;
                 var query_roots: std.StringHashMapUnmanaged(Root) = .empty;
                 var mutation_roots: std.StringHashMapUnmanaged(Root) = .empty;
-                try compose(arena, &scoped.type_system, &view, index, &query_roots, &mutation_roots);
+                try compose(arena, &scoped.type_system, &composed.types, &view, index, &query_roots, &mutation_roots);
                 var values = presets.valueIterator();
                 while (values.next()) |filled| for (filled.*) |one| {
                     if (one.value == .session) try scoped.claim_names.put(arena, one.value.session, {});
@@ -472,16 +489,78 @@ fn publishRoots(
     index: usize,
     own_root: []const u8,
     root: []const u8,
+    renaming: Declaration.Renaming,
 ) Error!void {
+    const namespace = remote.declared.namespace;
     const declared = remote.own.get(own_root).?.object.fields;
     const fields = try publishedFields(arena, remote, declared);
     for (@constCast(fields), declared) |*field, before| {
-        field.name = try renamed(arena, remote.declared.root_fields, before.name);
-        if (hasField(types, root, field.name) or types.root_names.contains(field.name)) return taken(remote, "root field", field.name);
-        try roots.put(arena, field.name, .{ .remote = index, .name = before.name });
+        field.name = try renamed(arena, renaming, before.name);
+        const key = if (namespace.len == 0) field.name else try std.mem.concat(arena, u8, &.{ namespace, ".", field.name });
+        if (namespace.len == 0 and (hasField(types, root, field.name) or types.root_names.contains(field.name)))
+            return taken(remote, "root field", field.name);
+        const entry = try roots.getOrPut(arena, key);
+        if (entry.found_existing) return taken(remote, "root field", key);
+        entry.value_ptr.* = .{ .remote = index, .name = before.name };
+    }
+    var added = fields;
+    if (namespace.len != 0) {
+        // As v2 names it: the namespace, then the service's name of its root.
+        const name = try std.mem.concat(arena, u8, &.{ namespace, own_root });
+        if (types.get(name) != null) return taken(remote, "type", name);
+        try types.register(arena, name, .{ .object = .{ .name = name, .fields = fields } });
+        if (hasField(types, root, namespace) or types.root_names.contains(namespace)) return taken(remote, "root field", namespace);
+        try roots.put(arena, namespace, .{ .remote = index, .name = "" });
+        added = try arena.dupe(graphql_schema.ObjectField, &.{.{ .name = namespace, .type = .{ .named = name } }});
     }
     const target = &types.types.getPtr(root).?.object;
-    target.fields = try std.mem.concat(arena, graphql_schema.ObjectField, &.{ target.fields, fields });
+    target.fields = try std.mem.concat(arena, graphql_schema.ObjectField, &.{ target.fields, added });
+}
+
+fn sameDefault(one: ?[]const u8, other: ?[]const u8) bool {
+    if (one == null or other == null) return one == null and other == null;
+    return sameText(one.?, other.?);
+}
+
+/// The same promises, in any order.
+fn sameType(one: TypeDef, other: TypeDef) bool {
+    if (std.meta.activeTag(one) != std.meta.activeTag(other)) return false;
+    switch (one) {
+        .scalar => return true,
+        .enum_ => |a| return a.values.len == other.enum_.values.len and within(a.values, other.enum_.values),
+        .union_ => |a| return a.members.len == other.union_.members.len and within(a.members, other.union_.members),
+        .input_object => |a| {
+            const b = other.input_object;
+            if (a.fields.len != b.fields.len) return false;
+            for (a.fields) |field| {
+                const twin = for (b.fields) |candidate| {
+                    if (std.mem.eql(u8, candidate.name, field.name)) break candidate;
+                } else return false;
+                if (!sameRef(field.type, twin.type) or !sameDefault(field.default_value, twin.default_value)) return false;
+            }
+            return true;
+        },
+        .object, .interface => |a| {
+            const b = if (other == .object) other.object else other.interface;
+            if (a.fields.len != b.fields.len or a.interfaces.len != b.interfaces.len or !within(a.interfaces, b.interfaces)) return false;
+            for (a.fields) |field| {
+                const twin = fieldNamed(b.fields, field.name) orelse return false;
+                if (!sameRef(field.type, twin.type) or field.arguments.len != twin.arguments.len) return false;
+                for (field.arguments) |argument| {
+                    const match = argumentNamed(twin.arguments, argument.name) orelse return false;
+                    if (!sameRef(argument.type, match.type) or !sameDefault(argument.default_value, match.default_value)) return false;
+                }
+            }
+            return true;
+        },
+    }
+}
+
+/// The services' own names of their query and mutation types.
+pub fn rootNames(arena: Allocator, sdl: []const u8) error{ OutOfMemory, InvalidRemoteSchema }!struct { query: []const u8, mutation: ?[]const u8 } {
+    const own = graphql_schema.readSdl(arena, sdl) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
+    return .{ .query = own.query_type_name, .mutation = own.mutation_type_name };
 }
 
 /// What is sent to a service.
@@ -646,13 +725,14 @@ const Writer = struct {
 };
 
 /// The one document for `fields`, root fields of one service in one operation,
-/// under the response keys the caller asked for. `unset` names the variables
+/// or those under its `namespace`, under the response keys the caller asked for. `unset` names the variables
 /// the request left out.
 pub fn document(
     arena: Allocator,
     remotes: *const Remotes,
     index: usize,
     operation: graphql_parser.OperationType,
+    namespace: []const u8,
     fields: []const Field,
     unset: []const []const u8,
     bound: ?Bound,
@@ -664,8 +744,13 @@ pub fn document(
         .mutation => remote.own.mutation_type_name orelse return error.InvalidRemoteSchema,
     };
     for (fields) |field| {
-        const root = remotes.find(operation, field.name) orelse return error.InvalidRemoteSchema;
-        try writer.field_(field, root.name, parent);
+        const key = if (namespace.len == 0) field.name else try std.mem.concat(arena, u8, &.{ namespace, ".", field.name });
+        const root = remotes.find(operation, key) orelse return error.InvalidRemoteSchema;
+        // A fragment on the root applies to all of it, under a name the service
+        // may not have.
+        var plain = field;
+        plain.fragment_types = &.{};
+        try writer.field_(plain, root.name, parent);
     }
     var query: std.ArrayListUnmanaged(u8) = .empty;
     try query.appendSlice(arena, @tagName(operation));

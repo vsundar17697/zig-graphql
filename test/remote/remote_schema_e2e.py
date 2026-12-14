@@ -3,7 +3,10 @@ back, and what a service that is slow, wrong or away does to the rest.
 
     zig build && python3 test/remote/remote_schema_e2e.py
 """
+import base64
 import contextlib
+import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -85,7 +88,8 @@ def main():
              "root_fields": {"prefix": "pets_"}, "type_names": {"prefix": "Pets"},
              "roles": [{"role": "user", "sdl": PERMITTED}]},
             {"name": "other", "url": service + "/other", "sdl": "type Query { seen: Int } type Mutation { poke: Int }",
-             "forward_client_headers": True},
+             "forward_client_headers": True,
+             "roles": [{"role": "user", "sdl": "type Query { seen: Int }"}]},
         ]
         file = Path(directory) / "metadata.json"
 
@@ -99,7 +103,8 @@ def main():
         clean = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
         environment = dict(clean, PG_GQL_DB_PORT=db_port, PG_GQL_DB_PASSWORD=password, PG_GQL_DB_NAME="app",
                            PG_GQL_ADMIN_SECRET=key, PG_GQL_METADATA_FILE=str(file), PG_GQL_LISTEN_HOST="127.0.0.1",
-                           PETS_KEY="k1")
+                           PETS_KEY="k1", PG_GQL_JWT_HS256_KEY=secrets.token_hex(32), PG_GQL_JWT_ISSUER="i",
+                           PG_GQL_JWT_AUDIENCE="a")
         log = open(Path(directory) / "server.log", "w+")
         scope.callback(log.close)
 
@@ -138,15 +143,38 @@ def main():
         assert calls[0]["query"].startswith("query($v0: ID!) { a: pet(id: $v0) ") and "... on Dog" in calls[0]["query"] \
             and "Pets" not in calls[0]["query"] and "todo" not in calls[0]["query"], calls[0]["query"]
 
-        # Only declared headers reach a service that is not to see the caller's.
+        # A service that is not to see the caller's headers gets the declared ones
+        # and the session variables, as v2 sends them.
         answer, calls = ask('{ pets_pets { __typename } seen }', answers={"pets": (200, {"data": {"pets_pets": []}}, {}),
                                                                         "seen": (200, {"data": {"seen": 3}}, {})},
                             cookie="c=1", **{"x-client-token": "t", "x-hasura-user-id": "u9"})
         assert answer == {"data": {"pets_pets": [], "seen": 3}}, answer
         first, second = calls
-        assert first["headers"]["x-key"] == "k1" and not {"x-client-token", "cookie", "x-hasura-user-id", "x-hasura-admin-secret"} & set(first["headers"]), first
+        assert first["headers"]["x-key"] == "k1" and not {"x-client-token", "cookie", "x-hasura-admin-secret"} & set(first["headers"]), first
+        assert first["headers"]["x-hasura-user-id"] == "u9" and first["headers"]["x-hasura-role"] == "admin", first
         assert second["headers"]["x-client-token"] == "t" and second["headers"]["cookie"] == "c=1", second
         assert "x-hasura-admin-secret" not in second["headers"] and "x-key" not in second["headers"], second
+
+        # A signed caller's own headers cannot add to its session, which a service
+        # would take as said by pg-gql.
+        def part(value):
+            return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+
+        signed = part({"alg": "HS256", "typ": "JWT"}) + "." + part({
+            "iss": "i", "aud": "a", "sub": "s", "exp": int(time.time()) + 300,
+            "https://hasura.io/jwt/claims": {"x-hasura-default-role": "user", "x-hasura-allowed-roles": ["user"],
+                                             "x-hasura-user-id": "u7"}})
+        mac = hmac.new(environment["PG_GQL_JWT_HS256_KEY"].encode(), signed.encode(), hashlib.sha256).digest()
+        ANSWERS.clear()
+        ANSWERS["seen"] = (200, {"data": {"seen": 4}}, {})
+        start_at = len(CALLS)
+        answer = replay.post(url + "/v1/graphql", {"query": "{ seen }"}, {
+            "authorization": "Bearer " + signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode(),
+            "x-hasura-org-id": "spoofed", "x-hasura-user-id": "u8", "x-client-token": "t"})["body"]
+        assert answer == {"data": {"seen": 4}}, (answer, log.seek(0), log.read()[-2000:])
+        sent = CALLS[start_at]["headers"]
+        assert sent["x-hasura-user-id"] == "u7" and sent["x-hasura-role"] == "user" and sent["x-client-token"] == "t", sent
+        assert "x-hasura-org-id" not in sent, sent
 
         # A service's own errors keep their paths; its locations are dropped.
         answer, _ = ask('{ pets_broken todo { id } }', answers={"broken": (200, {"data": {"pets_broken": None}, "errors": [
@@ -211,7 +239,7 @@ def main():
             assert not calls and (found and [t["name"] for t in found["possibleTypes"]]) == expected, (role, answer)
         answer, _ = ask('{ __schema { queryType { fields { name args { name } } } } }', role="user")
         published = {f["name"]: [a["name"] for a in f["args"]] for f in answer["data"]["__schema"]["queryType"]["fields"]}
-        assert published["pets_pet"] == ["id"] and "pets_pets" not in published and "seen" not in published, published
+        assert published["pets_pet"] == ["id"] and "pets_pets" not in published and "pets_must" not in published, published
         answer, calls = ask('{ pets_pet(id: 1) { ... on PetsDog { nope } } }')
         assert "errors" in answer and not calls, answer
         process.kill()

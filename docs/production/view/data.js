@@ -2518,6 +2518,14 @@ const project = {
    "lesson": "A preset on an object's field but not its interface's would be passed by selecting through the interface; the two must agree.",
    "link": "../../src/engine/remotes_test.zig",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G5.02 step 5: the importer takes v2 remote schemas with their namespaces, names, roles and presets, and answers, refusals and published roots match v2 against one service. Services get the session variables; an inherited role has what its parents agree on; identical types compose once",
+   "lesson": "A signed caller's own `x-hasura-*` header would have reached a service as a session claim, as it does in v2; none is forwarded now.",
+   "link": "../../test/remote/remote_compare.py",
+   "id": "G5.02"
   }
  ],
  "reference": [

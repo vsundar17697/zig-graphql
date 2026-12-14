@@ -78,6 +78,12 @@ fn expectAllClassified(arena: std.mem.Allocator, value: Value, path: []const u8,
     return error.Unclassified;
 }
 
+fn expectNoted(report: conversion.Report, note: []const u8) !void {
+    for (report.entries) |entry| if (entry.class == .blocked and std.mem.indexOf(u8, entry.note, note) != null) return;
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    return error.NotBlocked;
+}
+
 fn expectBlocked(report: conversion.Report, path_end: []const u8) !void {
     try std.testing.expect(report.metadata == null);
     for (report.entries) |entry| if (entry.class == .blocked and std.mem.endsWith(u8, entry.path, path_end)) return;
@@ -505,4 +511,69 @@ test "every excluded dependency is named by path and blocks the cutover" {
     try std.testing.expect(report.metadata == null);
     try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[1]"));
     try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[0].tables[1].remote_relationships"));
+}
+
+test "a remote schema converts whole, or stops the import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const base = try (Parts{}).text(arena);
+    const sdl = "type Query { pet(id: Int): String } type Mutation { adopt: Int }";
+    const run = struct {
+        fn report(a: std.mem.Allocator, export_text: []const u8, remote: []const u8, inherited: []const u8, service: ?[]const u8) !conversion.Report {
+            const source = try std.fmt.allocPrint(a, "{{\"remote_schemas\":[{s}],{s}{s}", .{ remote, inherited, export_text[1..] });
+            var failure: load.Failure = .{};
+            var bundle = try load.parseJson(a, source, &failure);
+            if (service) |text| try bundle.remote_sdls.put(a, "pets", text);
+            return conversion.convert(a, bundle, catalog);
+        }
+    };
+    const whole =
+        \\{"name":"pets","comment":"c","definition":{"url":"https://pets.internal/graphql","timeout_seconds":5,
+        \\ "forward_client_headers":true,"headers":[{"name":"x-key","value_from_env":"PETS_KEY"}],
+        \\ "customization":{"root_fields_namespace":"store","type_names":{"prefix":"P_","mapping":{}},
+        \\  "field_names":[{"parent_type":"Query","prefix":"find_"}]}},
+        \\ "permissions":[{"role":"keeper","definition":{"schema":"type Query { pet(id: Int): String }"}},
+        \\  {"role":"vet","definition":{"schema":"type Query { pet: String }"}}]}
+    ;
+    const inherited =
+        \\"inherited_roles":[{"role_name":"senior","role_set":["keeper"]},{"role_name":"mixed","role_set":["keeper","vet","user"]}],
+    ;
+    const report = try run.report(arena, base, whole, inherited, sdl);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    const remote = metadata.remote_schemas[0];
+    try std.testing.expectEqualStrings("store", remote.namespace);
+    try std.testing.expectEqualStrings("find_", remote.root_fields.prefix);
+    // Only the queries were named, so the mutations keep theirs.
+    try std.testing.expectEqualStrings("", remote.mutation_fields.?.prefix);
+    try std.testing.expectEqualStrings("P_", remote.type_names.prefix);
+    try std.testing.expectEqual(@as(u32, 5), remote.timeout_seconds);
+    try std.testing.expectEqualStrings("PETS_KEY", report.environment[0]);
+    // `senior` is given what its one parent with any has; `mixed` nothing.
+    try std.testing.expectEqual(@as(usize, 3), remote.roles.len);
+    try std.testing.expectEqualStrings("senior", remote.roles[2].role);
+
+    // With no schema for the service there is nothing to publish.
+    const unread = try run.report(arena, base, whole, inherited, null);
+    try std.testing.expect(unread.metadata == null);
+    try expectNoted(unread, "--remote-sdls");
+
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "{\"name\":\"pets\",\"definition\":{\"url_from_env\":\"PETS\"}}", "state it as url" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"{{PETS}}/graphql\"}}", "environment template" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"http://pets.example/graphql\"}}", "https or loopback" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"timeout_seconds\":0}}", "seconds" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"customization\":{\"other\":1}}}", "not a known customization" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"customization\":{\"field_names\":[{\"parent_type\":\"Pet\",\"prefix\":\"a\"}]}}}", "only query and mutation fields" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\"},\"remote_relationships\":[{\"type_name\":\"Pet\"}]}", "remote relationships" },
+    }) |case| {
+        const refused = try run.report(arena, base, case[0], "", sdl);
+        try std.testing.expect(refused.metadata == null);
+        expectNoted(refused, case[1]) catch |err| {
+            std.debug.print("case {s}\n", .{case[0]});
+            return err;
+        };
+    }
 }

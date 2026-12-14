@@ -22,6 +22,22 @@ pub const Answered = struct {
     nulled: bool = false,
 };
 
+/// What the documents of one operation share.
+const Operated = struct {
+    a: std.mem.Allocator,
+    io: std.Io,
+    environment: handler_call.Environment,
+    remotes: *const engine.remotes.Remotes,
+    operation: Operation,
+    unset: []const []const u8,
+    types: *const pg_gql.graphql_schema.TypeSystem,
+    session: ?engine.Session,
+    /// As every service is told, and presets read.
+    variables: Value,
+    deadline: i64,
+    errors: std.ArrayListUnmanaged(Value) = .empty,
+};
+
 /// `fields` are root fields of remote services, and `__typename`.
 pub fn run(
     a: std.mem.Allocator,
@@ -35,7 +51,18 @@ pub fn run(
     session: ?engine.Session,
     deadline: i64,
 ) !Answered {
-    const variables = try engine.sessionVariables(a, session);
+    var operated: Operated = .{
+        .a = a,
+        .io = io,
+        .environment = environment,
+        .remotes = remotes,
+        .operation = operation,
+        .unset = unset,
+        .types = types,
+        .session = session,
+        .variables = try handler_call.sessionVariables(a, session),
+        .deadline = deadline,
+    };
     var out: Answered = .{};
     const root_name = if (operation == .query) types.query_type_name else types.mutation_type_name.?;
     for (remotes.items, 0..) |*remote, index| {
@@ -45,55 +72,111 @@ pub fn run(
             if (root.remote == index) try own.append(a, field);
         }
         if (own.items.len == 0) continue;
-        const before = out.errors.items.len;
-        const bound: ?engine.remotes.Bound = if (session) |scoped| .{
-            .presets = &(remotes.presets.get(scoped.role.name) orelse return error.InvalidRemoteSchema)[index],
-            .session = variables,
-        } else null;
-        const answer = try ask(a, io, environment, remotes, index, operation, own.items, unset, bound, deadline, &out.errors);
-        const explained = out.errors.items.len != before;
-        for (own.items) |field| {
-            const key = field.responseKey();
-            const given: ?Value = if (answer) |data| data.get(key) else null;
-            const found: Value = given orelse .null;
-            try out.data.put(a, key, try engine.remotes.answer(a, remote, field.selection_set, found));
-            if (found != .null) continue;
-            const required = for (types.get(root_name).?.object.fields) |declared| {
-                if (std.mem.eql(u8, declared.name, field.name)) break declared.type == .non_null;
-            } else false;
-            out.nulled = out.nulled or required;
-            // A null nobody accounts for is a failure, not an answer.
-            if (answer == null or (!explained and (given == null or required))) try out.errors.append(a, try failure(a, key));
+        if (remote.declared.namespace.len == 0) {
+            out.nulled = try answerInto(&operated, index, root_name, own.items, &out.data) or out.nulled;
+            continue;
+        }
+        // Each selection of the namespace is its own document.
+        for (own.items) |space| {
+            const key = space.responseKey();
+            const inside = for (types.get(root_name).?.object.fields) |declared| {
+                if (std.mem.eql(u8, declared.name, space.name)) break declared.type.named;
+            } else return error.InvalidRemoteSchema;
+            var asked: std.ArrayListUnmanaged(Field) = .empty;
+            for (space.selection_set) |child| {
+                if (!std.mem.eql(u8, child.name, "__typename")) try asked.append(a, child);
+            }
+            var values: std.json.ObjectMap = .empty;
+            const before = operated.errors.items.len;
+            const nulled = asked.items.len != 0 and try answerInto(&operated, index, inside, asked.items, &values);
+            // Its errors are beneath the field the caller asked for.
+            for (operated.errors.items[before..]) |*item| {
+                const path = item.object.getPtr("path") orelse continue;
+                var longer: std.json.Array = .init(a);
+                try longer.append(.{ .string = key });
+                try longer.appendSlice(path.array.items);
+                path.* = .{ .array = longer };
+            }
+            var ordered: std.json.ObjectMap = .empty;
+            for (space.selection_set) |child| {
+                const value: Value = if (std.mem.eql(u8, child.name, "__typename"))
+                    .{ .string = inside }
+                else
+                    values.get(child.responseKey()) orelse .null;
+                try ordered.put(a, child.responseKey(), value);
+            }
+            try out.data.put(a, key, if (nulled) .null else .{ .object = ordered });
         }
     }
     for (fields) |field| {
         if (std.mem.eql(u8, field.name, "__typename")) try out.data.put(a, field.responseKey(), .{ .string = root_name });
     }
+    out.errors = operated.errors;
     return out;
+}
+
+/// One document's fields, of the type `parent`, into `data`. True where one that
+/// may not be null has no value.
+fn answerInto(operated: *Operated, index: usize, parent: []const u8, fields: []const Field, data: *std.json.ObjectMap) !bool {
+    const a = operated.a;
+    const remote = &operated.remotes.items[index];
+    const before = operated.errors.items.len;
+    const answer = try ask(operated, index, fields);
+    const explained = operated.errors.items.len != before;
+    var nulled = false;
+    for (fields) |field| {
+        const key = field.responseKey();
+        const given: ?Value = if (answer) |found| found.get(key) else null;
+        const found: Value = given orelse .null;
+        try data.put(a, key, try engine.remotes.answer(a, remote, field.selection_set, found));
+        if (found != .null) continue;
+        const required = for (operated.types.get(parent).?.object.fields) |declared| {
+            if (std.mem.eql(u8, declared.name, field.name)) break declared.type == .non_null;
+        } else false;
+        nulled = nulled or required;
+        // A null nobody accounts for is a failure, not an answer.
+        if (answer == null or (!explained and (given == null or required))) try operated.errors.append(a, try failure(a, key));
+    }
+    return nulled;
+}
+
+/// The session as headers, which v2 sends every service. Ahead of the client's
+/// own, so that they replace them.
+fn sessionHeaders(a: std.mem.Allocator, variables: Value) ![]const std.http.Header {
+    var out: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    for (variables.object.keys(), variables.object.values()) |name, given| {
+        const value = if (given == .string) given.string else try std.json.Stringify.valueAlloc(a, given, .{});
+        // A claim is not to write headers of its own.
+        for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidSessionClaim;
+        for (value) |c| if (c == '\r' or c == '\n' or c == 0) return error.InvalidSessionClaim;
+        try out.append(a, .{ .name = name, .value = value });
+    }
+    return out.items;
 }
 
 /// The `data` one service answered, its own errors added to `errors`. Null,
 /// and logged, where there was no usable answer.
-fn ask(
-    a: std.mem.Allocator,
-    io: std.Io,
-    environment: handler_call.Environment,
-    remotes: *const engine.remotes.Remotes,
-    index: usize,
-    operation: Operation,
-    fields: []const Field,
-    unset: []const []const u8,
-    bound: ?engine.remotes.Bound,
-    deadline: i64,
-    errors: *std.ArrayListUnmanaged(Value),
-) !?std.json.ObjectMap {
-    const declared = &remotes.items[index].declared;
+fn ask(operated: *Operated, index: usize, fields: []const Field) !?std.json.ObjectMap {
+    const a = operated.a;
+    const io = operated.io;
+    const errors = &operated.errors;
+    const declared = &operated.remotes.items[index].declared;
     const trace = pg_gql.pg_wire.trace.id();
-    const call = try engine.remotes.document(a, remotes, index, operation, fields, unset, bound);
-    const remaining = deadline - pg_gql.pg_wire.monotonicMs();
+    const bound: ?engine.remotes.Bound = if (operated.session) |scoped| .{
+        .presets = &(operated.remotes.presets.get(scoped.role.name) orelse return error.InvalidRemoteSchema)[index],
+        .session = operated.variables,
+    } else null;
+    const call = try engine.remotes.document(a, operated.remotes, index, operated.operation, declared.namespace, fields, operated.unset, bound);
+    const remaining = operated.deadline - pg_gql.pg_wire.monotonicMs();
     if (remaining <= 0) return null;
-    const from_client = if (declared.forward_client_headers) try handler_call.clientHeaders(a) else &.{};
-    const headers = try handler_call.headers(a, environment, declared.headers, from_client) orelse return null;
+    var passed: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    try passed.appendSlice(a, try sessionHeaders(a, operated.variables));
+    if (declared.forward_client_headers) for (try handler_call.clientHeaders(a)) |header| {
+        // The session's variables are already there. Any other `x-hasura-*`
+        // header is a caller's claim about itself, which a service would believe.
+        if (!std.ascii.startsWithIgnoreCase(header.name, "x-hasura-")) try passed.append(a, header);
+    };
+    const headers = try handler_call.headers(a, operated.environment, declared.headers, passed.items) orelse return null;
     const answer = outbound.fetch(io, a, .{
         .url = declared.url,
         .headers = headers,

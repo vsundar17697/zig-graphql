@@ -876,19 +876,25 @@ which exits 2 and lists what differs. Only what changed in `sdl` is published.
 
 A root field or type name already published, by a table, a command, an action or
 an earlier service, stops compilation; `root_fields` and `type_names` rename
-with a `prefix`, `suffix` or `mapping`. Scalars of one name are one scalar.
+with a `prefix`, `suffix` or `mapping`; `mutation_fields` renames mutations
+unlike queries. A `namespace` puts a service's root fields under one field of
+that name, as v2's `root_fields_namespace` does. Scalars of one name are one
+scalar, and two services, or a table and a service's enum or input type, may
+declare the same type alike.
 
 The fields an operation takes from one service go to it as one document, their
 argument values as variables. Its errors come back with their paths, beside what
 the database answered; no answer, a late one, a redirect or a status other than
 2xx fails that service's fields only, with code `remote-schema-error`. A mutation
 may select the fields of one service and nothing else. `https` or loopback only;
-a service gets the declared headers, and the caller's own only with
-`forward_client_headers`.
+a service gets the declared headers, the session variables, and the caller's own
+headers only with `forward_client_headers`, without any `x-hasura-*` one: what
+is not in the session is not said for it. Each selection of a namespace is a
+document of its own.
 
 The operator has all of a service. A role has what `roles` gives it, as part of
 `sdl` in the service's own names, and nothing without an entry; an inherited role
-needs its own.
+needs its own, which [the importer](importing.md) writes as v2 would give it.
 
 ```json
 "roles": [{"role": "user", "sdl":
@@ -903,8 +909,7 @@ field. Presets on input fields are refused, and an interface's field and its
 implementers' must be preset alike, since either way of selecting it must fill
 the same values.
 
-Not yet: namespaces, joins between a table and a service, and Apollo
-Federation.
+Not yet: joins between a table and a service, and Apollo Federation.
 
 ## Telemetry
 

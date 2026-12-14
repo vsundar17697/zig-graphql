@@ -17,6 +17,7 @@ pub const Request = struct {
     project: []const u8,
     isolation: engine.isolation.Model,
     names: ?importer.tenants.Names,
+    remote_sdls: importer.load.Files = .empty,
     /// Every client's documents. With tenants, one directory for each.
     clients: []const u8,
 };
@@ -104,7 +105,8 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
     if (request.isolation == .shared) return error.SharedRowsNotSupported;
     if ((request.isolation == .schema) != (request.names != null)) return error.IsolationNeedsMatchingNames;
     var failure: importer.load.Failure = .{};
-    const input = try importer.load.load(arena, io, request.source, &failure);
+    var input = try importer.load.load(arena, io, request.source, &failure);
+    input.remote_sdls = request.remote_sdls;
     const imported = if (request.names) |names|
         try importer.tenants.convert(arena, input, request.catalog, names)
     else

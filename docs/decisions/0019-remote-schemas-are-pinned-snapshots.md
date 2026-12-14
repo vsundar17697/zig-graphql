@@ -1,6 +1,6 @@
 # 0019: Remote schemas are pinned snapshots
 
-Status: accepted; steps 1 to 4 implemented. Covers G5.02. Remote joins are G5.03.
+Status: accepted; steps 1 to 5 implemented. Covers G5.02. Remote joins are G5.03.
 
 ## Context
 
@@ -40,6 +40,18 @@ client headers only where declared.
 **Federation is a subgraph.** A table with a primary key may be declared an
 entity, which adds `_service` and `_entities`. `_entities` reads under the
 caller's permissions like any other query.
+
+**As v2, in what reaches the service.** It is sent the session variables as
+headers. A role's preset values go in the document's variables. Unlike v2, a
+caller's own `x-hasura-*` header is never forwarded: for a signed session it
+would read as a claim nobody signed.
+
+Differences from v2, none visible in an answer or a permission: fields of one
+service go in one request where v2 sends one each; `__typename` of a namespace
+is not asked of the service; `x-forwarded-host`, `x-forwarded-user-agent` and
+`x-request-id` are not added to forwarded headers; an inherited role whose
+parents' permissions differ only in how they are written has none of the
+service, where v2 compares what they mean.
 
 ## Order of work
 

@@ -118,7 +118,7 @@ test "one document asks a service for its fields, values apart" {
     try variables.put(a, "id", .{ .string = "7" });
     const resolved = try graphql_schema.resolveOperation(a, &parsed, null, .{ .object = variables }, &project.types);
     const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
-    const call = try remotes.document(a, &project.remotes, 0, .query, fields, resolved.unset_variables, null);
+    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, resolved.unset_variables, null);
     try std.testing.expectEqualStrings("query($v0: ID!, $v1: Size, $v2: ID!) { first: pet(id: $v0, size: $v1) { __typename ... on Dog { x: name } ... on Dog { friend { __typename } } ... on Cat { x: lives } } pets_pet: pet(id: $v2) { ... on Named { name } } }", call.query);
     try std.testing.expectEqualStrings(
         \\{"v0":"7","v1":"BIG","v2":"\") { evil }"}
@@ -188,7 +188,7 @@ test "role schema, presets and the document they make" {
     var session: std.json.ObjectMap = .empty;
     try session.put(a, "x-hasura-user-id", .{ .string = "u1" });
     const presets = &project.remotes.presets.get("user").?[0];
-    const call = try remotes.document(a, &project.remotes, 0, .query, fields, &.{}, .{ .presets = presets, .session = .{ .object = session } });
+    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = presets, .session = .{ .object = session } });
     try std.testing.expectEqualStrings(
         "query($v0: String!, $v1: Int, $v2: Mode, $v3: Int, $v4: String, $v5: String, $v6: Int, $v7: String) { note(owner: $v0, limit: $v1, mode: $v2) { id child(depth: $v3, owner: $v4) } named { child(owner: $v5) ... on Note { child(depth: $v6, owner: $v7) } } }",
         call.query,
@@ -198,7 +198,7 @@ test "role schema, presets and the document they make" {
     , try std.json.Stringify.valueAlloc(a, call.variables, .{}));
 
     session = .empty;
-    try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, fields, &.{}, .{ .presets = presets, .session = .{ .object = session } }));
+    try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = presets, .session = .{ .object = session } }));
 }
 
 test "a permission that adds, changes, or lets a preset be passed by is refused" {
@@ -233,4 +233,42 @@ test "a permission that adds, changes, or lets a preset be passed by is refused"
             return failed;
         };
     }
+}
+
+test "one definition from two places is one type, and a table's type is not shared" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const url = "https://pets.internal/graphql";
+    const one = "type Query { a(by: order_by, where: Filter): Page } enum order_by { asc asc_nulls_first asc_nulls_last desc desc_nulls_first desc_nulls_last } input Filter { x: Int } type Page { next: String }";
+    const two = "type Query { b(by: order_by, where: Filter): Page } enum order_by { desc desc_nulls_last desc_nulls_first asc asc_nulls_last asc_nulls_first } input Filter { x: Int } type Page { next: String }";
+    // The local `order_by` is one with the remotes'.
+    const project = try compiled(a, &.{ .{ .name = "a", .url = url, .sdl = one }, .{ .name = "b", .url = url, .sdl = two } });
+    try std.testing.expect(project.remotes.find(.query, "b") != null);
+    for ([_][]const u8{
+        "type Query { b: Page } type Page { next: Int }",
+        "type Query { b(by: order_by): Int } enum order_by { asc }",
+        "type Query { b(where: Filter): Int } input Filter { x: Int! }",
+    }) |sdl| try std.testing.expectError(error.RemoteCollision, compiled(a, &.{ .{ .name = "a", .url = url, .sdl = one }, .{ .name = "b", .url = url, .sdl = sdl } }));
+}
+
+test "a namespace holds a service's root fields under its own name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const url = "https://pets.internal/graphql";
+    const project = try compiled(a, &.{.{ .name = "a", .url = url, .namespace = "ns", .sdl = "type Query { todo: Int  one(id: Int): Int } type Mutation { todo: Int }" }});
+    const text = try graphql_schema.renderSdl(a, &project.types);
+    for ([_][]const u8{ "  ns: nsQuery\n", "type nsQuery {\n  todo: Int\n", "type nsMutation {", "  ns: nsMutation\n" }) |expected|
+        std.testing.expect(std.mem.indexOf(u8, text, expected) != null) catch |err| {
+            std.debug.print("missing {s} in:\n{s}", .{ expected, text });
+            return err;
+        };
+
+    const graphql_parser = @import("graphql_parser");
+    const parsed = try graphql_parser.parse(a, "{ ... on query_root { ns { ... on nsQuery { x: one(id: 1) } todo } } }");
+    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &project.types);
+    const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
+    const call = try remotes.document(a, &project.remotes, 0, .query, "ns", fields[0].selection_set, &.{}, null);
+    try std.testing.expectEqualStrings("query($v0: Int) { x: one(id: $v0) todo }", call.query[0..call.query.len]);
 }

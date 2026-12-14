@@ -46,8 +46,9 @@ const convert = @import("convert.zig");
 const Remote = @import("remote.zig").Remote;
 
 const usage =
-    \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json> [--names names.json]
-    \\       pg-gql convert <metadata> <catalog> <dir> --project id --isolation m --clients <dir> [--names names.json]
+    \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json> [--names names.json] [--remote-sdls <dir>]
+    \\       pg-gql convert <metadata> <catalog> <dir> --project id --isolation m --clients <dir> [--names names.json] [--remote-sdls <dir>]
+    \\       pg-gql remote-sdls <metadata dir or .json> <dir>
     \\       pg-gql tenants <metadata> <catalog> <tenancy.json>
     \\       pg-gql bundle <metadata> <catalog>
     \\       pg-gql describe <metadata> <catalog> [--role r] [--after token] [--limit n]
@@ -130,31 +131,7 @@ const Cli = struct {
         const declared = for (declarations.remote_schemas) |*item| {
             if (std.mem.eql(u8, item.name, name)) break item;
         } else return error.UnknownRemoteSchema;
-        if (!pg_gql.engine.validation.secureUrl(declared.url) or !pg_gql.engine.validation.soundHeaders(declared.headers))
-            return error.InvalidRemoteSchema;
-        var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
-        try headers.append(self.arena, .{ .name = "content-type", .value = "application/json" });
-        for (declared.headers) |header| {
-            const value = header.value orelse self.environment.get(header.value_from_env.?) orelse return error.MissingHookSecret;
-            try headers.append(self.arena, .{ .name = header.name, .value = value });
-        }
-        var client: std.http.Client = .{ .allocator = self.arena, .io = self.io };
-        defer client.deinit();
-        var body: std.Io.Writer.Allocating = .init(self.arena);
-        const response = try client.fetch(.{
-            .location = .{ .url = declared.url },
-            .method = .POST,
-            .payload = try std.json.Stringify.valueAlloc(self.arena, .{ .query = graphql_schema.introspected.query }, .{}),
-            .response_writer = &body.writer,
-            .keep_alive = false,
-            // A redirect could carry a credential elsewhere.
-            .redirect_behavior = .unhandled,
-            .extra_headers = headers.items,
-        });
-        if (response.status != .ok) return error.IntrospectionRefused;
-        const answered = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, body.written(), .{});
-        if (answered != .object) return error.InvalidIntrospection;
-        const sdl = try graphql_schema.introspected.fromIntrospection(self.arena, answered.object.get("data") orelse .null);
+        const sdl = try self.introspect(declared.url, declared.headers);
         if (target) |path| try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = sdl });
         if (declared.sdl.len == 0) {
             try self.print(.{ .committed = false });
@@ -171,7 +148,8 @@ const Cli = struct {
         const eql = std.mem.eql;
         if (eql(u8, command, "remote-schema") and args.len == 2) return self.remoteSchema(args[0], args[1], options.get("out"));
         if (eql(u8, command, "openapi-actions") and args.len == 3) return self.openapiActions(args[0], args[1], args[2], options.get("operations"));
-        if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"));
+        if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"), options.get("remote-sdls"));
+        if (eql(u8, command, "remote-sdls") and args.len == 2) return self.remoteSdls(args[0], args[1]);
         if (eql(u8, command, "convert") and args.len == 3) {
             const chosen = options.get("isolation") orelse return error.MissingIsolation;
             const report = try convert.convert(self.arena, self.io, .{
@@ -185,6 +163,7 @@ const Cli = struct {
                 else
                     null,
                 .clients = options.get("clients") orelse return error.MissingClientInventory,
+                .remote_sdls = try self.sdlFiles(options.get("remote-sdls")),
             });
             try self.print(report);
             return if (report.ok) 0 else 2;
@@ -365,12 +344,89 @@ const Cli = struct {
         return if (response.status == .ok) 0 else 2;
     }
 
-    fn import(self: Cli, source: []const u8, snapshot: []const u8, output: []const u8, names: ?[]const u8) !u8 {
+    /// Each `<name>.graphql` in `path`, by name.
+    fn sdlFiles(self: Cli, path: ?[]const u8) !importer.load.Files {
+        var out: importer.load.Files = .empty;
+        var directory = try std.Io.Dir.cwd().openDir(self.io, path orelse return out, .{ .iterate = true });
+        defer directory.close(self.io);
+        var entries = directory.iterate();
+        while (try entries.next(self.io)) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".graphql")) continue;
+            const name = try self.arena.dupe(u8, entry.name[0 .. entry.name.len - ".graphql".len]);
+            const text = try directory.readFileAlloc(self.io, entry.name, self.arena, .limited(pg_gql.schema.snapshot.max_bytes));
+            try out.put(self.arena, name, text);
+        }
+        return out;
+    }
+
+    /// Reads each remote service's schema, which a v2 export does not carry,
+    /// into `<dir>/<name>.graphql`, to be reviewed and committed.
+    fn remoteSdls(self: Cli, source: []const u8, target: []const u8) !u8 {
         var failure: importer.load.Failure = .{};
-        const input = importer.load.load(self.arena, self.io, source, &failure) catch |err| {
+        const input = try importer.load.load(self.arena, self.io, source, &failure);
+        const listed = if (input.metadata == .object) input.metadata.object.get("remote_schemas") else null;
+        if (listed == null or listed.? != .array) return error.NoRemoteSchemas;
+        try std.Io.Dir.cwd().createDirPath(self.io, target);
+        const Exported = struct {
+            name: []const u8,
+            definition: struct {
+                url: ?[]const u8 = null,
+                url_from_env: ?[]const u8 = null,
+                headers: []const pg_gql.schema.metadata.Validation.Header = &.{},
+            },
+        };
+        for (listed.?.array.items) |item| {
+            const declared = try std.json.parseFromValueLeaky(Exported, self.arena, item, .{ .ignore_unknown_fields = true });
+            // The name becomes a file's.
+            for (declared.name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return error.UnsafeRemoteSchemaName;
+            if (declared.name.len == 0) return error.UnsafeRemoteSchemaName;
+            const url = declared.definition.url orelse
+                self.environment.get(declared.definition.url_from_env orelse return error.InvalidRemoteSchema) orelse return error.MissingHookSecret;
+            const sdl = try self.introspect(url, declared.definition.headers);
+            const path = try std.fmt.allocPrint(self.arena, "{s}/{s}.graphql", .{ target, declared.name });
+            try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = sdl });
+            try self.print(.{ .written = path });
+        }
+        return 0;
+    }
+
+    /// The schema a service answers with now.
+    fn introspect(self: Cli, url: []const u8, declared: []const pg_gql.schema.metadata.Validation.Header) ![]const u8 {
+        const graphql_schema = pg_gql.graphql_schema;
+        if (!pg_gql.engine.validation.secureUrl(url) or !pg_gql.engine.validation.soundHeaders(declared))
+            return error.InvalidRemoteSchema;
+        var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+        try headers.append(self.arena, .{ .name = "content-type", .value = "application/json" });
+        for (declared) |header| {
+            const value = header.value orelse self.environment.get(header.value_from_env.?) orelse return error.MissingHookSecret;
+            try headers.append(self.arena, .{ .name = header.name, .value = value });
+        }
+        var client: std.http.Client = .{ .allocator = self.arena, .io = self.io };
+        defer client.deinit();
+        var body: std.Io.Writer.Allocating = .init(self.arena);
+        const response = try client.fetch(.{
+            .location = .{ .url = url },
+            .method = .POST,
+            .payload = try std.json.Stringify.valueAlloc(self.arena, .{ .query = graphql_schema.introspected.query }, .{}),
+            .response_writer = &body.writer,
+            .keep_alive = false,
+            // A redirect could carry a credential elsewhere.
+            .redirect_behavior = .unhandled,
+            .extra_headers = headers.items,
+        });
+        if (response.status != .ok) return error.IntrospectionRefused;
+        const answered = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, body.written(), .{});
+        if (answered != .object) return error.InvalidIntrospection;
+        return graphql_schema.introspected.fromIntrospection(self.arena, answered.object.get("data") orelse .null);
+    }
+
+    fn import(self: Cli, source: []const u8, snapshot: []const u8, output: []const u8, names: ?[]const u8, remote_sdls: ?[]const u8) !u8 {
+        var failure: importer.load.Failure = .{};
+        var input = importer.load.load(self.arena, self.io, source, &failure) catch |err| {
             std.log.err("cannot read the metadata: {t} {s}:{d} {s}", .{ err, failure.file, failure.line, failure.reason });
             return 1;
         };
+        input.remote_sdls = try self.sdlFiles(remote_sdls);
         const rows = try self.catalog(snapshot);
         const report = if (names) |path|
             try importer.tenants.convert(self.arena, input, rows, try std.json.parseFromSliceLeaky(importer.tenants.Names, self.arena, try self.read(path), .{ .allocate = .alloc_always }))
@@ -410,7 +466,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

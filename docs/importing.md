@@ -145,6 +145,21 @@ Where this engine is stricter than v2, or answers what v2 cannot:
   the same data as v2; failures are `problem+json` documents, and a role that
   may not call one gets 403. A query no endpoint names is dropped.
 
+- Actions and their custom types
+  ([applications.md](applications.md#actions)).
+- Remote schemas, their role permissions, namespaces, type names and renamed
+  query and mutation fields. An export does not hold a service's schema, so
+  fetch each one first, review and commit it, then name the directory:
+
+  ```bash
+  zig-out/bin/pg-gql remote-sdls hasura/metadata sdl
+  zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json --remote-sdls sdl > report.json
+  ```
+
+  An inherited role has a service's fields where those of its parents which have
+  any are written alike, as v2 gives them. Where they are not, it has none of
+  that service and the report says so.
+
 ## Blocked
 
 A native grant has one row filter per role and table, and writes obey it.
@@ -162,7 +177,10 @@ Rewrite these in the source, or move the operation into a
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
 | SQL migrations | Not converted by the importer: rename `<version>_<name>/up.sql` to `<version>_<name>.sql` and `down.sql` to `<version>_<name>.down.sql`, then [`baseline`](applications.md) a populated database |
 | Allow lists, introspection settings | Converted, and enforced; v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST` |
-| Actions, remote schemas, event triggers, cron triggers, namespaces, API limits | Not supported |
+| Cron triggers, API limits | Not supported |
+| A remote schema's `url_from_env` or templated URL | State the URL |
+| Renamed fields below a remote's query and mutation types, remote relationships | Not supported |
+| `@preset` on a remote's input field | Not supported |
 | Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
 

@@ -18,6 +18,8 @@ pub const Bundle = struct {
     metadata: Value,
     /// Files in the directory that nothing reads.
     unread: []const []const u8 = &.{},
+    /// Each remote service's schema, by its name. An export does not carry them.
+    remote_sdls: Files = .empty,
 };
 
 /// The files of a directory bundle, by path relative to it.
