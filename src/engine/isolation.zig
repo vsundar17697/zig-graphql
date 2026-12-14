@@ -114,6 +114,7 @@ const create_control =
     \\  ADD COLUMN IF NOT EXISTS tenant text;
     \\CREATE INDEX IF NOT EXISTS event_open ON pggql_control.event (trigger_name, due_at, sequence)
     \\  WHERE status IN ('pending', 'sending');
+    \\CREATE INDEX IF NOT EXISTS event_failed ON pggql_control.event (trigger_name) WHERE status = 'error';
     \\CREATE TABLE IF NOT EXISTS pggql_control.event_invocation (
     \\  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     \\  event_id uuid NOT NULL REFERENCES pggql_control.event ON DELETE CASCADE,

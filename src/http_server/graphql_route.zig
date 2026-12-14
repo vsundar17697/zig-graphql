@@ -32,6 +32,8 @@ pub const ServerContext = struct {
     commands: engine.Commands = .{},
     actions: engine.actions.Actions = .{},
     remotes: engine.remotes.Remotes = .{},
+    /// Event triggers, whose backlog the metrics report.
+    subscriptions: []const engine.events.Published = &.{},
     joins: engine.joins.Joins = .empty,
     entities: engine.federation.Entities = .empty,
     endpoints: []const engine.endpoints.Endpoint = &.{},

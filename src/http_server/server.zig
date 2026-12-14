@@ -73,11 +73,11 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",              "ADMIN_SECRETS",                    "AUTH_HOOK",           "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",  "CONTRACT",                   "CURSOR_KEYS",       "CURSOR_TTL_SECONDS", "CORS_ORIGINS",       "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                   "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",  "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",           "DEV_MODE",           "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE",
-        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",    "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",      "JWT_HS256_KEY",      "JWT_ISSUER",         "JWT_JWKS_FILE",              "JWT_JWKS_REFRESH_SECONDS",
-        "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT", "MAX_RESULT_BYTES",           "MAX_ROWS",          "METADATA_FILE",      "OTLP_ENDPOINT",      "POOL_SIZE",                  "POOL_WAIT_MS",
-        "RECEIPT_TTL_SECONDS",       "REQUEST_TIMEOUT_MS",               "SCHEMA_FILE",         "TELEMETRY_QUEUE",           "TENANCY_PATH",    "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",              "ADMIN_SECRETS",                    "AUTH_HOOK",           "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",  "CONTRACT",                   "CURSOR_KEYS",    "CURSOR_TTL_SECONDS", "CORS_ORIGINS",       "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                   "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",  "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",        "DEV_MODE",           "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE",
+        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",    "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",   "JWT_HS256_KEY",      "JWT_ISSUER",         "JWT_JWKS_FILE",              "JWT_JWKS_REFRESH_SECONDS",
+        "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT", "MAX_RESULT_BYTES",           "MAX_ROWS",       "METADATA_FILE",      "OTLP_ENDPOINT",      "TRACE_SAMPLE",               "POOL_SIZE",
+        "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE", "TENANCY_PATH",               "TRACKED_TABLES", "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -458,7 +458,9 @@ pub const Server = struct {
         if (app.get("PG_GQL_OTLP_ENDPOINT")) |url| {
             // Spans name operations and errors: not for the open network.
             if (!@import("outbound.zig").secure(url)) return error.InsecureOtlpEndpoint;
-            self.collector = .{ .allocator = self.allocator, .url = try a.dupe(u8, url), .next = app.observer };
+            const sample = std.fmt.parseFloat(f64, app.get("PG_GQL_TRACE_SAMPLE") orelse "1") catch return error.InvalidTraceSample;
+            if (!(sample >= 0 and sample <= 1)) return error.InvalidTraceSample;
+            self.collector = .{ .allocator = self.allocator, .url = try a.dupe(u8, url), .next = app.observer, .sample = sample };
             observed_by = self.collector.?.observer();
         }
         if (observed_by) |observer| {
@@ -1122,6 +1124,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     pinned.commands = generation.project.commands;
     pinned.actions = generation.project.actions;
     pinned.remotes = generation.project.remotes;
+    pinned.subscriptions = generation.project.subscriptions;
     pinned.joins = generation.project.joins;
     pinned.entities = generation.project.entities;
     pinned.endpoints = generation.project.endpoints;

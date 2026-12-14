@@ -1035,13 +1035,19 @@ loopback HTTP), sent OTLP/HTTP JSON. A request is a server span, child of the
 caller's, with `authenticate`, `plan` (reading, validating, permissions and SQL),
 `pool_wait`, `sql` and `respond` under it. `sql` names the kind of statement,
 never its text. A request keeps 16 stages and counts the rest in
-`pg_gql.spans_dropped`.
+`pg_gql.spans_dropped`. `PG_GQL_TRACE_SAMPLE` (1) is the share of requests that
+went well whose traces are sent, chosen by trace id so replicas agree. Failed
+requests, errors inside a 200 among them, are all sent.
 
 **Metrics** are served at `/metrics` on the management listener only:
 `PG_GQL_MANAGEMENT_PORT`, without a secret on loopback and with the admin secret
 elsewhere. Latency, response and error counts by route class, database errors by
 SQLSTATE class, statement and pool-wait latency, and pool and connection gauges.
-No label comes from a request.
+Each event trigger has `pg_gql_events` by status and `pg_gql_event_lag_seconds`,
+the wait of its oldest unsent event; `pg_gql_event_backlog_readable` is 0 when a
+scrape could not read them. No label comes from a request.
+[`deploy/monitoring`](../deploy/monitoring) holds Prometheus alert rules and a
+Grafana dashboard over these.
 
 **Audit.** Each write, each request answered with errors and each refusal
 (401, 403, 429, 5xx) logs one `audit {…}` line: trace id, route, registered

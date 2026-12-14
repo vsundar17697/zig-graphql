@@ -314,12 +314,56 @@ fn asksForBackend(request: *const std.http.Server.Request) bool {
 }
 
 fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
-    const rendered = try ctx.metrics.render(allocator, try ctx.pool.stats(io));
-    defer allocator.free(rendered);
-    return respond(request, rendered, .{ .extra_headers = &.{
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rendered: std.Io.Writer.Allocating = .init(a);
+    try rendered.writer.writeAll(try ctx.metrics.render(a, try ctx.pool.stats(io)));
+    try backlogMetrics(a, io, ctx, &rendered.writer);
+    return respond(request, rendered.written(), .{ .extra_headers = &.{
         .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
         .{ .name = "cache-control", .value = "no-store" },
     } });
+}
+
+/// What is waiting to be sent. A scrape never waits for a connection: what it
+/// cannot read it says it cannot.
+fn backlogMetrics(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, writer: *std.Io.Writer) !void {
+    var declared: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (ctx.subscriptions) |subscription| {
+        if (subscription.schema.len != 0) try declared.append(a, subscription.schema);
+    }
+    if (ctx.subscriptions.len == 0) return;
+    const rows = read: {
+        var lease = (ctx.pool.acquireIfAvailable(io) catch break :read null) orelse break :read null;
+        defer lease.release(io);
+        lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 1000;
+        break :read engine.event_store.backlog(a, lease.conn, .{
+            .schemas = try std.json.Stringify.valueAlloc(a, declared.items, .{}),
+            .tenant = if (ctx.tenancy) |pinned| pinned.tenant else "",
+            .epoch = if (ctx.tenancy) |pinned| pinned.epoch else 0,
+        }) catch |err| {
+            lease.markBrokenUnless(err);
+            break :read null;
+        };
+    };
+    try writer.print("# TYPE pg_gql_event_backlog_readable gauge\npg_gql_event_backlog_readable {d}\n", .{@intFromBool(rows != null)});
+    const found = rows orelse return;
+    try writer.writeAll("# TYPE pg_gql_events gauge\n# TYPE pg_gql_event_lag_seconds gauge\n");
+    // A series for each declared trigger, empty or not.
+    for (ctx.subscriptions) |subscription| {
+        const name = subscription.declared.name;
+        const one: engine.event_store.Backlog = for (found) |row| {
+            if (std.mem.eql(u8, row.trigger, name)) break row;
+        } else .{ .trigger = name, .pending = "0", .sending = "0", .failed = "0", .lag_seconds = "0" };
+        try writer.print(
+            \\pg_gql_events{{trigger="{s}",status="pending"}} {s}
+            \\pg_gql_events{{trigger="{s}",status="sending"}} {s}
+            \\pg_gql_events{{trigger="{s}",status="error"}} {s}
+            \\pg_gql_event_lag_seconds{{trigger="{s}"}} {s}
+            \\
+        , .{ name, one.pending, name, one.sending, name, one.failed, name, one.lag_seconds });
+    }
 }
 
 fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {

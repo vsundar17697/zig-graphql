@@ -192,6 +192,7 @@ jobs:
       - run: python3 test/event/tenant_effects_e2e.py
       - run: python3 test/event/exit_e2e.py
       - run: python3 test/operations/limits_e2e.py
+      - run: python3 test/operations/monitoring_e2e.py
       - run: python3 test/federation/federation_compare.py
       - run: python3 test/cli/openapi_e2e.py
       - run: python3 test/permission/permission_compare.py

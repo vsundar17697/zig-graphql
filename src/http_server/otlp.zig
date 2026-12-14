@@ -12,6 +12,9 @@ pub const Collector = struct {
     url: []const u8,
     /// Also given every batch, whatever the collector does.
     next: ?telemetry.Observer = null,
+    /// The share of requests that went well whose traces are sent. Failed
+    /// ones are all sent.
+    sample: f64 = 1,
 
     pub fn observer(self: *Collector) telemetry.Observer {
         return .{ .context = self, .exportFn = send };
@@ -22,12 +25,15 @@ pub const Collector = struct {
         const passed = if (self.next) |next| next.exportFn(next.context, events) else {};
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
+        var kept: std.ArrayListUnmanaged(telemetry.Event) = .empty;
+        for (events) |*event| if (failed(event) or sampled(&event.trace_id, self.sample)) try kept.append(arena.allocator(), event.*);
+        if (kept.items.len == 0) return passed;
         var threaded: std.Io.Threaded = .init(self.allocator, .{});
         defer threaded.deinit();
         const answer = try outbound.fetch(threaded.io(), arena.allocator(), .{
             .url = self.url,
             .headers = &.{.{ .name = "content-type", .value = "application/json" }},
-            .payload = try encode(arena.allocator(), events),
+            .payload = try encode(arena.allocator(), kept.items),
             .deadline_seconds = 2,
         });
         if (answer.status.class() != .success) return error.CollectorRefused;
@@ -50,6 +56,28 @@ const Span = struct {
     status: struct { code: u8 },
 };
 
+fn failed(event: *const telemetry.Event) bool {
+    return event.status >= 500 or event.status == 0 or event.errors != 0;
+}
+
+/// By the trace ID alone, so every replica decides a trace alike.
+fn sampled(trace_id: []const u8, share: f64) bool {
+    const at: f64 = @floatFromInt(std.hash.Wyhash.hash(0, trace_id) >> 11);
+    return at < share * @as(f64, @floatFromInt(@as(u64, 1) << 53));
+}
+
+test "sampling keeps about its share and decides a trace alike" {
+    var kept: usize = 0;
+    for (0..10_000) |i| {
+        var id: [32]u8 = @splat('0');
+        _ = try std.fmt.bufPrint(&id, "{d}", .{i});
+        try std.testing.expectEqual(sampled(&id, 0.25), sampled(&id, 0.25));
+        try std.testing.expect(sampled(&id, 1) and !sampled(&id, 0));
+        if (sampled(&id, 0.25)) kept += 1;
+    }
+    try std.testing.expect(kept > 2300 and kept < 2700);
+}
+
 fn number(arena: std.mem.Allocator, value: u64) ![]const u8 {
     return std.fmt.allocPrint(arena, "{d}", .{value});
 }
@@ -67,7 +95,6 @@ pub fn encode(arena: std.mem.Allocator, events: []const telemetry.Event) ![]cons
     for (events) |*event| {
         const start = event.spans.started_unix_ns;
         const root = try spanId(arena, event, 0);
-        const failed = event.status >= 500 or event.status == 0 or event.errors != 0;
         var attributes: std.ArrayListUnmanaged(Attribute) = .empty;
         try attributes.appendSlice(arena, &.{
             .{ .key = "http.request.method", .value = .{ .stringValue = @tagName(event.method) } },
@@ -91,7 +118,7 @@ pub fn encode(arena: std.mem.Allocator, events: []const telemetry.Event) ![]cons
             .startTimeUnixNano = try number(arena, start),
             .endTimeUnixNano = try number(arena, start + event.duration_us * std.time.ns_per_us),
             .attributes = attributes.items,
-            .status = .{ .code = if (failed) 2 else 1 },
+            .status = .{ .code = if (failed(event)) 2 else 1 },
         });
         for (event.spans.items(), 1..) |stage, index| {
             const began = start + stage.start_us * std.time.ns_per_us;

@@ -189,6 +189,35 @@ pub fn list(a: Allocator, connection: *Connection, holder: Served, filter: Filte
     })).?;
 }
 
+/// What one trigger still has to send or has given up on.
+pub const Backlog = struct {
+    trigger: []const u8,
+    pending: []const u8,
+    sending: []const u8,
+    failed: []const u8,
+    /// Since the oldest unsent one was written.
+    lag_seconds: []const u8,
+};
+
+pub fn backlog(a: Allocator, connection: *Connection, holder: Served) ![]const Backlog {
+    var found = try connection.query("SELECT e.trigger_name, count(*) FILTER (WHERE e.status = 'pending'), " ++
+        "count(*) FILTER (WHERE e.status = 'sending'), count(*) FILTER (WHERE e.status = 'error'), " ++
+        "COALESCE(EXTRACT(EPOCH FROM pg_catalog.now() - min(e.created_at) FILTER (WHERE e.status <> 'error'))::numeric(20, 3), 0) " ++
+        "FROM pggql_control.event e WHERE e.status IN ('pending', 'sending', 'error') AND " ++ served ++ " GROUP BY 1", &.{
+        text(holder.schemas), text(holder.tenant), try number(a, holder.epoch),
+    });
+    defer found.deinit();
+    const out = try a.alloc(Backlog, found.rows.len);
+    for (out, found.rows) |*one_, row| one_.* = .{
+        .trigger = try a.dupe(u8, row.columns[0].?),
+        .pending = try a.dupe(u8, row.columns[1].?),
+        .sending = try a.dupe(u8, row.columns[2].?),
+        .failed = try a.dupe(u8, row.columns[3].?),
+        .lag_seconds = try a.dupe(u8, row.columns[4].?),
+    };
+    return out;
+}
+
 /// One event and its latest attempts, or null where there is none served.
 pub fn find(a: Allocator, connection: *Connection, holder: Served, id: []const u8) !?[]const u8 {
     return one(a, connection, "SELECT pg_catalog.jsonb_build_object('event', " ++ event_json ++ ", 'invocations', COALESCE((" ++
