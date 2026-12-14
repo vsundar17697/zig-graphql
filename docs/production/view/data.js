@@ -1260,7 +1260,7 @@ const project = {
     },
     {
      "id": "G3.15",
-     "state": "Planned",
+     "state": "Verified",
      "name": "App deployment",
      "test": "Race for one seat. One booking and intent. Roll back both on sibling failure. Promote the same app binary to staging.",
      "edge": "Old binary, new handler, schema mismatch, replayed request."
@@ -2246,6 +2246,14 @@ const project = {
    "lesson": "Write the receipt in the effect's own transaction and let PostgreSQL's unique key arbitrate.",
    "link": "../../test/app/reservations_test.py",
    "id": "G3.18"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Deployment: the example app races one seat and rolls a sibling failure back; the same file then serves a database built by `pg-gql setup` and `migrate`, pinned by `PG_GQL_CONTRACT`, and a replay across a restart returns the first commit. The stock build, a build with a changed handler result, an unmigrated database and a hand-altered table are refused at start. Staging here is a second local database, not a remote host; binary rollback is not rehearsed",
+   "lesson": "Reuse the contract digest as the deployment pin.",
+   "link": "../../test/app/reservations_test.py",
+   "id": "G3.15"
   }
  ],
  "reference": [

@@ -96,12 +96,19 @@ fn exchange(a: std.mem.Allocator, io: std.Io, port: u16, method: []const u8, pat
     const address = try std.Io.net.IpAddress.parse("127.0.0.1", port);
     const stream = try address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
+    // Each command POST is a new intent, so it gets a key no earlier run used.
+    var nonce: [16]u8 = undefined;
+    io.random(&nonce);
+    const key = if (std.mem.eql(u8, method, "POST") and std.mem.startsWith(u8, path, "/api/v1/"))
+        try std.fmt.allocPrint(a, "Idempotency-Key: {s}\r\n", .{&std.fmt.bytesToHex(nonce, .lower)})
+    else
+        "";
     var write_buffer: [1024]u8 = undefined;
     var writer = stream.writer(io, &write_buffer);
     try writer.interface.print(
         "{s} {s} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\n" ++
-            "{s}Content-Length: {d}\r\n\r\n{s}",
-        .{ method, path, headers, body.len, body },
+            "{s}{s}Content-Length: {d}\r\n\r\n{s}",
+        .{ method, path, headers, key, body.len, body },
     );
     try writer.interface.flush();
     var read_buffer: [1024]u8 = undefined;

@@ -39,5 +39,15 @@ refused
 cp "$work/main.zig" "$work/app/src/main.zig"
 (cd "$work/app" && zig build)
 
+# A release whose handler returns something else, for the promotion checks.
+cp "$work/app/zig-out/bin/reservations" "$work/reservations"
+module="$work/app/src/features/reservations/module.zig"
+sed -e 's|\.result = &\.{\.{ \.name = "reservation_id", \.type = \.Int }},|.result = \&.{ .{ .name = "reservation_id", .type = .Int }, .{ .name = "seat_id", .type = .Int } },|' \
+  -e 's|try ctx\.set("reservation_id"|try ctx.set("seat_id", .{ .integer = ctx.int("seat_id") });\
+    try ctx.set("reservation_id"|' "$module" >"$work/module.zig"
+! cmp -s "$module" "$work/module.zig"
+cp "$work/module.zig" "$module"
+(cd "$work/app" && zig build)
+
 python3 test/app/reservations_test.py \
-  "$work/app/zig-out/bin/reservations" "$root/zig-out/bin/pg-gql-server"
+  "$work/reservations" "$root/zig-out/bin/pg-gql-server" "$work/app/zig-out/bin/reservations"

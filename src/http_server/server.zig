@@ -59,12 +59,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",               "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",                   "CORS_ORIGINS",             "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                    "DB_PASSWORD",         "DB_PORT",            "DB_SSLMODE",                "DB_SSLROOTCERT",                   "DB_STATEMENT_TIMEOUT_MS",  "DB_USER",                    "DEV_MODE",
-        "EXPORT_ENUM_TABLES",         "EXPORT_FUNCTIONS",    "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
-        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",        "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "LISTEN_HOST",
-        "LISTEN_PORT",                "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",          "MAX_ROWS",                         "METADATA_FILE",            "OTLP_ENDPOINT",              "POOL_SIZE",
-        "POOL_WAIT_MS",               "RECEIPT_TTL_SECONDS", "REQUEST_TIMEOUT_MS", "SCHEMA_FILE",               "TELEMETRY_QUEUE",                  "TENANCY_PATH",             "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",     "ADMIN_SECRETS",      "AUTH_HOOK",                 "AUTH_HOOK_MODE",                   "CONSOLE_ORIGIN",      "CONTRACT",                  "CORS_ORIGINS",        "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",          "DB_PASSWORD",        "DB_PORT",                   "DB_SSLMODE",                       "DB_SSLROOTCERT",      "DB_STATEMENT_TIMEOUT_MS",   "DB_USER",             "DEV_MODE",                   "EXPORT_ENUM_TABLES",
+        "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",
+        "JWT_HS256_KEY",    "JWT_ISSUER",         "JWT_JWKS_FILE",             "JWT_JWKS_REFRESH_SECONDS",         "JWT_JWKS_URL",        "LISTEN_HOST",               "LISTEN_PORT",         "MANAGEMENT_HOST",            "MANAGEMENT_PORT",
+        "MAX_RESULT_BYTES", "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "POOL_SIZE",           "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS", "REQUEST_TIMEOUT_MS",         "SCHEMA_FILE",
+        "TELEMETRY_QUEUE",  "TENANCY_PATH",       "TRACKED_TABLES",            "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -524,6 +524,11 @@ pub const Server = struct {
         try generation.project.publishCommands(arena, self.config.modules);
         generation.project.model.requires_tenant = self.has_tenancy;
         generation.manifest = try pg_gql.engine.bundle.manifest(arena, &generation.project, rows);
+        // The deployment's pin: this build, metadata and schema, or nothing.
+        if (self.config.get("PG_GQL_CONTRACT")) |expected| if (!std.mem.eql(u8, expected, &generation.manifest.contract)) {
+            std.log.warn("this deployment pins contract {s}; this build and database give {s}", .{ expected, &generation.manifest.contract });
+            return error.IncompatibleContract;
+        };
         if (self.has_tenancy) if (self.tenancy.contract) |expected| {
             if (!std.mem.eql(u8, expected, &generation.manifest.contract)) return error.IncompatibleTenant;
         };

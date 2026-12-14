@@ -121,7 +121,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         const active = server.revisions.pin(io);
         defer server.revisions.unpin(io, active);
         const status = server.revisions.status(io);
-        return reply(request, .ok, .{ .revision = status.revision, .draining = status.draining, .drift = drift(server, io, active) });
+        return reply(request, .ok, .{ .revision = status.revision, .contract = active.manifest.contract, .draining = status.draining, .drift = drift(server, io, active) });
     }
     if (method != .POST) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET, POST");
 

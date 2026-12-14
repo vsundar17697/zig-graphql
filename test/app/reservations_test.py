@@ -47,8 +47,8 @@ def serve(binary, log, **extra):
     env = {key: value for key, value in os.environ.items() if not key.startswith("PG_GQL_")}
     env.update(PG_GQL_DB_HOST=HOST, PG_GQL_DB_PORT=PORT, PG_GQL_DB_USER="pggql",
                PG_GQL_DB_PASSWORD="pggql", PG_GQL_DB_NAME=DATABASE, PG_GQL_ADMIN_SECRET=SECRET,
-               PG_GQL_METADATA_FILE=METADATA,
-               PG_GQL_LISTEN_PORT=str(port), **extra)
+               PG_GQL_METADATA_FILE=METADATA, PG_GQL_LISTEN_PORT=str(port))
+    env.update(extra)
     process = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
     deadline = time.monotonic() + 10
     while True:
@@ -352,6 +352,97 @@ def check_retries(port, binary):
     assert held() == 4 and int(sql("SELECT sum(available) FROM seat WHERE seat_id IN (21, 22)")) == 10
 
 
+def deploy(database, migrate=True):
+    """A new environment, made the way a release makes one: setup, then the migrations."""
+    psql("pggql", "-c", f"CREATE DATABASE {database}")
+    targets = SCRATCH / f"{database}.json"
+    targets.write_text(json.dumps({"main": {"host": HOST, "port": int(PORT), "user": "pggql", "database": database}}))
+    tenancy = str(APP / "project/tenancy.json")
+    cli = lambda *arguments, expected=0: run_cli(expected, *arguments)
+    cli("setup", tenancy, str(targets))
+    if migrate:
+        cli("migrate", tenancy, str(targets), str(APP / "migrations"))
+    return lambda: subprocess.run(
+        [str(ROOT / "zig-out/bin/pg-gql"), "migrations", tenancy, str(targets), str(APP / "migrations")],
+        env={**os.environ, "PGPASSWORD": "pggql"}, capture_output=True, text=True, timeout=60).returncode
+
+
+def run_cli(expected, *arguments):
+    done = subprocess.run([str(ROOT / "zig-out/bin/pg-gql"), *arguments], env={**os.environ, "PGPASSWORD": "pggql"},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == expected, (arguments, done.stdout, done.stderr[-2000:])
+
+
+def refused_to_start(binary, database, contract=None):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PG_GQL_")}
+    env.update(PG_GQL_DB_HOST=HOST, PG_GQL_DB_PORT=PORT, PG_GQL_DB_USER="pggql", PG_GQL_DB_PASSWORD="pggql",
+               PG_GQL_DB_NAME=database, PG_GQL_ADMIN_SECRET=SECRET, PG_GQL_METADATA_FILE=METADATA,
+               PG_GQL_LISTEN_PORT="0", **({"PG_GQL_CONTRACT": contract} if contract else {}))
+    try:
+        done = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        raise AssertionError(f"{binary} served {database}") from None
+    assert done.returncode != 0, done.stderr[-2000:]
+    return done.stderr
+
+
+def pinned_contract(binary, log):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        management = listener.getsockname()[1]
+    process, _ = serve(binary, log, PG_GQL_MANAGEMENT_PORT=str(management))
+    try:
+        request = Request(f"http://127.0.0.1:{management}/revision", headers={"x-hasura-admin-secret": SECRET})
+        with urlopen(request, timeout=10) as response:
+            return json.load(response)["contract"]
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+
+
+def check_promotion(binary, stock, changed, log):
+    """G3.15: the tested binary and its contract move to staging together."""
+    contract = pinned_contract(binary, log)
+    staging, behind, drifted = (f"{DATABASE}_{name}" for name in ("staging", "behind", "drifted"))
+    created = []
+    try:
+        created.append(staging)
+        assert deploy(staging)() == 0
+        psql(staging, "-c", "INSERT INTO seat VALUES (1, 1), (2, 1)")
+        path, body = "/api/v1/reservations", {"seat_id": 1, "quantity": 1}
+        answers = []
+        # The same file, the pin and only the environment's own settings; then a restart.
+        for attempt in range(2):
+            process, port = serve(binary, log, PG_GQL_DB_NAME=staging, PG_GQL_CONTRACT=contract)
+            try:
+                assert rest(port, "GET", "/api/v1/availability?seat_id=2")[2] == {"available": 1}
+                answers.append(rest(port, "POST", path, body, key="release-1")[::2])
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+        # A request replayed after the restart finds the first commit.
+        assert answers[0][0] == 201 and answers[1] == answers[0], answers
+        assert psql(staging, "-c", "SELECT count(*) FROM reservation") == "1"
+
+        # A binary without the handler, and one whose handler changed its contract.
+        for other in (stock, changed):
+            assert "IncompatibleContract" in refused_to_start(other, staging, contract), other
+
+        # A database that missed the migration.
+        created.append(behind)
+        assert deploy(behind, migrate=False)() == 2
+        refused_to_start(binary, behind, contract)
+
+        # A database somebody altered by hand.
+        created.append(drifted)
+        assert deploy(drifted)() == 0
+        psql(drifted, "-c", "ALTER TABLE seat ADD COLUMN note text")
+        assert "IncompatibleContract" in refused_to_start(binary, drifted, contract)
+    finally:
+        for database in created:
+            psql("pggql", "-c", f"DROP DATABASE {database} WITH (FORCE)")
+
+
 def check_receipt_grant(binary):
     """A role that cannot keep receipts does not serve commands."""
     role = f"pggql_bare_{os.getpid()}"
@@ -369,7 +460,7 @@ def check_receipt_grant(binary):
 
 
 def main():
-    binary, stock = sys.argv[1], sys.argv[2]
+    binary, stock, changed = sys.argv[1:4]
     psql("pggql", "-c", f"CREATE DATABASE {DATABASE}")
     try:
         for migration in sorted((APP / "migrations").glob("*.sql")):
@@ -384,6 +475,7 @@ def main():
                 check_rest(port, stock_port)
                 check_retries(port, binary)
                 check_receipt_grant(binary)
+                check_promotion(binary, stock, changed, log)
                 sql("INSERT INTO seat VALUES (4, 1)")
                 assert "errors" not in graphql(single_port, f"mutation {{ {reserve(4)} }}")
             finally:

@@ -329,7 +329,8 @@ So after a lost response or `commit_unknown`, send the same request with the
 same key. Receipts are kept for `PG_GQL_RECEIPT_TTL_SECONDS` (one day); after
 that the command runs again. The database role needs
 `GRANT SELECT, INSERT, UPDATE, DELETE ON pggql_control.receipt`, or the server
-does not start. Receipts hold command results: grant that to no other role.
+does not start. Receipts hold command results: grant that to no other role. A
+database set up by an earlier release gets the table from `pg-gql setup`.
 
 There is no OpenAPI export or `Location` header yet.
 
@@ -582,6 +583,24 @@ refused. Plain HTTP is accepted only to the loopback host.
 
 [Import the metadata](importing.md).
 
+## Promoting a release
+
+One build moves from environment to environment; only `PG_GQL_*` settings and
+the database differ.
+
+1. Where it was tested, read `contract` from `GET /revision` on the management
+   listener. It covers role schemas and policies, command signatures, REST
+   bindings and persisted documents, not handler bodies.
+2. Make the next database with `pg-gql setup` and `pg-gql migrate`.
+   `pg-gql migrations` exits 2 while one is pending.
+3. Start the same binary with `PG_GQL_CONTRACT` set to that digest.
+
+A build or database that gives another contract does not start
+(`IncompatibleContract`), and metadata that would change it cannot be
+activated. So an old binary, a handler with a new signature, or an altered
+table stops at startup, not at a client. Idempotency receipts live in the
+database, so a request replayed across the restart still commits once.
+
 ## Gaps against the ownership contract
 
 Reviewed against [the foundation contract](production/foundation.md). The layout
@@ -590,4 +609,4 @@ and boundary hold. These parts of the contract are not met:
 | Contract | Today | Gate |
 |---|---|---|
 | Fixtures live in the app | Seed data is in `dev/`; the example's database test is still in the engine's `test/app/` | Open |
-| Deploy and roll back an app with its bundle | Metadata revisions only; no release manifest for the binary | G3 |
+| Deploy and roll back an app with its bundle | A contract pin refuses the wrong build; no release manifest for the binary and no rehearsed binary rollback | G3 |
