@@ -742,7 +742,7 @@ A saved endpoint under `/api/v1/` may call an action. A handler's refusal is a
 `pg-gql import` and `convert` read v2's actions and custom types. Stored results
 in `hdb_catalog.hdb_action_log` are not copied. A
 role that only calls actions is kept, with no table. These stop the conversion:
-a transform, a relationship from an output type, an
+a transform beyond substitution, a relationship from an output type, an
 environment template as the handler URL, a custom list of ignored headers, and
 actions across tenants.
 
@@ -770,8 +770,39 @@ outlasts that wait, the call ends with `delivery outcome unknown` once its
 lease lapses (`timeout_seconds` plus ten). Set `"idempotent": true` on an action
 whose handler acts once per `Idempotency-Key`, and it is sent again instead.
 
-Not yet: request and response transforms, relationships from an action's output,
-and OpenAPI import.
+### Transforms
+
+`request_transform` changes the HTTP call and `response_transform` the answer.
+They are v2's transforms, as far as substitution goes:
+
+```json
+"request_transform": {
+  "method": "PUT",
+  "url": "{{$base_url}}/orders/{{$body.input.id}}",
+  "query_params": {"by": "{{$session_variables['x-hasura-user-id']}}"},
+  "add_headers": {"x-order": "{{$body.input.id}}"},
+  "remove_headers": ["content-type"],
+  "body": "{\"order\": {{$body.input}}}"
+},
+"response_transform": "{\"id\": {{$body.data.id}}}"
+```
+
+A template reads `$body`, which is the payload above, `$session_variables` and
+`$base_url`, the action's `url`. A lone `{{…}}` is its JSON value; inside a
+string, a string is put in as it is and anything else as JSON. A path the data
+does not have fails the call. Conditionals, loops, functions and `?.` are not
+read, and `form` (fields) or `remove_body` may stand in place of `body`. GET and
+DELETE need `remove_body`.
+
+A `url` starts with `{{$base_url}}` followed by a path, and each value put into
+it is percent-encoded, so an argument cannot change the host or the path's
+shape. It holds no query: declared `query_params` are the whole query, and
+without them the action URL's own stays. A parameter that is one null
+substitution is left out. An added header whose value has a line break fails the
+call. As in v2, `response_transform` also rewrites a refusal, so a template that
+fits only the answer hides the handler's message.
+
+Not yet: relationships from an action's output, and OpenAPI import.
 
 ## Telemetry
 

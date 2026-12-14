@@ -9,6 +9,7 @@ const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
 const roles_mod = @import("roles.zig");
 const validation = @import("validation.zig");
+const transform = @import("transform.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -244,6 +245,14 @@ pub fn publish(
     const items = try arena.alloc(Action, declarations.len);
     for (declarations, items) |declared, *action| {
         try check(declared);
+        if (declared.request_transform) |request| {
+            transform.check(arena, request) catch |err|
+                return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAction;
+            // The path a template adds would land inside the URL's own query.
+            if (request.url != null and std.mem.indexOfScalar(u8, declared.url, '?') != null) return error.InvalidAction;
+        }
+        if (declared.response_transform) |template| _ = transform.parseJson(arena, template) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAction;
         // Generated write names are read by prefix elsewhere.
         for ([_][]const u8{ "insert_", "update_", "delete_" }) |prefix|
             if (std.mem.startsWith(u8, declared.name, prefix)) return error.SchemaCollision;

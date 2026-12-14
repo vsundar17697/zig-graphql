@@ -371,8 +371,8 @@ const Converter = struct {
         const timeout = try definition.take("timeout") orelse Value{ .integer = 30 };
         const bounded = timeout == .integer and timeout.integer > 0 and timeout.integer <= engine.actions.max_timeout_seconds;
         try definition.mark("timeout", if (bounded) .converted else .blocked, if (bounded) "" else "expected 1 to 300 seconds");
-        for ([_][]const u8{ "request_transform", "response_transform" }) |key|
-            try definition.unused(key, "transforms are not imported");
+        const request = try self.requestTransform(&definition, url);
+        const response = try self.responseTransform(&definition);
         if (try definition.take("ignored_client_headers")) |given| {
             const same = isEmpty(given) or sameNames(given, &ignored_by_default);
             try definition.mark("ignored_client_headers", if (same) .ignored else .blocked, if (same) "the default" else "a custom list of ignored headers is not imported");
@@ -390,8 +390,103 @@ const Converter = struct {
             .headers = headers,
             .forward_client_headers = forwards.bool,
             .timeout_seconds = @intCast(timeout.integer),
+            .request_transform = request,
+            .response_transform = response,
             .roles = roles.items,
         });
+    }
+
+    /// v2's `request_transform`, version 2, or null once absent or blocked.
+    fn requestTransform(self: *Converter, definition: *Fields, handler: []const u8) Allocator.Error!?schema.metadata.RequestTransform {
+        const value = try definition.take("request_transform") orelse return null;
+        const path = try definition.at("request_transform");
+        if (isEmpty(value)) {
+            try self.mark(path, .ignored, "empty");
+            return null;
+        }
+        const Declared = struct {
+            version: u32,
+            template_engine: []const u8 = "Kriti",
+            method: ?[]const u8 = null,
+            url: ?[]const u8 = null,
+            query_params: ?std.json.ArrayHashMap([]const u8) = null,
+            body: ?struct {
+                action: enum { transform, remove, x_www_form_urlencoded },
+                template: ?[]const u8 = null,
+                form_template: ?std.json.ArrayHashMap([]const u8) = null,
+            } = null,
+            request_headers: ?struct {
+                add_headers: ?std.json.ArrayHashMap([]const u8) = null,
+                remove_headers: ?[]const []const u8 = null,
+            } = null,
+        };
+        const declared = std.json.parseFromValueLeaky(Declared, self.arena, value, .{}) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            try self.mark(path, .blocked, "only a version 2 transform with text query parameters is read");
+            return null;
+        };
+        var out: schema.metadata.RequestTransform = .{ .method = declared.method, .url = declared.url, .query_params = declared.query_params };
+        var complete = declared.version == 2 and std.mem.eql(u8, declared.template_engine, "Kriti") and
+            (declared.url == null or std.mem.indexOfScalar(u8, handler, '?') == null);
+        // v2 sends no query written into the URL template.
+        if (declared.url) |template| out.url = withoutQuery(template);
+        if (declared.request_headers) |headers| {
+            if (headers.add_headers) |added| out.add_headers = added;
+            out.remove_headers = headers.remove_headers orelse &.{};
+        }
+        if (declared.body) |body| switch (body.action) {
+            .remove => out.remove_body = true,
+            .transform => {
+                out.body = body.template;
+                complete = complete and body.template != null;
+            },
+            .x_www_form_urlencoded => {
+                out.form = body.form_template;
+                complete = complete and body.form_template != null;
+            },
+        };
+        const sound = if (engine.transform.check(self.arena, out)) |_| complete else |err| blk: {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            break :blk false;
+        };
+        try self.mark(path, if (sound) .converted else .blocked, if (sound) "" else "only substitution is read, a URL must start with {{$base_url}}, and GET and DELETE send no body");
+        return if (sound) out else null;
+    }
+
+    /// `template` up to a `?` outside its substitutions.
+    fn withoutQuery(template: []const u8) []const u8 {
+        var depth: usize = 0;
+        var at: usize = 0;
+        while (at < template.len) : (at += 1) {
+            if (std.mem.startsWith(u8, template[at..], "{{")) depth += 1;
+            if (std.mem.startsWith(u8, template[at..], "}}")) depth -|= 1;
+            if (depth == 0 and template[at] == '?') return template[0..at];
+        }
+        return template;
+    }
+
+    fn responseTransform(self: *Converter, definition: *Fields) Allocator.Error!?[]const u8 {
+        const value = try definition.take("response_transform") orelse return null;
+        const path = try definition.at("response_transform");
+        if (isEmpty(value)) {
+            try self.mark(path, .ignored, "empty");
+            return null;
+        }
+        const Declared = struct {
+            version: u32,
+            template_engine: []const u8 = "Kriti",
+            body: struct { action: enum { transform }, template: []const u8 },
+        };
+        const template: ?[]const u8 = blk: {
+            const declared = std.json.parseFromValueLeaky(Declared, self.arena, value, .{}) catch |err|
+                if (err == error.OutOfMemory) return error.OutOfMemory else break :blk null;
+            if (declared.version != 2 or !std.mem.eql(u8, declared.template_engine, "Kriti")) break :blk null;
+            _ = engine.transform.parseJson(self.arena, declared.body.template) catch |err|
+                if (err == error.OutOfMemory) return error.OutOfMemory else break :blk null;
+            break :blk declared.body.template;
+        };
+        try self.mark(path, if (template != null) .converted else .blocked, if (template != null) "" else "only a version 2 body template that substitutes is read");
+        return template;
     }
 
     fn required(self: *Converter, object: *Fields, key: []const u8) Allocator.Error!?[]const u8 {

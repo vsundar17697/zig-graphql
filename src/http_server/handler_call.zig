@@ -100,10 +100,17 @@ pub fn send(
     seconds: i64,
     trace: []const u8,
 ) !union(enum) { answered: std.json.Value, refused: engine.actions.Refusal, failed } {
+    var call: engine.transform.Request = .{ .method = .POST, .url = declared.url, .headers = sent, .body = body };
+    if (declared.request_transform) |request| call = engine.transform.apply(a, request, declared.url, sent, body) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        std.log.warn("action {s} request not transformed trace={s}: {t}", .{ declared.name, trace, err });
+        return .failed;
+    };
     const answer = outbound.fetch(io, a, .{
-        .url = declared.url,
-        .headers = sent,
-        .payload = body,
+        .url = call.url,
+        .method = call.method,
+        .headers = call.headers,
+        .payload = call.body,
         .max_body = max_answer,
         .deadline_seconds = seconds,
     }) catch |err| {
@@ -111,17 +118,39 @@ pub fn send(
         return .failed;
     };
     const status: u16 = @backingInt(answer.status);
-    if (status >= 200 and status < 300) {
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, answer.body, .{}) catch |err| {
+    const succeeded = status >= 200 and status < 300;
+    // A response template rewrites a refusal as it does an answer, as in v2.
+    var text = answer.body;
+    if (declared.response_transform) |template| {
+        const rewritten = transformed(a, template, declared.url, answer.body, body) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            std.log.warn("action {s} answer {d} not transformed trace={s}: {t}", .{ declared.name, status, trace, err });
+            return .failed;
+        };
+        if (succeeded) return .{ .answered = rewritten };
+        text = try std.json.Stringify.valueAlloc(a, rewritten, .{});
+    }
+    if (succeeded) {
+        return .{ .answered = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             std.log.warn("action {s} answered with no JSON trace={s}", .{ declared.name, trace });
             return .failed;
-        };
-        return .{ .answered = parsed };
+        } };
     }
-    if (try engine.actions.refusal(a, status, answer.body)) |refused| return .{ .refused = refused };
+    if (try engine.actions.refusal(a, status, text)) |refused| return .{ .refused = refused };
     std.log.warn("action {s} answered {d} trace={s}", .{ declared.name, status, trace });
     return .failed;
+}
+
+/// The handler's `answer` as the response template rewrites it.
+fn transformed(a: std.mem.Allocator, template: []const u8, url: []const u8, answer: []const u8, body: []const u8) !std.json.Value {
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, answer, .{});
+    const sent_to_handler = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+    return engine.transform.render(a, try engine.transform.parseJson(a, template), .{
+        .body = parsed,
+        .session_variables = sent_to_handler.object.get("session_variables") orelse .null,
+        .base_url = url,
+    });
 }
 
 /// Runs one synchronous action field for `session`, the operator where null.

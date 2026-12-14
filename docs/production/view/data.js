@@ -2462,6 +2462,14 @@ const project = {
    "lesson": "v2 lets any permitted caller read any result and keeps the error code from the body's top level; `jsonb` reorders the keys of a stored error; the server had no SIGTERM handling, so every redeploy cut requests off.",
    "link": "../../test/mutation/action_delivery_e2e.py",
    "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Actions step 4: substitution request and response transforms (method, URL, query, headers, JSON or form body, answer). Sixteen imported transforms make the same HTTP calls as v2 2.50.3 and give the same answers, synchronous and asynchronous",
+   "lesson": "v2 silently drops a query written in a URL template and runs the response transform on refusals too; it puts values into a URL unencoded, which pg-gql does not copy.",
+   "link": "../../test/mutation/transform_compare.py",
+   "id": "G5.01"
   }
  ],
  "reference": [

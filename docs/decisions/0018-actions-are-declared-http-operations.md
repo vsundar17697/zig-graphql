@@ -1,6 +1,6 @@
 # 0018: Actions are declared HTTP operations
 
-Status: accepted for G5.01. Steps 1 to 3 implemented.
+Status: accepted for G5.01. Steps 1 to 4 implemented.
 
 ## Context
 
@@ -45,7 +45,10 @@ carries the tenant through delivery.
 **Transforms.** A request or response template is JSON with `{{$path}}`
 substitutions over the payload, the session variables and `$base_url`. The
 importer converts templates of that form and blocks conditionals, loops and
-functions.
+functions. A template URL keeps the declared host: it starts with `$base_url`,
+and substitutions are percent-encoded, where v2 puts them in as they are. v2
+drops a query written in a URL template, so the importer does too and a native
+declaration may not have one.
 
 ## Order of work
 

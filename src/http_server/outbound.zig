@@ -8,6 +8,8 @@ pub const Request = struct {
     headers: []const std.http.Header = &.{},
     /// Sent with POST; without one the call is a GET.
     payload: ?[]const u8 = null,
+    /// Otherwise; a method with a body needs a payload, any other none.
+    method: ?std.http.Method = null,
     max_body: usize = 64 * 1024,
     deadline_seconds: i64 = 5,
 };
@@ -28,7 +30,7 @@ fn call(io: std.Io, arena: std.mem.Allocator, request: Request) anyerror!Answer 
     var body: std.Io.Writer = .fixed(buffer);
     const response = try client.fetch(.{
         .location = .{ .url = request.url },
-        .method = if (request.payload == null) .GET else .POST,
+        .method = request.method orelse if (request.payload == null) .GET else .POST,
         .payload = request.payload,
         .extra_headers = request.headers,
         .response_writer = &body,

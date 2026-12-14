@@ -49,6 +49,7 @@ pub const Project = struct {
 };
 
 pub const actions = @import("actions.zig");
+pub const transform = @import("transform.zig");
 pub const action_store = @import("action_store.zig");
 pub const endpoints = @import("endpoints.zig");
 pub const openapi = @import("openapi.zig");

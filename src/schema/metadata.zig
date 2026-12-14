@@ -116,6 +116,22 @@ pub const ActionType = struct {
     pub const Field = struct { name: []const u8, type: []const u8 };
 };
 
+/// v2's request transform, as far as substitution goes. See `engine.transform`.
+pub const RequestTransform = struct {
+    method: ?[]const u8 = null,
+    /// Starts with `{{$base_url}}`, the declared URL; holds no query.
+    url: ?[]const u8 = null,
+    /// Declared, even empty, they are the whole query; otherwise the declared
+    /// URL's stays.
+    query_params: ?std.json.ArrayHashMap([]const u8) = null,
+    add_headers: std.json.ArrayHashMap([]const u8) = .{},
+    remove_headers: []const []const u8 = &.{},
+    /// At most one of these three: a JSON template, a form, or no body.
+    body: ?[]const u8 = null,
+    form: ?std.json.ArrayHashMap([]const u8) = null,
+    remove_body: bool = false,
+};
+
 /// A field an HTTP handler answers. See `engine.actions`.
 pub const Action = struct {
     name: []const u8,
@@ -132,6 +148,9 @@ pub const Action = struct {
     headers: []const Validation.Header = &.{},
     forward_client_headers: bool = false,
     timeout_seconds: u32 = 30,
+    request_transform: ?RequestTransform = null,
+    /// A JSON template over the handler's answer, as `$body`.
+    response_transform: ?[]const u8 = null,
     /// Roles that may call it. The trusted operator always may.
     roles: []const []const u8 = &.{},
 };
