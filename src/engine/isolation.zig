@@ -120,6 +120,13 @@ const create_control =
     \\  at timestamptz NOT NULL DEFAULT now(), http_status integer, response text, url text);
     \\ALTER TABLE pggql_control.event_invocation ADD COLUMN IF NOT EXISTS url text;
     \\CREATE INDEX IF NOT EXISTS event_invocation_of ON pggql_control.event_invocation (event_id, id);
+    \\CREATE UNLOGGED TABLE IF NOT EXISTS pggql_control.rate (
+    \\  scope text NOT NULL, tenant text NOT NULL, role text NOT NULL, minute bigint NOT NULL, used integer NOT NULL,
+    \\  PRIMARY KEY (scope, tenant, role));
+    \\ALTER TABLE pggql_control.rate ENABLE ROW LEVEL SECURITY;
+    \\DROP POLICY IF EXISTS scoped ON pggql_control.rate;
+    \\CREATE POLICY scoped ON pggql_control.rate USING (CASE WHEN scope = '' THEN true
+    \\  ELSE pg_catalog.has_schema_privilege(pg_catalog.to_regnamespace(pg_catalog.quote_ident(scope))::oid, 'USAGE') END);
     \\CREATE TABLE IF NOT EXISTS pggql_control.placement (
     \\  scope text PRIMARY KEY, tenant text NOT NULL, epoch bigint NOT NULL, state text NOT NULL);
     \\CREATE OR REPLACE FUNCTION pggql_control.serves(text, text, bigint) RETURNS boolean

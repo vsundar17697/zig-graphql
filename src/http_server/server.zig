@@ -538,6 +538,15 @@ pub const Server = struct {
         return error.ActionStoreUnavailable;
     }
 
+    /// A request limit is counted where every replica sees it.
+    fn admitRateStore(self: *Server, io: std.Io) !void {
+        var lease = try self.pool.acquire(io);
+        defer lease.release(io);
+        if (try pg_gql.engine.rate_store.ready(lease.conn)) return;
+        std.log.err("run `pg-gql setup`; the database role needs: GRANT SELECT, INSERT, UPDATE ON pggql_control.rate", .{});
+        return error.RateStoreUnavailable;
+    }
+
     /// Delivery records what it did beside each event.
     fn admitEventStore(self: *Server, io: std.Io) !void {
         var lease = try self.pool.acquire(io);
@@ -589,6 +598,11 @@ pub const Server = struct {
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
         if (generation.project.actions.anyAsynchronous()) try self.admitStore(io);
+        if (config) |value| {
+            var limited = value.limits.global.requests_per_minute != null;
+            for (value.limits.roles.map.values()) |own| limited = limited or own.requests_per_minute != null;
+            if (limited) try self.admitRateStore(io);
+        }
         // An event nothing captures is lost, and nothing would say so.
         if (generation.project.events.len != 0) {
             var lease = try self.pool.acquire(io);

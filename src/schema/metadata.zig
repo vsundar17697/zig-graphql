@@ -265,6 +265,8 @@ pub const Metadata = struct {
     limits: struct {
         global: Limits = .{},
         roles: std.json.ArrayHashMap(Limits) = .{},
+        /// What becomes of a limited role's request that cannot be counted.
+        outage: enum { refuse, admit } = .refuse,
     } = .{},
     tables: []const []const u8,
     /// Tables that also answer `<table>_page` with keyset cursors.

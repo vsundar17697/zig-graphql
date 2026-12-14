@@ -1,6 +1,6 @@
 //! Per-role API controls: which documents may run, whether the schema can be
 //! read, and how large and how frequent requests may be. The administrator is
-//! exempt. Counters live in this process.
+//! exempt. Request counts live in the database: see `rate_store`.
 const std = @import("std");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
@@ -11,19 +11,15 @@ pub const Limits = schema.metadata.Limits;
 
 pub const Error = std.mem.Allocator.Error || error{InvalidApiControls};
 
-/// Requests admitted in the current minute.
-pub const Window = struct {
-    state: std.atomic.Value(u64) = .init(0),
+/// A role's budget, and what this process knows of it.
+pub const Rate = struct {
+    role: []const u8,
+    limit: u32,
+    outage: Outage,
+    /// The database said nothing is left before this, on the monotonic clock.
+    spent_until_ms: std.atomic.Value(i64) = .init(0),
 
-    pub fn take(self: *Window, minute: u32, limit: u32) bool {
-        var current = self.state.load(.monotonic);
-        while (true) {
-            const used: u32 = if (@as(u32, @truncate(current >> 32)) == minute) @truncate(current) else 0;
-            if (used >= limit) return false;
-            const next = (@as(u64, minute) << 32) | (used + 1);
-            current = self.state.cmpxchgWeak(current, next, .monotonic, .monotonic) orelse return true;
-        }
-    }
+    pub const Outage = @FieldType(@FieldType(schema.metadata.Metadata, "limits"), "outage");
 };
 
 pub const Controls = struct {
@@ -31,18 +27,11 @@ pub const Controls = struct {
     allowed: ?std.StringArrayHashMapUnmanaged(void) = null,
     introspection: bool = true,
     limits: Limits = .{},
-    window: ?*Window = null,
+    rate: ?*Rate = null,
 
     pub fn allows(self: Controls, arena: std.mem.Allocator, document: *const ast.Document) std.mem.Allocator.Error!bool {
         const allowed = self.allowed orelse return true;
         return allowed.contains(try canonical(arena, document));
-    }
-
-    /// Counts one operation against the role's rate.
-    pub fn admit(self: Controls, now_ms: i64) bool {
-        const limit = self.limits.requests_per_minute orelse return true;
-        const window = self.window orelse return true;
-        return window.take(@truncate(@as(u64, @intCast(@divFloor(now_ms, 60_000)))), limit);
     }
 
     pub const Refusal = enum { introspection, depth, nodes };
@@ -137,9 +126,9 @@ pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: sche
             if (value == 0) return error.InvalidApiControls;
             @field(controls.limits, name_) = value;
         }
-        if (controls.limits.requests_per_minute != null) {
-            controls.window = try arena.create(Window);
-            controls.window.?.* = .{};
+        if (controls.limits.requests_per_minute) |limit| {
+            controls.rate = try arena.create(Rate);
+            controls.rate.?.* = .{ .role = name, .limit = limit, .outage = metadata.limits.outage };
         }
         if (metadata.allowlist != null) {
             controls.allowed = .empty;
@@ -178,10 +167,4 @@ test "a document matches by structure, and __typename is not part of it" {
         const found = try graphql_parser.parse(a, case[0]);
         try std.testing.expectEqual(case[1], std.mem.eql(u8, want, try canonical(a, &found)));
     }
-}
-
-test "a rate window admits its limit each minute" {
-    var window: Window = .{};
-    try std.testing.expect(window.take(7, 2) and window.take(7, 2) and !window.take(7, 2));
-    try std.testing.expect(window.take(8, 2));
 }

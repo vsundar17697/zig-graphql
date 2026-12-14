@@ -23,6 +23,7 @@ pub const planCommand = commands.plan;
 pub const planCall = commands.planCall;
 pub const run = commands.run;
 pub const controls = @import("controls.zig");
+pub const rate_store = @import("rate_store.zig");
 pub const Role = roles.Role;
 pub const Registry = roles.Registry;
 pub const compileRoles = roles.compile;

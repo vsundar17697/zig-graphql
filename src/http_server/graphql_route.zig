@@ -111,6 +111,7 @@ pub fn requestTimeout(ctx: *const ServerContext, access: ?Access) i64 {
 
 /// Requests in one batch.
 pub const max_batch = 10;
+const rate = @import("rate.zig");
 
 /// Where an operation's answer goes: the response, or its place in a batch.
 const Reply = struct {
@@ -265,8 +266,11 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     const session = work.session;
     const media = reply.media;
 
-    if (session) |scoped| if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
-        return respondCodedError(reply, a, .too_many_requests, "rate-limit-exceeded", "rate limit exceeded");
+    if (session) |scoped| switch (rate.take(work.io, ctx, scoped.role)) {
+        .admitted => {},
+        .limited => return respondCodedError(reply, a, .too_many_requests, "rate-limit-exceeded", "rate limit exceeded"),
+        .unavailable => return respondCodedError(reply, a, .service_unavailable, "rate-limit-unavailable", "the rate limit cannot be checked"),
+    };
     if (parameters.get("extensions")) |value| {
         if (value != .object and value != .null)
             return respondRequestError(reply, a, .bad_request, "\"extensions\" must be an object");
@@ -1488,8 +1492,11 @@ pub fn handleEndpoint(
                 return rest_route.problem(request, .bad_request, "invalid_session_headers") },
     } else null;
     if (session) |scoped| {
-        if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
-            return rest_route.problem(request, .too_many_requests, "rate_limit_exceeded");
+        switch (rate.take(io, ctx, scoped.role)) {
+            .admitted => {},
+            .limited => return rest_route.problem(request, .too_many_requests, "rate_limit_exceeded"),
+            .unavailable => return rest_route.problem(request, .service_unavailable, "rate_limit_unavailable"),
+        }
         if (!try scoped.role.controls.allows(a, &endpoint.document))
             return rest_route.problem(request, .bad_request, "query_not_allowed");
     }

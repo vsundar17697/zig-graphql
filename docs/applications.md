@@ -273,9 +273,14 @@ without `roles` serves every role.
 request: every selected field, with fragments spread and aliases counted. Neither
 counts introspection, which `introspection_disabled` refuses outright. `batch`
 caps the entries of one request, within the overall 10. `requests_per_minute`
-counts operations per role in one process, in fixed minutes, and also covers
-typed commands; replicas each count their own. A role's value replaces the global
-one, key by key.
+counts operations per role, in fixed minutes of the database's clock, and also
+covers typed commands. Replicas share the count, and each tenant has its own. A
+role's value replaces the global one, key by key.
+
+When the count cannot be checked a limited role's request is refused with 503,
+or admitted with `"limits": {"outage": "admit"}`. The server's database role
+needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, which `pg-gql setup`
+creates ([0024](decisions/0024-one-budget-in-the-database.md)).
 
 ## REST endpoints over stored operations
 

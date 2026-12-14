@@ -207,8 +207,11 @@ pub fn handle(
             .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch
                 return problem(request, .bad_request, "invalid_session_headers") },
     } else null;
-    if (session) |scoped| if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
-        return problem(request, .too_many_requests, "rate_limit_exceeded");
+    if (session) |scoped| switch (@import("rate.zig").take(io, ctx, scoped.role)) {
+        .admitted => {},
+        .limited => return problem(request, .too_many_requests, "rate_limit_exceeded"),
+        .unavailable => return problem(request, .service_unavailable, "rate_limit_unavailable"),
+    };
 
     if (command.kind == .command) {
         routes.observed.write = true;
