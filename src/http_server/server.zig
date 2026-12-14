@@ -457,6 +457,7 @@ pub const Server = struct {
         if (generation.project.roles.count() > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
         // Two replicas with the same digest serve the same contract.
         std.log.info("bundle {s}", .{generation.manifest.bundle});
+        std.log.info("pg-gql {s}", .{pg_gql.version});
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
             const rows = try self.catalog(io, a, metadata != null or tracked_tables != null, try self.configured(a, metadata));

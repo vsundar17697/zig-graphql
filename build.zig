@@ -156,6 +156,11 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    // What `version` reports, from the one place it is written.
+    const release_info = b.addOptions();
+    release_info.addOption([]const u8, "version", @import("build.zig.zon").version);
+    pg_gql.addOptions("release_info", release_info);
+
     // --- Project CLI ---
 
     const cli = b.createModule(.{

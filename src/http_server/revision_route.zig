@@ -263,7 +263,7 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
         defer arena.deinit();
         var sha: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(try pg_gql.engine.openapi.text(arena.allocator(), &active.project, null), &sha, .{});
-        return reply(request, .ok, .{ .revision = status.revision, .contract = active.manifest.contract, .openapi = std.fmt.bytesToHex(sha, .lower), .draining = status.draining, .drift = drift(server, io, active) });
+        return reply(request, .ok, .{ .release = pg_gql.version, .revision = status.revision, .contract = active.manifest.contract, .openapi = std.fmt.bytesToHex(sha, .lower), .draining = status.draining, .drift = drift(server, io, active) });
     }
     if (method != .POST) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET, POST");
 

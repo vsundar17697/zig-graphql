@@ -356,6 +356,7 @@ fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Se
     var rendered: std.Io.Writer.Allocating = .init(a);
     try rendered.writer.writeAll(try ctx.metrics.render(a, try ctx.pool.stats(io)));
     try backlogMetrics(a, io, ctx, &rendered.writer);
+    try rendered.writer.print("# TYPE pg_gql_build_info gauge\npg_gql_build_info{{version=\"{s}\"}} 1\n", .{pg_gql.version});
     if (ctx.replica) |replica| {
         const stats = try replica.pool.stats(io);
         try rendered.writer.print(

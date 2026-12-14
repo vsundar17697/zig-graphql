@@ -304,6 +304,23 @@ the administrator's view. Nothing runs, and it needs the admin secret. A call to
 `/v1/metadata`, `/v1/query`, `/v2/query` or another v2 management path is
 answered 404 with what does the same here.
 
+## Releases, upgrades and restores
+
+`scripts/package.sh <dir> <ssh-signing-key>` builds `pg-gql-<version>-<os>-<arch>.tar.gz`
+with its checksum and signature; `scripts/verify-release.sh <dir>
+<allowed-signers>` checks both before you unpack. The binaries use the host's
+libpq. `pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
+release runs.
+
+- **Upgrade and go back.** Run `pg-gql setup` with the new release: it only adds
+  to `pggql_control`, so the release before it still reads the database. A
+  release that changes the record's form is refused by older ones
+  (`UnsupportedRecord`).
+- **Stop.** SIGTERM answers the requests in progress, then exits.
+- **Restore.** `pg_dump -Fc` of the database includes the migration ledger,
+  receipts, events and published revision. After `pg_restore` the same release
+  serves the same revision; `pg-gql migrate` applies nothing twice.
+
 ## Operator access
 
 The admin secret does everything. Give others only what they need on the

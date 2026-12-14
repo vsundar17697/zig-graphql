@@ -66,6 +66,7 @@ const usage =
     \\       pg-gql ops <app>
     \\       pg-gql call <app> <operation> [--args json] [--role r] [--session json]
     \\       pg-gql status|export <url> [revision]
+    \\       pg-gql version
     \\       pg-gql inconsistencies <url>
     \\       pg-gql explain <url> <request.json>
     \\       pg-gql reload <url> --expect <revision> [--allow-breaking]
@@ -279,6 +280,10 @@ const Cli = struct {
             try self.out.writeAll(result.body);
             try self.out.writeByte('\n');
             return if (result.ok) 0 else 2;
+        }
+        if (eql(u8, command, "version") and args.len == 0) {
+            try self.print(.{ .version = pg_gql.version });
+            return 0;
         }
         if (eql(u8, command, "status") and args.len == 1)
             return self.answer(try (try self.remote(args[0])).send("/revision", null));
