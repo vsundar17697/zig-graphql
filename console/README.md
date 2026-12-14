@@ -16,7 +16,17 @@ must list this origin in `PG_GQL_CORS_ORIGINS`.
   `pg-gql apply` gives for the same metadata. It needs
   `PG_GQL_CONSOLE_ORIGIN` on the server.
 
-Schema changes are not made here: write a migration and run `pg-gql migrate`.
+- **SQL** writes a script as the next migration and applies it, through a
+  runner on your machine. The server never changes the schema. Start it beside
+  the migrations, with the role that may, and paste the token it prints:
+
+  ```bash
+  PGPASSWORD=... pg-gql sql tenancy.json targets.json migrations
+  ```
+
+  It listens on 127.0.0.1 only and answers the origin in `--origin`
+  (`http://localhost:5173`). A script PostgreSQL refuses leaves no file. Commit
+  the files it writes, as any migration.
 
 ```bash
 npm test

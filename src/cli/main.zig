@@ -15,6 +15,8 @@
 //!   migrate  <tenancy.json> <targets.json> <migrations dir>
 //!   migrations | baseline <name> | rollback <name>|none, same arguments
 //!   seed     <tenancy.json> <targets.json> <seeds dir>
+//!   sql      <tenancy.json> <targets.json> <migrations dir> [--port n]
+//!            [--origin url]   the console's SQL editor, on loopback
 //! An application that owns its feature source:
 //!   new      <dir> --engine <engine checkout> --isolation database|schema|shared
 //!   upgrade  <dir> [--engine <engine checkout>]
@@ -42,6 +44,7 @@ const project = @import("project.zig");
 const scaffold = @import("scaffold.zig");
 const dev = @import("dev.zig");
 const setup = @import("setup.zig");
+const sql = @import("sql.zig");
 const convert = @import("convert.zig");
 const Remote = @import("remote.zig").Remote;
 
@@ -60,6 +63,7 @@ const usage =
     \\       pg-gql baseline <tenancy> <targets> <migrations dir> <name>
     \\       pg-gql rollback <tenancy> <targets> <migrations dir> <name>|none
     \\       pg-gql seed <tenancy> <targets> <seeds dir>
+    \\       pg-gql sql <tenancy> <targets> <migrations dir> [--port n] [--origin url]
     \\       pg-gql new <dir> --engine <path> --isolation database|schema|shared
     \\       pg-gql upgrade <dir> [--engine <path>]
     \\       pg-gql dev <app> [--port n] [--management-port n] [--reset]
@@ -221,6 +225,12 @@ const Cli = struct {
         if (eql(u8, command, "seed") and args.len == 3) {
             try self.print(try setup.seed(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2]));
             return 0;
+        }
+        if (eql(u8, command, "sql") and args.len == 3) {
+            var settings: sql.Options = .{ .manifest = args[0], .databases = args[1], .password = password, .directory = args[2] };
+            if (options.get("port")) |text| settings.port = try std.fmt.parseInt(u16, text, 10);
+            if (options.get("origin")) |url| settings.origin = url;
+            return sql.run(self.io, self.out, settings);
         }
         if (eql(u8, command, "bundle") and args.len == 2) {
             try self.print((try self.compile(args[0], try self.catalog(args[1]))).manifest);
@@ -501,7 +511,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls", "--previous" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls", "--previous", "--origin" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

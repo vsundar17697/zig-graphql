@@ -748,6 +748,10 @@ schemas share starts with the line `-- pg-gql: once`: it runs once in each
 database, without the tenant's `search_path`, so it names schemas itself, and
 every tenant records it. Its down file runs when the last tenant rolls it back.
 
+The console's SQL page writes and applies migrations through `pg-gql sql
+tenancy.json targets.json migrations`, run where the files are
+([0031](decisions/0031-console-sql-runs-where-the-migrations-are.md)).
+
 To keep a new or lagging tenant out until it has caught up, set `"release"` in
 the tenant manifest to the newest migration the code needs. The server refuses a
 tenant whose history lacks it (`TenantBehind`).

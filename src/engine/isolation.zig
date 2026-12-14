@@ -372,6 +372,13 @@ pub fn caughtUp(connection: *Connection, scope: []const u8, name: []const u8) !b
 /// transaction. False if another runner got there first. An empty `scope` is
 /// the database; otherwise it is a tenant schema, created if absent.
 pub fn apply(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, migration: Migration) !bool {
+    var unused: []const u8 = "";
+    return applyExplained(arena, connection, scope, migration, &unused);
+}
+
+/// `apply`, keeping in `why` what PostgreSQL said against the script. It may
+/// quote rows, so it is for whoever wrote the script and nobody else.
+pub fn applyExplained(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, migration: Migration, why: *[]const u8) !bool {
     if (scope.len != 0 and !tenancy.isTenantSchema(scope)) return error.UnsafeTenantSchema;
     try exclude(connection);
     defer release(connection);
@@ -391,7 +398,11 @@ pub fn apply(arena: std.mem.Allocator, connection: *Connection, scope: []const u
         if (!std.mem.eql(u8, &found, &sha256)) return error.ChecksumMismatch;
     } else {
         try enter(arena, connection, if (migration.once()) "" else scope);
-        try execute(connection, migration.name, migration.sql);
+        execute(connection, migration.name, migration.sql) catch |err| {
+            // Read before the rollback clears it.
+            why.* = try arena.dupe(u8, connection.lastMessage());
+            return err;
+        };
     }
     try run(connection, "INSERT INTO " ++ control_schema ++ ".ledger (scope, name, sha256) VALUES ($1, $2, $3)", &.{ text(scope), text(migration.name), text(&sha256) });
     try connection.commit();

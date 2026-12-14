@@ -147,6 +147,71 @@ pub fn migrate(arena: Allocator, io: Io, manifest_json: []const u8, databases_js
     return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes };
 }
 
+pub const Authored = struct {
+    name: []const u8,
+    targets: []const Outcome,
+    /// Null where every target took it.
+    @"error": ?[]const u8 = null,
+    message: []const u8 = "",
+    /// The file stays: some target has run it.
+    kept: bool = true,
+};
+
+/// Writes `sql` as the directory's next migration and applies it, as `migrate`
+/// would. A script no target took leaves no file.
+pub fn author(arena: Allocator, io: Io, manifest_json: []const u8, databases_json: []const u8, password: []const u8, directory: []const u8, label: []const u8, sql: []const u8, down: ?[]const u8) !Authored {
+    if (label.len == 0 or label.len > 60) return error.InvalidMigrationName;
+    for (label) |byte| if (!std.ascii.isLower(byte) and !std.ascii.isDigit(byte) and byte != '_') return error.InvalidMigrationName;
+    if (std.mem.trim(u8, sql, " \t\r\n").len == 0) return error.EmptyMigration;
+
+    const before = try migrations(arena, io, Io.Dir.cwd(), directory);
+    var project = try open(arena, manifest_json, databases_json, password);
+    defer project.close();
+    try bound(arena, &project);
+    // Only the script asked for runs: nothing older comes along with it.
+    for (project.targets) |target| {
+        if ((try isolation.pending(arena, project.connections.get(target.name).?, target.schema, before)).len != 0) return error.MigrationsPending;
+    }
+    var number: u32 = 0;
+    for (before) |migration| {
+        const digits = for (migration.name, 0..) |byte, index| {
+            if (!std.ascii.isDigit(byte)) break index;
+        } else migration.name.len;
+        number = @max(number, std.fmt.parseInt(u32, migration.name[0..digits], 10) catch 0);
+    }
+    const name = try std.fmt.allocPrint(arena, "{d:0>4}_{s}.sql", .{ number + 1, label });
+    if (before.len != 0 and !std.mem.lessThan(u8, before[before.len - 1].name, name)) return error.UnsortableMigrationName;
+
+    var folder = try Io.Dir.cwd().openDir(io, directory, .{});
+    defer folder.close(io);
+    const down_name = try std.fmt.allocPrint(arena, "{s}.down.sql", .{name[0 .. name.len - ".sql".len]});
+    const undo: ?[]const u8 = if (down) |script| if (std.mem.trim(u8, script, " \t\r\n").len == 0) null else script else null;
+    try folder.writeFile(io, .{ .sub_path = name, .data = sql, .flags = .{ .exclusive = true } });
+    if (undo) |script| try folder.writeFile(io, .{ .sub_path = down_name, .data = script, .flags = .{ .exclusive = true } });
+
+    const outcomes = try arena.alloc(Outcome, project.targets.len);
+    for (project.targets, outcomes) |target, *outcome| outcome.* = .{ .target = target.name, .schema = target.schema };
+    var authored: Authored = .{ .name = name, .targets = outcomes };
+    var ran = false;
+    const migration: isolation.Migration = .{ .name = name, .sql = sql, .down = undo };
+    for (project.targets, outcomes) |target, *outcome| {
+        const connection = project.connections.get(target.name).?;
+        const applied = isolation.applyExplained(arena, connection, target.schema, migration, &authored.message) catch |err| {
+            authored.@"error" = @errorName(err);
+            // A script that committed for itself may have left changes.
+            authored.kept = ran or err == error.NontransactionalMigration or err == error.ConnectionLost;
+            if (!authored.kept) {
+                try folder.deleteFile(io, name);
+                if (undo != null) try folder.deleteFile(io, down_name);
+            }
+            return authored;
+        };
+        ran = true;
+        if (applied) outcome.applied = try arena.dupe([]const u8, &.{name});
+    }
+    return authored;
+}
+
 /// Every target, checked to be bound to this project before anything changes.
 fn bound(arena: Allocator, project: *const Project) !void {
     for (project.targets) |target| {
