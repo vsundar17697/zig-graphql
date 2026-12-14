@@ -1387,7 +1387,7 @@ const project = {
     },
     {
      "id": "G5.02",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Remote schemas · C5",
      "test": "Compose schemas and Apollo Federation entities under role restrictions. Validate outbound destinations.",
      "edge": "Name collisions, changed schema, timeout, sensitive headers."
@@ -2533,6 +2533,14 @@ const project = {
    "finding": "G5.02 step 6: listed tables are Federation entities; `_entities` reads each row under the caller's grants and `_service` gives its schema with `@key`. Answers, refusals and entity shapes match v2 from the same metadata",
    "lesson": "v2 reads an entity by a key the role cannot see, which tells which keys exist; such a role has no entity here. `_service` is introspection and is refused where that is, and representations count against the node limit.",
    "link": "../../test/federation/federation_compare.py",
+   "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G5.02: all 40 suites and the clean checkout pass at 767911c. Collisions, a changed schema, timeouts and sensitive headers are each exercised, remote schemas and Federation each compared with v2. C5 stays Partial: joins are G5.03",
+   "lesson": "Linux is untested: CI has not run without a push.",
+   "link": "../../test/remote/remote_compare.py",
    "id": "G5.02"
   }
  ],
