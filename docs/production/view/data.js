@@ -2502,6 +2502,14 @@ const project = {
    "lesson": "A union may give one response key two types; merging by key alone loses one.",
    "link": "../../src/graphql_schema/sdl_read_test.zig",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G5.02 steps 2 and 3: a committed SDL composes under renames, collisions stop compilation, one document per service carries values as variables, answers are cut to the selection, and a slow, failing or redirecting service loses only its own fields. A command writes the SDL and reports drift",
+   "lesson": "Testing the command against pg-gql itself found a crash: a built-in scalar only a remote used was missing from the composed schema, so introspection stopped the server.",
+   "link": "../../test/remote/remote_schema_e2e.py",
+   "id": "G5.02"
   }
  ],
  "reference": [

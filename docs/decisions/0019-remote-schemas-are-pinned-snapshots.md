@@ -1,6 +1,6 @@
 # 0019: Remote schemas are pinned snapshots
 
-Status: accepted; step 1 implemented. Covers G5.02. Remote joins are G5.03.
+Status: accepted; steps 1 to 3 implemented. Covers G5.02. Remote joins are G5.03.
 
 ## Context
 
@@ -30,7 +30,8 @@ has no remote field. The operator has all of them.
 **One request per service per operation.** The fields of one remote go in one
 document, with fragments expanded and variables written in. Its errors are
 returned with their paths, beside what local fields answered. A mutation with
-local and remote fields is refused: nothing makes the two one transaction.
+local and remote fields, or fields of two services, is refused: nothing makes
+them one transaction.
 
 **Destinations are declared.** HTTPS or loopback, no redirects, header values
 from the metadata or the environment under the same rules as an action's, and
@@ -47,7 +48,8 @@ caller's permissions like any other query.
 2. Declarations, the snapshot and drift command, composition and collisions.
 3. Forwarding: one document per service, timeouts, headers, errors.
 4. Role SDL and presets.
-5. Import from v2 with its SDL files, compared with v2 against one service.
+5. Import from v2 with its SDL files, compared with v2 against one service,
+   with namespaces shaped as v2 names them.
 6. Federation subgraph.
 
 G5.02 is not Verified until all six pass.

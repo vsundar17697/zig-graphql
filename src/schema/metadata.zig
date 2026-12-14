@@ -166,6 +166,28 @@ pub const Action = struct {
     roles: []const []const u8 = &.{},
 };
 
+/// Another GraphQL service whose root fields are answered through this one.
+/// See `engine.remotes`.
+pub const RemoteSchema = struct {
+    name: []const u8,
+    url: []const u8,
+    /// The service's schema as committed, which is what is published.
+    sdl: []const u8,
+    headers: []const Validation.Header = &.{},
+    forward_client_headers: bool = false,
+    timeout_seconds: u32 = 60,
+    /// New names for its query and mutation fields, and for its types.
+    root_fields: Renaming = .{},
+    type_names: Renaming = .{},
+
+    pub const Renaming = struct {
+        prefix: []const u8 = "",
+        suffix: []const u8 = "",
+        /// A name given here replaces the one the prefix and suffix would make.
+        mapping: std.json.ArrayHashMap([]const u8) = .{},
+    };
+};
+
 /// A REST binding of one stored operation. See `engine.endpoints`.
 pub const Endpoint = struct {
     name: []const u8,
@@ -210,6 +232,7 @@ pub const Metadata = struct {
     endpoints: []const Endpoint = &.{},
     action_types: []const ActionType = &.{},
     actions: []const Action = &.{},
+    remote_schemas: []const RemoteSchema = &.{},
     /// GraphQL documents clients may name by hash. See `engine.persisted`.
     persisted: []const []const u8 = &.{},
 

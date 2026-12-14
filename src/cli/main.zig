@@ -70,6 +70,7 @@ const usage =
     \\       pg-gql route <url> <route.json> --expect <revision>
     \\       pg-gql openapi <url> [--role r] [--against <document>]
     \\       pg-gql openapi-actions <document> <base-url> <out.json> [--operations a,b]
+    \\       pg-gql remote-schema <metadata> <name> [--out schema.graphql]
     \\       pg-gql request <url> <path> [--role r] [--session json]
 ;
 
@@ -121,8 +122,54 @@ const Cli = struct {
         return if (short) 2 else 0;
     }
 
+    /// Asks a declared service for its schema. `--out` writes it, to be put
+    /// into `sdl`; exits 2 where it differs from what is committed there.
+    fn remoteSchema(self: Cli, metadata: []const u8, name: []const u8, target: ?[]const u8) !u8 {
+        const graphql_schema = pg_gql.graphql_schema;
+        const declarations = try std.json.parseFromSliceLeaky(pg_gql.schema.metadata.Metadata, self.arena, try self.read(metadata), .{});
+        const declared = for (declarations.remote_schemas) |*item| {
+            if (std.mem.eql(u8, item.name, name)) break item;
+        } else return error.UnknownRemoteSchema;
+        if (!pg_gql.engine.validation.secureUrl(declared.url) or !pg_gql.engine.validation.soundHeaders(declared.headers))
+            return error.InvalidRemoteSchema;
+        var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+        try headers.append(self.arena, .{ .name = "content-type", .value = "application/json" });
+        for (declared.headers) |header| {
+            const value = header.value orelse self.environment.get(header.value_from_env.?) orelse return error.MissingHookSecret;
+            try headers.append(self.arena, .{ .name = header.name, .value = value });
+        }
+        var client: std.http.Client = .{ .allocator = self.arena, .io = self.io };
+        defer client.deinit();
+        var body: std.Io.Writer.Allocating = .init(self.arena);
+        const response = try client.fetch(.{
+            .location = .{ .url = declared.url },
+            .method = .POST,
+            .payload = try std.json.Stringify.valueAlloc(self.arena, .{ .query = graphql_schema.introspected.query }, .{}),
+            .response_writer = &body.writer,
+            .keep_alive = false,
+            // A redirect could carry a credential elsewhere.
+            .redirect_behavior = .unhandled,
+            .extra_headers = headers.items,
+        });
+        if (response.status != .ok) return error.IntrospectionRefused;
+        const answered = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, body.written(), .{});
+        if (answered != .object) return error.InvalidIntrospection;
+        const sdl = try graphql_schema.introspected.fromIntrospection(self.arena, answered.object.get("data") orelse .null);
+        if (target) |path| try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = sdl });
+        if (declared.sdl.len == 0) {
+            try self.print(.{ .committed = false });
+            return 0;
+        }
+        const committed = try graphql_schema.readSdl(self.arena, declared.sdl);
+        const live = try graphql_schema.readSdl(self.arena, sdl);
+        const differences = try graphql_schema.introspected.differences(self.arena, &committed, &live);
+        try self.print(.{ .differences = differences });
+        return if (differences.len == 0) 0 else 2;
+    }
+
     fn run(self: Cli, command: []const u8, args: []const []const u8, options: std.StringHashMapUnmanaged([]const u8)) !u8 {
         const eql = std.mem.eql;
+        if (eql(u8, command, "remote-schema") and args.len == 2) return self.remoteSchema(args[0], args[1], options.get("out"));
         if (eql(u8, command, "openapi-actions") and args.len == 3) return self.openapiActions(args[0], args[1], args[2], options.get("operations"));
         if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"));
         if (eql(u8, command, "convert") and args.len == 3) {
@@ -363,7 +410,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

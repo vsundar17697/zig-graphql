@@ -14,6 +14,7 @@ const Media = graphql_media.Media;
 const engine = pg_gql.engine;
 const session_headers = @import("session_headers.zig");
 const handler_call = @import("handler_call.zig");
+const remote_forward = @import("remote_forward.zig");
 const action_delivery = @import("action_delivery.zig");
 
 /// Bundles what every request needs. `pool` is a lease source (see
@@ -30,6 +31,7 @@ pub const ServerContext = struct {
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},
     actions: engine.actions.Actions = .{},
+    remotes: engine.remotes.Remotes = .{},
     endpoints: []const engine.endpoints.Endpoint = &.{},
     documents: engine.persisted.Documents = .empty,
     /// A batch stops executing once its answers reach this many bytes.
@@ -294,8 +296,38 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             .failed => respondActed(reply, a, null, "action failed", null),
         };
     }
-    if (resolved.operation_type == .mutation)
-        return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
+    if (resolved.operation_type == .mutation) {
+        var service: ?usize = null;
+        var remote_fields: usize = 0;
+        var others: usize = 0;
+        for (resolved.root_fields) |field| {
+            if (ctx.remotes.find(.mutation, field.name)) |root| {
+                // Two services are no more one transaction than a service and
+                // the database.
+                if (service != null and service.? != root.remote) others += 1;
+                service = root.remote;
+                remote_fields += 1;
+            } else if (!std.mem.eql(u8, field.name, "__typename")) others += 1;
+        }
+        if (remote_fields == 0)
+            return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
+        if (others != 0)
+            return respondCodedError(reply, a, refused, "validation-failed", "a mutation of a remote service can select only its fields");
+        if (routes.idempotency_key != null or routes.invalid_key)
+            return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover remote schemas");
+        routes.observed.write = true;
+        const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+        const answered = try remote_forward.run(a, work.io, ctx.environment, &ctx.remotes, .mutation, resolved.root_fields, resolved.unset_variables, types, work.deadline);
+        var ordered: std.json.ObjectMap = .empty;
+        for (resolved.root_fields) |field| {
+            if (answered.data.get(field.responseKey())) |value| try ordered.put(a, field.responseKey(), value);
+        }
+        var envelope: std.json.ObjectMap = .empty;
+        try envelope.put(a, "data", if (answered.nulled) .null else .{ .object = ordered });
+        var value: std.json.Value = .{ .object = envelope };
+        try addErrors(a, &value, answered.errors.items);
+        return respondEnvelope(reply, a, .ok, value);
+    }
     // Registered queries run like commands, in one read-only transaction.
     var operations: usize = 0;
     for (resolved.root_fields) |field| operations += @intFromBool(ctx.commands.field(field.name) != null);
@@ -303,7 +335,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         if (operations != resolved.root_fields.len) return respondRequestError(reply, a, planStatus(media, error.Mixed), "registered queries cannot be combined with other root fields");
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, true);
     }
-    return handleQueryOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline);
+    return handleQueryOperation(a, work.io, reply, ctx, resolved.root_fields, resolved.unset_variables, session, work.deadline);
 }
 
 fn refusalMessage(refusal: engine.controls.Controls.Refusal) []const u8 {
@@ -426,9 +458,11 @@ fn handleQueryOperation(
     reply: Reply,
     ctx: *const ServerContext,
     root_fields: []const pg_gql.graphql_parser.Field,
+    unset: []const []const u8,
     session: ?Session,
     deadline: i64,
 ) !void {
+    var remote_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var page_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
@@ -436,6 +470,8 @@ fn handleQueryOperation(
     for (root_fields) |field| {
         if (isIntrospectionField(field))
             try introspection_fields.append(a, field)
+        else if (ctx.remotes.find(.query, field.name) != null)
+            try remote_fields.append(a, field)
         else if (engine.pages.table(ctx.pages, field.name) != null)
             try page_fields.append(a, field)
         else if (engine.identity.table(ctx.schema_model, field.name) != null)
@@ -474,6 +510,12 @@ fn handleQueryOperation(
             return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-global-id", try errMessage(a, "request rejected", err));
         };
     }
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    // Before a connection is taken: a service may be slow.
+    const remote: remote_forward.Answered = if (remote_fields.items.len == 0)
+        .{}
+    else
+        try remote_forward.run(a, io, ctx.environment, &ctx.remotes, .query, remote_fields.items, unset, types, deadline);
     var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0)
         null
     else
@@ -490,7 +532,6 @@ fn handleQueryOperation(
     var parsed_results: std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)) = .empty;
     defer for (parsed_results.items) |*p| p.deinit();
 
-    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     var outcomes: std.ArrayListUnmanaged(pg_gql.graphql_schema.FieldOutcome) = .empty;
     // One per failed field, in the order of the envelope's errors.
     var codes: std.ArrayListUnmanaged(?[]const u8) = .empty;
@@ -506,11 +547,16 @@ fn handleQueryOperation(
     }
 
     const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
-    const envelope_value = try pg_gql.graphql_schema.buildQueryEnvelope(a, visible, data_fields.items, outcomes.items);
+    var envelope_value = try pg_gql.graphql_schema.buildQueryEnvelope(a, visible, data_fields.items, outcomes.items);
 
     if (envelope_value.object.get("errors")) |errors| {
         for (errors.array.items, codes.items) |*item, code| if (code) |found| try setCode(a, item, found);
     }
+
+    var remote_data = remote.data.iterator();
+    while (remote_data.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
+    try addErrors(a, &envelope_value, remote.errors.items);
+    non_null_failed = non_null_failed or remote.nulled;
 
     for (paged, page_fields.items) |*planned, field| {
         const value = runPage(a, ctx, lease.?.conn, planned, field, codec, visible, &parsed_results) catch |err| {
@@ -541,7 +587,7 @@ fn handleQueryOperation(
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
     }
-    if (introspection_fields.items.len > 0 or page_fields.items.len > 0 or object_fields.items.len > 0) {
+    if (introspection_fields.items.len > 0 or page_fields.items.len > 0 or object_fields.items.len > 0 or remote_fields.items.len > 0) {
         const data = envelope_value.object.getPtr("data").?;
         var ordered: std.json.ObjectMap = .empty;
         for (root_fields) |field| {
@@ -553,6 +599,13 @@ fn handleQueryOperation(
     if (non_null_failed) envelope_value.object.getPtr("data").?.* = .null;
 
     return respondEnvelope(reply, a, .ok, envelope_value);
+}
+
+fn addErrors(a: std.mem.Allocator, envelope: *std.json.Value, errors: []const std.json.Value) !void {
+    if (errors.len == 0) return;
+    const entry = try envelope.object.getOrPut(a, "errors");
+    if (!entry.found_existing) entry.value_ptr.* = .{ .array = .init(a) };
+    try entry.value_ptr.array.appendSlice(errors);
 }
 
 /// Runs one page and shapes `{items, nextCursor, previousCursor}` as selected.
@@ -1314,7 +1367,7 @@ pub fn handleEndpoint(
             const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope, .resource = true };
             if (endpoint.mutation) {
                 try handleMutationOperation(a, io, reply, ctx, resolved.root_fields, session, deadline, false);
-            } else try handleQueryOperation(a, io, reply, ctx, resolved.root_fields, session, deadline);
+            } else try handleQueryOperation(a, io, reply, ctx, resolved.root_fields, resolved.unset_variables, session, deadline);
             if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
             break :blk envelope.object.get("data").?.object.get(root.responseKey()).?;
         },

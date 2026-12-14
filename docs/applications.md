@@ -849,6 +849,46 @@ parameters, and properties that are not GraphQL names. The command exits 2 when
 an operation it was asked for made no action. References outside the document
 are not followed.
 
+## Remote schemas
+
+`remote_schemas` puts another GraphQL service's root fields beside the tables:
+
+```json
+{"remote_schemas": [{
+  "name": "pets",
+  "url": "https://pets.internal/graphql",
+  "sdl": "type Query { pet(id: ID!): Pet } type Pet { name: String }",
+  "headers": [{"name": "x-api-key", "value_from_env": "PETS_KEY"}],
+  "timeout_seconds": 10,
+  "root_fields": {"prefix": "pets_"},
+  "type_names": {"prefix": "Pets", "mapping": {"Pet": "Animal"}}
+}]}
+```
+
+`sdl` is the service's schema as committed, and is what clients see. Write it,
+and later check the live service against it, with
+
+```sh
+pg-gql remote-schema metadata.json pets --out pets.graphql
+```
+
+which exits 2 and lists what differs. Only what changed in `sdl` is published.
+
+A root field or type name already published, by a table, a command, an action or
+an earlier service, stops compilation; `root_fields` and `type_names` rename
+with a `prefix`, `suffix` or `mapping`. Scalars of one name are one scalar.
+
+The fields an operation takes from one service go to it as one document, their
+argument values as variables. Its errors come back with their paths, beside what
+the database answered; no answer, a late one, a redirect or a status other than
+2xx fails that service's fields only, with code `remote-schema-error`. A mutation
+may select the fields of one service and nothing else. `https` or loopback only;
+a service gets the declared headers, and the caller's own only with
+`forward_client_headers`.
+
+Not yet: roles (only the operator sees these fields), namespaces, joins between
+a table and a service, and Apollo Federation.
+
 ## Telemetry
 
 Every request has a trace id: the caller's `traceparent`, or a new one. The

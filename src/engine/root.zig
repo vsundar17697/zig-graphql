@@ -40,6 +40,7 @@ pub const Project = struct {
     /// Tables that answer `<table>_page`.
     pages: []const []const u8 = &.{},
     actions: actions.Actions = .{},
+    remotes: remotes.Remotes = .{},
 
     /// Publishes application commands. Call once, before serving.
     pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
@@ -110,6 +111,7 @@ pub fn planPage(arena: std.mem.Allocator, model: *const schema.SchemaModel, type
     return pages.plan(arena, model, types, table, field, session, codec, planPageRead);
 }
 pub const tenancy = @import("tenancy.zig");
+pub const remotes = @import("remotes.zig");
 pub const isolation = @import("isolation.zig");
 pub const bundle = @import("bundle.zig");
 pub const revision = @import("revision.zig");
@@ -155,12 +157,14 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
     try pages.publish(arena, &model, &types, &compiled, paged);
     try identity.publish(arena, &types, &compiled, identified);
+    const composed = try remotes.publish(arena, &types, if (metadata) |config| config.remote_schemas else &.{});
     const published: actions.Actions = if (metadata) |config|
         try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
     else
         .{};
     return .{
         .actions = published,
+        .remotes = composed,
         .pages = paged,
         .model = model,
         .types = types,
@@ -586,5 +590,6 @@ test {
     _ = @import("isolation.zig");
     _ = @import("endpoints_test.zig");
     _ = @import("actions_test.zig");
+    _ = @import("remotes_test.zig");
     _ = revision;
 }
