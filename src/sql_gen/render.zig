@@ -813,6 +813,9 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         if (target.columns.len == 0) {
             try bufs.sql.append(allocator, '*');
         } else try writeRenamed(&bufs.sql, allocator, target);
+        // PostgreSQL leaves `xmax` zero on a row an upsert inserted, and sets
+        // it on one it updated.
+        if (stmt.conflict_check != null) try bufs.sql.appendSlice(allocator, ", xmax = 0 AS \"__pg_gql_inserted\"");
     }
     try bufs.sql.appendSlice(allocator, ") ");
     const result_offset = bufs.sql.items.len;
@@ -820,7 +823,13 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
 
     if (stmt.post_check) |predicate| {
         try bufs.sql.appendSlice(allocator, ", 'policy_ok', (SELECT coalesce(bool_and((");
-        try renderExpr(&bufs, allocator, predicate);
+        if (stmt.conflict_check) |updated| {
+            try bufs.sql.appendSlice(allocator, "CASE WHEN \"mutated\".\"__pg_gql_inserted\" THEN (");
+            try renderExpr(&bufs, allocator, predicate);
+            try bufs.sql.appendSlice(allocator, ") ELSE (");
+            try renderExpr(&bufs, allocator, updated);
+            try bufs.sql.appendSlice(allocator, ") END");
+        } else try renderExpr(&bufs, allocator, predicate);
         try bufs.sql.appendSlice(allocator, ") IS TRUE), true) FROM mutated)");
     }
 

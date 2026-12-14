@@ -30,6 +30,9 @@ pub const MutationOperation = struct {
     conflict_presets: std.json.ObjectMap = .{},
     /// Trusted, arena-owned check evaluated on every row produced by a write.
     post_check: ?@import("expression.zig").Expression = null,
+    /// The check for rows an upsert updated, where `post_check` is for the
+    /// rows it inserted.
+    conflict_check: ?@import("expression.zig").Expression = null,
     /// RETURNING selection. Reuses the read-side FieldSelection/Field union so
     /// producers don't need a second field-selection type; only `Field.column`
     /// is meaningful in milestone 3 -- relationship fields inside `returning`

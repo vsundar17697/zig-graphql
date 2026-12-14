@@ -218,8 +218,10 @@ One issuer is supported, with claims under `https://hasura.io/jwt/claims`.
 A grant with `"columns": []` and write permissions is write-only. A permission
 filter may use `{"_exists": {"_table": "t", "_where": {...}}}`.
 `inherited_roles: [{"name": "n", "roles": ["a", "b"]}]` composes roles as v2
-does: cells no parent shows read as null. Where parents scope a table's rows
-differently, only one agreed write grant is kept, and computed fields needing the
+does: cells no parent shows read as null. The role gets an insert, update or
+delete when every parent that has it states it alike. Where parents read
+different rows, a write without a scope of its own may be left out, a write
+returns only the columns its parents all show, and computed fields needing the
 whole row are not offered. Writes publish the session as `hasura.user` for
 triggers and row-level security; an administrator's carries only the role.
 
@@ -372,6 +374,18 @@ An embedded host calls `engine.tenancy.pin` and sets
 `project.model.requires_tenant`; C uses `pg_gql_require_tenancy`. A manifest is
 read once at start; supply `engine.tenancy.Directory` for live membership.
 Application routes are not covered: their handlers authenticate themselves.
+
+### Rows a write reaches
+
+A write reaches the rows the role reads, unless its grant says otherwise in the
+same form as `predicate`: `update_filter` and `delete_filter` choose the rows an
+update or delete may touch, and `insert_scope` what a new row must match. An
+update with its own filter may leave a row outside the read scope; only its
+checks bind the result. They cannot be combined with `owner`. What a mutation
+returns is not filtered again, as in v2. An upsert checks each row it inserts
+as an insert and each row it updates as an update; an update with no check of
+its own answers to the insert's. Where the two differ, the table cannot be
+partitioned.
 
 ### Written-row checks
 

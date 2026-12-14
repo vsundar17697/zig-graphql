@@ -314,6 +314,8 @@ pub const MutationStatement = struct {
     op: MutationOp,
     returning: ?[]const ColumnItem = null,
     post_check: ?SqlExpr = null,
+    /// Replaces `post_check` for the rows an upsert updated.
+    conflict_check: ?SqlExpr = null,
     /// Also return the whole written rows as `rows`, JSON text under the
     /// database's column names.
     rows: bool = false,

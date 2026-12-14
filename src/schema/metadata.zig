@@ -31,6 +31,12 @@ pub const SelectGrant = struct {
     /// Conditions every written row must also satisfy, in `predicate` form.
     insert_predicate: ?std.json.Value = null,
     update_predicate: ?std.json.Value = null,
+    /// The rows a write reaches, in `predicate` form, where they are not the
+    /// rows the role reads: a new row must match `insert_scope`, and an update
+    /// or delete touches only rows matching its filter.
+    insert_scope: ?std.json.Value = null,
+    update_filter: ?std.json.Value = null,
+    delete_filter: ?std.json.Value = null,
     insert_presets: std.json.ArrayHashMap(std.json.Value) = .{},
     insert_session_presets: std.json.ArrayHashMap([]const u8) = .{},
     update_check: FixedRowFilter = .{},

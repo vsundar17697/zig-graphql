@@ -189,10 +189,12 @@ fn readingGrants(arena: Allocator, grant: Grant) ![]const Grant {
     return out;
 }
 
-/// `reads` appears only where roles are composed, so other digests keep.
+/// These appear only where a grant states them, so other digests keep.
 fn grantText(arena: Allocator, grant: Grant) ![]const u8 {
     var value = try std.json.parseFromSliceLeaky(Value, arena, try canonical(arena, grant), .{});
-    if (grant.reads == null) _ = value.object.orderedRemove("reads");
+    inline for (.{ "reads", "insert_scope", "update_filter", "delete_filter" }) |name| {
+        if (@field(grant, name) == null) _ = value.object.orderedRemove(name);
+    }
     return canonical(arena, value);
 }
 
@@ -209,7 +211,7 @@ fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const
         try grants.append(arena, try grantText(arena, grant));
         for (try readingGrants(arena, grant)) |part| {
             for (part.relationships) |name| _ = try joins(arena, model, &used, part.collection, name);
-            for ([_]?Value{ part.predicate, part.insert_predicate, part.update_predicate }) |configured| {
+            for ([_]?Value{ part.predicate, part.insert_predicate, part.update_predicate, part.insert_scope, part.update_filter, part.delete_filter }) |configured| {
                 if (configured) |predicate| try predicateJoins(arena, model, &used, part.collection, predicate);
             }
         }

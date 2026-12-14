@@ -519,7 +519,7 @@ pub fn validateGrantPredicate(
     grant: Grant,
     claims: *std.StringHashMapUnmanaged(void),
 ) Error!void {
-    for ([_]?std.json.Value{ grant.predicate, grant.insert_predicate, grant.update_predicate }) |configured| {
+    for ([_]?std.json.Value{ grant.predicate, grant.insert_predicate, grant.update_predicate, grant.insert_scope, grant.update_filter, grant.delete_filter }) |configured| {
         if (configured) |predicate|
             _ = try compilePredicate(arena, .{ .model = model, .collection = grant.collection, .object = object }, predicate, .{ .validate = claims }, 0);
     }

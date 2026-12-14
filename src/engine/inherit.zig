@@ -1,9 +1,9 @@
 //! Roles composed of other roles, as v2's inherited roles.
 //!
-//! Where the parents scope a table's rows alike, their grants simply add up.
+//! Where the parents scope a table's rows alike, their reads simply add up.
 //! Where they differ, reads see a row any parent admits, and a column only on
-//! the rows of a parent that grants it; writes stay those of the one write
-//! grant, with its own columns and scope.
+//! the rows of a parent that grants it. A role gets an insert, update or delete
+//! when every parent that has it states it alike, as in v2.
 const std = @import("std");
 const schema = @import("schema");
 const Grant = schema.metadata.SelectGrant;
@@ -32,9 +32,9 @@ pub fn expand(arena: std.mem.Allocator, declared: []const Declaration, inherited
             }
             for (leaf.functions) |name| try functions.put(arena, name, {});
         }
-        const grants = try arena.alloc(Grant, tables.count());
-        for (tables.values(), grants) |parents, *grant| grant.* = try merge(arena, parents.items);
-        try out.append(arena, .{ .name = role.name, .select = grants, .functions = functions.keys() });
+        var grants: std.ArrayListUnmanaged(Grant) = .empty;
+        for (tables.values()) |parents| if (try merge(arena, parents.items)) |grant| try grants.append(arena, grant);
+        try out.append(arena, .{ .name = role.name, .select = grants.items, .functions = functions.keys() });
     }
     return out.items;
 }
@@ -62,64 +62,164 @@ fn collect(
     }
 }
 
-fn writes(grant: Grant) bool {
-    return grant.insert_columns != null or grant.update_columns != null or grant.allow_delete;
-}
-
 fn text(arena: std.mem.Allocator, value: anytype) Error![]const u8 {
     return std.json.Stringify.valueAlloc(arena, value, .{}) catch return error.OutOfMemory;
 }
 
-/// Which rows a grant reaches.
+/// Which rows a grant reads.
 fn scope(arena: std.mem.Allocator, grant: Grant) Error![]const u8 {
     return text(arena, .{ grant.row_filter, grant.predicate, grant.owner });
 }
 
-/// What a grant writes, and on which rows.
-fn writing(arena: std.mem.Allocator, grant: Grant) Error![]const u8 {
-    var copy = grant;
-    copy.columns = &.{};
-    copy.relationships = &.{};
-    copy.allow_aggregates = false;
-    copy.limit = null;
-    return text(arena, copy);
+/// A grant's rows and nothing it writes.
+fn reading(grant: Grant) Grant {
+    return .{ .collection = grant.collection, .columns = &.{}, .row_filter = grant.row_filter, .predicate = grant.predicate, .owner = grant.owner };
 }
 
-fn merge(arena: std.mem.Allocator, parents: []const Grant) Error!Grant {
-    if (parents.len == 1) return parents[0];
-    // Writes come from the parents that have them, only if they agree.
-    var writer: ?Grant = null;
+const Operation = enum { insert, update, delete };
+
+fn has(grant: Grant, operation: Operation) bool {
+    return switch (operation) {
+        .insert => grant.insert_columns != null,
+        .update => grant.update_columns != null,
+        .delete => grant.allow_delete,
+    };
+}
+
+/// The write's own rows, where stated.
+fn own(grant: Grant, operation: Operation) ?std.json.Value {
+    return switch (operation) {
+        .insert => grant.insert_scope,
+        .update => grant.update_filter,
+        .delete => grant.delete_filter,
+    };
+}
+
+fn sorted(arena: std.mem.Allocator, names: []const []const u8) Error![]const []const u8 {
+    const out = try arena.dupe([]const u8, names);
+    std.mem.sort([]const u8, out, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    return out;
+}
+
+/// Everything that decides what one operation does.
+fn stated(arena: std.mem.Allocator, grant: Grant, operation: Operation) Error![]const u8 {
+    const rows = if (own(grant, operation)) |value| try text(arena, value) else try scope(arena, grant);
+    return switch (operation) {
+        .insert => text(arena, .{
+            rows,                         try sorted(arena, grant.insert_columns.?), grant.allow_explicit_owner,
+            grant.insert_check,           grant.insert_predicate,                    grant.insert_presets,
+            grant.insert_session_presets,
+        }),
+        .update => text(arena, .{
+            rows,                   try sorted(arena, grant.update_columns.?), grant.update_check,
+            grant.update_predicate, grant.update_presets,                      grant.update_session_presets,
+        }),
+        .delete => rows,
+    };
+}
+
+/// The parent to take an operation from: the first that has it, if all agree.
+fn agreed(arena: std.mem.Allocator, parents: []const Grant, operation: Operation) Error!?Grant {
+    var found: ?Grant = null;
     for (parents) |parent| {
-        if (!writes(parent)) continue;
-        if (writer) |found| {
-            if (!std.mem.eql(u8, try writing(arena, found), try writing(arena, parent))) {
-                writer = null;
-                break;
-            }
-        } else writer = parent;
+        if (!has(parent, operation)) continue;
+        if (found) |first| {
+            if (!std.mem.eql(u8, try stated(arena, first, operation), try stated(arena, parent, operation))) return null;
+        } else found = parent;
+    }
+    return found;
+}
+
+fn common(arena: std.mem.Allocator, a: []const []const u8, b: []const []const u8) Error![]const []const u8 {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (a) |name| for (b) |other| if (std.mem.eql(u8, name, other)) {
+        try out.append(arena, name);
+        break;
+    };
+    return out.items;
+}
+
+/// Null when the parents leave the table with nothing: they only write it, and
+/// disagree on how.
+fn merge(arena: std.mem.Allocator, parents: []const Grant) Error!?Grant {
+    if (parents.len == 1) return parents[0];
+    // A write without rows of its own takes the read scope, which the result
+    // has only one of.
+    var sources: std.enums.EnumArray(Operation, ?Grant) = .initFill(null);
+    var shared: ?Grant = null;
+    for (std.enums.values(Operation)) |operation| {
+        const source = try agreed(arena, parents, operation) orelse continue;
+        if (own(source, operation) == null) {
+            if (shared) |other| {
+                if (!std.mem.eql(u8, try scope(arena, other), try scope(arena, source))) continue;
+            } else shared = source;
+        }
+        sources.set(operation, source);
     }
     var readers: std.ArrayListUnmanaged(Grant) = .empty;
     for (parents) |parent| if (parent.columns.len != 0) try readers.append(arena, parent);
-    if (readers.items.len == 0) return writer orelse parents[0];
 
-    const rows = try scope(arena, writer orelse readers.items[0]);
+    var out = reading(shared orelse if (readers.items.len != 0) readers.items[0] else parents[0]);
+    const rows = try scope(arena, out);
     for (readers.items) |reader| {
         if (!std.mem.eql(u8, rows, try scope(arena, reader))) break;
     } else {
         // One row scope: every column is visible on every row the role reaches.
-        var merged = writer orelse readers.items[0];
-        const added = try addUp(arena, readers.items);
-        merged.columns = added.columns;
-        merged.relationships = added.relationships;
-        merged.allow_aggregates = added.allow_aggregates;
-        merged.limit = added.limit;
-        return merged;
+        if (readers.items.len != 0) {
+            const added = try addUp(arena, readers.items);
+            out.columns = added.columns;
+            out.relationships = added.relationships;
+            out.allow_aggregates = added.allow_aggregates;
+            out.limit = added.limit;
+        }
+        try copyWrites(&out, sources);
+        return if (readers.items.len == 0 and !writes(out)) null else out;
     }
-    // Writes keep their own columns, so a caller's filter cannot probe a
-    // column it sees on only some rows.
-    var out: Grant = writer orelse .{ .collection = parents[0].collection, .columns = &.{} };
+    // Writes see only what every parent they come from shows, so a caller's
+    // filter cannot probe a column it sees on only some rows.
     out.reads = readers.items;
+    // No write leans on a row scope of the result's own.
+    if (shared == null) out = .{ .collection = out.collection, .columns = &.{}, .reads = readers.items };
+    var first = true;
+    for (sources.values) |source| if (source) |grant| {
+        out.columns = if (first) grant.columns else try common(arena, out.columns, grant.columns);
+        out.relationships = if (first) grant.relationships else try common(arena, out.relationships, grant.relationships);
+        first = false;
+    };
+    try copyWrites(&out, sources);
     return out;
+}
+
+fn writes(grant: Grant) bool {
+    return has(grant, .insert) or has(grant, .update) or has(grant, .delete);
+}
+
+fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Error!void {
+    if (sources.get(.insert)) |from| {
+        out.insert_columns = from.insert_columns;
+        out.allow_explicit_owner = from.allow_explicit_owner;
+        out.insert_scope = from.insert_scope;
+        out.insert_check = from.insert_check;
+        out.insert_predicate = from.insert_predicate;
+        out.insert_presets = from.insert_presets;
+        out.insert_session_presets = from.insert_session_presets;
+    }
+    if (sources.get(.update)) |from| {
+        out.update_columns = from.update_columns;
+        out.update_filter = from.update_filter;
+        out.update_check = from.update_check;
+        out.update_predicate = from.update_predicate;
+        out.update_presets = from.update_presets;
+        out.update_session_presets = from.update_session_presets;
+    }
+    if (sources.get(.delete)) |from| {
+        out.allow_delete = true;
+        out.delete_filter = from.delete_filter;
+    }
 }
 
 /// The union of what grants allow to be read. The largest row limit stated
@@ -157,4 +257,22 @@ test "grants on one row scope add up, and differing ones are read through" {
     try std.testing.expectError(error.InvalidRole, expand(a, &.{titles}, &.{.{ .name = "loop", .roles = &.{"loop"} }}));
     try std.testing.expectError(error.InvalidRole, expand(a, &.{titles}, &.{.{ .name = "x", .roles = &.{"missing"} }}));
     try std.testing.expectError(error.DuplicateRole, expand(a, &.{titles}, &.{.{ .name = "titles", .roles = &.{"titles"} }}));
+}
+
+test "each write comes from the parents that have it, only if they agree" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const all: std.json.Value = .{ .object = .empty };
+    const titles: Declaration = .{ .name = "titles", .select = &.{.{ .collection = "doc", .columns = &.{"title"}, .predicate = all, .update_columns = &.{"title"} }} };
+    const bodies: Declaration = .{ .name = "bodies", .select = &.{.{ .collection = "doc", .columns = &.{"body"}, .predicate = all, .allow_delete = true }} };
+    const editors: Declaration = .{ .name = "editors", .select = &.{.{ .collection = "doc", .columns = &.{}, .predicate = all, .update_columns = &.{"body"} }} };
+    const out = try expand(a, &.{ titles, bodies, editors }, &.{
+        .{ .name = "split", .roles = &.{ "titles", "bodies" } },
+        .{ .name = "torn", .roles = &.{ "titles", "editors", "bodies" } },
+    });
+    const split = out[3].select[0];
+    try std.testing.expect(split.columns.len == 2 and split.update_columns.?.len == 1 and split.allow_delete);
+    const torn = out[4].select[0];
+    try std.testing.expect(torn.update_columns == null and torn.allow_delete);
 }

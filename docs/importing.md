@@ -91,7 +91,7 @@ A collection is named for its table unless `collections` says otherwise. Root
 namespaces and prefixes are dropped. Each tenant is converted on its own and all
 must come out identical, against identical tables; any difference blocks. The
 result works with a [schema per tenant](applications.md#tenants). Clients move
-to the new names. REST endpoints must be rewritten for them.
+to the new names. REST endpoints and inherited roles must be rewritten for them.
 
 ## Comparing deployments
 

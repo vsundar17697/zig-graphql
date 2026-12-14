@@ -130,6 +130,8 @@ const Converter = struct {
     environment: std.StringArrayHashMapUnmanaged(void) = .empty,
     tables: std.ArrayListUnmanaged(Table) = .empty,
     inherited: std.ArrayListUnmanaged(schema.metadata.InheritedRole) = .empty,
+    /// Roles some inherited role is composed of.
+    parents: std.StringHashMapUnmanaged(void) = .empty,
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     blocked: usize = 0,
@@ -216,6 +218,7 @@ const Converter = struct {
         try object.mark("role_name", .converted, "");
         try object.mark("role_set", .converted, "");
         try object.finish();
+        for (parents.items) |parent| try self.parents.put(self.arena, parent, {});
         try self.inherited.append(self.arena, .{ .name = name orelse return, .roles = parents.items });
     }
 
@@ -649,6 +652,9 @@ const Converter = struct {
         if (grant.predicate) |predicate| out.predicate = try self.apiFilter(index, predicate);
         if (grant.insert_predicate) |predicate| out.insert_predicate = try self.apiFilter(index, predicate);
         if (grant.update_predicate) |predicate| out.update_predicate = try self.apiFilter(index, predicate);
+        if (grant.insert_scope) |predicate| out.insert_scope = try self.apiFilter(index, predicate);
+        if (grant.update_filter) |predicate| out.update_filter = try self.apiFilter(index, predicate);
+        if (grant.delete_filter) |predicate| out.delete_filter = try self.apiFilter(index, predicate);
         out.insert_check = try self.apiKeys(Value, index, grant.insert_check);
         out.update_check = try self.apiKeys(Value, index, grant.update_check);
         out.insert_presets = try self.apiKeys(Value, index, grant.insert_presets);
@@ -1067,6 +1073,11 @@ const Converter = struct {
         // Writes need a stated scope, even the one that admits every row.
         if (writes or scope.object.count() != 0) grant.predicate = scope;
 
+        // What v2 states for each write, once it is granted.
+        var inserted: ?Value = null;
+        var updating: ?Value = null;
+        var updated: ?Value = null;
+        var deleting: ?Value = null;
         if (granted.insert) |permission| {
             var object = try self.fields(permission.body, permission.path) orelse return null;
             const columns = try self.columnList(&object, index);
@@ -1079,17 +1090,13 @@ const Converter = struct {
                 grant.insert_columns = try self.without(columns.?, set.?.all);
                 grant.insert_presets = set.?.fixed;
                 grant.insert_session_presets = set.?.session;
-                if (equal(check.?, scope)) {
-                    try object.mark("check", .converted, "");
-                } else if (try self.literals(check.?)) |fixed| {
-                    if (guaranteed(scope, set.?.all, fixed)) {
-                        grant.insert_check = fixed;
-                        try object.mark("check", .converted, "");
-                    } else try object.mark("check", .blocked, "rows the insert check admits could fall outside the select filter");
+                if (equal(check.?, scope)) {} else if (try self.literals(check.?)) |fixed| {
+                    if (guaranteed(scope, set.?.all, fixed)) grant.insert_check = fixed else grant.insert_scope = check.?;
                 } else if (narrows(check.?, scope)) {
                     grant.insert_predicate = check.?;
-                    try object.mark("check", .converted, "");
-                } else try object.mark("check", .blocked, "rows the insert check admits could fall outside the select filter");
+                } else grant.insert_scope = check.?;
+                try object.mark("check", .converted, "");
+                inserted = check.?;
                 if (grant.insert_columns.?.len == 0) try self.mark(permission.path, .blocked, "every insert column is preset");
             }
         }
@@ -1103,25 +1110,33 @@ const Converter = struct {
             const check: ?Value = if (check_value == .null) .{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
             try self.backend(&object);
             try object.finish();
-            const same = condition != null and equal(condition.?, scope);
-            try object.mark("filter", if (same) .converted else .blocked, if (same) "" else "the update filter differs from the select filter");
-            if (columns != null and set != null and check != null) {
+            updating = condition;
+            updated = if (check_value == .null) null else check;
+            if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the update needs a filter");
+            if (condition != null and columns != null and set != null and check != null) {
                 grant.update_columns = try self.without(columns.?, set.?.all);
                 grant.update_presets = set.?.fixed;
                 grant.update_session_presets = set.?.session;
-                // The engine requires updated rows to stay inside the scope.
-                const stays = keeps(scope, reads, grant.update_columns.?, set.?.all);
-                if (equal(check.?, scope) and scope.object.count() != 0) {
-                    try object.mark("check", .converted, "");
-                } else if (try self.literals(check.?)) |fixed| {
-                    if (stays) {
-                        grant.update_check = fixed;
-                        try object.mark("check", .converted, "");
-                    } else try self.mark(permission.path, .blocked, "v2 lets this update move a row outside the filter; the engine does not");
+                // Sharing the read scope also keeps updated rows inside it. Where
+                // v2 allows more, the update gets a filter of its own.
+                var apart = !equal(condition.?, scope);
+                if (apart or (equal(check.?, scope) and scope.object.count() != 0)) {} else if (try self.literals(check.?)) |fixed| {
+                    if (keeps(scope, reads, grant.update_columns.?, set.?.all)) grant.update_check = fixed else apart = true;
                 } else if (narrows(check.?, scope)) {
                     grant.update_predicate = check.?;
-                    try object.mark("check", .converted, "");
-                } else try object.mark("check", .blocked, "the update check differs from the select filter");
+                } else apart = true;
+                if (apart) {
+                    grant.update_filter = condition.?;
+                    if (check.?.object.count() != 0) grant.update_predicate = check.?;
+                }
+                // An upsert holds an updated row to the insert check unless
+                // the update states one of its own, even one admitting all.
+                if (check_value != .null and grant.update_predicate == null and grant.update_check.map.count() == 0) {
+                    if (inserted) |other| if (!equal(other, check.?)) {
+                        grant.update_predicate = check.?;
+                    };
+                }
+                try object.mark("check", .converted, "");
                 if (grant.update_columns.?.len == 0) try self.mark(permission.path, .blocked, "every update column is preset");
             }
         }
@@ -1131,9 +1146,27 @@ const Converter = struct {
             const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
             try self.backend(&object);
             try object.finish();
-            const same = condition != null and equal(condition.?, scope);
-            try object.mark("filter", if (same) .converted else .blocked, if (same) "" else "the delete filter differs from the select filter");
-            grant.allow_delete = same;
+            if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the delete needs a filter");
+            if (condition) |rows| {
+                grant.allow_delete = true;
+                deleting = rows;
+                if (!equal(rows, scope)) grant.delete_filter = rows;
+            }
+        }
+        // Inherited roles compare their parents' writes, so a parent states
+        // each in full, not by way of its own read filter.
+        if (self.parents.contains(role)) {
+            if (grant.insert_columns != null) {
+                grant.insert_scope = inserted;
+                grant.insert_check = .{};
+                grant.insert_predicate = null;
+            }
+            if (grant.update_columns != null) {
+                grant.update_filter = updating;
+                grant.update_check = .{};
+                grant.update_predicate = updated;
+            }
+            if (grant.allow_delete) grant.delete_filter = deleting;
         }
         return grant;
     }

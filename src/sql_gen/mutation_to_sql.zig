@@ -533,6 +533,8 @@ pub fn translateMutation(
     }
 
     if (operation.conflict_predicate != null and proc.kind != .insert) return Error.InvalidWriteFilter;
+    if (operation.conflict_check != null and (proc.kind != .insert or operation.post_check == null))
+        return Error.InvalidWriteFilter;
     const pk_scope = switch (proc.kind) {
         .update_by_pk, .delete_by_pk => if (operation.predicate) |expr|
             try translateBoundPredicate(allocator, expr, object_type, collection.db_table, proc.collection, schema_model)
@@ -565,6 +567,10 @@ pub fn translateMutation(
         .returning = returning,
         .rows = operation.returning.len != 0 or operation.wants_rows,
         .post_check = if (operation.post_check) |expr|
+            try translateBoundPredicate(allocator, expr, object_type, "mutated", proc.collection, schema_model)
+        else
+            null,
+        .conflict_check = if (operation.conflict_check) |expr|
             try translateBoundPredicate(allocator, expr, object_type, "mutated", proc.collection, schema_model)
         else
             null,

@@ -114,27 +114,15 @@ test "anything the native grant cannot express exactly blocks the whole import" 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const owner = "\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}";
     const cases = [_]struct { Parts, []const u8 }{
-        // Without the preset, a new row could belong to anyone.
-        .{ .{ .insert = "{\"columns\":[\"title\",\"user_id\"],\"check\":{}}" }, "insert_permissions[0].permission.check" },
-        .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{\"done\":{\"_eq\":false}},\"set\":{\"user_id\":\"X-Hasura-Org\"}}" }, "permission.check" },
         .{ .{ .insert = "{\"columns\":\"*\",\"check\":{}}" }, "insert_permissions[0].permission.columns" },
         .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{},\"set\":{\"user_id\":\"x-hasura-user-id\"},\"backend_only\":true}" }, "backend_only" },
-        // v2 would let this update give a row away.
-        .{ .{ .update = "{\"columns\":[\"user_id\"]," ++ owner ++ ",\"check\":null}" }, "update_permissions[0].permission" },
-        .{ .{ .update = "{\"columns\":[\"title\"],\"filter\":{},\"check\":null}" }, "update_permissions[0].permission.filter" },
-        .{ .{ .update = "{\"columns\":[\"title\"]," ++ owner ++ ",\"check\":{\"title\":{\"_neq\":\"\"}}}" }, "update_permissions[0].permission.check" },
-        .{ .{ .delete = "{\"filter\":{}}" }, "delete_permissions[0].permission.filter" },
+        .{ .{ .update = "{\"columns\":[\"title\"],\"check\":null}" }, "update_permissions[0].permission.filter" },
+        .{ .{ .delete = "{}" }, "delete_permissions[0].permission.filter" },
         .{ .{ .select = "{\"title\":{\"_like\":\"a%\"}}" }, "filter.title._like" },
         .{ .{ .select = "{\"_exists\":{\"_table\":\"untracked\",\"_where\":{}}}" }, "filter._exists" },
         .{ .{ .select = "{\"_or\":[]}" }, "filter._or" },
         .{ .{ .select = "{\"user_id\":{\"_in\":\"X-Hasura-Allowed-Ids\"}}" }, "filter.user_id._in" },
-        // The filter reaches this table again, so a title change could leave it.
-        .{ .{
-            .select = "{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}}",
-            .update = "{\"columns\":[\"title\"],\"filter\":{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}},\"check\":null}",
-        }, "update_permissions[0].permission" },
         .{ .{ .select = "{\"user_id\":{\"_eq\":\"X-Hasura-Role\"}}" }, "filter.user_id._eq" },
         .{ .{ .select = "{\"missing\":{\"_eq\":1}}" }, "filter.missing" },
     };
@@ -144,6 +132,41 @@ test "anything the native grant cannot express exactly blocks the whole import" 
             std.debug.print("case {s}\n", .{case[1]});
             return err;
         };
+    }
+}
+
+test "a write that reaches other rows than the reads gets a scope of its own" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const owner = "\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}";
+    const Stated = struct { insert_scope: bool = false, update_filter: bool = false, update_predicate: bool = false, delete_filter: bool = false };
+    const cases = [_]struct { Parts, Stated }{
+        // Without the preset, a new row may belong to anyone.
+        .{ .{ .insert = "{\"columns\":[\"title\",\"user_id\"],\"check\":{}}" }, .{ .insert_scope = true } },
+        .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{\"done\":{\"_eq\":false}},\"set\":{\"user_id\":\"X-Hasura-Org\"}}" }, .{ .insert_scope = true } },
+        // v2 lets this update give a row away.
+        .{ .{ .update = "{\"columns\":[\"user_id\"]," ++ owner ++ ",\"check\":null}" }, .{ .update_filter = true } },
+        .{ .{ .update = "{\"columns\":[\"title\"],\"filter\":{},\"check\":null}" }, .{ .update_filter = true } },
+        .{ .{ .update = "{\"columns\":[\"title\"]," ++ owner ++ ",\"check\":{\"title\":{\"_neq\":\"\"}}}" }, .{ .update_filter = true, .update_predicate = true } },
+        .{ .{ .delete = "{\"filter\":{}}" }, .{ .delete_filter = true } },
+        // The filter reaches this table again, so a title change may leave it.
+        .{ .{
+            .select = "{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}}",
+            .update = "{\"columns\":[\"title\"],\"filter\":{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}},\"check\":null}",
+        }, .{ .insert_scope = true, .update_filter = true, .delete_filter = true } },
+    };
+    for (cases, 0..) |case, index| {
+        errdefer std.debug.print("case {d}\n", .{index});
+        const report = try convertText(arena, try case[0].text(arena));
+        const metadata = try schema.metadata.parse(arena, report.metadata.?);
+        const todo = metadata.roles[0].select[1];
+        try std.testing.expectEqualDeep(case[1], Stated{
+            .insert_scope = todo.insert_scope != null,
+            .update_filter = todo.update_filter != null,
+            .update_predicate = todo.update_predicate != null,
+            .delete_filter = todo.delete_filter != null,
+        });
     }
 }
 

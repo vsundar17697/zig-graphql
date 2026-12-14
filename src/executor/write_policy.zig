@@ -98,9 +98,13 @@ fn presetColumn(object: schema.ObjectType, writable: []const []const u8, owner: 
 }
 
 pub fn validateWriteScope(grant: schema.metadata.SelectGrant) Error!void {
-    const has_scope = grant.owner != null or grant.predicate != null or grant.row_filter.map.count() != 0;
-    if ((grant.update_columns != null or grant.allow_delete) and !has_scope) return error.InvalidGrant;
-    if (grant.insert_columns != null and !has_scope and grant.insert_check.map.count() == 0)
+    const reads = grant.owner != null or grant.predicate != null or grant.row_filter.map.count() != 0;
+    if (grant.update_columns != null and !reads and grant.update_filter == null) return error.InvalidGrant;
+    if (grant.allow_delete and !reads and grant.delete_filter == null) return error.InvalidGrant;
+    if (grant.insert_columns != null and !reads and grant.insert_scope == null and grant.insert_check.map.count() == 0)
+        return error.InvalidGrant;
+    // An owner column scopes every operation alike.
+    if (grant.owner != null and (grant.insert_scope != null or grant.update_filter != null or grant.delete_filter != null))
         return error.InvalidGrant;
     if (grant.allow_explicit_owner and (grant.owner == null or grant.insert_columns == null))
         return error.InvalidGrant;
@@ -124,7 +128,7 @@ fn applyInsert(
     const conflict = operation.arguments.get("on_conflict");
     if (procedure.kind != .insert or !std.mem.eql(u8, procedure.collection, grant.collection) or
         operation.arguments.count() != @as(usize, if (conflict == null) 1 else 2) or operation.predicate != null or
-        operation.post_check != null or operation.conflict_presets.count() != 0)
+        operation.post_check != null or operation.conflict_check != null or operation.conflict_presets.count() != 0)
         return error.InsertDenied;
 
     const collection = model.collections.get(grant.collection) orelse return error.InvalidGrant;
@@ -175,7 +179,11 @@ fn applyInsert(
     var authorized = operation;
     authorized.arguments = .{};
     try authorized.arguments.put(arena, "objects", .{ .array = authorized_rows });
-    var post_check = (try select_policy.combineRowFilter(arena, object, grant.insert_check, policy, null)).?;
+    const inserted = if (grant.insert_scope) |raw|
+        try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims)
+    else
+        policy;
+    var post_check = (try select_policy.combineRowFilter(arena, object, grant.insert_check, inserted, null)).?;
     if (grant.insert_predicate) |raw|
         post_check = try intersect(arena, post_check, try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims));
     if (conflict) |options| {
@@ -183,18 +191,28 @@ fn applyInsert(
         if (options != .null) {
             if (try validateConflict(options, object, grant)) {
                 authorized.conflict_presets = try Presets.update(grant).bind(arena, object, owner_column, scope.claims);
-                post_check = (try select_policy.combineRowFilter(arena, object, grant.update_check, post_check, null)).?;
-                if (grant.update_predicate) |raw|
-                    post_check = try intersect(arena, post_check, try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims));
+                if (grant.update_check.map.count() != 0 or grant.update_predicate != null) {
+                    // An updated row answers to the update's checks alone.
+                    authorized.conflict_check = (try updatedCheck(arena, model, object, grant, policy, scope.claims)) orelse
+                        .{ .and_ = &.{} };
+                } else if (grant.update_filter == null and grant.insert_scope != null) {
+                    // With no check of its own it answers to the insert's, and
+                    // stays among the rows read.
+                    if (policy) |read| authorized.conflict_check = try intersect(arena, post_check, read);
+                }
             }
             if (options.object.get("where")) |filter| {
                 if (filter != .null and (filter != .object or operation.conflict_predicate == null))
                     return error.UpdateDenied;
             }
+            const updatable = if (grant.update_filter) |raw|
+                try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims)
+            else
+                policy;
             authorized.conflict_predicate = if (operation.conflict_predicate) |predicate| blk: {
                 const caller = try scope.callerPredicate(arena, model, grant, predicate);
-                break :blk if (policy) |bound| try intersect(arena, bound, caller) else caller;
-            } else policy;
+                break :blk if (updatable) |bound| try intersect(arena, bound, caller) else caller;
+            } else updatable;
         }
     }
     if (authorized.conflict_predicate != null and (conflict == null or conflict.? == .null))
@@ -263,7 +281,8 @@ fn applyUpdateOrDelete(
 ) Error!ndc_ir.MutationOperation {
     const procedure = schema.resolveProcedure(model, operation.name) catch return error.SelectDenied;
     if (!std.mem.eql(u8, procedure.collection, grant.collection) or
-        operation.conflict_predicate != null or operation.post_check != null or operation.conflict_presets.count() != 0)
+        operation.conflict_predicate != null or operation.post_check != null or operation.conflict_check != null or
+        operation.conflict_presets.count() != 0)
         return error.SelectDenied;
     try validateWriteScope(grant);
     const by_pk = procedure.kind == .update_by_pk or procedure.kind == .delete_by_pk;
@@ -298,7 +317,11 @@ fn applyUpdateOrDelete(
         else => return error.SelectDenied,
     }
     try validateReturning(operation, object, grant);
-    const policy = (try select_policy.rowCondition(arena, model, object, grant, scope.claims, null)) orelse return error.InvalidGrant;
+    const own = if (is_update) grant.update_filter else grant.delete_filter;
+    const policy = if (own) |raw|
+        try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims)
+    else
+        (try select_policy.rowCondition(arena, model, object, grant, scope.claims, null)) orelse return error.InvalidGrant;
     var authorized = operation;
     if (operation.predicate) |predicate| {
         const caller = try scope.callerPredicate(arena, model, grant, predicate);
@@ -316,11 +339,26 @@ fn applyUpdateOrDelete(
             for (presets.keys(), presets.values()) |column, value| try assignments.put(arena, column, value);
             try authorized.arguments.put(arena, "_set", .{ .object = assignments });
         }
-        authorized.post_check = try select_policy.combineRowFilter(arena, object, grant.update_check, policy, null);
-        if (grant.update_predicate) |raw|
-            authorized.post_check = try intersect(arena, authorized.post_check.?, try select_policy.writeCondition(arena, model, grant.collection, object, raw, scope.claims));
+        authorized.post_check = try updatedCheck(arena, model, object, grant, policy, scope.claims);
     }
     return authorized;
+}
+
+/// What an updated row must satisfy. Sharing the read scope keeps it there; a
+/// filter of the update's own says which rows may change, not what they become.
+fn updatedCheck(
+    arena: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    object: schema.ObjectType,
+    grant: schema.metadata.SelectGrant,
+    read: ?ndc_ir.Expression,
+    claims: select_policy.SessionClaims,
+) Error!?ndc_ir.Expression {
+    const kept = if (grant.update_filter == null) read else null;
+    const check = try select_policy.combineRowFilter(arena, object, grant.update_check, kept, null);
+    const raw = grant.update_predicate orelse return check;
+    const condition = try select_policy.writeCondition(arena, model, grant.collection, object, raw, claims);
+    return if (check) |bound| try intersect(arena, bound, condition) else condition;
 }
 
 fn validateReturning(operation: ndc_ir.MutationOperation, object: schema.ObjectType, grant: schema.metadata.SelectGrant) Error!void {

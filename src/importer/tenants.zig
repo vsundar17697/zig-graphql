@@ -278,6 +278,8 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
     for ([_][]const u8{ "rest_endpoints", "query_collections" }) |key| {
         if (list(metadata, key).len != 0) try rewrite.block("{s}", .{key}, "rewrite these for the stable names");
     }
+    // Parent roles are named per tenant, so composing them needs a person.
+    if (list(metadata, "inherited_roles").len != 0) try rewrite.block("inherited_roles", .{}, "inherited roles are not converted across tenants");
     // Nothing the export tracks may be left behind.
     for (list(metadata, "sources"), 0..) |item, index| {
         if (item != .object) continue;

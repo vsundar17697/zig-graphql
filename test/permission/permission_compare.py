@@ -81,6 +81,61 @@ def configure(_, admin):
     call("pg_create_update_permission", table="note", role="author", permission={
         "columns": ["body"], "filter": OWN, "check": OWN})
     admin({"type": "add_inherited_role", "args": {"role_name": "composed", "role_set": ["writer", "titles"]}})
+    # Each write reaches rows of its own, not the rows read.
+    select("doc", "editor", columns=["id", "team_id", "title", "score"], filter={"team_id": {"_eq": 1}})
+    call("pg_create_insert_permission", table="doc", role="editor", permission={
+        "columns": ["team_id", "title", "score"], "check": {"score": {"_lt": 100}}})
+    call("pg_create_update_permission", table="doc", role="editor", permission={
+        "columns": ["title", "score"], "filter": {"score": {"_gte": 20}}, "check": {"score": {"_lte": 50}}})
+    call("pg_create_delete_permission", table="doc", role="editor", permission={"filter": {"score": {"_gte": 40}}})
+    # Adds to any team, reads and changes one; upserts cross the two scopes.
+    team_one = {"team_id": {"_eq": 1}}
+    select("note", "poster", columns=["id", "team_id", "body", "author"], filter=team_one)
+    call("pg_create_insert_permission", table="note", role="poster", permission={
+        "columns": ["team_id", "body"], "check": {}, "set": {"author": "x-hasura-user-id"}})
+    call("pg_create_update_permission", table="note", role="poster", permission={
+        "columns": ["body"], "filter": team_one, "check": None})
+    # The reverse: adds only where it reads, changes anywhere.
+    select("note", "fixer", columns=["id", "team_id", "body", "author"], filter=team_one)
+    call("pg_create_insert_permission", table="note", role="fixer", permission={
+        "columns": ["team_id", "body"], "check": team_one, "set": {"author": "x-hasura-user-id"}})
+    call("pg_create_update_permission", table="note", role="fixer", permission={
+        "columns": ["body"], "filter": {}, "check": None})
+    # Its insert and update checks admit no row in common.
+    select("note", "grader", columns=["id", "team_id", "body", "author"], filter={})
+    call("pg_create_insert_permission", table="note", role="grader", permission={
+        "columns": ["team_id", "body"], "check": {"team_id": {"_eq": 1}}, "set": {"author": "x-hasura-user-id"}})
+    call("pg_create_update_permission", table="note", role="grader", permission={
+        "columns": ["body"], "filter": {}, "check": {"team_id": {"_eq": 2}}})
+    # A stated check that admits everything is not the same as no check.
+    select("note", "lenient", columns=["id", "team_id", "body", "author"], filter={})
+    call("pg_create_insert_permission", table="note", role="lenient", permission={
+        "columns": ["team_id", "body"], "check": {"team_id": {"_eq": 1}}, "set": {"author": "x-hasura-user-id"}})
+    call("pg_create_update_permission", table="note", role="lenient", permission={
+        "columns": ["body"], "filter": {}, "check": {}})
+    # Membership of an open team, to read and to write.
+    open_member = {"_exists": {"_table": {"schema": "public", "name": "member"}, "_where": {"_and": [
+        {"who": {"_eq": "X-Hasura-User-Id"}},
+        {"_exists": {"_table": {"schema": "public", "name": "team"}, "_where": {"open": {"_eq": True}}}}]}}}
+    select("note", "nested_member", columns=["id", "team_id", "body"], filter=open_member)
+    call("pg_create_update_permission", table="note", role="nested_member", permission={
+        "columns": ["body"], "filter": {"_and": [open_member, {"team_id": {"_eq": 2}}]}, "check": open_member})
+    # `writer`'s writes exactly, behind a wider read; composed with `author`.
+    select("note", "overseer", columns=["id", "team_id", "body", "author"], filter={})
+    call("pg_create_insert_permission", table="note", role="overseer", permission={
+        "columns": ["team_id", "body"], "check": OWN, "set": {"author": "x-hasura-user-id"}})
+    call("pg_create_update_permission", table="note", role="overseer", permission={
+        "columns": ["body"], "filter": OWN, "check": OWN})
+    admin({"type": "add_inherited_role", "args": {"role_name": "twice", "role_set": ["author", "overseer"]}})
+    # Parents holding different operations behind different reads, and two
+    # whose updates disagree while their deletes do not.
+    select("note", "adder", columns=["id", "team_id", "body", "author"], filter={"team_id": {"_eq": 2}})
+    call("pg_create_insert_permission", table="note", role="adder", permission={
+        "columns": ["team_id", "body"], "check": {"team_id": {"_eq": 1}}, "set": {"author": "x-hasura-user-id"}})
+    select("note", "remover", columns=["id", "body"], filter={"team_id": {"_eq": 1}})
+    call("pg_create_delete_permission", table="note", role="remover", permission={"filter": OWN})
+    admin({"type": "add_inherited_role", "args": {"role_name": "split", "role_set": ["adder", "remover"]}})
+    admin({"type": "add_inherited_role", "args": {"role_name": "torn", "role_set": ["author", "fixer"]}})
 
 
 def prepare(admin, environment):
@@ -143,6 +198,61 @@ case("upsert nothing", 'mutation { insert_note(objects: [{team_id: 1, body: "min
 case("upsert another's", 'mutation { insert_note(objects: [{team_id: 2, body: "theirs"}], on_conflict: {constraint: note_team_id_body_key, update_columns: [body]}) { affected_rows returning { author } } }', "author", "u1")
 case("delete only mine", 'mutation { delete_note(where: {body: {_eq: "theirs"}}) { affected_rows } }', "writer", "u1")
 case("admin write", 'mutation { insert_note_one(object: {team_id: 2, body: "admin"}) { body } }')
+for name, query in (
+        ("update beyond reads", 'mutation { update_doc(where: {}, _set: {title: "u"}) { affected_rows returning { id team_id score } } }'),
+        ("update check fails", 'mutation { update_doc(where: {score: {_eq: 20}}, _set: {score: 99}) { affected_rows } }'),
+        ("update by key beyond reads", 'mutation { update_doc_by_pk(pk_columns: {id: 4}, _set: {title: "k"}) { id team_id } }'),
+        ("update by key outside filter", 'mutation { update_doc_by_pk(pk_columns: {id: 1}, _set: {title: "n"}) { id } }'),
+        ("insert beyond reads", 'mutation { insert_doc_one(object: {team_id: 2, title: "new", score: 5}) { team_id score } }'),
+        ("insert check alone", 'mutation { insert_doc_one(object: {team_id: 1, title: "big", score: 200}) { id } }'),
+        ("delete by key outside filter", 'mutation { delete_doc_by_pk(id: 3) { id } }'),
+        ("delete beyond reads", 'mutation { delete_doc(where: {}) { affected_rows returning { id team_id } } }'),
+        ("editor reads", "{ doc(order_by: {id: asc}) { id title score } }")):
+    case(name, query, "editor", "u1")
+UPSERT = ('mutation { insert_note(objects: [{team_id: %s, body: "%s"}], on_conflict: {constraint: '
+          'note_team_id_body_key, update_columns: [body]}) { affected_rows returning { team_id body author } } }')
+for name, role, team, body in (
+        ("upsert new row beyond reads", "poster", 2, "far"), ("upsert filtered out", "poster", 2, "theirs"),
+        ("upsert within reads", "poster", 1, "mine"), ("upsert changes beyond reads", "fixer", 2, "theirs"),
+        ("upsert new within insert check", "fixer", 1, "fixed"), ("upsert new outside insert check", "fixer", 2, "stray")):
+    case(name, UPSERT % (team, body), role, "u1")
+for name, rows in (
+        ("new row under the insert check", '{team_id: 1, body: "g1"}'),
+        ("old row under the update check", '{team_id: 2, body: "theirs"}'),
+        ("one of each", '{team_id: 1, body: "g2"}, {team_id: 2, body: "admin"}'),
+        ("new row under the update check", '{team_id: 2, body: "g3"}'),
+        ("old row under the insert check", '{team_id: 1, body: "mine"}')):
+    case(name, "mutation { insert_note(objects: [%s], on_conflict: {constraint: note_team_id_body_key, "
+         "update_columns: [body]}) { affected_rows returning { team_id body author } } }" % rows, "grader", "u1")
+case("empty update check", 'mutation { insert_note(objects: [{team_id: 2, body: "theirs"}], on_conflict: {constraint: '
+     'note_team_id_body_key, update_columns: [body]}) { affected_rows } }', "lenient", "u1")
+# The same writes by the second team's caller.
+for name, query, role in (
+        ("second insert", 'mutation { insert_note(objects: [{team_id: 2, body: "w"}, {team_id: 2, body: "v"}]) { affected_rows } }', "writer"),
+        ("second update", 'mutation { update_note(where: {}, _set: {body: "u"}) { affected_rows } }', "writer"),
+        ("second delete", 'mutation { delete_note(where: {body: {_eq: "u"}}) { affected_rows } }', "writer"),
+        ("second upsert", 'mutation { insert_note(objects: [{team_id: 2, body: "theirs"}], on_conflict: {constraint: '
+                          'note_team_id_body_key, update_columns: [body]}) { affected_rows returning { author } } }', "author"),
+        ("second reads", "{ note(order_by: {id: asc}) { team_id body } }", "author")):
+    case(name, query, role, "u2")
+for user in ("u1", "u2", "nobody"):
+    case(f"nested exists read {user}", "{ note(order_by: {id: asc}) { body } }", "nested_member", user)
+    case(f"nested exists write {user}", 'mutation { update_note(where: {body: {_eq: "admin"}}, _set: {body: "admin"}) '
+         "{ affected_rows } }", "nested_member", user)
+for name, query in (
+        ("composed twice insert", 'mutation { insert_note(objects: [{team_id: 1, body: "t"}]) { affected_rows } }'),
+        ("composed twice update", 'mutation { update_note(where: {body: {_in: ["t", "theirs"]}}, _set: {body: "t2"}) { affected_rows } }'),
+        ("composed twice delete", 'mutation { delete_note(where: {}) { affected_rows } }'),
+        ("composed twice reads", "{ note(order_by: {id: asc}) { team_id body } }")):
+    case(name, query, "twice", "u1")
+for name, query, role in (
+        ("split insert", 'mutation { insert_note(objects: [{team_id: 1, body: "s"}]) { affected_rows } }', "split"),
+        ("split delete", 'mutation { delete_note(where: {body: {_in: ["s", "far"]}}) { affected_rows returning { body } } }', "split"),
+        ("split update", 'mutation { update_note(where: {}, _set: {body: "no"}) { affected_rows } }', "split"),
+        ("torn update", 'mutation { update_note(where: {body: {_eq: "mine"}}, _set: {body: "torn"}) { affected_rows } }', "torn"),
+        ("torn insert", 'mutation { insert_note(objects: [{team_id: 1, body: "torn"}]) { affected_rows } }', "torn")):
+    case(name, query, role, "u1")
+case("docs after", "{ doc(order_by: {id: asc}) { id team_id title score } }")
 case("notes", "{ note(order_by: {id: asc}) { team_id body author } }")
 case("audit", "{ audit(order_by: {id: asc}) { who what } }")
 

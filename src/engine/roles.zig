@@ -59,6 +59,9 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
             if (declared_grant.update_check.map.count() > 0 and declared_grant.update_columns == null) return error.InvalidGrant;
             if (declared_grant.insert_predicate != null and declared_grant.insert_columns == null) return error.InvalidGrant;
             if (declared_grant.update_predicate != null and declared_grant.update_columns == null) return error.InvalidGrant;
+            if (declared_grant.insert_scope != null and declared_grant.insert_columns == null) return error.InvalidGrant;
+            if (declared_grant.update_filter != null and declared_grant.update_columns == null) return error.InvalidGrant;
+            if (declared_grant.delete_filter != null and !declared_grant.allow_delete) return error.InvalidGrant;
             const entry = try grants.getOrPut(arena, grant.collection);
             if (entry.found_existing) return error.DuplicateGrant;
             entry.value_ptr.* = declared_grant;
