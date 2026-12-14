@@ -1,7 +1,10 @@
 """One isolation model per project (G2.11): chosen at setup, written into each
 database, deciding where migrations go, and refusing every way of changing it.
 Run `zig build` first."""
+import base64
 import contextlib
+import hmac
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -251,6 +254,45 @@ def main():
         serve("shop", released("ahead.json", "0009_step.sql"), refusal="TenantBehind", **placed)
         served = manifest("served.json", "schema", [north, south], serves="north")
         serve("shop", served, **placed)
+        # A global ID names its tenant: the same key elsewhere is another object.
+        psql("INSERT INTO north.orders (id, sku) VALUES (901, 'global-id')", "shop")
+        identified = write("identified.json", {"version": 1, "tables": ["orders"], "global_ids": [{"table": "orders", "type": "order"}],
+                                               "roles": [{"name": "user", "select": [{"collection": "orders", "columns": ["id"], "predicate": {}}]}]})
+
+        def part(value):
+            return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+
+        signed = part({"alg": "HS256", "typ": "JWT"}) + "." + part({
+            "iss": "i", "aud": "a", "sub": "s", "exp": int(time.time()) + 300,
+            "https://hasura.io/jwt/claims": {"x-hasura-default-role": "user", "x-hasura-allowed-roles": ["user"]}})
+        mac = hmac.new(base["PG_GQL_JWT_HS256_KEY"].encode(), signed.encode(), hashlib.sha256).digest()
+        bearer = {"authorization": "Bearer " + signed + "." + base64.urlsafe_b64encode(mac).rstrip(b"=").decode()}
+        listen = free_port()
+        log = directory / "identified.log"
+        with log.open("w") as sink:
+            server = subprocess.Popen([str(BIN / "pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink, env=dict(
+                base, PG_GQL_DB_NAME="shop", PG_GQL_LISTEN_PORT=listen, PG_GQL_TENANCY_PATH=str(served), PG_GQL_METADATA_FILE=str(identified)))
+        try:
+            wait(lambda: server.poll() is not None or http_ok("http://127.0.0.1:" + listen + "/readyz"), "server")
+            assert server.poll() is None, log.read_text()
+
+            def ask(query):
+                return post("http://127.0.0.1:" + listen + "/v1/graphql", {"query": query}, bearer)["body"]
+
+            def lookup(tenant):
+                gid = "g1." + base64.urlsafe_b64encode(json.dumps(["order", tenant, 901]).encode()).decode().rstrip("=")
+                return ask('{ orders_by_global_id(globalId: "%s") { id } }' % gid)
+
+            first = ask("{ orders_by_pk(id: 901) { globalId } }")
+            assert "data" in first, first
+            own = first["data"]["orders_by_pk"]["globalId"]
+            assert json.loads(base64.urlsafe_b64decode(own[3:] + "==")) == ["order", "north", 901], own
+            assert lookup("north")["data"]["orders_by_global_id"] == {"id": 901}
+            assert lookup("south")["errors"][0]["extensions"]["code"] == "invalid-global-id", lookup("south")
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+        psql("DELETE FROM north.orders WHERE id = 901", "shop")
         # No environment setting can change or drop the model.
         serve("shop", refusal="TenancyRequired", PG_GQL_TRACKED_TABLES="north.orders")
         serve("shop", manifest("relabelled.json", "database", [{"id": "north", "target": "db"}], serves="north"), refusal="IsolationMismatch", **placed)

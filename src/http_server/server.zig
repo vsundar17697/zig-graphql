@@ -548,6 +548,7 @@ pub const Server = struct {
         if (generation.project.pages.len != 0 and
             std.mem.trim(u8, self.config.get("PG_GQL_CURSOR_KEYS") orelse "", ",").len == 0) return error.CursorKeyRequired;
         generation.project.model.requires_tenant = self.has_tenancy;
+        pg_gql.engine.identity.nameTenant(&generation.project.model, if (self.has_tenancy) self.tenancy.tenant else "");
         generation.manifest = try pg_gql.engine.bundle.manifest(arena, &generation.project, rows);
         // The deployment's pin: this build, metadata and schema, or nothing.
         if (self.config.get("PG_GQL_CONTRACT")) |expected| if (!std.mem.eql(u8, expected, &generation.manifest.contract)) {

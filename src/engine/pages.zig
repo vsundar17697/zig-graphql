@@ -195,7 +195,7 @@ fn object(arena: std.mem.Allocator, name: []const u8, value: Value) !Value {
     return .{ .object = try arena.dupe(ObjectField, &.{.{ .name = name, .value = value }}) };
 }
 
-fn literal(value: std.json.Value) !Value {
+pub fn literal(value: std.json.Value) !Value {
     return switch (value) {
         .integer => |number| .{ .int = number },
         .float => |number| .{ .float = number },

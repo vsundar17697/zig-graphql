@@ -33,8 +33,43 @@ fn writeIdent(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, na
     try buf.append(allocator, '"');
 }
 
+fn writeLiteral(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, text: []const u8) Error!void {
+    try buf.append(allocator, '\'');
+    for (text) |byte| {
+        if (byte == '\'') try buf.append(allocator, '\'');
+        try buf.append(allocator, byte);
+    }
+    try buf.appendSlice(allocator, "'::pg_catalog.text");
+}
+
+/// `g1.` and base64url of `[type, tenant, key...]`; null with any part of the
+/// key, as where a composed role hides a cell.
+fn writeIdentity(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, row: []const u8, identity: *const @import("schema").Identity) Error!void {
+    try buf.appendSlice(allocator, "CASE WHEN ");
+    for (identity.key, 0..) |name, index| {
+        if (index > 0) try buf.appendSlice(allocator, " OR ");
+        try writeIdent(buf, allocator, row);
+        try buf.append(allocator, '.');
+        try writeIdent(buf, allocator, name);
+        try buf.appendSlice(allocator, " IS NULL");
+    }
+    try buf.appendSlice(allocator, " THEN NULL ELSE 'g1.' || pg_catalog.translate(pg_catalog.encode(pg_catalog.convert_to(pg_catalog.jsonb_build_array(");
+    try writeLiteral(buf, allocator, identity.type);
+    try buf.appendSlice(allocator, ", ");
+    try writeLiteral(buf, allocator, identity.tenant);
+    for (identity.key) |name| {
+        try buf.appendSlice(allocator, ", ");
+        try writeIdent(buf, allocator, row);
+        try buf.append(allocator, '.');
+        try writeIdent(buf, allocator, name);
+    }
+    try buf.appendSlice(allocator, ")::pg_catalog.text, 'UTF8'), 'base64'), E'+/=\\n', '-_') END");
+}
+
 fn writeColumnRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, col: ast.ColumnRef) Error!void {
-    if (col.call) |function| {
+    if (col.identity) |identity| {
+        try writeIdentity(buf, allocator, col.table_alias, identity);
+    } else if (col.call) |function| {
         try writeFunctionName(buf, allocator, function.schema, function.name);
         try buf.append(allocator, '(');
         try writeIdent(buf, allocator, col.table_alias);
@@ -573,10 +608,15 @@ fn writeSource(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef
         for (table.computed) |field| {
             if (!field.isColumn()) continue;
             try buf.appendSlice(allocator, ", ");
-            try writeFunctionName(buf, allocator, field.db_schema, field.db_name);
-            try buf.append(allocator, '(');
-            try writeIdent(buf, allocator, ast.row_alias);
-            try buf.appendSlice(allocator, ".*) AS ");
+            if (field.identity) |identity| {
+                try writeIdentity(buf, allocator, ast.row_alias, identity);
+            } else {
+                try writeFunctionName(buf, allocator, field.db_schema, field.db_name);
+                try buf.append(allocator, '(');
+                try writeIdent(buf, allocator, ast.row_alias);
+                try buf.appendSlice(allocator, ".*)");
+            }
+            try buf.appendSlice(allocator, " AS ");
             try writeIdent(buf, allocator, field.name);
         }
         if (computed) {

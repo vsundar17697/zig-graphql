@@ -132,7 +132,7 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
         // A bound REST path says exactly what it takes.
         const own: ?[]const u8 = if (ctx.commands.bound(.OPTIONS, path) != null)
             ctx.commands.allow(path, &buffer)
-        else if (pageTable(ctx, path) != null) "GET, HEAD, OPTIONS" else null;
+        else if (pageTable(ctx, path) != null or objectId(path) != null) "GET, HEAD, OPTIONS" else null;
         try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
@@ -194,8 +194,9 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         if (engine.endpoints.matches(candidate, path)) break candidate.method;
     } else null else null;
     const page = if (bound == null) pageTable(ctx, path) else null;
+    const object = if (bound == null) objectId(path) else null;
     // REST callers get problem documents, not GraphQL errors.
-    const rest = bound != null or endpoint != null or other_method != null or page != null;
+    const rest = bound != null or endpoint != null or other_method != null or page != null or object != null;
     const api = rest or (graphql and ctx.graphql);
     if (ctx.surface == .management) observed.route = .management;
     if (ctx.surface == .public and api) observed.route = if (rest) .rest else .graphql;
@@ -209,8 +210,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (ctx.open_metrics and method == .GET and std.mem.eql(u8, target, "/metrics"))
         return handleMetrics(allocator, io, request, ctx);
 
-    const named_target: Target = .{ .command = bound, .endpoint = endpoint, .page = page };
-    if (page != null and method != .GET and method != .HEAD) return rest_route.notAllowed(request, "GET, HEAD, OPTIONS");
+    const named_target: Target = .{ .command = bound, .endpoint = endpoint, .page = page, .object = object };
+    if ((page != null or object != null) and method != .GET and method != .HEAD) return rest_route.notAllowed(request, "GET, HEAD, OPTIONS");
     var credentials: admin_auth.Credentials = .{};
     var headers = request.iterateHeaders();
     while (headers.next()) |header| credentials.add(header);
@@ -333,7 +334,15 @@ const Target = struct {
     command: ?*const pg_gql.engine.commands.Published,
     endpoint: ?*const engine.endpoints.Endpoint,
     page: ?[]const u8 = null,
+    object: ?[]const u8 = null,
 };
+
+/// The ID in `/api/v1/objects/<globalId>`.
+fn objectId(path: []const u8) ?[]const u8 {
+    const prefix = "/api/v1/objects/";
+    if (!std.mem.startsWith(u8, path, prefix) or path.len == prefix.len) return null;
+    return path[prefix.len..];
+}
 
 /// The table `/api/v1/pages/<table>` pages through.
 fn pageTable(ctx: *const ServerContext, path: []const u8) ?[]const u8 {
@@ -370,6 +379,7 @@ fn serve(
     if (named.command) |published| return rest_route.handle(allocator, io, request, ctx, published, access);
     if (named.endpoint) |endpoint| return graphql_route.handleEndpoint(allocator, io, request, ctx, endpoint, access);
     if (named.page) |table| return graphql_route.handlePage(allocator, io, request, ctx, table, access);
+    if (named.object) |id| return graphql_route.handleObject(allocator, io, request, ctx, id, access);
     return graphql_route.handle(allocator, io, request, ctx, access);
 }
 

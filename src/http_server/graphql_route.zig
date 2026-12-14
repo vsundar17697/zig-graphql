@@ -411,11 +411,14 @@ fn handleQueryOperation(
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var page_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
+    var object_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     for (root_fields) |field| {
         if (isIntrospectionField(field))
             try introspection_fields.append(a, field)
         else if (engine.pages.table(ctx.pages, field.name) != null)
             try page_fields.append(a, field)
+        else if (engine.identity.table(ctx.schema_model, field.name) != null)
+            try object_fields.append(a, field)
         else
             try data_fields.append(a, field);
     }
@@ -443,7 +446,14 @@ fn handleQueryOperation(
         };
     }
 
-    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0)
+    const objects = try a.alloc(pg_gql.ndc_ir.Query, object_fields.items.len);
+    for (object_fields.items, objects) |field, *out| {
+        out.* = engine.planObject(a, ctx.schema_model, engine.identity.table(ctx.schema_model, field.name).?, field, session) catch |err| {
+            if (err != error.InvalidGlobalId) return respondPlanError(reply, a, err);
+            return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-global-id", try errMessage(a, "request rejected", err));
+        };
+    }
+    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0)
         null
     else
         ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
@@ -492,6 +502,17 @@ fn handleQueryOperation(
         try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
     }
 
+    for (objects, object_fields.items) |*query, field| {
+        const value = runObject(a, ctx, lease.?.conn, query, engine.identity.table(ctx.schema_model, field.name).?, field, visible, &parsed_results) catch |err| {
+            // A key of the wrong kind for its column, in an ID made by hand.
+            if (databaseCode(err)) |code| if (std.mem.eql(u8, code, "data-exception"))
+                return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-global-id", "request rejected: InvalidGlobalId");
+            if (lease) |*connection| connection.markBrokenUnless(err);
+            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "execution failed", err));
+        };
+        try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
+    }
+
     if (introspection_fields.items.len > 0) {
         const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, types, introspection_fields.items) catch |err| {
             return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
@@ -499,7 +520,7 @@ fn handleQueryOperation(
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
     }
-    if (introspection_fields.items.len > 0 or page_fields.items.len > 0) {
+    if (introspection_fields.items.len > 0 or page_fields.items.len > 0 or object_fields.items.len > 0) {
         const data = envelope_value.object.getPtr("data").?;
         var ordered: std.json.ObjectMap = .empty;
         for (root_fields) |field| {
@@ -548,6 +569,26 @@ fn runPage(
     return .{ .object = out };
 }
 
+/// The one row an ID names, or null where the caller has none.
+fn runObject(
+    a: std.mem.Allocator,
+    ctx: *const ServerContext,
+    conn: *pg_gql.pg_wire.Connection,
+    query: *const pg_gql.ndc_ir.Query,
+    table: []const u8,
+    field: pg_gql.graphql_parser.Field,
+    visible: *const pg_gql.schema.SchemaModel,
+    parsed_results: *std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)),
+) !std.json.Value {
+    var result = try pg_gql.executor.run(a, conn, query, ctx.schema_model);
+    parsed_results.append(a, result) catch |err| {
+        result.deinit();
+        return err;
+    };
+    const rows = try pg_gql.graphql_schema.reshapeRootField(a, visible, .{ .name = table, .selection_set = field.selection_set, .selected_children = true }, result.value.array.items[0]);
+    return if (rows.array.items.len == 0) .null else rows.array.items[0];
+}
+
 /// `GET /api/v1/pages/<table>`: the same page, asked for as a REST resource.
 /// It runs as the `<table>_page` document the parameters describe.
 pub fn handlePage(
@@ -579,26 +620,107 @@ pub fn handlePage(
     };
     var envelope: std.json.Value = .null;
     try execute(.{ .a = a, .io = io, .ctx = ctx, .session = session, .deadline = deadline }, .{ .request = request, .media = .graphql, .slot = &envelope }, parameters, false);
-    if (envelope.object.get("errors")) |errors| {
-        const extensions = errors.array.items[0].object.get("extensions");
-        const code = if (extensions) |found| found.object.get("code").?.string else "unavailable";
-        const status: std.http.Status = if (std.mem.eql(u8, code, "access-denied"))
-            .forbidden
-        else if (std.mem.eql(u8, code, "rate-limit-exceeded"))
-            .too_many_requests
-        else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed"))
-            .bad_request
-        else if (extensions == null)
-            .service_unavailable
-        else
-            .internal_server_error;
-        const stable = try a.dupe(u8, code);
-        std.mem.replaceScalar(u8, stable, '-', '_');
-        return rest_route.problem(request, status, stable);
-    }
+    if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
     var key: [256]u8 = undefined;
     const data = envelope.object.get("data").?.object.get(try std.fmt.bufPrint(&key, "{s}" ++ engine.pages.suffix, .{name})).?;
     return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+}
+
+/// `GET /api/v1/objects/<globalId>`: the row an ID names, whatever its type.
+pub fn handleObject(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    request: *std.http.Server.Request,
+    ctx: *const ServerContext,
+    id: []const u8,
+    access: ?Access,
+) !void {
+    const deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session: ?Session = if (access) |scoped| .{
+        .role = scoped.role,
+        .tenant = scoped.tenant,
+        .claims = if (scoped.signed_claims) |claims|
+            .{ .signed = claims }
+        else
+            .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch
+                return rest_route.problem(request, .bad_request, "invalid_session_headers") },
+    } else null;
+    // Copied: the request's memory is not ours once a response starts.
+    const given = try a.dupe(u8, id);
+    const decoded = engine.identity.decode(a, given) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return rest_route.problem(request, .bad_request, "invalid_global_id"),
+    };
+    const name = engine.identity.tableOfType(ctx.schema_model, decoded.type) orelse
+        return rest_route.problem(request, .bad_request, "invalid_global_id");
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const row = types.get(name) orelse return rest_route.problem(request, .forbidden, "forbidden");
+    const parameters = objectRequest(a, types, row.object, name, given, request.head.target) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
+    };
+    var envelope: std.json.Value = .null;
+    try execute(.{ .a = a, .io = io, .ctx = ctx, .session = session, .deadline = deadline }, .{ .request = request, .media = .graphql, .slot = &envelope }, parameters, false);
+    if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
+    var key: [256]u8 = undefined;
+    const data = envelope.object.get("data").?.object.get(try std.fmt.bufPrint(&key, "{s}" ++ engine.identity.suffix, .{name})).?;
+    if (data == .null) return rest_route.problem(request, .not_found, "not_found");
+    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+}
+
+fn objectRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSystem, row: anytype, name: []const u8, id: []const u8, target: []const u8) !std.json.ObjectMap {
+    var columns: std.ArrayListUnmanaged(u8) = .empty;
+    const start = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
+    var pairs = std.mem.splitScalar(u8, target[@min(start + 1, target.len)..], '&');
+    while (pairs.next()) |pair| {
+        if (pair.len == 0) continue;
+        if (!std.mem.startsWith(u8, pair, "fields=") or columns.items.len != 0) return error.InvalidParameter;
+        try appendColumns(a, &columns, try decodeFormComponent(a, pair["fields=".len..]));
+    }
+    if (columns.items.len == 0) try allColumns(a, &columns, types, row);
+    const document = try std.fmt.allocPrint(a, "query($id:String!){{{s}" ++ engine.identity.suffix ++ "(globalId:$id){{{s}}}}}", .{ name, columns.items });
+    var variables: std.json.ObjectMap = .empty;
+    try variables.put(a, "id", .{ .string = id });
+    var parameters: std.json.ObjectMap = .empty;
+    try parameters.put(a, "query", .{ .string = document });
+    try parameters.put(a, "variables", .{ .object = variables });
+    return parameters;
+}
+
+fn appendColumns(a: std.mem.Allocator, columns: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
+    var names = std.mem.splitScalar(u8, value, ',');
+    while (names.next()) |column| {
+        if (!isName(column)) return error.InvalidParameter;
+        try columns.print(a, "{s} ", .{column});
+    }
+}
+
+fn allColumns(a: std.mem.Allocator, columns: *std.ArrayListUnmanaged(u8), types: *const pg_gql.graphql_schema.TypeSystem, row: anytype) !void {
+    for (row.fields) |field| {
+        if (isColumn(types, field.type)) try columns.print(a, "{s} ", .{field.name});
+    }
+}
+
+/// A document's refusal as a problem document.
+fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, errors: std.json.Value) !void {
+    const extensions = errors.array.items[0].object.get("extensions");
+    const code = if (extensions) |found| found.object.get("code").?.string else "unavailable";
+    const status: std.http.Status = if (std.mem.eql(u8, code, "access-denied"))
+        .forbidden
+    else if (std.mem.eql(u8, code, "rate-limit-exceeded"))
+        .too_many_requests
+    else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed"))
+        .bad_request
+    else if (extensions == null)
+        .service_unavailable
+    else
+        .internal_server_error;
+    const stable = try a.dupe(u8, code);
+    std.mem.replaceScalar(u8, stable, '-', '_');
+    return rest_route.problem(request, status, stable);
 }
 
 fn isName(text: []const u8) bool {
@@ -631,11 +753,7 @@ fn pageRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSys
         const value = try decodeFormComponent(a, pair[equals + 1 ..]);
         if (std.mem.eql(u8, key, "fields")) {
             if (columns.items.len != 0) return error.InvalidParameter;
-            var names = std.mem.splitScalar(u8, value, ',');
-            while (names.next()) |column| {
-                if (!isName(column)) return error.InvalidParameter;
-                try columns.print(a, "{s} ", .{column});
-            }
+            try appendColumns(a, &columns, value);
             continue;
         }
         const kind: []const u8, const parsed: std.json.Value = if (std.mem.eql(u8, key, "first") or std.mem.eql(u8, key, "last"))
@@ -653,9 +771,7 @@ fn pageRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSys
         try declared.print(a, "{s}${s}:{s}", .{ if (declared.items.len == 0) "" else ",", key, kind });
         try passed.print(a, "{s}{s}:${s}", .{ if (passed.items.len == 0) "" else ",", key, key });
     }
-    if (columns.items.len == 0) for (row.fields) |field| {
-        if (isColumn(types, field.type)) try columns.print(a, "{s} ", .{field.name});
-    };
+    if (columns.items.len == 0) try allColumns(a, &columns, types, row);
     // Without `first` or `last` the document still has to say what is wrong.
     const document = try std.fmt.allocPrint(a, "query{s}{s}{s}{{{s}" ++ engine.pages.suffix ++ "{s}{s}{s}{{items{{{s}}} nextCursor previousCursor}}}}", .{
         if (declared.items.len == 0) "" else "(",

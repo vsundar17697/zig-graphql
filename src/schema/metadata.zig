@@ -5,6 +5,10 @@ const introspect = @import("introspect.zig");
 
 pub const FixedRowFilter = std.json.ArrayHashMap(std.json.Value);
 
+/// `type` names the table's objects in every ID; keep it through renames and
+/// list a replaced one under `aliases`.
+pub const GlobalId = struct { table: []const u8, type: []const u8, aliases: []const []const u8 = &.{} };
+
 /// A role made of others, as v2's inherited roles. See `engine.inherit`.
 pub const InheritedRole = struct {
     name: []const u8,
@@ -107,6 +111,8 @@ pub const Metadata = struct {
     tables: []const []const u8,
     /// Tables that also answer `<table>_page` with keyset cursors.
     pages: []const []const u8 = &.{},
+    /// Tables whose rows have a `globalId`.
+    global_ids: []const GlobalId = &.{},
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
     /// Table to database column to API name, as v2's `custom_name` of a column.
     /// Everything else in this file names columns by their API names.

@@ -37,6 +37,8 @@ pub const ColumnRef = struct {
     /// Not a column but this function of the aliased row, where no source
     /// computes it: the table a mutation writes.
     call: ?struct { schema: []const u8, name: []const u8 } = null,
+    /// Likewise, the row's global ID.
+    identity: ?*const @import("schema").Identity = null,
 };
 
 pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext };

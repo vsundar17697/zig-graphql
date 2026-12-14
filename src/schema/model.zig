@@ -163,6 +163,18 @@ pub const NativeQuery = struct {
     pub const Argument = struct { name: []const u8, type: []const u8, nullable: bool = false };
 };
 
+/// What the global IDs of one table are made of.
+pub const Identity = struct {
+    /// The declared type name, which outlives a renamed table.
+    type: []const u8,
+    /// Former names, still accepted.
+    aliases: []const []const u8 = &.{},
+    /// The served tenant, set once before any request.
+    tenant: []const u8 = "",
+    /// The key's database column names, in key order.
+    key: []const []const u8,
+};
+
 /// A field a SQL function computes from a row of its table.
 pub const ComputedField = struct {
     name: []const u8,
@@ -175,6 +187,8 @@ pub const ComputedField = struct {
     rows: ?[]const u8 = null,
     /// Of the value, when it returns one.
     scalar_type: []const u8 = "",
+    /// Set for `globalId`, which SQL composes itself: there is no function.
+    identity: ?*Identity = null,
 
     /// One that takes only the row and returns a value reads like a column.
     pub fn isColumn(self: ComputedField) bool {

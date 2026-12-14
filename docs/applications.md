@@ -336,6 +336,28 @@ Without `fields` it returns the role's columns.
 | `PG_GQL_CURSOR_KEYS` | Required with `pages`. Comma separated, at least 32 bytes each. The first signs and all verify: to rotate, put the new key first and drop the old one after the lifetime. |
 | `PG_GQL_CURSOR_TTL_SECONDS` | Cursor lifetime, default 86400. |
 
+## Global IDs
+
+```json
+"global_ids": [{"table": "item", "type": "item"}]
+```
+
+The table's rows get a `globalId` field, its root `item_by_global_id(globalId:)`,
+and `GET /api/v1/objects/<globalId>` reads any listed type (`?fields=` as for
+pages). Both APIs, mutation results and pages give the same ID.
+
+- The ID is `g1.` and base64url of `[type, tenant, key values]`. It is not
+  encrypted or signed: it grants nothing, and every lookup is planned as
+  `item_by_pk` for whoever asks. No row and a hidden row answer alike.
+- `type` is what survives renames. Rename the table or a key column and keep
+  it. To change it, list the old one under `aliases`; old IDs still resolve.
+  Changing which columns form the key, or their order, changes every ID.
+- An ID of another type, another tenant or another codec version is
+  `invalid_global_id`.
+- A role reads `globalId` when it reads the whole key. A composed role shows it
+  on the rows where it shows the key. A table needs a primary key.
+- It reads as a column, so it can be filtered and ordered by, without an index.
+
 ## REST and Zig bindings
 
 Set `Command.rest` to bind the same operation under `/api/v1/`. A query may

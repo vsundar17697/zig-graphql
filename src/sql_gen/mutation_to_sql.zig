@@ -91,7 +91,7 @@ fn databaseNames(allocator: std.mem.Allocator, names: []const []const u8, collec
 fn databaseRef(ref: ast.ColumnRef, alias: []const u8, collection: schema.Collection) ast.ColumnRef {
     if (std.mem.eql(u8, ref.table_alias, alias)) if (collection.computedField(ref.column)) |field| if (field.isColumn()) {
         var computed = ref;
-        computed.call = .{ .schema = field.db_schema, .name = field.db_name };
+        if (field.identity) |identity| computed.identity = identity else computed.call = .{ .schema = field.db_schema, .name = field.db_name };
         return computed;
     };
     if (!std.mem.eql(u8, ref.table_alias, alias)) return ref;

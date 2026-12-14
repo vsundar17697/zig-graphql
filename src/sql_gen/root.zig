@@ -38,10 +38,17 @@ pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema
         }
         var computed: std.ArrayListUnmanaged([]const u8) = .empty;
         for (collection.computed) |field| if (field.isColumn()) try computed.append(allocator, field.name);
+        // The table's object type lists computed columns too; name each once.
+        var stored: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (mask.columns) |name| {
+            for (computed.items) |other| {
+                if (std.mem.eql(u8, name, other)) break;
+            } else try stored.append(allocator, name);
+        }
         out.* = .{
             .filter = if (mask.filter) |filter| try ir_to_sql.condition(allocator, query, schema_model, mask.collection, ast.masked_alias, filter) else null,
             .cells = cells,
-            .columns = mask.columns,
+            .columns = stored.items,
             .computed = computed.items,
         };
         collection.mask = @intCast(index);

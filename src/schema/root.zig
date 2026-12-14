@@ -16,6 +16,7 @@ pub const isUuid = model.isUuid;
 pub const Function = model.Function;
 pub const TrackedFunction = model.TrackedFunction;
 pub const ComputedField = model.ComputedField;
+pub const Identity = model.Identity;
 pub const NativeQuery = model.NativeQuery;
 pub const LogicalModel = model.LogicalModel;
 pub const TrackedComputedField = model.TrackedComputedField;

@@ -47,9 +47,15 @@ pub const Project = struct {
 
 pub const endpoints = @import("endpoints.zig");
 pub const pages = @import("pages.zig");
+pub const identity = @import("identity.zig");
 
 fn planPageRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) anyerror!ndc_ir.Query {
     return planRead(arena, model, field, session);
+}
+
+/// `planRead` for a `<table>_by_global_id` root.
+pub fn planObject(arena: std.mem.Allocator, model: *const schema.SchemaModel, table: []const u8, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
+    return identity.plan(arena, model, table, field, session, planPageRead);
 }
 
 /// `planRead` for a `<table>_page` root.
@@ -88,12 +94,15 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         try schema.metadata.compileRelationships(arena, &model, config);
         try schema.metadata.compileRootNames(arena, &model, config);
     }
+    const identified: []const schema.metadata.GlobalId = if (metadata) |config| config.global_ids else &.{};
+    try identity.apply(arena, &model, identified);
     var types = try graphql_schema.buildTypeSystem(arena, &model);
-    const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, config.roles, config.inherited_roles) else &.{};
+    const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles), config.inherited_roles) else &.{};
     var compiled = try compileRoles(arena, &model, declared);
     if (metadata) |config| try controls.apply(arena, &compiled, config);
     const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
     try pages.publish(arena, &model, &types, &compiled, paged);
+    try identity.publish(arena, &types, &compiled, identified);
     return .{
         .pages = paged,
         .model = model,
@@ -492,6 +501,7 @@ test {
     _ = endpoints;
     _ = tenancy;
     _ = pages;
+    _ = identity;
 }
 
 test {
