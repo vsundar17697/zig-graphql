@@ -73,12 +73,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",             "ADMIN_SECRETS",             "AUTH_HOOK",                        "AUTH_HOOK_MODE",      "CONSOLE_ORIGIN",            "CONTRACT",          "CURSOR_KEYS",                "CURSOR_TTL_SECONDS",     "CORS_ORIGINS",        "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                  "DB_PASSFILE",               "SYNC_SECONDS",                     "DB_IDLE_SECONDS",     "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",               "REPLICA_PORT",
-        "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES",         "EXPORT_FUNCTIONS",
-        "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",                 "JWT_JWKS_FILE",
-        "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",              "TRACE_SAMPLE",
-        "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",     "ADMIN_SECRETS",            "AUTH_HOOK",                 "AUTH_HOOK_MODE",                   "CONSOLE_ORIGIN",      "CONTRACT",                  "CURSOR_KEYS",       "CURSOR_TTL_SECONDS",         "CORS_ORIGINS",           "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",          "DB_PASSFILE",              "SYNC_SECONDS",              "DB_IDLE_SECONDS",                  "CONNECTIONS_PATH",    "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER",        "REPLICA_HOST",
+        "REPLICA_PORT",     "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",                   "EXPORT_ENUM_TABLES",
+        "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",              "JWT_ISSUER",
+        "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",              "OTLP_ENDPOINT",
+        "TRACE_SAMPLE",     "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -209,8 +209,9 @@ pub const Server = struct {
     /// Bounds each revision's cached results.
     cache_bytes: usize = 16 * 1024 * 1024,
     hook_cache: pg_gql.engine.cache.Cache = undefined,
-    replica: ?@import("replica.zig").Replica = null,
-    watching: ?std.Thread = null,
+    /// The standbys queries may read: the replica and any named connections.
+    standbys: std.ArrayListUnmanaged(*@import("replica.zig").Replica) = .empty,
+    watching: std.ArrayListUnmanaged(std.Thread) = .empty,
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
@@ -456,6 +457,25 @@ pub const Server = struct {
                 self.followed = publication.sequence;
             }
         }
+        errdefer for (self.standbys.items) |standby| standby.pool.deinit();
+        if (export_path.len == 0) {
+            // The primary's database and credentials, on another host.
+            const tls: Tls = .{ .options = db_options, .requested = requested_ssl_mode, .root = ssl_root_cert };
+            if (app.get("PG_GQL_REPLICA_HOST")) |replica_host| {
+                const port = if (app.get("PG_GQL_REPLICA_PORT")) |value| try std.fmt.parseInt(u16, value, 10) else db_options.port;
+                try self.addStandby(tls, "replica", replica_host, port, try app.positive(u16, "PG_GQL_REPLICA_POOL_SIZE", @intCast(pool_size)), try app.positive(u32, "PG_GQL_REPLICA_MAX_LAG_MS", 5_000));
+            }
+            if (app.get("PG_GQL_CONNECTIONS_PATH")) |path| {
+                const Named = struct { host: []const u8, port: ?u16 = null, pool_size: ?u16 = null, max_lag_ms: u32 = 5_000 };
+                const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 * 1024));
+                const file = std.json.parseFromSliceLeaky(struct { connections: std.json.ArrayHashMap(Named) }, a, text, .{ .allocate = .alloc_always }) catch
+                    return error.InvalidConnections;
+                for (file.connections.map.keys(), file.connections.map.values()) |name, one| {
+                    if (name.len == 0 or std.mem.eql(u8, name, "primary") or std.mem.eql(u8, name, "replica") or one.pool_size == 0) return error.InvalidConnections;
+                    try self.addStandby(tls, name, one.host, one.port orelse db_options.port, one.pool_size orelse @intCast(pool_size), one.max_lag_ms);
+                }
+            }
+        }
         const generation = try self.compile(io, metadata);
         var published = false;
         defer if (!published) generation.destroy();
@@ -480,6 +500,7 @@ pub const Server = struct {
         self.hook_cache = .{ .gpa = allocator };
         self.context = .{
             .hook_cache = &self.hook_cache,
+            .standbys = self.standbys.items,
             .behind = &self.behind,
             .operators = if (self.operators) |*held| held else null,
             .metrics = &self.metrics,
@@ -531,24 +552,8 @@ pub const Server = struct {
             self.services_started += 1;
         }
 
-        errdefer if (self.replica) |*replica| replica.pool.deinit();
-        errdefer self.drain();
-        if (app.get("PG_GQL_REPLICA_HOST")) |replica_host| {
-            // The primary's database and credentials, on another host.
-            var replica_options = db_options;
-            replica_options.host = replica_host;
-            if (app.get("PG_GQL_REPLICA_PORT")) |value| replica_options.port = try std.fmt.parseInt(u16, value, 10);
-            replica_options.ssl_mode = try startup_policy.databaseSslMode(replica_host, null, requested_ssl_mode, ssl_root_cert);
-            const max_lag = try app.positive(u32, "PG_GQL_REPLICA_MAX_LAG_MS", 5_000);
-            const limit = @import("replica.zig").max_lag_limit_ms;
-            if (max_lag < 250 or max_lag > limit) return error.InvalidReplicaLag;
-            self.replica = .{ .pool = .init(allocator, replica_options, try app.positive(u16, "PG_GQL_REPLICA_POOL_SIZE", @intCast(pool_size))), .max_lag_ms = max_lag };
-            self.replica.?.pool.acquire_timeout_ms = self.pool.acquire_timeout_ms;
-            self.replica.?.pool.max_idle_ms = self.pool.max_idle_ms;
-            self.replica.?.pool.check = .{ .context = self, .run = admitted };
-            self.context.replica = &self.replica.?;
-            self.management_context.replica = &self.replica.?;
-            self.watching = try std.Thread.spawn(.{}, watchReplica, .{self});
+        for (self.standbys.items) |standby| {
+            try self.watching.append(a, try std.Thread.spawn(.{}, watchReplica, .{ self, standby }));
         }
         if (self.sync_seconds != 0) self.syncing = try std.Thread.spawn(.{}, followRevisions, .{self});
         if (self.pool.max_idle_ms != 0) self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
@@ -684,11 +689,43 @@ pub const Server = struct {
         return false;
     }
 
+    const Tls = struct {
+        options: pg_gql.pg_wire.Connection.Options,
+        requested: ?pg_gql.pg_wire.Connection.Options.SslMode,
+        root: ?[]const u8,
+    };
+
+    /// A standby of the primary's database, read while it keeps up.
+    fn addStandby(self: *Server, tls: Tls, name: []const u8, host: []const u8, port: u16, pool_size: u16, max_lag_ms: u32) !void {
+        if (max_lag_ms < 250 or max_lag_ms > @import("replica.zig").max_lag_limit_ms) return error.InvalidReplicaLag;
+        const a = self.arena.allocator();
+        var options = tls.options;
+        options.host = try a.dupe(u8, host);
+        options.port = port;
+        options.ssl_mode = try startup_policy.databaseSslMode(host, null, tls.requested, tls.root);
+        const standby = try a.create(@import("replica.zig").Replica);
+        standby.* = .{ .name = try a.dupe(u8, name), .pool = .init(self.allocator, options, pool_size), .max_lag_ms = max_lag_ms };
+        standby.pool.acquire_timeout_ms = self.pool.acquire_timeout_ms;
+        standby.pool.max_idle_ms = self.pool.max_idle_ms;
+        standby.pool.check = .{ .context = self, .run = admittedStandby };
+        try self.standbys.append(a, standby);
+    }
+
+    /// A standby has no timeline to compare.
+    fn admittedStandby(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {
+        const self: *Server = @ptrCast(@alignCast(context));
+        return self.sameProject(connection);
+    }
+
     fn admitted(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {
         const self: *Server = @ptrCast(@alignCast(context));
+        return self.newestTimeline(connection) and self.sameProject(connection);
+    }
+
+    /// The database is still the project this server was started for.
+    fn sameProject(self: *Server, connection: *pg_gql.pg_wire.Connection) bool {
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
-        if (!self.newestTimeline(connection)) return false;
         const found = pg_gql.engine.isolation.read(arena.allocator(), connection) catch return false;
         pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null) catch |err| {
             std.log.warn("database refused: {t}", .{err});
@@ -726,6 +763,13 @@ pub const Server = struct {
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null, config);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
+        // A route to a database this server was not given would read another.
+        for (generation.project.routing) |route| {
+            if (std.mem.eql(u8, route.to, "primary")) continue;
+            for (self.standbys.items) |standby| {
+                if (std.mem.eql(u8, standby.name, route.to)) break;
+            } else if (exact) return error.UnknownConnection;
+        }
         if (generation.project.actions.anyAsynchronous()) try self.admitStore(io);
         if (config) |value| {
             var limited = value.limits.global.requests_per_minute != null;
@@ -952,7 +996,7 @@ pub const Server = struct {
         self.revisions.deinit();
         self.hook_cache.deinit();
         self.pool.deinit();
-        if (self.replica) |*replica| replica.pool.deinit();
+        for (self.standbys.items) |standby| standby.pool.deinit();
         self.threaded.deinit();
         self.arena.deinit();
         self.allocator.destroy(self);
@@ -975,8 +1019,8 @@ pub const Server = struct {
         self.dispatching = null;
         if (self.managing) |thread| thread.join();
         self.managing = null;
-        if (self.watching) |thread| thread.join();
-        self.watching = null;
+        for (self.watching.items) |thread| thread.join();
+        self.watching.items.len = 0;
         if (self.syncing) |thread| thread.join();
         self.syncing = null;
         if (self.reaping) |thread| thread.join();
@@ -1161,14 +1205,14 @@ fn reapIdle(self: *Server) void {
     while (!self.stopping.load(.acquire)) {
         io.sleep(.fromMilliseconds(200), .awake) catch return;
         self.pool.reap(io);
-        if (self.replica) |*replica| replica.pool.reap(io);
+        for (self.standbys.items) |standby| standby.pool.reap(io);
     }
 }
 
-fn watchReplica(self: *Server) void {
+fn watchReplica(self: *Server, standby: *@import("replica.zig").Replica) void {
     var threaded: std.Io.Threaded = .init(self.allocator, .{});
     defer threaded.deinit();
-    self.replica.?.watch(threaded.io(), &self.pool, &self.stopping);
+    standby.watch(threaded.io(), &self.pool, &self.stopping);
 }
 
 fn exportWorker(self: *Server) void {
@@ -1347,6 +1391,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     const generation = self.revisions.pin(io);
     defer self.revisions.unpin(io, generation);
     var pinned = ctx.*;
+    pinned.routing = generation.project.routing;
     pinned.schema_model = &generation.project.model;
     pinned.type_system = &generation.project.types;
     pinned.roles = generation.project.roles;

@@ -255,6 +255,9 @@ pub const Endpoint = struct {
 
 pub const Metadata = struct {
     version: u32,
+    /// Which database a query reads, by its caller: the first that matches,
+    /// otherwise the replica where there is one. See docs/decisions/0026.
+    routing: []const Route = &.{},
     /// When present, a role runs only the documents listed for it.
     allowlist: ?[]const Allowed = null,
     /// Roles that may not read the schema.
@@ -297,6 +300,15 @@ pub const Metadata = struct {
     event_triggers: []const EventTrigger = &.{},
     /// GraphQL documents clients may name by hash. See `engine.persisted`.
     persisted: []const []const u8 = &.{},
+
+    pub const Route = struct {
+        /// The caller's role; `admin` for the administrator. Any, if absent.
+        role: ?[]const u8 = null,
+        /// Session variables the caller must carry, with these values.
+        session: std.json.ArrayHashMap([]const u8) = .{},
+        /// `primary`, `replica`, or a connection the server is given.
+        to: []const u8,
+    };
 
     pub const Relationship = struct {
         source: []const u8,

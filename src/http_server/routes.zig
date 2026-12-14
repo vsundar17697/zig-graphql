@@ -357,7 +357,12 @@ fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Se
     try rendered.writer.writeAll(try ctx.metrics.render(a, try ctx.pool.stats(io)));
     try backlogMetrics(a, io, ctx, &rendered.writer);
     try rendered.writer.print("# TYPE pg_gql_build_info gauge\npg_gql_build_info{{version=\"{s}\"}} 1\n", .{pg_gql.version});
-    if (ctx.replica) |replica| {
+    for (ctx.standbys) |replica| {
+        if (std.mem.eql(u8, replica.name, "replica")) continue;
+        try rendered.writer.print("pg_gql_connection_usable{{connection=\"{s}\"}} {d}\n", .{ replica.name, @intFromBool(replica.usable.load(.monotonic)) });
+    }
+    for (ctx.standbys) |replica| {
+        if (!std.mem.eql(u8, replica.name, "replica")) continue;
         const stats = try replica.pool.stats(io);
         try rendered.writer.print(
             \\# TYPE pg_gql_replica_usable gauge

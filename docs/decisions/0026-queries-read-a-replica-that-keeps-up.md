@@ -9,7 +9,7 @@ writes and consistency-sensitive reads on the primary.
 
 ## Decisions
 
-**One replica, the primary's database and credentials:** `PG_GQL_REPLICA_HOST`,
+**A replica shares the primary's database and credentials:** `PG_GQL_REPLICA_HOST`,
 with its own pool (`PG_GQL_REPLICA_POOL_SIZE`).
 
 **Only queries read it**, over GraphQL and REST endpoints. Mutations, typed
@@ -26,11 +26,21 @@ database set up otherwise is refused like any connection.
 password file, and `PG_GQL_DB_SSLROOTCERT` was already a file. Open connections
 keep what they authenticated with.
 
-**Connection templates are not built.** v2's choose a source by role and
-request; here the client asks for the primary by header.
+**Connection templates are declared, not templated.** `routing` in the metadata
+sends a caller's queries to `primary`, `replica` or a named connection, by role
+and session variables; the first match wins. Named connections are further
+standbys of the same database (`PG_GQL_CONNECTIONS_PATH`), each with its own
+pool and lag bound. A route that names a connection the server lacks, or a role
+the metadata lacks, is refused.
+
+**A read can be asked again.** A connection the server has closed is dropped
+before use, and a data read whose standby goes away mid-query is run on the
+primary.
 
 ## Limits
 
-A query within the bound may not see a write just made. A statement the standby
+A query within the bound may not see a write just made. Writes are never routed,
+nor is a connection to another database. Page, node and entity reads that lose a
+standby mid-query are not asked again. A statement the standby
 cancels for a recovery conflict fails; it is not retried on the primary. While
 the primary is unreachable longer than the bound, the replica is not read.

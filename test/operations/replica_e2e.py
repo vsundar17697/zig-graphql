@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -51,11 +52,13 @@ def main():
         psql("SELECT pg_reload_conf()", database="pggql")
         psql("CREATE DATABASE app", database="pggql")
         psql("CREATE TABLE todo (id int PRIMARY KEY, title text NOT NULL); INSERT INTO todo VALUES (1, 'a');"
-             "CREATE ROLE app LOGIN PASSWORD 'one'; GRANT SELECT, INSERT ON todo TO app")
+             "CREATE ROLE app LOGIN PASSWORD 'one'; GRANT SELECT, INSERT, DELETE ON todo TO app")
         bind("app", "127.0.0.1", port, "pggql", password)
-        standby = replay.docker("run", "-d", "--network", network, "-p", "127.0.0.1::5432", "--user", "postgres",
+        # A fixed port, so that a restarted standby answers where it did.
+        standby = replay.docker("run", "-d", "--network", network, "-p", f"127.0.0.1:{replay.free_port()}:5432", "--user", "postgres",
                                 "-e", "PGPASSWORD=" + password, "--entrypoint", "bash", replay.POSTGRES, "-c",
-                                "pg_basebackup -h primary -U pggql -D /tmp/data -R -X stream -c fast && chmod 700 /tmp/data && "
+                                "{ test -f /tmp/data/PG_VERSION || pg_basebackup -h primary -U pggql -D /tmp/data -R -X stream -c fast; } "
+                                "&& chmod 700 /tmp/data && "
                                 "exec postgres -D /tmp/data")
         scope.callback(replay.docker, "rm", "-f", "-v", standby)
         try:
@@ -148,6 +151,64 @@ def main():
             replay.docker("unpause", standby)
         usable(1)
 
+        # A standby restarted under load costs no read its answer.
+        restarting = threading.Thread(target=replay.docker, args=("restart", "-t", "1", standby))
+        restarting.start()
+        while restarting.is_alive():
+            assert titles() == ["a", "b", "c"]
+        usable(1)
+
+        # Routes send a caller's queries where the metadata says.
+        def role(name):
+            return {"name": name, "select": [{"collection": "todo", "columns": ["id", "title"]}]}
+
+        routed = directory / "routed.json"
+
+        def declare(*routing):
+            routed.write_text(json.dumps({"version": 1, "tables": ["todo"],
+                                          "roles": [role("reporter"), role("editor"), role("viewer")], "routing": list(routing)}))
+
+        connections = directory / "connections.json"
+        connections.write_text(json.dumps({"connections": {"reports": {
+            "host": "127.0.0.1", "port": int(standby_port), "pool_size": 2, "max_lag_ms": 60000}}}))
+        with_reports = dict(replicated, PG_GQL_METADATA_FILE=str(routed), PG_GQL_CONNECTIONS_PATH=str(connections))
+        for wrong, said in (({"role": "viewer", "to": "missing"}, "UnknownConnection"), ({"role": "nobody", "to": "primary"}, "UnknownRole"),
+                            ({"session": {"region": "eu"}, "to": "reports"}, "InvalidRoute")):
+            declare(wrong)
+            refused = serve(fails=True, **with_reports)
+            assert said in refused, (said, refused[-1500:])
+        declare({"role": "editor", "to": "primary"}, {"role": "reporter", "to": "reports"},
+                {"session": {"x-hasura-region": "eu"}, "to": "reports"})
+        ask, metric = serve(**with_reports)
+        replay.wait(lambda: metric("pg_gql_replica_usable") == 1
+                    and metric('pg_gql_connection_usable{connection="reports"}') == 1, "both standbys")
+
+        def as_role(name, **headers):
+            return titles(**{"x-hasura-role": name}, **headers)
+
+        cached = "query @cached(ttl: 60) { todo(order_by: {id: asc}) { title } }"
+        psql("SELECT pg_wal_replay_pause()", standby)
+        psql("INSERT INTO todo VALUES (5, 'e')")
+        began = time.monotonic()
+        stale, fresh = ["a", "b", "c"], ["a", "b", "c", "e"]
+        assert as_role("editor") == fresh and as_role("reporter") == stale and as_role("viewer") == stale
+        assert [row["title"] for row in ask(cached, **{"x-hasura-role": "viewer"})["data"]["todo"]] == stale
+        # Nothing kept is served to a caller who asks for the primary's.
+        primary_only = {"x-hasura-role": "viewer", "x-pg-gql-consistency": "primary"}
+        assert [row["title"] for row in ask(cached, **primary_only)["data"]["todo"]] == fresh
+        assert as_role("reporter", **{"x-pg-gql-consistency": "primary"}) == fresh
+        # Past the replica's bound, the connection with a longer one is still read.
+        replay.wait(lambda: metric("pg_gql_replica_usable") == 0, "the replica behind")
+        assert time.monotonic() - began < 30
+        assert as_role("viewer") == fresh and as_role("reporter") == stale
+        assert as_role("viewer", **{"x-hasura-region": "eu"}) == stale
+        psql("SELECT pg_wal_replay_resume()", standby)
+        replay.wait(lambda: as_role("reporter") == fresh, "replayed")
+        psql("DELETE FROM todo WHERE id = 5")
+        replay.wait(lambda: titles() == ["a", "b", "c"], "replayed")
+        ask, metric = serve(**replicated)
+        usable(1)
+
         # Promoted, it has a history of its own and is never read again.
         psql("SELECT pg_promote()", standby)
         usable(0)
@@ -197,7 +258,7 @@ def main():
         root.write_bytes(second.read_bytes())
         replay.wait(lambda: "errors" not in ask(), "the new CA")
         assert titles() == ["a", "b", "c"]
-    print("replica routing passed: bounded lag, outage, promotion, pool budgets, rotated password and CA")
+    print("replica routing passed: bounded lag, outage, restart, routes, promotion, pool budgets, rotated password and CA")
 
 
 if __name__ == "__main__":

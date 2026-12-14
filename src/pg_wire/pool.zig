@@ -237,7 +237,7 @@ pub fn PoolOf(comptime Conn: type) type {
             const expired = now - entry.conn.created_ms > self.max_lifetime_ms;
             const needs_ping = now - entry.idle_since_ms > self.validate_after_idle_ms;
             entry.conn.deadline_ms = now + ping_timeout_ms;
-            const usable = !expired and (!needs_ping or entry.conn.ping());
+            const usable = !expired and !entry.conn.dropped() and (!needs_ping or entry.conn.ping());
             entry.conn.deadline_ms = null;
             if (usable) return true;
             entry.conn.close();

@@ -69,7 +69,7 @@ pub const SessionClaims = union(enum) {
         return .{ .array = values };
     }
 
-    fn rawValue(self: SessionClaims, name: []const u8) Error!std.json.Value {
+    pub fn rawValue(self: SessionClaims, name: []const u8) Error!std.json.Value {
         return switch (self) {
             .values => |values| values.get(name) orelse Error.MissingSessionClaim,
             .signed => |values| values.get(name) orelse Error.MissingSessionClaim,

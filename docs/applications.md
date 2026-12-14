@@ -375,6 +375,23 @@ file read for each new connection, as is `PG_GQL_DB_SSLROOTCERT`, so both rotate
 without a restart
 ([0026](decisions/0026-queries-read-a-replica-that-keeps-up.md)).
 
+To send some callers elsewhere, declare `routing` in the metadata. The first
+rule that matches wins; anyone unmatched reads the replica, or the primary
+without one:
+
+```json
+"routing": [{"role": "editor", "to": "primary"},
+            {"session": {"x-hasura-region": "eu"}, "to": "eu"}]
+```
+
+A name such as `eu` is a further standby listed in
+`PG_GQL_CONNECTIONS_PATH`:
+
+```json
+{"connections": {"eu": {"host": "db-eu", "port": 5432, "pool_size": 5,
+                        "max_lag_ms": 5000}}}
+```
+
 ## Cached answers
 
 A query may ask for its answer to be kept, as in v2:

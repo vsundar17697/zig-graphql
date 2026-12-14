@@ -41,6 +41,7 @@ pub const Project = struct {
     documents: persisted.Documents = .empty,
     /// Tables that answer `<table>_page`.
     pages: []const []const u8 = &.{},
+    routing: []const schema.metadata.Metadata.Route = &.{},
     actions: actions.Actions = .{},
     remotes: remotes.Remotes = .{},
     joins: joins.Joins = .empty,
@@ -178,7 +179,14 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
     else
         .{};
+    const routing = if (metadata) |config| config.routing else &.{};
+    for (routing) |route| {
+        // A route that matches nobody would quietly read the wrong database.
+        if (route.role) |name| if (!std.mem.eql(u8, name, "admin") and compiled.getPtr(name) == null) return error.UnknownRole;
+        for (route.session.map.keys()) |name| if (!std.mem.startsWith(u8, name, "x-hasura-")) return error.InvalidRoute;
+    }
     return .{
+        .routing = routing,
         .actions = published,
         .remotes = composed,
         .joins = joined,

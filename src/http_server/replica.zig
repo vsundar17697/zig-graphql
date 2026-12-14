@@ -13,6 +13,8 @@ pub const max_lag_limit_ms = (history - 8) * interval_ms;
 const Sample = struct { at_ms: i64 = 0, lsn: [24]u8 = undefined, len: u8 = 0 };
 
 pub const Replica = struct {
+    /// What routes call it.
+    name: []const u8 = "replica",
     pool: Pool,
     max_lag_ms: i64,
     /// False until the first look says otherwise.

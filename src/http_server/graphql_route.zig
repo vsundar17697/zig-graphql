@@ -27,6 +27,9 @@ pub const ServerContext = struct {
     schema_model: *const pg_gql.schema.SchemaModel,
     type_system: *const pg_gql.graphql_schema.TypeSystem,
     admin_secret: ?@import("admin_auth.zig").Secrets = null,
+    /// The revision's routes, and the standbys they may name.
+    routing: []const pg_gql.schema.metadata.Metadata.Route = &.{},
+    standbys: []const *@import("replica.zig").Replica = &.{},
     /// Set where the database publishes a revision this replica cannot serve.
     behind: ?*const std.atomic.Value(bool) = null,
     /// Who else may use the management listener.
@@ -36,9 +39,6 @@ pub const ServerContext = struct {
     commands: engine.Commands = .{},
     actions: engine.actions.Actions = .{},
     remotes: engine.remotes.Remotes = .{},
-    /// The pinned revision's query results, and what the hook said lately.
-    /// Where queries read, while it keeps up.
-    replica: ?*@import("replica.zig").Replica = null,
     results: ?*engine.cache.Cache = null,
     hook_cache: ?*engine.cache.Cache = null,
     /// Event triggers, whose backlog the metrics report.
@@ -412,7 +412,8 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
                 return respondCodedError(reply, a, refused, "validation-failed", "@cached takes a ttl of 1 to 300 seconds and a boolean refresh");
             const key = try cache.key(a, &document, operation_name, variables, session);
             const now = pg_gql.pg_wire.monotonicMs();
-            if (!options.refresh) if (try results.get(work.io, a, key, now)) |kept| {
+            // A kept answer may be older than the primary's.
+            if (!options.refresh and !routes.primary_reads) if (try results.get(work.io, a, key, now)) |kept| {
                 _ = ctx.metrics.cache_hits.fetchAdd(1, .monotonic);
                 if (reply.slot) |slot| {
                     slot.* = try std.json.parseFromSliceLeaky(std.json.Value, a, kept, .{ .parse_numbers = false });
@@ -541,16 +542,41 @@ fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
     return std.mem.startsWith(u8, field.name, "__");
 }
 
-/// A connection for a query: the replica's while it may be read, or the
+/// The standby a caller's queries read: that of the first route to match,
+/// otherwise the replica. None is the primary.
+fn destination(ctx: *const ServerContext, session: ?Session) ?*@import("replica.zig").Replica {
+    const name = for (ctx.routing) |route| {
+        if (takes(route, session)) break route.to;
+    } else "replica";
+    for (ctx.standbys) |standby| {
+        if (std.mem.eql(u8, standby.name, name)) return standby;
+    }
+    return null;
+}
+
+fn takes(route: pg_gql.schema.metadata.Metadata.Route, session: ?Session) bool {
+    if (route.role) |role| {
+        if (!std.mem.eql(u8, role, if (session) |bound| bound.role.name else "admin")) return false;
+    }
+    for (route.session.map.keys(), route.session.map.values()) |name, wanted| {
+        const held = (session orelse return false).claims.rawValue(name) catch return false;
+        if (held != .string or !std.mem.eql(u8, held.string, wanted)) return false;
+    }
+    return true;
+}
+
+const Reading = struct { lease: pg_gql.pg_wire.Pool.Lease, standby: bool = false };
+
+/// A connection for a query: a standby's while it may be read, or the
 /// primary's.
-fn reading(io: std.Io, ctx: *const ServerContext) !pg_gql.pg_wire.Pool.Lease {
-    if (ctx.replica) |replica| if (!routes.primary_reads and replica.usable.load(.monotonic)) {
+fn reading(io: std.Io, ctx: *const ServerContext, session: ?Session) !Reading {
+    if (destination(ctx, session)) |replica| if (!routes.primary_reads and replica.usable.load(.monotonic)) {
         if (replica.pool.acquire(io)) |lease| {
             _ = ctx.metrics.replica_reads.fetchAdd(1, .monotonic);
-            return lease;
+            return .{ .lease = lease, .standby = true };
         } else |err| if (err == error.Canceled) return err;
     };
-    return ctx.pool.acquire(io);
+    return .{ .lease = try ctx.pool.acquire(io) };
 }
 
 fn handleQueryOperation(
@@ -639,10 +665,13 @@ fn handleQueryOperation(
             error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
             else => return err,
         };
-    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0 and lookups == 0)
-        null
-    else
-        reading(io, ctx) catch |err| return respondConnectionError(reply, a, err);
+    var lease: ?pg_gql.pg_wire.Pool.Lease = null;
+    var standby = false;
+    if (data_fields.items.len != 0 or page_fields.items.len != 0 or object_fields.items.len != 0 or lookups != 0) {
+        const found = reading(io, ctx, session) catch |err| return respondConnectionError(reply, a, err);
+        lease = found.lease;
+        standby = found.standby;
+    }
     defer if (lease) |*connection| connection.release(io);
     if (lease) |*connection| {
         connection.conn.deadline_ms = deadline;
@@ -660,8 +689,25 @@ fn handleQueryOperation(
     var codes: std.ArrayListUnmanaged(?[]const u8) = .empty;
     var non_null_failed = false;
     for (queries, data_fields.items) |*query, field| {
-        const outcome = executeDataField(a, ctx, lease.?.conn, query, &parsed_results) catch |err| blk: {
-            if (lease) |*connection| connection.markBrokenUnless(err);
+        const outcome = executeDataField(a, ctx, lease.?.conn, query, &parsed_results) catch |first| blk: {
+            var err = first;
+            lease.?.markBrokenUnless(err);
+            // A standby that went away mid-read: a read can be asked again, of
+            // the primary.
+            if (standby and lease.?.broken) {
+                lease.?.release(io);
+                lease = null;
+                standby = false;
+                lease = ctx.pool.acquire(io) catch |refused| return respondConnectionError(reply, a, refused);
+                lease.?.conn.deadline_ms = deadline;
+                lease.?.conn.row_budget = lease.?.conn.max_result_rows;
+                if (executeDataField(a, ctx, lease.?.conn, query, &parsed_results)) |answered| {
+                    break :blk answered;
+                } else |again| {
+                    err = again;
+                    lease.?.markBrokenUnless(err);
+                }
+            }
             try codes.append(a, databaseCode(err));
             non_null_failed = non_null_failed or isNonNullRoot(types, field.name);
             break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try errMessage(a, "execution failed", err) };

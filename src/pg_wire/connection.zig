@@ -365,6 +365,18 @@ pub const Connection = struct {
         return c.PQstatus(self.pg) == c.CONNECTION_OK and c.PQtransactionStatus(self.pg) == c.PQTRANS_IDLE;
     }
 
+    /// True where an idle connection has been closed from the other end, as
+    /// after a restart. Looks at what has arrived; sends nothing.
+    pub fn dropped(self: *Connection) bool {
+        var fds = [_]std.posix.pollfd{.{ .fd = c.PQsocket(self.pg), .events = std.posix.POLL.IN, .revents = 0 }};
+        // A last message, then the end of the stream.
+        for (0..4) |_| {
+            if ((std.posix.poll(&fds, 0) catch return true) == 0) break;
+            if (c.PQconsumeInput(self.pg) == 0) return true;
+        }
+        return c.PQstatus(self.pg) != c.CONNECTION_OK;
+    }
+
     /// Cheap liveness probe for the pool's validate-on-acquire (pool.zig):
     /// an empty-query round trip, the smallest thing that actually exercises
     /// the socket (PQstatus alone only reflects already-observed failures).
