@@ -417,6 +417,9 @@ fn backlogMetrics(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, w
 
 fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
     const unavailable = "{\"status\":\"unavailable\"}";
+    // A replica that cannot serve what was published is taken out of service.
+    if (ctx.behind) |behind| if (behind.load(.acquire))
+        return respondJson(request, "{\"status\":\"revision behind\"}", .service_unavailable);
     const available = ctx.pool.acquireIfAvailable(io) catch
         return respondJson(request, unavailable, .service_unavailable);
     var lease = available orelse return respondJson(request, unavailable, .service_unavailable);

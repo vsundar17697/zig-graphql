@@ -135,6 +135,13 @@ const create_control =
     \\DROP POLICY IF EXISTS scoped ON pggql_control.admin_audit;
     \\CREATE POLICY scoped ON pggql_control.admin_audit USING (CASE WHEN scope = '' THEN true
     \\  ELSE pg_catalog.has_schema_privilege(pg_catalog.to_regnamespace(pg_catalog.quote_ident(scope))::oid, 'USAGE') END);
+    \\CREATE TABLE IF NOT EXISTS pggql_control.published (
+    \\  scope text PRIMARY KEY, sequence bigint NOT NULL, revision text NOT NULL, metadata text NOT NULL,
+    \\  at timestamptz NOT NULL DEFAULT now());
+    \\ALTER TABLE pggql_control.published ENABLE ROW LEVEL SECURITY;
+    \\DROP POLICY IF EXISTS scoped ON pggql_control.published;
+    \\CREATE POLICY scoped ON pggql_control.published USING (CASE WHEN scope = '' THEN true
+    \\  ELSE pg_catalog.has_schema_privilege(pg_catalog.to_regnamespace(pg_catalog.quote_ident(scope))::oid, 'USAGE') END);
     \\CREATE TABLE IF NOT EXISTS pggql_control.placement (
     \\  scope text PRIMARY KEY, tenant text NOT NULL, epoch bigint NOT NULL, state text NOT NULL);
     \\CREATE OR REPLACE FUNCTION pggql_control.serves(text, text, bigint) RETURNS boolean

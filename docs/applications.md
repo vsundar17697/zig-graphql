@@ -1202,7 +1202,17 @@ the metadata against the database as it is now. It activates it only if
 A request finishes under the revision it started with. Wait for
 `"draining": false` before treating a revoked permission as gone. `drift` is
 `none`, `additive` or `breaking`, and is computed when you ask. It does not
-affect readiness. Each replica is activated separately.
+affect readiness.
+
+### Several replicas
+
+Set `PG_GQL_SYNC_SECONDS` (1–60) on each, and one activation reaches all: it is
+recorded in `pggql_control.published` and the others take it up within that many
+seconds. One that cannot serve it keeps what it had and answers 503 on
+`/readyz`; a new one does not start. This needs `pg-gql setup` and `SELECT,
+INSERT, UPDATE` on that table
+([0029](decisions/0029-replicas-follow-the-published-revision.md)). Without it
+each replica is activated separately.
 
 ### From the command line
 

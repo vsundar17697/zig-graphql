@@ -197,6 +197,7 @@ jobs:
       - run: python3 test/operations/replica_e2e.py
       - run: python3 test/operations/operators_e2e.py
       - run: python3 test/operations/control_e2e.py
+      - run: python3 test/operations/sync_e2e.py
       - run: python3 test/federation/federation_compare.py
       - run: python3 test/cli/openapi_e2e.py
       - run: python3 test/permission/permission_compare.py

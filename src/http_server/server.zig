@@ -73,12 +73,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",                     "ADMIN_SECRETS",       "AUTH_HOOK",                 "AUTH_HOOK_MODE",    "CONSOLE_ORIGIN",             "CONTRACT",               "CURSOR_KEYS",         "CURSOR_TTL_SECONDS", "CORS_ORIGINS",     "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                          "DB_PASSFILE",         "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",          "REPLICA_MAX_LAG_MS",
-        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",         "HTTP_IDLE_TIMEOUT_SECONDS",
-        "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",         "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS",   "JWT_JWKS_URL",
-        "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",      "TRACE_SAMPLE",     "POOL_SIZE",                  "POOL_WAIT_MS",
-        "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",              "ADMIN_SECRETS",                    "AUTH_HOOK",           "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",    "CONTRACT",                   "CURSOR_KEYS",            "CURSOR_TTL_SECONDS",  "CORS_ORIGINS",       "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                   "DB_PASSFILE",                      "SYNC_SECONDS",        "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",               "REPLICA_POOL_SIZE",
+        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE",
+        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",         "JWT_JWKS_FILE",              "JWT_JWKS_REFRESH_SECONDS",
+        "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",      "TRACE_SAMPLE",               "POOL_SIZE",
+        "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -214,6 +214,14 @@ pub const Server = struct {
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
+    /// Seconds between looks for a revision another replica published; zero
+    /// where each replica is activated on its own.
+    sync_seconds: u32 = 0,
+    /// The publication this one serves. Guarded by `publishing`.
+    followed: u64 = 0,
+    /// The database publishes something this one could not take up.
+    behind: std.atomic.Value(bool) = .init(false),
+    syncing: ?std.Thread = null,
     operators: ?@import("operators.zig").Config = null,
     operator_jwks: ?*@import("jwt.zig").jwks.Store = null,
     refreshing_operators: ?std.Thread = null,
@@ -413,7 +421,7 @@ pub const Server = struct {
             self.has_tenancy = true;
         }
         // Embedded hosts compile with the same calls.
-        const metadata = if (metadata_path.len != 0)
+        var metadata: ?[]const u8 = if (metadata_path.len != 0)
             try std.Io.Dir.cwd().readFileAlloc(io, metadata_path, a, .limited(1024 * 1024))
         else
             null;
@@ -424,9 +432,28 @@ pub const Server = struct {
             self.admit(io, a) catch |err| if (err != error.ConnectionFailed or snapshot_path.len == 0) return err;
             self.pool.check = .{ .context = self, .run = admitted };
         }
+        if (app.get("PG_GQL_SYNC_SECONDS") != null and export_path.len == 0) {
+            const sync = @import("revision_sync.zig");
+            self.sync_seconds = try app.positive(u32, "PG_GQL_SYNC_SECONDS", 2);
+            if (self.sync_seconds > sync.max_seconds or metadata_path.len == 0) return error.InvalidRevisionSync;
+            var lease = try self.pool.acquire(io);
+            defer lease.release(io);
+            // The database holds what is served; the file is this replica's copy.
+            const found = sync.latest(a, lease.conn, self.scope()) catch |err| {
+                lease.markBrokenUnless(err);
+                std.log.err("PG_GQL_SYNC_SECONDS needs the pggql_control schema (pg-gql setup) and " ++
+                    "GRANT SELECT, INSERT, UPDATE ON pggql_control.published", .{});
+                return err;
+            };
+            if (found) |publication| {
+                metadata = publication.metadata;
+                self.followed = publication.sequence;
+            }
+        }
         const generation = try self.compile(io, metadata);
         var published = false;
         defer if (!published) generation.destroy();
+        if (self.followed != 0) try self.keep(io, generation, metadata.?);
         if (generation.project.roles.count() > 0 and admin_secret == null and export_path.len == 0) return error.RolesRequireAdminSecret;
         // Two replicas with the same digest serve the same contract.
         std.log.info("bundle {s}", .{generation.manifest.bundle});
@@ -446,6 +473,7 @@ pub const Server = struct {
         self.hook_cache = .{ .gpa = allocator };
         self.context = .{
             .hook_cache = &self.hook_cache,
+            .behind = &self.behind,
             .operators = if (self.operators) |*held| held else null,
             .metrics = &self.metrics,
             .pool = &self.pool,
@@ -514,6 +542,7 @@ pub const Server = struct {
             self.management_context.replica = &self.replica.?;
             self.watching = try std.Thread.spawn(.{}, watchReplica, .{self});
         }
+        if (self.sync_seconds != 0) self.syncing = try std.Thread.spawn(.{}, followRevisions, .{self});
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try @import("listener.zig").listen(address);
         self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
@@ -785,18 +814,91 @@ pub const Server = struct {
                 return error.BreakingChange;
             }
         }
-        // Kept before it is served, so that it can always be restored.
+        // Where replicas follow the database, it decides first, and refuses a
+        // replica that has not caught up.
+        const next = self.followed + 1;
+        if (self.sync_seconds != 0) {
+            var lease = try self.pool.acquire(io);
+            defer lease.release(io);
+            lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 5000;
+            const won = @import("revision_sync.zig").advance(lease.conn, self.scope(), self.followed, &revision, metadata) catch |err| {
+                lease.markBrokenUnless(err);
+                return err;
+            };
+            if (!won) return error.RevisionConflict;
+        }
+        try self.keep(io, candidate, metadata);
+        // Only activation and following publish, and both hold `publishing`.
+        self.revisions.publish(io, candidate, expected) catch unreachable;
+        published = true;
+        if (self.sync_seconds != 0) self.followed = next;
+        std.log.info("bundle {s}", .{revision});
+        return revision;
+    }
+
+    fn scope(self: *const Server) []const u8 {
+        return if (self.has_tenancy) self.tenancy.schema else "";
+    }
+
+    /// Kept before it is served, so that it can always be restored.
+    fn keep(self: *Server, io: std.Io, candidate: *const pg_gql.engine.revision.Generation, metadata: []const u8) !void {
         try self.remember(io, candidate);
         var file = try std.Io.Dir.cwd().createFileAtomic(io, self.metadata_path, .{ .replace = true });
         defer file.deinit(io);
         try file.file.writeStreamingAll(io, metadata);
         try file.file.sync(io);
         try file.replace(io);
-        // Only activation publishes, and it holds `publishing`.
-        self.revisions.publish(io, candidate, expected) catch unreachable;
+    }
+
+    /// Takes up what another replica published since this one last did.
+    fn follow(self: *Server, io: std.Io) !void {
+        const sync = @import("revision_sync.zig");
+        self.publishing.lockUncancelable(io);
+        defer self.publishing.unlock(io);
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const found: sync.Published = found: {
+            var lease = try self.pool.acquire(io);
+            defer lease.release(io);
+            lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 5000;
+            const seen = sync.sequence(lease.conn, self.scope()) catch |err| {
+                lease.markBrokenUnless(err);
+                return err;
+            };
+            if (seen <= self.followed) return self.behind.store(false, .release);
+            break :found sync.latest(arena.allocator(), lease.conn, self.scope()) catch |err| {
+                lease.markBrokenUnless(err);
+                return err;
+            } orelse return;
+        };
+        const status = self.revisions.status(io);
+        // The next look, once the requests under the older one have ended.
+        if (status.draining) return;
+        // Until it is served, this replica serves what was taken back.
+        errdefer self.behind.store(true, .release);
+        const candidate = try self.compile(io, found.metadata);
+        var published = false;
+        defer if (!published) candidate.destroy();
+        try self.keep(io, candidate, found.metadata);
+        try self.revisions.publish(io, candidate, &status.revision);
         published = true;
-        std.log.info("bundle {s}", .{revision});
-        return revision;
+        self.followed = found.sequence;
+        self.behind.store(false, .release);
+        std.log.info("bundle {s} (publication {d})", .{ candidate.manifest.bundle, found.sequence });
+    }
+
+    fn followRevisions(self: *Server) void {
+        var threaded: std.Io.Threaded = .init(self.allocator, .{});
+        defer threaded.deinit();
+        const io = threaded.io();
+        var waited_ms: u64 = 0;
+        while (!self.stopping.load(.acquire)) {
+            io.sleep(.fromMilliseconds(200), .awake) catch return;
+            waited_ms += 200;
+            if (waited_ms < @as(u64, self.sync_seconds) * 1000) continue;
+            waited_ms = 0;
+            self.follow(io) catch |err| std.log.warn("published revision not taken up: {t}", .{err});
+        }
     }
 
     /// Every activated revision's metadata, beside the metadata file.
@@ -850,6 +952,8 @@ pub const Server = struct {
         self.managing = null;
         if (self.watching) |thread| thread.join();
         self.watching = null;
+        if (self.syncing) |thread| thread.join();
+        self.syncing = null;
         if (self.listener) |*listener| listener.deinit(io);
         self.listener = null;
         if (self.management_listener) |*listener| listener.deinit(io);
