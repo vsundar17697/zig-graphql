@@ -144,10 +144,10 @@ Close self-hosted Enterprise and management gaps.
 | ID | State | Feature | Acceptance | Edge cases |
 |---|---|---|---|---|
 | G6.01 | Verified | Distributed limits · B3 | Both replicas enforce one budget and a declared limiter outage policy. | Clock skew, rolling upgrade, Redis partition. |
-| G6.02 | Planned | Operational monitoring · B4 | Diagnose HTTP 200 failures, pool wait, event backlog and lag from dashboards and alerts. | Export outage, trace sampling, expired retention. |
+| G6.02 | Partial | Operational monitoring · B4 | Diagnose HTTP 200 failures, pool wait, event backlog and lag from dashboards and alerts. | Export outage, trace sampling, expired retention. |
 | G6.03 | Verified | Caching · B5 | Separate templates, results and webhook caches. Prove revocation and expiry across replicas. | Shared query across roles, stale generation, cache loss. |
-| G6.04 | Planned | Source routing · B5 | Verify read replicas, primary consistency, connection templates, dynamic secrets and pool budgets. | Replica lag, promotion, rotated CA, rolling restart. |
-| G6.05 | Planned | Operator access · B6 | Validate SSO, directory bridge, scoped service users and durable administrative audit. | Provider outage, revoked permission, expired scraper identity. |
+| G6.04 | Partial | Source routing · B5 | Verify read replicas, primary consistency, connection templates, dynamic secrets and pool budgets. | Replica lag, promotion, rotated CA, rolling restart. |
+| G6.05 | Partial | Operator access · B6 | Validate SSO, directory bridge, scoped service users and durable administrative audit. | Provider outage, revoked permission, expired scraper identity. |
 | G6.06 | Planned | Control APIs · C1–C3 | Cover metadata bulk modes, reload, inconsistencies, schema/query APIs, saved operations and native tooling equivalents. | Resource conflict, partial bulk, unsupported legacy calls. |
 | G6.07 | Planned | Deployment · C7 | Signed packages, health, config, version, dump and explain controls pass upgrade, failover and restore drills. | Lost notification, incompatible downgrade, maintenance, active requests. |
 | G6.08 | Planned | Agent efficiency | Run 30 tasks × 3 trials per arm. Target ≥90% success, no regression, ≥50% lower median tokens. | Failed retries, new schema, oversized output, permission changes. |

@@ -1440,7 +1440,7 @@ const project = {
     },
     {
      "id": "G6.02",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Operational monitoring · B4",
      "test": "Diagnose HTTP 200 failures, pool wait, event backlog and lag from dashboards and alerts.",
      "edge": "Export outage, trace sampling, expired retention."
@@ -1454,14 +1454,14 @@ const project = {
     },
     {
      "id": "G6.04",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Source routing · B5",
      "test": "Verify read replicas, primary consistency, connection templates, dynamic secrets and pool budgets.",
      "edge": "Replica lag, promotion, rotated CA, rolling restart."
     },
     {
      "id": "G6.05",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Operator access · B6",
      "test": "Validate SSO, directory bridge, scoped service users and durable administrative audit.",
      "edge": "Provider outage, revoked permission, expired scraper identity."
@@ -2598,6 +2598,22 @@ const project = {
    "lesson": "A cache per revision needs no invalidation. Writes do not invalidate: TTL is the bound. No plan or template cache",
    "link": "../../test/operations/cache_e2e.py",
    "id": "G6.03"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6.04: at 878ef5c all 52 suites and the clean checkout pass; a replica is read only while it keeps up, through lag, outage, promotion and a rotated password and CA ([0026](../decisions/0026-queries-read-a-replica-that-keeps-up.md))",
+   "lesson": "Not Verified: connection templates are not built and a rolling restart is not exercised",
+   "link": "../../test/operations/replica_e2e.py",
+   "id": "G6.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6.05: at 878ef5c, scoped operator tokens and service users, revocation, provider outage and an audit that refuses what it cannot record ([0027](../decisions/0027-operators-have-scopes-and-changes-a-record.md))",
+   "lesson": "Not Verified: the identity provider is the test's own. No real provider or directory bridge has been used, since their images need permission to download",
+   "link": "../../test/operations/operators_e2e.py",
+   "id": "G6.05"
   }
  ],
  "reference": [
