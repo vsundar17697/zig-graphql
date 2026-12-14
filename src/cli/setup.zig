@@ -68,6 +68,16 @@ fn open(arena: Allocator, manifest_json: []const u8, databases_json: []const u8,
     return project;
 }
 
+/// Records where each of one target's tenants is, and since when.
+pub fn placeTenants(arena: Allocator, connection: *Connection, manifest: anytype, target: []const u8) !void {
+    var placements: std.ArrayListUnmanaged(isolation.Placement) = .empty;
+    for (manifest.tenants) |tenant| {
+        if (!std.mem.eql(u8, tenant.target, target)) continue;
+        try placements.append(arena, .{ .scope = tenant.schema, .tenant = tenant.id, .epoch = tenant.epoch, .ready = tenant.state == .ready });
+    }
+    try isolation.place(arena, connection, placements.items);
+}
+
 pub fn setup(arena: Allocator, manifest_json: []const u8, databases_json: []const u8, password: []const u8) !Report {
     var project = try open(arena, manifest_json, databases_json, password);
     defer project.close();
@@ -80,12 +90,7 @@ pub fn setup(arena: Allocator, manifest_json: []const u8, databases_json: []cons
         try outcomes.append(arena, .{ .target = target, .schema = "", .locked = try isolation.lock(arena, connection, project.record(target)) });
         // Shared rows keep tenants apart by row, which is not served yet.
         if (project.manifest.isolation.? == .shared) continue;
-        var placements: std.ArrayListUnmanaged(isolation.Placement) = .empty;
-        for (project.manifest.tenants) |tenant| {
-            if (!std.mem.eql(u8, tenant.target, target)) continue;
-            try placements.append(arena, .{ .scope = tenant.schema, .tenant = tenant.id, .epoch = tenant.epoch, .ready = tenant.state == .ready });
-        }
-        try isolation.place(arena, connection, placements.items);
+        try placeTenants(arena, connection, project.manifest, target);
     }
     return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes.items };
 }

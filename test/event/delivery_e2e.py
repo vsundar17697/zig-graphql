@@ -214,8 +214,9 @@ def main():
         assert len(calls) == 2 and calls[0][1]["id"] == calls[1][1]["id"], calls
         assert calls[1][1]["delivery_info"]["current_retry"] == 0 and events("held", "lost") == ["1"], calls
         assert calls[0][0]["x-token"] == "from-env" and calls[0][0]["idempotency-key"] == calls[0][1]["id"], calls[0]
-        # One with nowhere to go is kept.
-        assert events("kept") == ["pending"] and events("quick") == ["delivered"]
+        # One with nowhere to go is kept, and the others are not held up by it.
+        replay.wait(lambda: events("quick") == ["delivered"], "the quick event")
+        assert events("kept") == ["pending"]
 
         # An answer from a worker whose lease has passed on changes nothing.
         clear()

@@ -90,6 +90,7 @@ fn apply(arena: Allocator, io: Io, directory: Io.Dir, manifest: Manifest, port: 
     const connection = try pg_gql.pg_wire.Connection.connect(arena, .{ .host = "127.0.0.1", .port = port, .user = "pggql", .password = password, .database = "pggql" });
     defer connection.close();
     _ = try isolation.lock(arena, connection, .{ .project = manifest.project, .model = .database, .target = manifest.tenants[0].target });
+    try setup.placeTenants(arena, connection, manifest, manifest.tenants[0].target);
 
     const migrations = try setup.migrations(arena, io, directory, "migrations");
     const missing = isolation.pending(arena, connection, "", migrations) catch |err| switch (err) {

@@ -94,4 +94,5 @@ pub fn bind(allocator: std.mem.Allocator) !void {
     const connection = try connect(allocator);
     defer connection.close();
     _ = try pg_gql.engine.isolation.lock(arena.allocator(), connection, .{ .project = "fixture", .model = .database, .target = "main" });
+    try pg_gql.engine.isolation.place(arena.allocator(), connection, &.{.{ .scope = "", .tenant = "north", .epoch = 1, .ready = true }});
 }
