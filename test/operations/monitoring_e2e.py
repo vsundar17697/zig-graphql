@@ -1,6 +1,6 @@
 """What operators see (G6.02): errors inside 200s, pool wait, event backlog and
 lag, lost traces and sampling. Every metric the shipped alert rules and
-dashboard read is one the server serves. Rules are not evaluated here.
+dashboard read is one the server serves. alerts_e2e.py evaluates the rules.
 
     zig build && python3 test/operations/monitoring_e2e.py
 """

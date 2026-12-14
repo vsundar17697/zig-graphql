@@ -2594,9 +2594,9 @@ const project = {
   {
    "date": "2026-12-14",
    "kind": "Evidence",
-   "finding": "G6.02: backlog, lag, sampling and a dashboard with alert rules; every metric they read is served",
-   "lesson": "The rules have not been evaluated by Prometheus: its image is not on this host and fetching it needs permission",
-   "link": "../../test/operations/monitoring_e2e.py",
+   "finding": "G6.02: all 8 shipped rules fire unmodified in Prometheus 3.17.0 over running servers, none on the healthy one; all 11 dashboard queries return data; pruning the event log, read as the gate's expired retention, clears the event alerts; trace sampling and export outage are exercised",
+   "lesson": "Not Verified: the dashboard has not been loaded in Grafana, whose image needs permission. Run on macOS only; the Linux branch waits on CI",
+   "link": "../../test/operations/alerts_e2e.py",
    "id": "G6.02"
   },
   {

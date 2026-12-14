@@ -1185,7 +1185,8 @@ Each event trigger has `pg_gql_events` by status and `pg_gql_event_lag_seconds`,
 the wait of its oldest unsent event; `pg_gql_event_backlog_readable` is 0 when a
 scrape could not read them. No label comes from a request.
 [`deploy/monitoring`](../deploy/monitoring) holds Prometheus alert rules and a
-Grafana dashboard over these.
+Grafana dashboard over these. The rules scrape job `pg-gql`; the event alerts
+clear once the events are delivered or pruned (`POST /events/prune`).
 
 **Audit.** Each write, each request answered with errors and each refusal
 (401, 403, 429, 5xx) logs one `audit {…}` line: trace id, route, registered
