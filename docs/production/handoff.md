@@ -1,6 +1,6 @@
 # Execution handoff
 
-**2026-12-14 · G3 · Next: G3.09 (finish)**
+**2026-12-14 · G3 · Next: G3.13**
 
 **State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.07, G0.10, G1.01–G1.13, G2.01–G2.05, G2.07–G2.13, G3.01–G3.05, G3.08–G3.12. Partial: G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback.
 
