@@ -1302,14 +1302,14 @@ const project = {
     },
     {
      "id": "G3.21",
-     "state": "Planned",
+     "state": "Verified",
      "name": "OpenAPI and tooling",
      "test": "Export scoped OpenAPI 3.1.1. Create and test a route via CLI and console. Same digest. Block breaking edits within a version.",
      "edge": "Hidden property, duplicate operation ID, stale spec, old client."
     },
     {
      "id": "G3.22",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Tenant isolation",
      "test": "Replay identical reads and writes for two tenants in three independent fixture projects. Compare final rows, errors, plans and lease counts. Zero cross-tenant effects.",
      "edge": "Same key, nested insert, upsert, hidden join, wrong cursor, warm pool."
@@ -2302,6 +2302,22 @@ const project = {
    "lesson": "A mask listed object-type fields and computed fields separately, though the first includes the second.",
    "link": "../../src/sql_gen/root.zig",
    "id": "G3.09"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "OpenAPI: typed commands, `/api/v1/` stored reads, cursor pages and global IDs, with schemas, errors and examples that conform; the same bytes by CLI, HTTP and console (SHA-256 compared once in a browser); role views hide columns; a route created, called and replaced by CLI and console; a removed field, route or retired path refused until its sunset date, `--allow-breaking` or revert; duplicate operation ID and shadowing routes refused. The digest is part of the revision ID. A value PostgreSQL cannot parse was a 500 on REST, now 400. Not covered: GraphQL, `/api/rest`, typed-command sunset; a browser cannot send session headers. At 50aadd4: 28 suites and `verify-clean.sh` pass",
+   "lesson": "Generated from the role's own type system, so it cannot name what the role cannot see; breaks are judged on the operator view so access can always be taken away.",
+   "link": "../../test/cli/openapi_e2e.py",
+   "id": "G3.21"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Tenant isolation: three projects (integer keys and schema per tenant; UUID and composite keys and database per tenant; text and 64-bit keys), each tenant on its own server with a two-connection pool. Identical reads, nested inserts, upserts, hidden-row filters, constraint and validation errors give the same responses, rows, logged SQL statements and pool gauges; tokens, tenant claims, cursors and global IDs from one tenant are refused at the other; one tenant's writes leave the other's rows unchanged; 400 interleaved requests stay apart. Shared-row tenancy is not served. At 50aadd4",
+   "lesson": "Both database users may reach both tenants, so a leak would succeed and be seen.",
+   "link": "../../test/cli/tenant_isolation_e2e.py",
+   "id": "G3.22"
   }
  ],
  "reference": [
