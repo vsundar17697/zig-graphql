@@ -1253,7 +1253,7 @@ const project = {
     },
     {
      "id": "G3.14",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Release rehearsal",
      "test": "Pass scoped replay, restore, overload and 24-hour soak. Record resource limits and incident owner.",
      "edge": "Slow client, burst traffic, schema drift, DB outage."
@@ -2318,6 +2318,30 @@ const project = {
    "lesson": "Both database users may reach both tenants, so a leak would succeed and be seen.",
    "link": "../../test/cli/tenant_isolation_e2e.py",
    "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "A request with a body and any `Expect` header aborted the server, which curl sends by itself for larger bodies. The released build before the fix exits -6 on one request. Fixed on the public and operator listeners",
+   "lesson": "A library assertion is a crash path; drive it with what real clients send.",
+   "link": "../../test/http/connections_e2e.py",
+   "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "A worker was held for a connection's whole keep-alive life: p99 10 s at 100 req/s with 48 clients, and resets under 200 half-sent requests. A dispatcher now holds quiet connections",
+   "lesson": "Unit and end-to-end tests with one client cannot show starvation; rehearse with more connections than workers.",
+   "link": "../decisions/0017-connections-wait-off-workers.md",
+   "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Rehearsal smoke at 22d9a68 (release build, 2 minutes of soak): baseline, capacity ramp, 2x burst, 200 slow clients, 20 s database outage, additive and breaking drift, dump/restore with equal rows and answers. At d706261: 29 suites, including replay, and `verify-clean.sh` pass. The 24-hour soak has not finished and no incident owner is named",
+   "lesson": "A smoke run shows the drills work, not that nothing grows.",
+   "link": "performance.md",
+   "id": "G3.14"
   }
  ],
  "reference": [

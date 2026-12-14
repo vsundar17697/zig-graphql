@@ -43,5 +43,27 @@ for large JSON). First request after restarting PostgreSQL and the engine: point
   release builds to `smp_allocator` cut CPU on a point read from 0.58 to 0.33 ms
   in a 5 s run.
 
-Not measured: writes, mixed load, overload, soak, concurrency 64, and a
-dedicated host. Targets stay uncalibrated until then.
+Not measured here: writes and concurrency 64; no dedicated host. Targets stay
+uncalibrated until then. Mixed load and overload are below.
+
+## Release rehearsal limits
+
+14 December 2026, `test/soak/rehearsal.py`, release build of 22d9a68 on the same
+shared MacBook (Apple M1, 8 CPUs, 16 GB), PostgreSQL 16 in Docker, 20k rows,
+pool of 10, 16 workers. A mixed load of point, list and page reads, stored REST
+reads, writes and some refused requests, from 144 connections. The load
+generator shares the machine.
+
+| Measure | Result |
+|---|---|
+| Sustainable rate | 3,417 req/s, p99 41 ms, server 80% of one CPU |
+| Limit reached | 5,126 req/s offered and served, p99 503 ms |
+| Burst at 6,834 req/s for 60 s | 5,615 req/s served, p99 10.6 s, all 200; back to baseline in 21 s |
+| At 100 req/s | p50 6 ms, p99 20 ms, RSS under 40 MB, about 170 descriptors |
+| 20 s database outage | 503s, then clean within 10 s; no lease left |
+
+One audit line per write and refusal goes to stderr, about 300 bytes each:
+under 1 GB a day at 100 req/s with this mix. Rotate it.
+
+**Not yet shown:** the 24-hour soak, a dedicated host, Linux, and more
+connections than the held limit under load. **Incident owner: not named.**
