@@ -202,6 +202,19 @@ pub const RemoteSchema = struct {
     };
 };
 
+/// A remote schema's field on a table, as v2's remote relationship.
+pub const RemoteRelationship = struct {
+    /// The table, by collection name.
+    source: []const u8,
+    name: []const u8,
+    remote_schema: []const u8,
+    /// `{"field": {"arguments": {...}, "field": {...}}}`, names the service's
+    /// own. A string `$column` is that column of the row.
+    field: std.json.Value,
+    /// Distinct keys one field of one operation may ask for.
+    max_keys: u32 = 1000,
+};
+
 /// A REST binding of one stored operation. See `engine.endpoints`.
 pub const Endpoint = struct {
     name: []const u8,
@@ -249,6 +262,8 @@ pub const Metadata = struct {
     action_types: []const ActionType = &.{},
     actions: []const Action = &.{},
     remote_schemas: []const RemoteSchema = &.{},
+    /// Fields of remote schemas on tables.
+    remote_relationships: []const RemoteRelationship = &.{},
     /// GraphQL documents clients may name by hash. See `engine.persisted`.
     persisted: []const []const u8 = &.{},
 

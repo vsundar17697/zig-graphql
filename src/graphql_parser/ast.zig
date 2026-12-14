@@ -51,6 +51,9 @@ pub const Field = struct {
     included: bool = true,
     selected_children: bool = false,
     fragment_types: []const []const u8 = &.{},
+    /// A column the engine reads to join on, which column permissions do not
+    /// cover. No document can ask for one.
+    join_key: bool = false,
     /// Empty means a scalar leaf field; non-empty means an object/relationship field.
     selection_set: []const Field = &.{},
 

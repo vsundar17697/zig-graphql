@@ -1057,6 +1057,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     pinned.commands = generation.project.commands;
     pinned.actions = generation.project.actions;
     pinned.remotes = generation.project.remotes;
+    pinned.joins = generation.project.joins;
     pinned.entities = generation.project.entities;
     pinned.endpoints = generation.project.endpoints;
     pinned.documents = generation.project.documents;

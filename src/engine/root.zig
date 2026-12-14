@@ -41,6 +41,7 @@ pub const Project = struct {
     pages: []const []const u8 = &.{},
     actions: actions.Actions = .{},
     remotes: remotes.Remotes = .{},
+    joins: joins.Joins = .empty,
     entities: federation.Entities = .empty,
 
     /// Publishes application commands. Call once, before serving.
@@ -113,6 +114,7 @@ pub fn planPage(arena: std.mem.Allocator, model: *const schema.SchemaModel, type
 }
 pub const tenancy = @import("tenancy.zig");
 pub const remotes = @import("remotes.zig");
+pub const joins = @import("joins.zig");
 pub const federation = @import("federation.zig");
 pub const isolation = @import("isolation.zig");
 pub const bundle = @import("bundle.zig");
@@ -163,6 +165,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     const entities = try federation.publish(arena, &model, &types, &compiled, if (metadata) |config| config.entities else &.{});
     var composed = try remotes.publish(arena, &types, if (metadata) |config| config.remote_schemas else &.{});
     try remotes.permit(arena, &composed, &compiled);
+    const joined = try joins.publish(arena, &model, &composed, &types, &compiled, if (metadata) |config| config.remote_relationships else &.{});
     const published: actions.Actions = if (metadata) |config|
         try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
     else
@@ -170,6 +173,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     return .{
         .actions = published,
         .remotes = composed,
+        .joins = joined,
         .entities = entities,
         .pages = paged,
         .model = model,

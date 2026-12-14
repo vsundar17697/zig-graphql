@@ -33,6 +33,8 @@ pub const ColumnField = struct {
     column: []const u8,
     /// Keys and indexes to read out of a `jsonb` column; empty is all of it.
     path: []const []const u8 = &.{},
+    /// Read to join on, and not shown: column permissions do not cover it.
+    join_key: bool = false,
 };
 
 pub const RelationshipField = struct {

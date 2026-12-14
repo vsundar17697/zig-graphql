@@ -161,6 +161,7 @@ const Converter = struct {
     actions: std.ArrayListUnmanaged(schema.metadata.Action) = .empty,
     remotes: std.ArrayListUnmanaged(struct { path: []const u8, declared: schema.metadata.RemoteSchema }) = .empty,
     remote_sdls: load.Files = .empty,
+    joins: std.ArrayListUnmanaged(schema.metadata.RemoteRelationship) = .empty,
     arena: Allocator,
     catalog: schema.IntrospectionRows,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
@@ -617,6 +618,64 @@ const Converter = struct {
             },
         };
         return if (agreed) |sdl| .{ .one = sdl } else .none;
+    }
+
+    /// v2's `to_remote_schema`, whose `$column` names a database column.
+    fn remoteJoin(self: *Converter, table: usize, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const name = try self.required(&object, "name") orelse return;
+        try object.mark("name", .converted, "");
+        try object.ignore("comment", "comments are not published");
+        var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse return;
+        try object.finish();
+        const given = try definition.take("to_remote_schema") orelse {
+            try self.mark(definition.path, .blocked, "only a relationship to a remote schema, as to_remote_schema");
+            return;
+        };
+        try definition.finish();
+        var target = try self.fields(given, try definition.at("to_remote_schema")) orelse return;
+        const remote = try self.required(&target, "remote_schema") orelse return;
+        try target.mark("remote_schema", .converted, "");
+        const columns = try target.take("lhs_fields") orelse .null;
+        try target.mark("lhs_fields", .converted, "");
+        const field = try target.take("remote_field") orelse .null;
+        try target.finish();
+        for (self.remotes.items) |found| {
+            if (std.mem.eql(u8, found.declared.name, remote)) break;
+        } else return self.mark(try target.at("remote_schema"), .blocked, "names a remote schema that was not converted");
+        var listed: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (try self.items(columns, try target.at("lhs_fields"))) |column| {
+            if (column != .string) return self.mark(try target.at("lhs_fields"), .blocked, "expected column names");
+            try listed.append(self.arena, column.string);
+        }
+        const bound = try self.joinTemplate(table, listed.items, field, 0) orelse
+            return self.mark(try target.at("remote_field"), .blocked, "a $ value that is not one of lhs_fields, or a value nested too deeply");
+        try self.joins.append(self.arena, .{ .source = self.tables.items[table].collection, .name = name, .remote_schema = remote, .field = bound });
+        try target.mark("remote_field", .converted, "a role whose permission presets a bound argument does not have the field");
+    }
+
+    /// The template with each `$column` in the column's API name.
+    fn joinTemplate(self: *Converter, table: usize, columns: []const []const u8, value: Value, depth: usize) Allocator.Error!?Value {
+        if (depth > 32) return null;
+        switch (value) {
+            .string => |text| {
+                if (!std.mem.startsWith(u8, text, "$")) return value;
+                if (!contains(columns, text[1..])) return null;
+                return .{ .string = try self.print("${s}", .{self.apiColumn(table, text[1..])}) };
+            },
+            .array => |list| {
+                var out: std.json.Array = .init(self.arena);
+                for (list.items) |item| try out.append(try self.joinTemplate(table, columns, item, depth + 1) orelse return null);
+                return .{ .array = out };
+            },
+            .object => |object| {
+                var out: ObjectMap = .empty;
+                for (object.keys(), object.values()) |key, item|
+                    try out.put(self.arena, key, try self.joinTemplate(table, columns, item, depth + 1) orelse return null);
+                return .{ .object = out };
+            },
+            else => return value,
+        }
     }
 
     fn inheritRemotes(self: *Converter) Allocator.Error!void {
@@ -1978,10 +2037,13 @@ const Converter = struct {
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
                 try entry.value_ptr.append(self.arena, grant);
             }
-            for ([_]struct { []const u8, []const u8 }{
-                .{ "event_triggers", "event triggers are not imported" },
-                .{ "remote_relationships", "remote relationships are not imported" },
-            }) |feature| try table.fields.unused(feature[0], feature[1]);
+            try table.fields.unused("event_triggers", "event triggers are not imported");
+            if (try table.fields.take("remote_relationships")) |given| {
+                const listed = try table.fields.at("remote_relationships");
+                if (isEmpty(given)) try table.fields.mark("remote_relationships", .ignored, "empty");
+                for (try self.items(given, listed), 0..) |item, at|
+                    try self.remoteJoin(index, item, try self.print("{s}[{d}]", .{ listed, at }));
+            }
             if (try table.fields.take("apollo_federation_config")) |given| {
                 const enabled = if (given == .object and given.object.count() == 1) given.object.get("enable") else null;
                 table.is_entity = enabled != null and enabled.? == .string and std.mem.eql(u8, enabled.?.string, "v1");
@@ -2092,6 +2154,7 @@ const Converter = struct {
         const remotes = try self.arena.alloc(schema.metadata.RemoteSchema, self.remotes.items.len);
         for (self.remotes.items, remotes) |remote, *out| out.* = remote.declared;
         metadata.remote_schemas = remotes;
+        metadata.remote_relationships = self.joins.items;
         // Only roles that have permissions here can be named.
         var defined: std.StringHashMapUnmanaged(void) = .empty;
         for (list) |role| try defined.put(self.arena, role.name, {});

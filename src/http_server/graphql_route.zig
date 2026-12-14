@@ -32,6 +32,7 @@ pub const ServerContext = struct {
     commands: engine.Commands = .{},
     actions: engine.actions.Actions = .{},
     remotes: engine.remotes.Remotes = .{},
+    joins: engine.joins.Joins = .empty,
     entities: engine.federation.Entities = .empty,
     endpoints: []const engine.endpoints.Endpoint = &.{},
     documents: engine.persisted.Documents = .empty,
@@ -119,7 +120,44 @@ const Reply = struct {
     slot: ?*std.json.Value = null,
     /// Answered as one `/api/v1/` resource.
     resource: bool = false,
+    /// Remote join fields to answer before the response goes.
+    joined: ?*const Joined = null,
 };
+
+const Joined = struct {
+    io: std.Io,
+    ctx: *const ServerContext,
+    uses: []const engine.joins.Use,
+    session: ?Session,
+    deadline: i64,
+    /// The operation wrote.
+    committed: bool,
+};
+
+/// Rewrites an operation that selects remote join fields, so that the rows are
+/// read with their keys and the services are asked once they are.
+fn joining(
+    a: std.mem.Allocator,
+    io: std.Io,
+    reply: *Reply,
+    ctx: *const ServerContext,
+    operation: pg_gql.graphql_parser.OperationType,
+    root_fields: []const pg_gql.graphql_parser.Field,
+    unset: []const []const u8,
+    session: ?Session,
+    deadline: i64,
+    committed: bool,
+) ![]const pg_gql.graphql_parser.Field {
+    if (ctx.joins.count() == 0) return root_fields;
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const root = if (operation == .query) types.query_type_name else types.mutation_type_name orelse return root_fields;
+    const rewritten = try engine.joins.rewrite(a, types, &ctx.joins, unset, root, root_fields);
+    if (rewritten.uses.len == 0) return root_fields;
+    const joined = try a.create(Joined);
+    joined.* = .{ .io = io, .ctx = ctx, .uses = rewritten.uses, .session = session, .deadline = deadline, .committed = committed };
+    reply.joined = joined;
+    return rewritten.fields;
+}
 
 pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext, access: ?Access) !void {
     const deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access);
@@ -289,6 +327,12 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         // No receipt is kept, so a repeat would call the handler again.
         if (routes.idempotency_key != null or routes.invalid_key)
             return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover actions");
+        // Refused before any handler is called.
+        if (ctx.joins.count() != 0) {
+            const root = if (resolved.operation_type == .query) inputs.query_type_name else inputs.mutation_type_name.?;
+            if ((try engine.joins.rewrite(a, inputs, &ctx.joins, resolved.unset_variables, root, resolved.root_fields)).uses.len != 0)
+                return respondCodedError(reply, a, refused, "validation-failed", "a remote join is not answered beneath an action");
+        }
         return switch (try runActions(a, work.io, ctx, resolved, query_text, session, work.deadline)) {
             .none => unreachable,
             .mixed => respondCodedError(reply, a, refused, "validation-failed", "an operation with an action can select only actions"),
@@ -459,13 +503,15 @@ fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
 fn handleQueryOperation(
     a: std.mem.Allocator,
     io: std.Io,
-    reply: Reply,
+    given: Reply,
     ctx: *const ServerContext,
-    root_fields: []const pg_gql.graphql_parser.Field,
+    selected: []const pg_gql.graphql_parser.Field,
     unset: []const []const u8,
     session: ?Session,
     deadline: i64,
 ) !void {
+    var reply = given;
+    const root_fields = try joining(a, io, &reply, ctx, .query, selected, unset, session, deadline, false);
     var remote_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
@@ -659,6 +705,11 @@ fn handleQueryOperation(
     // A failed field that may not be null takes its parent with it.
     if (non_null_failed) envelope_value.object.getPtr("data").?.* = .null;
 
+    // No connection is held while a service answers.
+    if (reply.joined != null) if (lease) |*connection| {
+        connection.release(io);
+        lease = null;
+    };
     return respondEnvelope(reply, a, .ok, envelope_value);
 }
 
@@ -902,7 +953,9 @@ fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, error
         .service_unavailable
     else
         .internal_server_error;
-    const stable = try a.dupe(u8, code);
+    // A write that ran must never look like one to try again.
+    const committed = if (extensions) |found| found.object.get("committed") != null else false;
+    const stable = if (committed) try std.mem.concat(a, u8, &.{ "committed-", code }) else try a.dupe(u8, code);
     std.mem.replaceScalar(u8, stable, '-', '_');
     return rest_route.problem(request, status, stable);
 }
@@ -1151,13 +1204,15 @@ fn respondActed(reply: Reply, a: std.mem.Allocator, data: ?std.json.ObjectMap, m
 fn handleMutationOperation(
     a: std.mem.Allocator,
     io: std.Io,
-    reply: Reply,
+    given: Reply,
     ctx: *const ServerContext,
-    root_fields: []const pg_gql.graphql_parser.Field,
+    selected: []const pg_gql.graphql_parser.Field,
     session: ?Session,
     deadline: i64,
     read_only: bool,
 ) !void {
+    var reply = given;
+    const root_fields = try joining(a, io, &reply, ctx, .mutation, selected, &.{}, session, deadline, !read_only);
     if (!read_only) routes.observed.write = true;
     // Every mutation root field in one GraphQL document becomes one NDC
     // MutationOperation in one MutationRequest -- the same all-or-nothing
@@ -1211,7 +1266,8 @@ fn handleMutationOperation(
     const procedures = try invocation.bind(a, &ctx.commands, operations, session, engine.surface(ctx.schema_model, ctx.type_system));
 
     var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
-    defer lease.release(io);
+    var leased = true;
+    defer if (leased) lease.release(io);
     lease.conn.deadline_ms = deadline;
 
     const executed_result = if (read_only)
@@ -1240,6 +1296,11 @@ fn handleMutationOperation(
         return respondEnvelope(reply, a, .ok, envelope);
     };
     defer result.deinit();
+    // No connection is held while a service answers.
+    if (reply.joined != null) {
+        lease.release(io);
+        leased = false;
+    }
     // The writes are durable from here on; a failure below must not look like
     // a rejected mutation in diagnostics.
     respondMutation(a, reply, ctx, root_fields, operations, result.value) catch |err| {
@@ -1340,7 +1401,13 @@ fn projectMutationResponse(
     return .{ .object = projected };
 }
 
-fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, envelope: std.json.Value) !void {
+fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, answered: std.json.Value) !void {
+    var envelope = answered;
+    if (reply.joined) |joined| if (envelope.object.getPtr("data")) |data| {
+        var failed: std.ArrayListUnmanaged(std.json.Value) = .empty;
+        try remote_forward.join(a, joined.io, joined.ctx.environment, &joined.ctx.remotes, joined.uses, joined.session, joined.deadline, joined.committed, data, &failed);
+        try addErrors(a, &envelope, failed.items);
+    };
     // Failures answered with HTTP 200 must still be visible.
     if (envelope.object.get("errors")) |errors| {
         routes.observed.errors +|= @intCast(errors.array.items.len);

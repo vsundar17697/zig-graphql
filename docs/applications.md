@@ -909,7 +909,34 @@ field. Presets on input fields are refused, and an interface's field and its
 implementers' must be preset alike, since either way of selecting it must fill
 the same values.
 
-Not yet: joins between a table and a service.
+### A service's field on a table
+
+```json
+"remote_relationships": [{"source": "todo", "name": "owner", "remote_schema": "people",
+  "field": {"user_by_pk": {"arguments": {"id": "$owner_id"}}}}]
+```
+
+`todo { owner { name } }` then answers the service's field for each row. `field`
+is the path of the service's fields, in its own names, as v2's `remote_field`;
+`"$column"` is that column of the row. Arguments the declaration does not bind
+stay the caller's, and input objects it binds in part are merged.
+
+The service gets one document with each distinct key once, after the rows are
+read and with no database connection held. A row with a null key is not asked
+about. `max_keys`, 1000 unless set, limits the distinct keys of one field; past
+it the field is an error and nothing is sent.
+
+A role needs no grant on a bound column: the value goes to the service and not
+to the caller, and row filters still choose the rows. It does need the service's
+field, with every bound argument, in its `sdl`; a preset on a bound argument
+removes the join for that role.
+
+The joined field is always nullable. When the service fails, only that field is
+lost, with an error at the row's path. After a mutation the error says the write
+was committed and carries `extensions.committed`; a REST endpoint answers
+`committed_remote_schema_error`. Do not retry such a write.
+
+Not yet: joins from a service's type, and joins beneath an action.
 
 ## Apollo Federation
 

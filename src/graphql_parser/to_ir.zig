@@ -376,7 +376,7 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
 }
 
 fn columnField(allocator: std.mem.Allocator, field: ast.Field) Error!ndc_ir.Field {
-    var column: @FieldType(ndc_ir.Field, "column") = .{ .column = field.name };
+    var column: @FieldType(ndc_ir.Field, "column") = .{ .column = field.name, .join_key = field.join_key };
     if (findArgument(field.arguments, "path")) |path| if (path != .null_) {
         if (path != .string) return Error.InvalidArgumentType;
         column.path = try jsonPath(allocator, path.string);
@@ -758,7 +758,10 @@ fn lowerMutationResponseReturning(allocator: std.mem.Allocator, selections: []co
             for (field.selection_set) |column| {
                 if (std.mem.eql(u8, column.name, "__typename")) continue;
                 if (column.hasSelection() or column.arguments.len != 0) return Error.UnsupportedReturningField;
-                try fields.put(allocator, column.name, .{ .column = .{ .column = column.name } });
+                // One the caller also selects is still checked.
+                const entry = try fields.getOrPut(allocator, column.name);
+                const key_alone = column.join_key and (!entry.found_existing or entry.value_ptr.column.join_key);
+                entry.value_ptr.* = .{ .column = .{ .column = column.name, .join_key = key_alone } };
             }
         } else if (field.hasSelection() or
             (!std.mem.eql(u8, field.name, "affected_rows") and !std.mem.eql(u8, field.name, "__typename")))

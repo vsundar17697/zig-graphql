@@ -510,7 +510,7 @@ test "every excluded dependency is named by path and blocks the cutover" {
     const report = try convertText(arena, both);
     try std.testing.expect(report.metadata == null);
     try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[1]"));
-    try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[0].tables[1].remote_relationships"));
+    try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[0].tables[1].remote_relationships[0].definition"));
 }
 
 test "a remote schema converts whole, or stops the import" {
@@ -593,5 +593,52 @@ test "a federated table is an entity, and only version 1 is read" {
         }
         const metadata = try schema.metadata.parse(arena, report.metadata.?);
         try std.testing.expectEqual(@as(usize, 1), metadata.entities.len);
+    }
+}
+
+test "a remote relationship converts to a join, or stops the import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const remote =
+        \\{"name":"pets","definition":{"url":"https://pets.internal/graphql"}}
+    ;
+    const run = struct {
+        fn report(a: std.mem.Allocator, definition: []const u8, service: []const u8) !conversion.Report {
+            const account = "{\"table\":{\"schema\":\"public\",\"name\":\"account\"},";
+            const tracked = try std.fmt.allocPrint(a, "{s}\"configuration\":{{\"column_config\":{{\"id\":{{\"custom_name\":\"key\"}}}}}}," ++
+                "\"remote_relationships\":[{{\"name\":\"pet\",\"definition\":{s}}}],", .{ account, definition });
+            const export_text = try std.mem.replaceOwned(u8, a, try (Parts{}).text(a), account, tracked);
+            const source = try std.fmt.allocPrint(a, "{{\"remote_schemas\":[{s}],{s}", .{ service, export_text[1..] });
+            var failure: load.Failure = .{};
+            var bundle = try load.parseJson(a, source, &failure);
+            try bundle.remote_sdls.put(a, "pets", "type Query { pet(id: Int, tag: String): String }");
+            return conversion.convert(a, bundle, catalog);
+        }
+    };
+    const report = try run.report(arena,
+        \\{"to_remote_schema":{"remote_schema":"pets","lhs_fields":["id"],
+        \\ "remote_field":{"pet":{"arguments":{"id":"$id","tag":"fixed"}}}}}
+    , remote);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    const join = (try schema.metadata.parse(arena, report.metadata.?)).remote_relationships[0];
+    try std.testing.expectEqualStrings("account", join.source);
+    // A renamed column is bound by the name it is published under.
+    const arguments = join.field.object.get("pet").?.object.get("arguments").?.object;
+    try std.testing.expectEqualStrings("$key", arguments.get("id").?.string);
+    try std.testing.expectEqualStrings("fixed", arguments.get("tag").?.string);
+
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "{\"to_source\":{}}", "to_remote_schema" },
+        .{ "{\"to_remote_schema\":{\"remote_schema\":\"gone\",\"lhs_fields\":[\"id\"],\"remote_field\":{}}}", "not converted" },
+        .{ "{\"to_remote_schema\":{\"remote_schema\":\"pets\",\"lhs_fields\":[\"id\"],\"remote_field\":{\"pet\":{\"arguments\":{\"id\":\"$name\"}}}}}", "lhs_fields" },
+    }) |case| {
+        const refused = try run.report(arena, case[0], remote);
+        try std.testing.expect(refused.metadata == null);
+        expectNoted(refused, case[1]) catch |err| {
+            std.debug.print("case {s}\n", .{case[0]});
+            return err;
+        };
     }
 }

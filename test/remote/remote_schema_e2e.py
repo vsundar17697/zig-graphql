@@ -277,7 +277,67 @@ def main():
             write(declared)
             refused, _ = start()
             assert refused.wait(timeout=30) != 0, declared
-    print("remote schemas passed: composed, forwarded, shaped and failing alone")
+        # Remote joins (G5.03) on the surfaces join_compare.py has no v2 for.
+        def joined(**override):
+            join = dict({"source": "todo", "name": "pet", "remote_schema": "pets",
+                         "field": {"pet": {"arguments": {"id": "$id"}}}}, **override)
+            file.write_text(json.dumps({
+                "version": 1, "tables": ["todo"], "pages": ["todo"], "entities": ["todo"],
+                "remote_schemas": remotes, "remote_relationships": [join],
+                "action_types": [{"name": "Touched", "kind": "object", "fields": [{"name": "todoId", "type": "Int!"}],
+                                  "relationships": [{"name": "todo", "kind": "object", "target": "todo",
+                                                     "columns": [{"source": "todoId", "target": "id"}]}]}],
+                "actions": [{"name": "touch", "operation": "mutation", "output": "Touched", "url": service + "/handler"}],
+                "roles": [{"name": r, "select": [{"collection": "todo", "columns": ["id"], "predicate": {}}]}
+                          for r in ("user", "guest")]}))
+
+        environment["PG_GQL_CURSOR_KEYS"] = "k" * 40
+        joined()
+        process, url = start()
+        try:
+            replay.wait(lambda: process.poll() is None and replay.http_ok(url + "/readyz"), "pg-gql with a join")
+        except RuntimeError:
+            log.seek(0)
+            print(log.read()[-3000:])
+            raise
+        one = {"f0": (200, {"data": {"f0": {"__typename": "Dog", "name": "Rex"}}}, {})}
+        shown = {"__typename": "PetsDog", "name": "Rex"}
+        selection = "pet { __typename ... on PetsDog { name } }"
+        for name, query, path in (
+                ("page", "{ todo_page(first: 5) { items { %s id } } }" % selection, ["todo_page", "items"]),
+                ("entity", '{ _entities(representations: [{__typename: "todo", id: 1}]) { ... on todo { %s id } } }'
+                 % selection, ["_entities"])):
+            answer, calls = ask(query, answers=one)
+            rows = answer.get("data") or {}
+            for step in path:
+                rows = rows.get(step)
+            assert rows == [{"pet": shown, "id": 1}], (name, answer, log.seek(0), log.read()[-2000:])
+            assert len(calls) == 1 and calls[0]["variables"] == {"v0": 1} and "f0: pet(id: $v0)" in calls[0]["query"], (name, calls)
+        # The role's preset on an argument the join leaves free still applies, and
+        # a variable the request leaves out is not sent as null.
+        answer, calls = ask('{ todo { pet { __typename } } }', role="user", answers=one, **{"x-hasura-user-id": "u1"})
+        assert answer == {"data": {"todo": [{"pet": {"__typename": "PetsDog"}}]}}, answer
+        assert calls[0]["variables"] == {"v0": 1, "v1": "u1"}, calls
+        answer, calls = ask('query($n: String) { todo { pet(note: $n) { __typename } } }', answers=one)
+        assert "errors" not in answer and calls[0]["variables"] == {"v0": 1}, (answer, calls)
+        # A role without the service's field has no join, and nothing is called.
+        answer, calls = ask('{ todo { pet { __typename } } }', role="guest")
+        assert "errors" in answer and not calls, answer
+        # Beneath an action it is refused before the handler acts.
+        answer, calls = ask('mutation { touch { todo { pet { __typename } } } }')
+        assert answer["errors"][0]["message"] == "a remote join is not answered beneath an action" and not calls, (answer, calls)
+        process.kill()
+        process.wait()
+
+        for broken in ({"source": "nothing"}, {"name": "id"}, {"remote_schema": "nothing"},
+                       {"field": {"pet": {"arguments": {"id": "$nothing"}}}},
+                       {"field": {"pet": {"arguments": {"id": "7"}}}},
+                       {"field": {"pet": {"arguments": {"nothing": "$id"}}}},
+                       {"field": {"nothing": {"arguments": {"id": "$id"}}}}, {"max_keys": 0}):
+            joined(**broken)
+            refused, _ = start()
+            assert refused.wait(timeout=30) != 0, broken
+    print("remote schemas passed: composed, forwarded, shaped, joined and failing alone")
 
 
 if __name__ == "__main__":

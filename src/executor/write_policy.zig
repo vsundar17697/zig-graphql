@@ -364,7 +364,7 @@ fn updatedCheck(
 fn validateReturning(operation: ndc_ir.MutationOperation, object: schema.ObjectType, grant: schema.metadata.SelectGrant) Error!void {
     if (operation.fields) |fields| for (fields.values()) |field| switch (field) {
         .column => |column| {
-            if (!object.fields.contains(column.column) or !contains(grant.columns, column.column))
+            if (!object.fields.contains(column.column) or (!column.join_key and !contains(grant.columns, column.column)))
                 return error.ColumnDenied;
         },
         .relationship, .computed => return error.UnsupportedPolicyQuery,

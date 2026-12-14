@@ -265,7 +265,7 @@ const Planner = struct {
         for (input.fields.keys(), input.fields.values()) |alias, field| {
             const scoped: ndc_ir.Field = switch (field) {
                 .column => |projection| blk: {
-                    try requireColumn(grant, projection.column);
+                    if (!projection.join_key) try requireColumn(grant, projection.column);
                     break :blk field;
                 },
                 .relationship => |rel| blk: {

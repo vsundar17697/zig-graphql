@@ -159,6 +159,11 @@ Where this engine is stricter than v2, or answers what v2 cannot:
   zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json --remote-sdls sdl > report.json
   ```
 
+  A table's remote relationship to one of them converts to
+  [a join](applications.md#a-services-field-on-a-table). Three differences from
+  v2: a role whose permission presets a bound argument does not have the field;
+  a failing service costs that field, not the response; and a missing row inside
+  a nested path is null, not an error.
   An inherited role has a service's fields where those of its parents which have
   any are written alike, as v2 gives them. Where they are not, it has none of
   that service and the report says so.
@@ -182,7 +187,8 @@ Rewrite these in the source, or move the operation into a
 | Allow lists, introspection settings | Converted, and enforced; v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST` |
 | Cron triggers, API limits | Not supported |
 | A remote schema's `url_from_env` or templated URL | State the URL |
-| Renamed fields below a remote's query and mutation types, remote relationships | Not supported |
+| Renamed fields below a remote's query and mutation types | Not supported |
+| Remote relationships from a remote type, or from a table to a database source | Not supported |
 | `@preset` on a remote's input field | Not supported |
 | Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
