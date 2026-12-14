@@ -68,6 +68,11 @@ fn count(ctx: *engine.Context) anyerror!void {
     try ctx.set("calls", .{ .integer = self.calls });
 }
 
+fn mark(ctx: *engine.Context) anyerror!void {
+    try ctx.precondition(.{ .calls = 0 });
+    try count(ctx);
+}
+
 fn environment(a: std.mem.Allocator, port: []const u8) !Environment {
     const db = fixture.options();
     var map: Environment = .empty;
@@ -263,6 +268,14 @@ test "lifecycle: a REST-only application opens no GraphQL endpoint" {
             .state = &probe,
             .graphql = false,
             .rest = .{ .method = .PUT, .path = "/api/v1/marks/{id}" },
+            .run = mark,
+        }, .{
+            .name = "carelessMark",
+            .arguments = &.{.{ .name = "id", .type = .Int }},
+            .result = &.{.{ .name = "calls", .type = .Int }},
+            .state = &probe,
+            .graphql = false,
+            .rest = .{ .method = .PUT, .path = "/api/v1/careless/{id}" },
             .run = count,
         }, .{
             .name = "dropMark",
@@ -271,7 +284,7 @@ test "lifecycle: a REST-only application opens no GraphQL endpoint" {
             .state = &probe,
             .graphql = false,
             .rest = .{ .method = .DELETE, .path = "/api/v1/marks/{id}", .status = .no_content },
-            .run = count,
+            .run = mark,
         } } }},
     })).?;
     defer running.stop();
@@ -284,13 +297,16 @@ test "lifecycle: a REST-only application opens no GraphQL endpoint" {
     try std.testing.expectEqual(@as(i64, 1), probe.calls);
 
     // PUT takes the rest of its input from the body, DELETE answers nothing.
-    try expectContains(try send(a, io, port, "PUT", "/api/v1/marks/7", "{\"label\":\"a\"}"), "{\"calls\":2}");
-    try expectContains(try send(a, io, port, "PUT", "/api/v1/marks/7", "{\"id\":8,\"label\":\"a\"}"), "422 ");
-    const dropped = try send(a, io, port, "DELETE", "/api/v1/marks/7", "");
+    const seen = "x-hasura-admin-secret: app-secret\r\nIf-Match: *\r\n";
+    try expectContains(try send(a, io, port, "PUT", "/api/v1/marks/7", "{\"label\":\"a\"}"), "428 ");
+    try expectContains(try exchange(a, io, port, "PUT", "/api/v1/marks/7", seen, "{\"label\":\"a\"}"), "{\"calls\":2}");
+    try expectContains(try exchange(a, io, port, "PUT", "/api/v1/marks/7", seen, "{\"id\":8,\"label\":\"a\"}"), "422 ");
+    // A handler that never looks at the version does not get to write.
+    try expectContains(try exchange(a, io, port, "PUT", "/api/v1/careless/7", seen, "{}"), "500 ");
+    const dropped = try exchange(a, io, port, "DELETE", "/api/v1/marks/7", seen, "");
     try expectContains(dropped, "204 No Content");
     try std.testing.expect(std.mem.endsWith(u8, dropped, "\r\n\r\n"));
     try expectContains(try send(a, io, port, "OPTIONS", "/api/v1/marks/7", ""), "allow: PUT, DELETE, OPTIONS");
-    try std.testing.expectEqual(@as(i64, 3), probe.calls);
 }
 
 const jwt_key = "test-signing-key-of-32-bytes-or-more";

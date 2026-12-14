@@ -255,6 +255,7 @@ def generated_client(port, management):
                 path += "?" + "&".join(f"{k}={v}" for k, v in arguments.items())
             status, headers, body = rest(port, binding["method"], path,
                                          arguments if binding["method"] == "POST" else None)
+
             assert status < 300 or "code" in body, body
             if status < 300:
                 assert status == binding["status"], (operation["id"], status, body)
@@ -269,7 +270,7 @@ def check_native(port, management):
     """G3.16: resources and commands behave as HTTP says."""
     sql("INSERT INTO seat VALUES (30, 3)")
     client = generated_client(port, management)
-    assert set(client) == {"reserveSeat", "seatAvailability", "getReservation"}
+    assert set(client) == {"reserveSeat", "seatAvailability", "getReservation", "changeReservation"}
     assert client["seatAvailability"](seat_id=30)[2] == {"available": 3}
     status, headers, made = client["reserveSeat"](seat_id=30, quantity=2)
     assert status == 201
@@ -292,7 +293,7 @@ def check_native(port, management):
     assert head[1]["content-type"] == get[1]["content-type"] == "application/json"
 
     # What a path takes is told to whoever asks, and to whoever guesses wrong.
-    for path, allowed in ((where, "GET, HEAD, OPTIONS"), ("/api/v1/reservations", "POST, OPTIONS")):
+    for path, allowed in ((where, "GET, HEAD, PUT, OPTIONS"), ("/api/v1/reservations", "POST, OPTIONS")):
         status, headers, _ = raw(port, "OPTIONS", path)
         assert status == 204 and headers["allow"] == headers["access-control-allow-methods"] == allowed, (path, headers)
         status, headers, body = raw(port, "PATCH", path)
@@ -331,6 +332,79 @@ def check_native(port, management):
         assert rest(port, "GET", path)[0] == 400, path
     status, headers, _ = raw(port, "GET", where, headers={"x-hasura-admin-secret": "wrong"})
     assert status == 401 and headers["www-authenticate"] == "Bearer", (status, headers)
+
+
+def check_validators(port):
+    """G3.17: revalidate reads, and let one of two writers replace a version."""
+    sql("INSERT INTO seat VALUES (40, 6)")
+    made = rest(port, "POST", "/api/v1/reservations", {"seat_id": 40, "quantity": 1})[2]["reservation_id"]
+    where = f"/api/v1/reservations/{made}"
+    seats = lambda: sql("SELECT available FROM seat WHERE seat_id = 40")
+
+    status, headers, body = raw(port, "GET", where)
+    tag = headers["etag"]
+    assert status == 200 and tag.startswith('"') and headers["cache-control"] == "private, no-cache", headers
+    length = str(len(body))
+    assert "Authorization" in headers["vary"] and "X-Hasura-User-Id" in headers["vary"], headers
+    # A weak or listed tag revalidates a read; another does not.
+    for held in (tag, "W/" + tag, f'"other", {tag}', "*"):
+        status, headers, body = raw(port, "GET", where, headers={"If-None-Match": held, "Accept-Encoding": "gzip"})
+        assert status == 304 and body == b"" and headers["etag"] == tag, (held, status, headers, body)
+        assert headers["content-length"] == length, headers
+    # The connection is still good for another request after a bodiless answer.
+    head = (f"GET {where} HTTP/1.1\r\nHost: 127.0.0.1\r\nx-hasura-admin-secret: {SECRET}\r\n"
+            "x-hasura-role: member\r\nx-hasura-user-id: 7\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as kept:
+        kept.sendall((head + f"If-None-Match: {tag}\r\n\r\n" + head + "Connection: close\r\n\r\n").encode())
+        answers = b"".join(iter(lambda: kept.recv(4096), b""))
+    assert answers.startswith(b"HTTP/1.1 304 ") and answers.count(b"HTTP/1.1 200 ") == 1, answers
+    assert answers.count(b'"seat_id"') == 1, answers
+    assert raw(port, "HEAD", where, headers={"If-None-Match": tag})[0] == 304
+    assert raw(port, "GET", where, headers={"If-None-Match": '"other"'})[0] == 200
+    # Holding the tag is no permission: another user or role is asked again.
+    for head, expected in (({"x-hasura-user-id": "8"}, 404), ({"x-hasura-role": "viewer"}, 403),
+                           ({"x-hasura-admin-secret": "wrong"}, 401)):
+        status, headers, body = raw(port, "GET", where, headers={**head, "If-None-Match": tag})
+        assert status == expected and "etag" not in headers and b"seat_id" not in body, (head, status, body)
+    # Reads that declare no validator are still not to be stored.
+    assert raw(port, "GET", "/api/v1/availability?seat_id=40")[1]["cache-control"] == "no-store"
+
+    def put(quantity, match, user="7"):
+        head = {"Content-Type": "application/json", "x-hasura-user-id": user}
+        if match:
+            head["If-Match"] = match
+        status, _, body = raw(port, "PUT", where, json.dumps({"quantity": quantity}).encode(), head)
+        return status, json.loads(body)
+
+    assert put(2, None)[0] == 428 and put(2, None)[1]["code"] == "precondition_required"
+    for stale in ('"other"', "W/" + tag):
+        status, body = put(2, stale)
+        assert status == 412 and body["code"] == "precondition_failed", (stale, status, body)
+    assert put(2, tag, user="8")[0] == 404
+    assert seats() == "5"
+
+    # Two writers who read one version: the second waits for the row, then loses.
+    holder = subprocess.Popen(
+        ["psql", "-X", "-h", HOST, "-p", PORT, "-U", "pggql", "-d", DATABASE],
+        env={**os.environ, "PGPASSWORD": "pggql"}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+    holder.stdin.write(f"BEGIN; SELECT * FROM reservation WHERE reservation_id = {made} FOR UPDATE;\n")
+    holder.stdin.flush()
+    wait_for(lambda: sql("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                         " AND state = 'idle in transaction'") == "1")
+    results = []
+    threads = [threading.Thread(target=lambda q=quantity: results.append((q, put(q, tag)))) for quantity in (2, 3)]
+    for thread in threads:
+        thread.start()
+    wait_for(lambda: lock_waiters() == 2)
+    holder.communicate("COMMIT;\n", timeout=10)
+    for thread in threads:
+        thread.join()
+    assert sorted(status for _, (status, _) in results) == [200, 412], results
+    winner = next(quantity for quantity, (status, _) in results if status == 200)
+    assert seats() == str(6 - winner)
+    status, headers, body = raw(port, "GET", where, headers={"If-None-Match": tag})
+    assert status == 200 and json.loads(body)["quantity"] == winner and headers["etag"] != tag, (status, body)
+    assert put(1, tag)[0] == 412 and put(1, headers["etag"])[0] == 200 and seats() == "5"
 
 
 def lock_waiters():
@@ -588,6 +662,7 @@ def main():
                                             PG_GQL_CORS_ORIGINS="http://app.test")
                 try:
                     check_native(native_port, management)
+                    check_validators(native_port)
                 finally:
                     native.terminate()
                     native.wait(timeout=5)

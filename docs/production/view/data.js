@@ -1274,7 +1274,7 @@ const project = {
     },
     {
      "id": "G3.17",
-     "state": "Planned",
+     "state": "Verified",
      "name": "HTTP validators",
      "test": "Reauthorize before 304. Race two conditional writes. One wins. Verify 428 for missing and 412 for stale preconditions.",
      "edge": "Weak tag, changed role, shared cache, content coding."
@@ -2262,6 +2262,14 @@ const project = {
    "lesson": "Bind resources to the same commands and take path parameters as typed arguments.",
    "link": "../../test/app/reservations_test.py",
    "id": "G3.16"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Validators: a read answers 304 for a strong, weak, listed or `*` tag only after authorizing again; another user, role or a wrong secret gets 404, 403 or 401 and no tag; other reads stay `no-store`; responses are `private` with `Vary`. Without `If-Match` 428, stale or weak 412; two writers holding one version, forced to overlap on the row lock, yield one 200, one 412 and one change; a handler that never checks cannot commit. No content coding is served, so tags name identity bytes. 204 answers carry `content-length: 0`, which Zig's server writes against RFC 9110",
+   "lesson": "Let the handler compare under its own row lock; the framework refuses a write that did not.",
+   "link": "../../test/app/reservations_test.py",
+   "id": "G3.17"
   }
  ],
  "reference": [

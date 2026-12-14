@@ -241,8 +241,8 @@ fn operationDigest(arena: Allocator, command: *const commands.Command) !Digest {
         .roles = try sorted(arena, command.roles),
         .claims = try sorted(arena, command.claims),
         .graphql = command.graphql,
-        .rest = if (command.rest) |rest| @as(?struct { []const u8, []const u8, u10, []const u8 }, .{
-            @tagName(rest.method), rest.path, @backingInt(rest.status), rest.location,
+        .rest = if (command.rest) |rest| @as(?struct { []const u8, []const u8, u10, []const u8, bool }, .{
+            @tagName(rest.method), rest.path, @backingInt(rest.status), rest.location, rest.validator,
         }) else null,
     }));
 }

@@ -318,9 +318,22 @@ body. `.created` with `Rest.location`, such as
 `Allow`. From an allowed origin, a browser can read `Location` and
 `x-request-id`.
 
+**Versions.** A `GET` binding with `.validator = true` answers with a strong
+`ETag`, `Cache-Control: private, no-cache` and `Vary` on the identity headers.
+`If-None-Match` gives 304, after the caller is authorized and the row read
+again. Other answers are `no-store`.
+
+`PUT` and `DELETE` require `If-Match`: without it, 428. The handler locks the
+row and passes what the resource's `GET` answers, same fields in the same order,
+to `ctx.precondition`; a stale or weak tag gives 412, so of two writers holding
+one version one wins. A handler that does not call it cannot commit such a
+request. `If-Match: *` accepts any version. GraphQL calls carry no
+precondition: publish a versioned write with `.graphql = false` unless its
+arguments carry their own version.
+
 Errors are `application/problem+json` with `status`, a stable `code` and
 `requestId`: 400, 401 with `WWW-Authenticate`, 403, 404, 406, 408, 409 for
-`reject` or a reused key, 411, 413, 415, 422, 429, 500 and 503 with
+`reject` or a reused key, 411, 412, 413, 415, 422, 428, 429, 500 and 503 with
 `Retry-After`. `ctx.reject("not_found")` answers 404; use it for a missing row
 and a hidden one alike. From Zig, `engine.call` runs an operation with a session
 and an argument map.

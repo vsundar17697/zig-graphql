@@ -72,6 +72,17 @@ fn acceptsJson(request: *const std.http.Server.Request) bool {
     return !named;
 }
 
+/// A header's values as one list, copied while the headers are readable.
+fn joined(a: std.mem.Allocator, request: *const std.http.Server.Request, name: []const u8) !?[]const u8 {
+    var found: ?[]const u8 = null;
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, name)) continue;
+        found = if (found) |earlier| try std.fmt.allocPrint(a, "{s},{s}", .{ earlier, header.value }) else try a.dupe(u8, header.value);
+    }
+    return found;
+}
+
 /// The text one path segment or query value stands for.
 fn decoded(a: std.mem.Allocator, raw: []const u8) ![]u8 {
     const text = std.Uri.percentDecodeInPlace(try a.dupe(u8, raw));
@@ -199,6 +210,12 @@ pub fn handle(
         error.OutOfMemory => return err,
         else => return problem(request, .bad_request, "invalid_parameters"),
     };
+    // Replacing or removing needs the version the caller read.
+    const if_match = if (method == .PUT or method == .DELETE)
+        try joined(a, request, "if-match") orelse return problem(request, .precondition_required, "precondition_required")
+    else
+        null;
+    const if_none_match = if (rest.validator and reads) try joined(a, request, "if-none-match") else null;
     // A DELETE usually has nothing to say beyond its path.
     const bare = method == .DELETE and request.head.transfer_encoding == .none and (request.head.content_length orelse 0) == 0;
     if (!reads and !bare) {
@@ -233,14 +250,19 @@ pub fn handle(
     defer lease.release(io);
     lease.conn.deadline_ms = deadline;
 
-    var invocation: engine.Invocation = .{};
+    var invocation: engine.Invocation = .{ .if_match = if_match };
     if (command.kind == .command) if (routes.idempotency_key) |key| {
         invocation.idempotency = .{ .key = key, .seconds = ctx.receipt_seconds };
     };
     var result = engine.run(a, lease.conn, &ctx.commands, &invocation, published, operation, session, engine.surface(ctx.schema_model, ctx.type_system)) catch |err| {
         lease.markBrokenUnless(err);
         // Missing and hidden rows answer alike: the handler says neither.
-        if (invocation.rejection) |code| return problem(request, if (std.mem.eql(u8, code, "not_found")) .not_found else .conflict, code);
+        if (invocation.rejection) |code| return problem(request, if (std.mem.eql(u8, code, "not_found"))
+            .not_found
+        else if (std.mem.eql(u8, code, "precondition_failed"))
+            .precondition_failed
+        else
+            .conflict, code);
         std.log.warn("rest operation failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         return switch (err) {
             error.CommitUnknown => problem(request, .internal_server_error, "commit_unknown"),
@@ -263,5 +285,22 @@ pub fn handle(
         count = 3;
     }
     const text = if (empty) "" else try std.json.Stringify.valueAlloc(a, value, .{});
+    if (rest.validator and reads) {
+        // Authorized and read again just now, so a match reveals nothing new.
+        const tag = try engine.commands.etag(a, text);
+        const cached = [_]std.http.Header{
+            // Never a shared cache's to keep, and to be asked about each time.
+            .{ .name = "cache-control", .value = "private, no-cache" },
+            .{ .name = "etag", .value = tag },
+            .{ .name = "vary", .value = "Accept, Authorization, X-Hasura-Admin-Secret, X-Hasura-Role, X-Hasura-User-Id" },
+            .{ .name = "content-type", .value = "application/json" },
+        };
+        if (if_none_match) |list| if (engine.commands.tagListed(list, tag, true)) {
+            // A 304 describes the copy the caller holds: its length, no body.
+            request.head.method = .HEAD;
+            return routes.respond(request, text, .{ .status = .not_modified, .extra_headers = cached[0..3] });
+        };
+        return routes.respond(request, text, .{ .status = rest.status, .extra_headers = &cached });
+    }
     return routes.respond(request, text, .{ .status = rest.status, .extra_headers = headers[0..count] });
 }

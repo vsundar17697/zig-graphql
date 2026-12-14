@@ -136,7 +136,7 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
             .extra_headers = &.{
                 .{ .name = "allow", .value = own orelse "GET, POST, OPTIONS" },
                 .{ .name = "access-control-allow-methods", .value = own orelse if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
-                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
+                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, if-match, if-none-match, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
             },
         });
         return true;
@@ -659,7 +659,7 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         request.head.expect = null;
     }
     var annotated = options;
-    var headers: [10]std.http.Header = undefined;
+    var headers: [12]std.http.Header = undefined;
     var count = options.extra_headers.len;
     std.debug.assert(count + 4 <= headers.len);
     @memcpy(headers[0..count], options.extra_headers);
@@ -668,7 +668,7 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
     if (cors_origin) |origin| {
         headers[count] = .{ .name = "access-control-allow-origin", .value = origin };
         headers[count + 1] = .{ .name = "vary", .value = "Origin" };
-        headers[count + 2] = .{ .name = "access-control-expose-headers", .value = "location, x-request-id" };
+        headers[count + 2] = .{ .name = "access-control-expose-headers", .value = "etag, location, x-request-id" };
         count += 3;
     }
     annotated.extra_headers = headers[0..count];

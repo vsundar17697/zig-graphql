@@ -34,7 +34,32 @@ pub const Rest = struct {
     /// The `Location` of what a `.created` answer made: a path whose `{name}`
     /// segments are filled from result fields.
     location: []const u8 = "",
+    /// A `GET` whose answer carries an `ETag` a caller may revalidate with.
+    validator: bool = false,
 };
+
+/// A strong validator: these bytes and no others.
+pub fn etag(arena: std.mem.Allocator, representation: []const u8) ![]const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(representation, &digest, .{});
+    return std.fmt.allocPrint(arena, "\"{s}\"", .{std.fmt.bytesToHex(digest, .lower)[0..32]});
+}
+
+/// Whether an `If-Match` or `If-None-Match` list names `tag`. `weak` lets a
+/// `W/` entry match, as revalidating a read may and replacing a row may not.
+pub fn tagListed(list: []const u8, tag: []const u8, weak: bool) bool {
+    var entries = std.mem.splitScalar(u8, list, ',');
+    while (entries.next()) |entry| {
+        var candidate = std.mem.trim(u8, entry, " \t");
+        if (std.mem.eql(u8, candidate, "*")) return true;
+        if (std.mem.startsWith(u8, candidate, "W/")) {
+            if (!weak) continue;
+            candidate = candidate[2..];
+        }
+        if (std.mem.eql(u8, candidate, tag)) return true;
+    }
+    return false;
+}
 
 /// The name inside a `{name}` path segment.
 pub fn parameter(segment: []const u8) ?[]const u8 {
@@ -114,6 +139,19 @@ pub const Context = struct {
     tenant: ?[]const u8,
     output: std.json.ObjectMap = .empty,
     rejection: ?[]const u8 = null,
+    /// The caller's `If-Match`, over REST `PUT` and `DELETE`.
+    if_match: ?[]const u8 = null,
+    checked: bool = false,
+
+    /// Refuses the write unless the caller saw `current`, the resource as its
+    /// `GET` answers it: the same fields in the same order. Lock the row first,
+    /// so two writers cannot both pass.
+    pub fn precondition(self: *Context, current: anytype) !void {
+        self.checked = true;
+        const wanted = self.if_match orelse return;
+        const representation = try std.json.Stringify.valueAlloc(self.arena, current, .{});
+        if (!tagListed(wanted, try etag(self.arena, representation), false)) return self.reject("precondition_failed");
+    }
 
     /// A generated query document, planned under the caller's grants and run in
     /// this transaction. Returns the row set, `{"rows": [...]}`.
@@ -349,6 +387,7 @@ fn checkBindings(command: *const Command, published: []const Published) PublishE
         else => return error.UnsafeBinding,
     }
     try checkTemplate(rest.path, command.arguments);
+    if (rest.validator and rest.method != .GET) return error.UnsafeBinding;
     if (rest.location.len != 0) {
         if (rest.status != .created or !std.mem.startsWith(u8, rest.location, "/api/v1/")) return error.UnsafeBinding;
         try checkTemplate(rest.location, command.result);
@@ -598,6 +637,9 @@ pub const Invocation = struct {
     rejection: ?[]const u8 = null,
     /// Set for a request that carries a key. It covers one command.
     idempotency: ?Idempotency = null,
+    /// The request's `If-Match`. With it, the handler must call
+    /// `Context.precondition` or the write is undone.
+    if_match: ?[]const u8 = null,
 
     const Binding = struct {
         invocation: *Invocation,
@@ -645,6 +687,7 @@ pub const Invocation = struct {
             .session = binding.session,
             .tenant = if (binding.session) |session| if (session.tenant) |pinned| pinned.id else null else null,
             .state = command.state,
+            .if_match = binding.invocation.if_match,
         };
         var receipt: ?[4]executor.QueryParam = null;
         if (binding.invocation.idempotency) |idempotency| {
@@ -684,6 +727,10 @@ pub const Invocation = struct {
             },
         };
 
+        if (context.if_match != null and !context.checked) {
+            std.log.warn("command {s} takes If-Match and never checked it trace={s}", .{ command.name, context.trace_id });
+            return error.CommandFailed;
+        }
         if (receipt) |*at| {
             // The whole result: a replay may select other fields.
             for (command.result) |field| {

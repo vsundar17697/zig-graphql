@@ -32,9 +32,47 @@ pub const module: engine.Module = .{ .id = "reservations", .api = 1, .commands =
     .roles = &.{"member"},
     .claims = &.{"x-hasura-user-id"},
     .kind = .query,
-    .rest = .{ .method = .GET, .path = "/api/v1/reservations/{reservation_id}" },
+    .rest = .{ .method = .GET, .path = "/api/v1/reservations/{reservation_id}", .validator = true },
     .run = getReservation,
+}, .{
+    .name = "changeReservation",
+    .arguments = &.{ .{ .name = "reservation_id", .type = .Int }, .{ .name = "quantity", .type = .Int } },
+    .result = &.{.{ .name = "quantity", .type = .Int }},
+    .roles = &.{"member"},
+    .claims = &.{"x-hasura-user-id"},
+    .graphql = false,
+    .rest = .{ .method = .PUT, .path = "/api/v1/reservations/{reservation_id}" },
+    .run = changeReservation,
 } } };
+
+/// Changes how many of a seat a reservation holds, if the caller has seen it
+/// as it is now.
+fn changeReservation(ctx: *engine.Context) !void {
+    const quantity = ctx.int("quantity");
+    rules.checkQuantity(quantity) catch return ctx.reject("invalid_quantity");
+    const user = ctx.claimInt("x-hasura-user-id") catch return ctx.reject("not_found");
+    const id = try number(ctx, ctx.int("reservation_id"));
+    // Locked first: a second writer waits, then finds the version moved on.
+    var found = try ctx.query(
+        "SELECT seat_id, quantity FROM reservation WHERE reservation_id = $1::int AND user_id = $2::int FOR UPDATE",
+        &.{ id, try number(ctx, user) },
+    );
+    defer found.deinit();
+    if (found.rows.len == 0) return ctx.reject("not_found");
+    const seat = try std.fmt.parseInt(i64, found.rows[0].columns[0].?, 10);
+    const held = try std.fmt.parseInt(i64, found.rows[0].columns[1].?, 10);
+    try ctx.precondition(.{ .seat_id = seat, .quantity = held });
+
+    var moved = try ctx.query(
+        "UPDATE seat SET available = available - $2::int WHERE seat_id = $1::int AND available >= $2::int RETURNING seat_id",
+        &.{ try number(ctx, seat), try number(ctx, quantity - held) },
+    );
+    defer moved.deinit();
+    if (moved.rows.len == 0) return ctx.reject("seat_taken");
+    var changed = try ctx.query("UPDATE reservation SET quantity = $2::int WHERE reservation_id = $1::int", &.{ id, try number(ctx, quantity) });
+    defer changed.deinit();
+    try ctx.set("quantity", .{ .integer = quantity });
+}
 
 /// Another member's reservation is answered like one that does not exist.
 fn getReservation(ctx: *engine.Context) !void {

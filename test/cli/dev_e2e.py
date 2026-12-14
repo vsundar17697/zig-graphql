@@ -77,7 +77,7 @@ def main():
             assert ignored.returncode == 0, "the dev secrets are not ignored"
 
             operations = {operation["id"]: operation for operation in cli("ops", app)}
-            assert set(operations) == {"reserveSeat", "seatAvailability", "getReservation"}, operations
+            assert set(operations) == {"reserveSeat", "seatAvailability", "getReservation", "changeReservation"}, operations
             assert operations["reserveSeat"]["module"] == "reservations"
             assert operations["reserveSeat"]["claims"] == ["x-hasura-user-id"]
 
