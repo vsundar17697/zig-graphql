@@ -47,6 +47,9 @@ pub const ServerContext = struct {
     request_timeout_ms: i64 = 30 * std.time.ms_per_s,
     /// How long a command's idempotency receipt is kept.
     receipt_seconds: u32 = 24 * 60 * 60,
+    pages: []const []const u8 = &.{},
+    cursor_keys: []const []const u8 = &.{},
+    cursor_seconds: u32 = 24 * 60 * 60,
     /// Set for a loopback-bound management listener.
     open_metrics: bool = false,
 };
@@ -407,8 +410,30 @@ fn handleQueryOperation(
 ) !void {
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
+    var page_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     for (root_fields) |field| {
-        if (isIntrospectionField(field)) try introspection_fields.append(a, field) else try data_fields.append(a, field);
+        if (isIntrospectionField(field))
+            try introspection_fields.append(a, field)
+        else if (engine.pages.table(ctx.pages, field.name) != null)
+            try page_fields.append(a, field)
+        else
+            try data_fields.append(a, field);
+    }
+
+    const codec: engine.pages.Codec = .{ .keys = ctx.cursor_keys, .lifetime_seconds = ctx.cursor_seconds, .now = std.Io.Clock.real.now(io).toSeconds() };
+    const paged = try a.alloc(engine.pages.Planned, page_fields.items.len);
+    for (page_fields.items, paged) |field, *out| {
+        const name = engine.pages.table(ctx.pages, field.name).?;
+        const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+        out.* = engine.planPage(a, ctx.schema_model, inputs, name, field, session, codec) catch |err| {
+            const code: []const u8 = switch (err) {
+                error.InvalidPage => "invalid-page",
+                error.InvalidCursor => "invalid-cursor",
+                error.ExpiredCursor => "expired-cursor",
+                else => return respondPlanError(reply, a, err),
+            };
+            return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, code, try errMessage(a, "request rejected", err));
+        };
     }
 
     const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
@@ -418,7 +443,7 @@ fn handleQueryOperation(
         };
     }
 
-    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0)
+    var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0)
         null
     else
         ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
@@ -456,12 +481,25 @@ fn handleQueryOperation(
         for (errors.array.items, codes.items) |*item, code| if (code) |found| try setCode(a, item, found);
     }
 
+    for (paged, page_fields.items) |*planned, field| {
+        const value = runPage(a, ctx, lease.?.conn, planned, field, codec, visible, &parsed_results) catch |err| {
+            // The order chosen puts a value in the cursor that is too long for one.
+            if (err == error.CursorTooLarge)
+                return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-page", try errMessage(a, "request rejected", err));
+            if (lease) |*connection| connection.markBrokenUnless(err);
+            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "execution failed", err));
+        };
+        try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
+    }
+
     if (introspection_fields.items.len > 0) {
         const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, types, introspection_fields.items) catch |err| {
             return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
         };
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
+    }
+    if (introspection_fields.items.len > 0 or page_fields.items.len > 0) {
         const data = envelope_value.object.getPtr("data").?;
         var ordered: std.json.ObjectMap = .empty;
         for (root_fields) |field| {
@@ -473,6 +511,166 @@ fn handleQueryOperation(
     if (non_null_failed) envelope_value.object.getPtr("data").?.* = .null;
 
     return respondEnvelope(reply, a, .ok, envelope_value);
+}
+
+/// Runs one page and shapes `{items, nextCursor, previousCursor}` as selected.
+fn runPage(
+    a: std.mem.Allocator,
+    ctx: *const ServerContext,
+    conn: *pg_gql.pg_wire.Connection,
+    planned: *const engine.pages.Planned,
+    field: pg_gql.graphql_parser.Field,
+    codec: engine.pages.Codec,
+    visible: *const pg_gql.schema.SchemaModel,
+    parsed_results: *std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)),
+) !std.json.Value {
+    var result = try pg_gql.executor.run(a, conn, &planned.query, ctx.schema_model);
+    // Owned by `parsed_results` from here on.
+    parsed_results.append(a, result) catch |err| {
+        result.deinit();
+        return err;
+    };
+    // One row set: a query without variable batches.
+    const page = try engine.pages.finish(a, planned, codec, result.value.array.items[0]);
+    const items = try pg_gql.graphql_schema.reshapeRootField(a, visible, planned.items, page.rows);
+    var out: std.json.ObjectMap = .empty;
+    for (field.selection_set) |child| {
+        const value: std.json.Value = if (std.mem.eql(u8, child.name, "items"))
+            items
+        else if (std.mem.eql(u8, child.name, "nextCursor"))
+            if (page.next) |cursor| .{ .string = cursor } else .null
+        else if (std.mem.eql(u8, child.name, "previousCursor"))
+            if (page.previous) |cursor| .{ .string = cursor } else .null
+        else
+            .{ .string = field.name };
+        try out.put(a, child.responseKey(), value);
+    }
+    return .{ .object = out };
+}
+
+/// `GET /api/v1/pages/<table>`: the same page, asked for as a REST resource.
+/// It runs as the `<table>_page` document the parameters describe.
+pub fn handlePage(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    request: *std.http.Server.Request,
+    ctx: *const ServerContext,
+    name: []const u8,
+    access: ?Access,
+) !void {
+    const deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const session: ?Session = if (access) |scoped| .{
+        .role = scoped.role,
+        .tenant = scoped.tenant,
+        .claims = if (scoped.signed_claims) |claims|
+            .{ .signed = claims }
+        else
+            .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch
+                return rest_route.problem(request, .bad_request, "invalid_session_headers") },
+    } else null;
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const row = types.get(name) orelse return rest_route.problem(request, .forbidden, "forbidden");
+    const parameters = pageRequest(a, types, row.object, name, request.head.target) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
+    };
+    var envelope: std.json.Value = .null;
+    try execute(.{ .a = a, .io = io, .ctx = ctx, .session = session, .deadline = deadline }, .{ .request = request, .media = .graphql, .slot = &envelope }, parameters, false);
+    if (envelope.object.get("errors")) |errors| {
+        const extensions = errors.array.items[0].object.get("extensions");
+        const code = if (extensions) |found| found.object.get("code").?.string else "unavailable";
+        const status: std.http.Status = if (std.mem.eql(u8, code, "access-denied"))
+            .forbidden
+        else if (std.mem.eql(u8, code, "rate-limit-exceeded"))
+            .too_many_requests
+        else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed"))
+            .bad_request
+        else if (extensions == null)
+            .service_unavailable
+        else
+            .internal_server_error;
+        const stable = try a.dupe(u8, code);
+        std.mem.replaceScalar(u8, stable, '-', '_');
+        return rest_route.problem(request, status, stable);
+    }
+    var key: [256]u8 = undefined;
+    const data = envelope.object.get("data").?.object.get(try std.fmt.bufPrint(&key, "{s}" ++ engine.pages.suffix, .{name})).?;
+    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+}
+
+fn isName(text: []const u8) bool {
+    if (text.len == 0 or std.ascii.isDigit(text[0])) return false;
+    for (text) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
+    return true;
+}
+
+/// Whether a field of `row` is a value and not another row.
+fn isColumn(types: *const pg_gql.graphql_schema.TypeSystem, kind: anytype) bool {
+    return switch (kind) {
+        .non_null, .list => |inner| isColumn(types, inner.*),
+        .named => |name| if (types.get(name)) |found| found == .scalar or found == .enum_ else false,
+    };
+}
+
+/// The GraphQL request a page's query string stands for. Values travel as
+/// variables, so they are coerced and checked as GraphQL's are.
+fn pageRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSystem, row: anytype, name: []const u8, target: []const u8) !std.json.ObjectMap {
+    var variables: std.json.ObjectMap = .empty;
+    var declared: std.ArrayListUnmanaged(u8) = .empty;
+    var passed: std.ArrayListUnmanaged(u8) = .empty;
+    var columns: std.ArrayListUnmanaged(u8) = .empty;
+    const start = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
+    var pairs = std.mem.splitScalar(u8, target[@min(start + 1, target.len)..], '&');
+    while (pairs.next()) |pair| {
+        if (pair.len == 0) continue;
+        const equals = std.mem.indexOfScalar(u8, pair, '=') orelse return error.InvalidParameter;
+        const key = pair[0..equals];
+        const value = try decodeFormComponent(a, pair[equals + 1 ..]);
+        if (std.mem.eql(u8, key, "fields")) {
+            if (columns.items.len != 0) return error.InvalidParameter;
+            var names = std.mem.splitScalar(u8, value, ',');
+            while (names.next()) |column| {
+                if (!isName(column)) return error.InvalidParameter;
+                try columns.print(a, "{s} ", .{column});
+            }
+            continue;
+        }
+        const kind: []const u8, const parsed: std.json.Value = if (std.mem.eql(u8, key, "first") or std.mem.eql(u8, key, "last"))
+            .{ "Int", .{ .integer = try std.fmt.parseInt(i32, value, 10) } }
+        else if (std.mem.eql(u8, key, "after") or std.mem.eql(u8, key, "before"))
+            .{ "String", .{ .string = value } }
+        else if (std.mem.eql(u8, key, "where"))
+            .{ try std.fmt.allocPrint(a, "{s}_bool_exp", .{name}), try pg_gql.ndc_ir.numbers.parse(a, value) }
+        else if (std.mem.eql(u8, key, "order_by"))
+            .{ try std.fmt.allocPrint(a, "[{s}_order_by!]", .{name}), try pg_gql.ndc_ir.numbers.parse(a, value) }
+        else
+            return error.InvalidParameter;
+        if (variables.contains(key)) return error.InvalidParameter;
+        try variables.put(a, try a.dupe(u8, key), parsed);
+        try declared.print(a, "{s}${s}:{s}", .{ if (declared.items.len == 0) "" else ",", key, kind });
+        try passed.print(a, "{s}{s}:${s}", .{ if (passed.items.len == 0) "" else ",", key, key });
+    }
+    if (columns.items.len == 0) for (row.fields) |field| {
+        if (isColumn(types, field.type)) try columns.print(a, "{s} ", .{field.name});
+    };
+    // Without `first` or `last` the document still has to say what is wrong.
+    const document = try std.fmt.allocPrint(a, "query{s}{s}{s}{{{s}" ++ engine.pages.suffix ++ "{s}{s}{s}{{items{{{s}}} nextCursor previousCursor}}}}", .{
+        if (declared.items.len == 0) "" else "(",
+        declared.items,
+        if (declared.items.len == 0) "" else ")",
+        name,
+        if (passed.items.len == 0) "" else "(",
+        passed.items,
+        if (passed.items.len == 0) "" else ")",
+        columns.items,
+    });
+    var parameters: std.json.ObjectMap = .empty;
+    try parameters.put(a, "query", .{ .string = document });
+    try parameters.put(a, "variables", .{ .object = variables });
+    return parameters;
 }
 
 fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, name: []const u8) bool {

@@ -36,6 +36,8 @@ pub const Project = struct {
     commands: Commands = .{},
     endpoints: []const endpoints.Endpoint = &.{},
     documents: persisted.Documents = .empty,
+    /// Tables that answer `<table>_page`.
+    pages: []const []const u8 = &.{},
 
     /// Publishes application commands. Call once, before serving.
     pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
@@ -44,6 +46,16 @@ pub const Project = struct {
 };
 
 pub const endpoints = @import("endpoints.zig");
+pub const pages = @import("pages.zig");
+
+fn planPageRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) anyerror!ndc_ir.Query {
+    return planRead(arena, model, field, session);
+}
+
+/// `planRead` for a `<table>_page` root.
+pub fn planPage(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, table: []const u8, field: graphql_parser.Field, session: ?Session, codec: pages.Codec) !pages.Planned {
+    return pages.plan(arena, model, types, table, field, session, codec, planPageRead);
+}
 pub const tenancy = @import("tenancy.zig");
 pub const isolation = @import("isolation.zig");
 pub const bundle = @import("bundle.zig");
@@ -76,11 +88,14 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         try schema.metadata.compileRelationships(arena, &model, config);
         try schema.metadata.compileRootNames(arena, &model, config);
     }
-    const types = try graphql_schema.buildTypeSystem(arena, &model);
+    var types = try graphql_schema.buildTypeSystem(arena, &model);
     const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, config.roles, config.inherited_roles) else &.{};
     var compiled = try compileRoles(arena, &model, declared);
     if (metadata) |config| try controls.apply(arena, &compiled, config);
+    const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
+    try pages.publish(arena, &model, &types, &compiled, paged);
     return .{
+        .pages = paged,
         .model = model,
         .types = types,
         .roles = compiled,
@@ -476,6 +491,7 @@ test {
     _ = commands;
     _ = endpoints;
     _ = tenancy;
+    _ = pages;
 }
 
 test {

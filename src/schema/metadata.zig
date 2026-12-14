@@ -105,6 +105,8 @@ pub const Metadata = struct {
         roles: std.json.ArrayHashMap(Limits) = .{},
     } = .{},
     tables: []const []const u8,
+    /// Tables that also answer `<table>_page` with keyset cursors.
+    pages: []const []const u8 = &.{},
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
     /// Table to database column to API name, as v2's `custom_name` of a column.
     /// Everything else in this file names columns by their API names.

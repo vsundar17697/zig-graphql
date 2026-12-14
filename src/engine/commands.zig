@@ -386,6 +386,8 @@ fn checkBindings(command: *const Command, published: []const Published) PublishE
         .GET => if (command.kind != .query) return error.UnsafeBinding,
         else => return error.UnsafeBinding,
     }
+    // The engine serves these itself.
+    if (std.mem.startsWith(u8, rest.path, "/api/v1/pages/")) return error.UnsafeBinding;
     try checkTemplate(rest.path, command.arguments);
     if (rest.validator and rest.method != .GET) return error.UnsafeBinding;
     if (rest.location.len != 0) {

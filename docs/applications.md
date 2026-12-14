@@ -298,6 +298,44 @@ no one may run. `pg-gql plan` lists changed routes with the roles that may call
 each. An endpoint calls generated operations; application commands have their
 own REST binding.
 
+## Cursor pages
+
+`"pages": ["item"]` in the metadata gives a tracked table with a primary key a
+second root, `item_page`, for every role that can read the table and its key:
+
+```graphql
+item_page(first: 20, after: $cursor, where: {grp: {_eq: "a"}}, order_by: [{score: desc}]) {
+  items { id score }
+  nextCursor
+  previousCursor
+}
+```
+
+`GET /api/v1/pages/item?first=20&after=...&where={...}&order_by=[...]&fields=id,score`
+is the same page: `where` and `order_by` are the JSON of the GraphQL arguments,
+values are coerced the same way, and each transport takes the other's cursors.
+Without `fields` it returns the role's columns.
+
+- Ask forwards with `first` and `after`, or backwards with `last` and `before`,
+  1 to 1000 rows. Items are in the same order either way.
+- `order_by` takes this table's columns. The primary key is appended, so no two
+  rows tie. `asc` puts nulls last and `desc` puts them first, as PostgreSQL does.
+- A cursor is a position, not a snapshot. Deleting the row it came from leaves
+  it valid; a row whose sort values change can be seen twice or not at all.
+- It is signed and bound to the role, the session claims, the tenant, `where`
+  and `order_by`. Anything else is `invalid_cursor`; an old one is
+  `expired_cursor`. A request that is not a page is `invalid_page`.
+- Signed is not encrypted: it carries the sort values of one row the caller was
+  shown. An order whose values do not fit in 8 KiB is `invalid_page`.
+- A role's row limit shortens a page. When the rows end exactly on it, the last
+  cursor leads to an empty page.
+- A role with an allow list has to list the document the REST page runs.
+
+| Setting | Meaning |
+|---|---|
+| `PG_GQL_CURSOR_KEYS` | Required with `pages`. Comma separated, at least 32 bytes each. The first signs and all verify: to rotate, put the new key first and drop the old one after the lifetime. |
+| `PG_GQL_CURSOR_TTL_SECONDS` | Cursor lifetime, default 86400. |
+
 ## REST and Zig bindings
 
 Set `Command.rest` to bind the same operation under `/api/v1/`. A query may
