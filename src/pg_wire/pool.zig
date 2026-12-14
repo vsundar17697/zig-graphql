@@ -1,5 +1,6 @@
 const std = @import("std");
 const connection_mod = @import("connection.zig");
+const trace = @import("trace.zig");
 
 pub const Pool = PoolOf(connection_mod.Connection);
 
@@ -138,6 +139,10 @@ pub fn PoolOf(comptime Conn: type) type {
         /// `open_count < max`, a new one is dialed; otherwise this waits on
         /// `cond` for a release.
         pub fn acquire(self: *Self, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!Lease {
+            // Everything between authentication and the first connection is planning.
+            if (!trace.spans.has(.pool_wait)) trace.since(.plan);
+            const began = trace.nowUs();
+            defer trace.add(.pool_wait, .none, began);
             return (try self.acquireInternal(io, true)).?;
         }
 

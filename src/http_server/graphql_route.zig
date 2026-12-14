@@ -533,6 +533,7 @@ fn handleMutationOperation(
     deadline: i64,
     read_only: bool,
 ) !void {
+    if (!read_only) routes.observed.write = true;
     // Every mutation root field in one GraphQL document becomes one NDC
     // MutationOperation in one MutationRequest -- the same all-or-nothing
     // transaction `mutation { op1 op2 }` GraphQL text already gets via

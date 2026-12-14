@@ -89,6 +89,7 @@ pub fn handle(
     if (session) |scoped| if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
         return problem(request, .too_many_requests, "rate_limit_exceeded");
 
+    if (command.kind == .command) routes.observed.write = true;
     const status = command.rest.?.status;
     const arguments = if (request.head.method == .GET)
         queryArguments(a, command, request.head.target) catch |err| switch (err) {

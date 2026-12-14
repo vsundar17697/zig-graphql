@@ -426,14 +426,39 @@ changes nothing.
 
 ## Telemetry
 
-`server.Config.observer` receives one event per request: trace id (the
-response's `x-request-id`), method, route class, registered operation name,
-status, GraphQL error count, last SQLSTATE and duration. Nothing from the
-request or the database message is included. `exportFn` runs on its own thread
-and must return within a bounded time. A slow or failing exporter never delays a
-request: the buffer (`PG_GQL_TELEMETRY_QUEUE`, 1024) drops events, counted by
+Every request has a trace id: the caller's `traceparent`, or a new one. The
+response returns it as `x-request-id`, and each statement starts with
+`/*trace_id='…'*/`, so PostgreSQL's logs and activity views name the request.
+
+**Traces.** `PG_GQL_OTLP_ENDPOINT` is a collector's full traces URL (HTTPS, or
+loopback HTTP), sent OTLP/HTTP JSON. A request is a server span, child of the
+caller's, with `authenticate`, `plan` (reading, validating, permissions and SQL),
+`pool_wait`, `sql` and `respond` under it. `sql` names the kind of statement,
+never its text. A request keeps 16 stages and counts the rest in
+`pg_gql.spans_dropped`.
+
+**Metrics** are served at `/metrics` on the management listener only:
+`PG_GQL_MANAGEMENT_PORT`, without a secret on loopback and with the admin secret
+elsewhere. Latency, response and error counts by route class, database errors by
+SQLSTATE class, statement and pool-wait latency, and pool and connection gauges.
+No label comes from a request.
+
+**Audit.** Each write, each request answered with errors and each refusal
+(401, 403, 429, 5xx) logs one `audit {…}` line: trace id, route, registered
+operation, role, `x-hasura-user-id`, tenant, whether it wrote, status, error
+count, SQLSTATE and duration. The serving thread writes it, so it is not dropped
+like an event. It goes to standard error: collect and retain it there. It records
+attempts; `errors` 0 with status 200 means the write committed.
+
+**Events.** `server.Config.observer` receives the same data per request, without
+role, user or tenant. `exportFn` runs on its own thread and must return within a
+bounded time. A slow or failing exporter or collector never delays a request: the
+buffer (`PG_GQL_TELEMETRY_QUEUE`, 1024) drops events, counted by
 `pg_gql_telemetry_events_dropped_total` and
-`pg_gql_telemetry_export_failures_total`. OpenTelemetry export is not built.
+`pg_gql_telemetry_export_failures_total`.
+
+OpenTelemetry metrics and logs are not exported: scrape `/metrics` and collect
+standard error.
 
 ## Routes and services
 

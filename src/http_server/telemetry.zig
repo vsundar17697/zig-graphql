@@ -4,6 +4,7 @@
 //! event is dropped and counted.
 
 const std = @import("std");
+const trace = @import("pg_gql").pg_wire.trace;
 const Counter = std.atomic.Value(u64);
 
 pub const Route = enum { graphql, rest, application, health, management, other };
@@ -22,6 +23,12 @@ pub const Event = struct {
     /// The last PostgreSQL error of the request.
     sqlstate: ?[5]u8,
     duration_ms: u64,
+    duration_us: u64 = 0,
+    /// Whether a mutation or command was attempted.
+    write: bool = false,
+    /// The caller's span, from its `traceparent`.
+    parent_span: ?[16]u8 = null,
+    spans: trace.Spans = .{},
 };
 
 /// `exportFn` runs on one thread of its own. It may fail or be slow, but must

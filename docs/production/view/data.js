@@ -1232,7 +1232,7 @@ const project = {
     },
     {
      "id": "G3.11",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Telemetry · B4",
      "test": "Trace auth through SQL and response. Expose protected Prometheus metrics, OpenTelemetry, query tags and audit.",
      "edge": "High cardinality, partial data, slow collector, dropped samples."
@@ -2214,6 +2214,14 @@ const project = {
    "lesson": "Probe which v2 settings the open-source build enforces before calling them parity",
    "link": "../../test/permission/controls_e2e.py",
    "id": "G3.10"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Telemetry: `telemetry_e2e.py` follows one request from the caller's `traceparent` through authentication, planning, pool wait, the SQL tagged in PostgreSQL's log and the response; errors inside a 200 carry SQLSTATE; audit lines for writes and refusals name the actor; management-only metrics keep a fixed series set under 20 roles, operations and paths; a slow then absent collector drops counted events without delaying requests; no secret, row value or query appears in any signal. OTLP traces only (metrics by Prometheus, logs on stderr); audit durability is the log collector's. Dashboards and incident drill: G6. macOS ARM64, CI not run",
+   "lesson": "Recording is per request thread; overflow is reported, not hidden",
+   "link": "../../test/http/telemetry_e2e.py",
+   "id": "G3.11"
   }
  ],
  "reference": [

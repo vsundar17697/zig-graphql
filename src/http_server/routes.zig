@@ -300,6 +300,22 @@ fn serve(
     named: Target,
     access: ?graphql_route.Access,
 ) !void {
+    pg_gql.pg_wire.trace.since(.authenticate);
+    var user: ?[]const u8 = null;
+    if (access) |scoped| {
+        if (scoped.signed_claims) |claims| {
+            if (claims.get("x-hasura-user-id")) |claim| {
+                if (claim == .string) user = claim.string;
+            }
+        } else {
+            var headers = request.iterateHeaders();
+            while (headers.next()) |header| {
+                if (std.ascii.eqlIgnoreCase(header.name, "x-hasura-user-id")) user = header.value;
+            }
+        }
+    }
+    const tenant = if (access) |scoped| if (scoped.tenant) |pinned| pinned.id else null else null;
+    observed.actor(if (access) |scoped| scoped.role.name else "admin", user, tenant);
     if (named.command) |published| return rest_route.handle(allocator, io, request, ctx, published, access);
     if (named.endpoint) |endpoint| return graphql_route.handleEndpoint(allocator, io, request, ctx, endpoint, access);
     return graphql_route.handle(allocator, io, request, ctx, access);
@@ -462,6 +478,8 @@ fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serv
 }
 
 fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
+    observed.actor("admin", null, null);
+    observed.write = true;
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -507,6 +525,26 @@ pub const Observed = struct {
     operation: []const u8 = "",
     status: u16 = 0,
     errors: u32 = 0,
+    write: bool = false,
+    parent_span: ?[16]u8 = null,
+    /// For the audit record only: never an event or a metric label.
+    role: []const u8 = "",
+    user: [128]u8 = undefined,
+    user_len: u8 = 0,
+    tenant: [64]u8 = undefined,
+    tenant_len: u8 = 0,
+
+    pub fn actor(self: *Observed, role: []const u8, user: ?[]const u8, tenant: ?[]const u8) void {
+        self.role = role;
+        if (user) |value| {
+            self.user_len = @intCast(@min(value.len, self.user.len));
+            @memcpy(self.user[0..self.user_len], value[0..self.user_len]);
+        }
+        if (tenant) |value| {
+            self.tenant_len = @intCast(@min(value.len, self.tenant.len));
+            @memcpy(self.tenant[0..self.tenant_len], value[0..self.tenant_len]);
+        }
+    }
 };
 pub threadlocal var observed: Observed = .{};
 
@@ -515,7 +553,11 @@ pub fn beginRequest(io: std.Io, head: []const u8) void {
     observed = .{};
     var headers = std.http.HeaderIterator.init(head);
     const inherited = while (headers.next()) |header| {
-        if (std.ascii.eqlIgnoreCase(header.name, "traceparent")) break traceId(header.value);
+        if (std.ascii.eqlIgnoreCase(header.name, "traceparent")) {
+            const found = traceId(header.value);
+            if (found != null) observed.parent_span = header.value[36..52].*;
+            break found;
+        }
     } else null;
     if (inherited) |value| {
         request_id = value.*;

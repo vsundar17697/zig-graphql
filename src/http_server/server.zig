@@ -64,8 +64,8 @@ pub const Config = struct {
         "DEV_MODE",                  "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",
         "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",       "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",       "JWT_HS256_KEY",             "JWT_ISSUER",                       "JWT_JWKS_FILE",
         "JWT_JWKS_REFRESH_SECONDS",  "JWT_JWKS_URL",       "LISTEN_HOST",                "LISTEN_PORT",        "MANAGEMENT_HOST",           "MANAGEMENT_PORT",                  "MAX_RESULT_BYTES",
-        "MAX_ROWS",                  "METADATA_FILE",      "POOL_SIZE",                  "POOL_WAIT_MS",       "REQUEST_TIMEOUT_MS",        "SCHEMA_FILE",                      "TELEMETRY_QUEUE",
-        "TENANCY_PATH",              "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
+        "MAX_ROWS",                  "METADATA_FILE",      "OTLP_ENDPOINT",              "POOL_SIZE",          "POOL_WAIT_MS",              "REQUEST_TIMEOUT_MS",               "SCHEMA_FILE",
+        "TELEMETRY_QUEUE",           "TENANCY_PATH",       "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -167,6 +167,7 @@ pub const Server = struct {
     management_listener: ?std.Io.net.Server = null,
     queue: ConnectionQueue = undefined,
     events: telemetry.Buffer = undefined,
+    collector: ?@import("otlp.zig").Collector = null,
     exporting: ?std.Thread = null,
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
@@ -415,7 +416,14 @@ pub const Server = struct {
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try @import("listener.zig").listen(address);
         self.queue = .init(try a.alloc(std.Io.net.Stream, queue_capacity));
-        if (app.observer) |observer| {
+        var observed_by = app.observer;
+        if (app.get("PG_GQL_OTLP_ENDPOINT")) |url| {
+            // Spans name operations and errors: not for the open network.
+            if (!@import("outbound.zig").secure(url)) return error.InsecureOtlpEndpoint;
+            self.collector = .{ .allocator = self.allocator, .url = try a.dupe(u8, url), .next = app.observer };
+            observed_by = self.collector.?.observer();
+        }
+        if (observed_by) |observer| {
             self.events = .{
                 .observer = observer,
                 .events = try a.alloc(Event, try app.positive(u16, "PG_GQL_TELEMETRY_QUEUE", 1024)),
@@ -686,9 +694,36 @@ fn exportWorker(self: *Server) void {
     self.events.run(threaded.io());
 }
 
-fn record(self: *Server, io: std.Io, method: std.http.Method, started: i64) void {
-    if (self.exporting == null) return;
-    self.events.record(io, .{
+/// Who asked for what, for every write, refusal and failed request. Written
+/// by the request's own thread, so unlike an event it cannot be dropped.
+fn audit(event: *const Event) void {
+    const seen = &routes.observed;
+    const refused = event.status == 401 or event.status == 403 or event.status == 429 or event.status >= 500;
+    if (!event.write and event.errors == 0 and !refused) return;
+    if (event.route == .health) return;
+    var buffer: [1024]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    std.json.Stringify.value(.{
+        .trace_id = @as([]const u8, &event.trace_id),
+        .route = event.route,
+        .operation = event.operation,
+        .role = if (seen.role.len == 0) null else seen.role,
+        .user = if (seen.user_len == 0) null else seen.user[0..seen.user_len],
+        .tenant = if (seen.tenant_len == 0) null else seen.tenant[0..seen.tenant_len],
+        .write = event.write,
+        .status = event.status,
+        .errors = event.errors,
+        .sqlstate = if (event.sqlstate) |*state| @as([]const u8, state) else null,
+        .duration_ms = event.duration_ms,
+    }, .{}, &writer) catch return;
+    std.log.info("audit {s}", .{writer.buffered()});
+}
+
+fn record(self: *Server, io: std.Io, method: std.http.Method) void {
+    const spans = &pg_gql.pg_wire.trace.spans;
+    if (spans.has(.sql)) pg_gql.pg_wire.trace.since(.respond);
+    const duration_us = pg_gql.pg_wire.trace.nowUs() -| spans.started_us;
+    const event: Event = .{
         .trace_id = pg_gql.pg_wire.trace.id()[0..32].*,
         .method = method,
         .route = routes.observed.route,
@@ -696,8 +731,15 @@ fn record(self: *Server, io: std.Io, method: std.http.Method, started: i64) void
         .status = routes.observed.status,
         .errors = routes.observed.errors,
         .sqlstate = pg_gql.pg_wire.trace.sqlstate(),
-        .duration_ms = @intCast(pg_gql.pg_wire.monotonicMs() - started),
-    });
+        .duration_ms = duration_us / std.time.us_per_ms,
+        .duration_us = duration_us,
+        .write = routes.observed.write,
+        .parent_span = routes.observed.parent_span,
+        .spans = spans.*,
+    };
+    self.metrics.observe(&event);
+    audit(&event);
+    if (self.exporting != null) self.events.record(io, event);
 }
 
 fn connectionWorker(self: *Server) void {
@@ -775,8 +817,7 @@ fn handleConnection(
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
         routes.beginRequest(io, request.head_buffer);
         const method = request.head.method;
-        const started = pg_gql.pg_wire.monotonicMs();
-        defer record(self, io, method, started);
+        defer record(self, io, method);
         if (index + 1 == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;

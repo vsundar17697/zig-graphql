@@ -229,10 +229,12 @@ pub const Connection = struct {
         defer scratch.deinit();
         const sa = scratch.allocator();
 
-        const sql_z = try sa.dupeSentinel(u8, sql, 0);
+        const sql_z = try tagged(sa, sql);
         const values = try encodeParams(sa, params);
 
         try self.checkDeadline();
+        const began = trace.nowUs();
+        defer trace.add(.sql, trace.verbOf(sql), began);
         return self.collectResult(try self.receive(c.PQsendQueryParams(
             self.pg,
             sql_z.ptr,
@@ -312,19 +314,21 @@ pub const Connection = struct {
     /// a documented contract, chosen over named statements because it needs
     /// no cache keying, no DEALLOCATE cleanup, and no invalidation policy.
     pub fn prepare(self: *Connection, sql: []const u8) Error!Prepared {
-        const sql_z = try self.allocator.dupeSentinel(u8, sql, 0);
-        defer self.allocator.free(sql_z);
+        var scratch = std.heap.ArenaAllocator.init(self.allocator);
+        defer scratch.deinit();
+        const sql_z = try tagged(scratch.allocator(), sql);
 
         try self.checkDeadline();
         const maybe_res = try self.receive(c.PQsendPrepare(self.pg, "", sql_z.ptr, 0, null));
         const res = maybe_res orelse return self.transportFailure();
         defer c.PQclear(res);
         if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) return self.resultFailure(res);
-        return .{ .conn = self };
+        return .{ .conn = self, .verb = trace.verbOf(sql) };
     }
 
     pub const Prepared = struct {
         conn: *Connection,
+        verb: trace.Verb,
 
         /// Executes the prepared statement with these parameter bindings.
         /// Same result contract as `Connection.query`.
@@ -335,6 +339,8 @@ pub const Connection = struct {
 
             const values = try encodeParams(sa, params);
             try self.conn.checkDeadline();
+            const began = trace.nowUs();
+            defer trace.add(.sql, self.verb, began);
             return self.conn.collectResult(try self.conn.receive(c.PQsendQueryPrepared(
                 self.conn.pg,
                 "", // the unnamed statement `prepare` parsed
@@ -478,6 +484,13 @@ pub const Connection = struct {
         return Error.ConnectionLost;
     }
 };
+
+/// The statement as PostgreSQL logs it, naming the request that sent it. The
+/// id is 32 hex digits, so it cannot end the comment.
+fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![:0]const u8 {
+    if (std.mem.eql(u8, trace.id(), "-")) return scratch.dupeSentinel(u8, sql, 0);
+    return std.fmt.allocPrintSentinel(scratch, "/*trace_id='{s}'*/ {s}", .{ trace.id(), sql }, 0);
+}
 
 /// libpq wants each text param as a NUL-terminated C string, which
 /// []const u8 slices don't carry; everything lands in `scratch`.
