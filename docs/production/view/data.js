@@ -2354,7 +2354,7 @@ const project = {
   {
    "date": "2026-12-14",
    "kind": "Evidence",
-   "finding": "Input validation webhooks: `validation_compare.py` sends 25 requests to v2 and pg-gql and both make the same 27 calls (insert, nested, upsert, update, update_many, delete, by primary key, two roots, forwarded and static headers) and give the same answers and rows, including refusal, 500, non-JSON and timeout; unit tests cover composed roles, refusal inside a command, unsafe addresses, reserved variables and the importer. Differences: the URL must be https or loopback and stated, not templated. Not run on Linux",
+   "finding": "Input validation webhooks: `validation_compare.py` sends 25 requests to v2 and pg-gql and both make the same 27 calls (insert, nested, upsert, update, update_many, delete, by primary key, two roots, forwarded and static headers) and give the same answers and rows, including refusal, 500, non-JSON and timeout; unit tests cover composed roles, refusal inside a command, unsafe addresses, reserved variables and the importer. Differences: the URL must be https or loopback and stated, not templated. Not run on Linux. At 101c3a3: 30 suites and `verify-clean.sh` pass",
    "lesson": "v2's payload is the contract; recording the real engine's calls settled it without guessing.",
    "link": "../../test/mutation/validation_compare.py",
    "id": "G3.07"

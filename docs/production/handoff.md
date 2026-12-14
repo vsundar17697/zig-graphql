@@ -6,7 +6,7 @@
 
 **Blockers.** Push not authorized (CI). G0.06, and with it G0.09, needs permission to fetch Todo (learn-graphql da7eeb0) and UW Flow (fa9f11d) sources.
 
-**Next action.** G3.14: a 24-hour run is in `zig-out/soak` (started 14 Dec 13:59); pass means `report.json` has `passed: true`, then record it. It still needs an incident owner named by the user. G3.13 needs only the SQL editor (a loopback runner writes and runs a migration with the DDL role). G3.07 lacks validation webhooks, logical-model permission import and UW Flow. G3.06 needs permission to pull PostGIS. G2 exit and G2.06 need Todo.
+**Next action.** G3.14: a 24-hour run is in `zig-out/soak` (started 14 Dec 13:59); pass means `report.json` has `passed: true`, then record it. It still needs an incident owner named by the user. G3.13 needs only the SQL editor (a loopback runner writes and runs a migration with the DDL role). G3.07 lacks only UW Flow (G0.09); webhooks and logical-model permissions passed at 101c3a3. G3.06 needs permission to pull PostGIS. G2 exit and G2.06 need Todo.
 
 **Verify.** Commit first. `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; every `test/**/*_e2e.py`, `*_compare.py`, `query_calls.py`, `replay.py` and `tenants.py` (list in `.github/workflows/ci.yml`); `npm --prefix console test`.
 
