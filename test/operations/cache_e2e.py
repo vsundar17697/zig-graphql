@@ -181,14 +181,23 @@ def main():
         assert bodies(first(visible)) == ["third"]
         psql("UPDATE note SET body = 'fourth' WHERE id = 1")
         assert bodies(first(visible)) == ["third"]
-        operator = replicas[0][2]
-        status, current = operator()
-        assert status == 200, current
-        status, answer = operator({"expected": current["revision"], "metadata": metadata(["id"])})
-        assert status == 200, answer
-        assert first(visible)["errors"], "the hidden column"
-        operator({"expected": operator()[1]["revision"], "metadata": metadata(["id", "owner", "body"])})
-        assert bodies(first(visible)) == ["fourth"]
+        assert bodies(second(visible)) == ["fourth"]
+        psql("UPDATE note SET body = 'fifth' WHERE id = 1")
+
+        def activate(columns):
+            for _, _, operator, _ in replicas:
+                status, current = operator()
+                assert status == 200, current
+                status, answer = operator({"expected": current["revision"], "metadata": metadata(columns)})
+                assert status == 200, answer
+
+        activate(["id"])
+        assert first(visible)["errors"] and second(visible)["errors"], "the hidden column"
+        activate(["id", "owner", "body"])
+        assert bodies(first(visible)) == ["fifth"] and bodies(second(visible)) == ["fifth"]
+        # A replica that lost its cache reads afresh.
+        psql("UPDATE note SET body = 'fourth' WHERE id = 1")
+        assert bodies(first(visible)) == ["fifth"] and bodies(serve()[0](visible)) == ["fourth"]
 
         # The hook's answer is used again only as long as it says.
         ask_hook = [serve(PG_GQL_AUTH_HOOK=f"http://127.0.0.1:{server.server_port}/auth") for _ in range(2)]
