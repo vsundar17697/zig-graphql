@@ -35,7 +35,7 @@ export interface CollectionModel {
   pkColumns: InputFieldModel[]
   insert: { mutation: string; fields: InputFieldModel[] } | null
   update: { mutation: string; setFields: InputFieldModel[] } | null
-  delete: { mutation: string } | null
+  delete: { mutation: string; args: string[] } | null
 }
 
 function scalarColumns(type: TypeInfo | undefined): ColumnModel[] {
@@ -45,7 +45,10 @@ function scalarColumns(type: TypeInfo | undefined): ColumnModel[] {
 }
 
 function inputFields(schema: SchemaModel, typeName: string): InputFieldModel[] {
-  return (schema.types.get(typeName)?.inputFields ?? []).map((f) => ({
+  const scalars = (schema.types.get(typeName)?.inputFields ?? []).filter(
+    (f) => f.type.baseKind === "SCALAR" || f.type.baseKind === "ENUM",
+  )
+  return scalars.map((f) => ({
     name: f.name,
     scalarType: f.type.baseType,
     required: f.type.display.endsWith("!"),
@@ -68,6 +71,7 @@ export function deriveCollections(schema: SchemaModel): CollectionModel[] {
       const insertMutation = schema.mutationFields.find((field) => field.name === insertName)
       const updateName = `update_${typeName}_by_pk`
       const deleteName = `delete_${typeName}_by_pk`
+      const deleteMutation = schema.mutationFields.find((field) => field.name === deleteName)
 
       return {
         name: f.name,
@@ -86,37 +90,9 @@ export function deriveCollections(schema: SchemaModel): CollectionModel[] {
           mutationNames.has(updateName) && pkColumns.length > 0 && setFields.length > 0
             ? { mutation: updateName, setFields }
             : null,
-        delete:
-          mutationNames.has(deleteName) && pkColumns.length > 0 ? { mutation: deleteName } : null,
+        delete: deleteMutation
+          ? { mutation: deleteName, args: deleteMutation.args.map((arg) => `${arg.name}: ${arg.type.display}`) }
+          : null,
       }
     })
-}
-
-/** Parses one form string into the JSON value the scalar type wants.
- * Throws with a field-specific message so forms can surface it directly. */
-export function coerceScalar(field: InputFieldModel, raw: string): unknown {
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) {
-    if (field.required) throw new Error(`${field.name} is required`)
-    return null
-  }
-  switch (field.scalarType) {
-    case "Int": {
-      const n = Number(trimmed)
-      if (!Number.isInteger(n)) throw new Error(`${field.name} must be an integer`)
-      return n
-    }
-    case "Float": {
-      const n = Number(trimmed)
-      if (!Number.isFinite(n)) throw new Error(`${field.name} must be a number`)
-      return n
-    }
-    case "Boolean": {
-      if (trimmed === "true") return true
-      if (trimmed === "false") return false
-      throw new Error(`${field.name} must be true or false`)
-    }
-    default:
-      return raw
-  }
 }

@@ -145,6 +145,46 @@ def main():
         assert not reads_done()
         cli("revert", url, "f" * 64, "--expect", start["revision"], expect=2)
 
+        # No browser manages revisions on this server, listed origin or not.
+        def ask(address, method, origin, **headers):
+            request = urllib.request.Request(address + "/revision", method=method, headers={"Origin": origin, **headers})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return response.status, response.headers
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code, error.headers
+
+        secret = {"x-hasura-admin-secret": key}
+        assert ask(url, "GET", "http://localhost:5173", **secret)[0] == 401
+        assert ask(url, "OPTIONS", "http://localhost:5173")[0] == 401
+
+        # The console an operator names does, with the secret, from this machine only.
+        local_public, local_management = free_port(), free_port()
+        developer = subprocess.Popen(
+            [server], env=dict(base, PG_GQL_METADATA_FILE=str(write("local.json", project("id"))),
+                               PG_GQL_LISTEN_PORT=local_public, PG_GQL_MANAGEMENT_PORT=local_management,
+                               PG_GQL_CONSOLE_ORIGIN="http://localhost:5173"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        scope.callback(developer.wait, timeout=10)
+        scope.callback(developer.terminate)
+        local = "http://127.0.0.1:" + local_management
+        wait(lambda: developer.poll() is None and http_ok("http://127.0.0.1:" + local_public + "/readyz"), "console server")
+        status, headers = ask(local, "OPTIONS", "http://localhost:5173")
+        assert status == 204 and headers["access-control-allow-origin"] == "http://localhost:5173", (status, headers)
+        assert "x-hasura-admin-secret" in headers["access-control-allow-headers"], headers
+        status, headers = ask(local, "GET", "http://localhost:5173", **secret)
+        assert status == 200 and headers["access-control-allow-origin"] == "http://localhost:5173", (status, headers)
+        assert ask(local, "GET", "http://elsewhere.test", **secret)[0] == 403
+        assert ask(local, "GET", "http://localhost:5173")[0] == 401
+        assert ask(local, "GET", "http://localhost:5173", Host="rebound.test", **secret)[0] == 403
+        exposed = subprocess.run(
+            [server], env=dict(base, PG_GQL_METADATA_FILE=str(directory / "local.json"), PG_GQL_LISTEN_PORT=free_port(),
+                               PG_GQL_MANAGEMENT_PORT=free_port(), PG_GQL_MANAGEMENT_HOST="0.0.0.0",
+                               PG_GQL_CONSOLE_ORIGIN="http://localhost:5173"),
+            capture_output=True, text=True, timeout=60)
+        assert exposed.returncode != 0 and "ConsoleOriginRequiresLoopback" in exposed.stderr, exposed.stderr[:600]
+
         # Only the operator, only over a channel that keeps the secret.
         cli("apply", url, second, "--expect", start["revision"], expect=2, secret="wrong")
         cli("status", url, expect=1, secret=None)

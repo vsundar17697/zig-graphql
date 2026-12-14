@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react"
 import { GraphQLClient } from "@/lib/graphql/client"
+import { anonymous, identityHeaders, type Identity } from "@/lib/graphql/identity"
 import { fetchSchema, type SchemaModel } from "@/lib/graphql/introspection"
 
 const ENDPOINT_STORAGE_KEY = "pg-gql-console.endpoint"
@@ -22,6 +23,10 @@ export type SchemaState =
 interface ConnectionValue {
   endpoint: string
   setEndpoint: (endpoint: string) => void
+  identity: Identity
+  setIdentity: (identity: Identity) => void
+  /** Changes with the endpoint or the identity: remount on it to drop what was fetched. */
+  connectionKey: string
   client: GraphQLClient
   schemaState: SchemaState
   /** Re-runs introspection against the current endpoint. */
@@ -34,8 +39,21 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const [endpoint, setEndpointState] = useState(
     () => localStorage.getItem(ENDPOINT_STORAGE_KEY) ?? DEFAULT_ENDPOINT,
   )
-  const [schemaState, setSchemaState] = useState<SchemaState>({ status: "loading" })
-  const client = useMemo(() => new GraphQLClient(endpoint), [endpoint])
+  const [identity, setIdentity] = useState<Identity>(anonymous)
+  const client = useMemo(
+    () => new GraphQLClient(endpoint, identityHeaders(identity)),
+    [endpoint, identity],
+  )
+  // A schema belongs to the client that fetched it: another one sees "loading",
+  // never what the last identity saw.
+  const [fetched, setFetched] = useState<{ client: GraphQLClient; state: SchemaState } | null>(null)
+  const schemaState = useMemo<SchemaState>(
+    () => (fetched?.client === client ? fetched.state : { status: "loading" }),
+    [fetched, client],
+  )
+  const [generation, setGeneration] = useState<{ client: GraphQLClient; count: number }>({ client, count: 0 })
+  if (generation.client !== client) setGeneration({ client, count: generation.count + 1 })
+  const connectionKey = String(generation.count)
 
   const setEndpoint = useCallback((next: string) => {
     localStorage.setItem(ENDPOINT_STORAGE_KEY, next)
@@ -49,14 +67,14 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController()
     abortRef.current = controller
 
-    setSchemaState({ status: "loading" })
+    setFetched({ client, state: { status: "loading" } })
     fetchSchema(client, controller.signal)
-      .then((schema) => setSchemaState({ status: "ready", schema }))
+      .then((schema) => setFetched({ client, state: { status: "ready", schema } }))
       .catch((err) => {
         if (controller.signal.aborted) return
-        setSchemaState({
-          status: "error",
-          message: err instanceof Error ? err.message : String(err),
+        setFetched({
+          client,
+          state: { status: "error", message: err instanceof Error ? err.message : String(err) },
         })
       })
   }, [client])
@@ -67,8 +85,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   }, [refreshSchema])
 
   const value = useMemo(
-    () => ({ endpoint, setEndpoint, client, schemaState, refreshSchema }),
-    [endpoint, setEndpoint, client, schemaState, refreshSchema],
+    () => ({ endpoint, setEndpoint, identity, setIdentity, connectionKey, client, schemaState, refreshSchema }),
+    [endpoint, setEndpoint, identity, connectionKey, client, schemaState, refreshSchema],
   )
 
   return <ConnectionContext.Provider value={value}>{children}</ConnectionContext.Provider>

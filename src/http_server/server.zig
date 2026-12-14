@@ -59,13 +59,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",              "ADMIN_SECRETS",      "AUTH_HOOK",                  "AUTH_HOOK_MODE",     "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS",       "DB_HOST",
-        "DB_NAME",                   "DB_PASSWORD",        "DB_PORT",                    "DB_SSLMODE",         "DB_SSLROOTCERT",            "DB_STATEMENT_TIMEOUT_MS",          "DB_USER",
-        "DEV_MODE",                  "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",
-        "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",       "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",       "JWT_HS256_KEY",             "JWT_ISSUER",                       "JWT_JWKS_FILE",
-        "JWT_JWKS_REFRESH_SECONDS",  "JWT_JWKS_URL",       "LISTEN_HOST",                "LISTEN_PORT",        "MANAGEMENT_HOST",           "MANAGEMENT_PORT",                  "MAX_RESULT_BYTES",
-        "MAX_ROWS",                  "METADATA_FILE",      "OTLP_ENDPOINT",              "POOL_SIZE",          "POOL_WAIT_MS",              "REQUEST_TIMEOUT_MS",               "SCHEMA_FILE",
-        "TELEMETRY_QUEUE",           "TENANCY_PATH",       "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",               "ADMIN_SECRETS",      "AUTH_HOOK",          "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",                   "CORS_ORIGINS",             "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                    "DB_PASSWORD",        "DB_PORT",            "DB_SSLMODE",                "DB_SSLROOTCERT",                   "DB_STATEMENT_TIMEOUT_MS",  "DB_USER",                    "DEV_MODE",
+        "EXPORT_ENUM_TABLES",         "EXPORT_FUNCTIONS",   "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
+        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",       "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "LISTEN_HOST",
+        "LISTEN_PORT",                "MANAGEMENT_HOST",    "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",          "MAX_ROWS",                         "METADATA_FILE",            "OTLP_ENDPOINT",              "POOL_SIZE",
+        "POOL_WAIT_MS",               "REQUEST_TIMEOUT_MS", "SCHEMA_FILE",        "TELEMETRY_QUEUE",           "TENANCY_PATH",                     "TRACKED_TABLES",           "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -162,6 +161,8 @@ pub const Server = struct {
     tenancy: pg_gql.engine.Tenancy = undefined,
     context: routes.ServerContext = undefined,
     management_context: routes.ServerContext = undefined,
+    /// The one browser origin that may manage revisions; empty for none.
+    console_origin: []const u8 = "",
     services_started: usize = 0,
     listener: ?std.Io.net.Server = null,
     management_listener: ?std.Io.net.Server = null,
@@ -281,6 +282,13 @@ pub const Server = struct {
             null;
         const management_host = app.getOr("PG_GQL_MANAGEMENT_HOST", "127.0.0.1");
         const management_loopback = startup_policy.isLoopbackHost(management_host);
+        const console_origin = app.getOr("PG_GQL_CONSOLE_ORIGIN", "");
+        if (console_origin.len != 0) {
+            try startup_policy.checkCorsOrigins(console_origin);
+            if (std.mem.indexOfScalar(u8, console_origin, ',') != null) return error.InvalidCorsOrigin;
+            if (management_port == null or !management_loopback or admin_secret == null)
+                return error.ConsoleOriginRequiresLoopbackManagementAndSecret;
+        }
         if (management_port != null and !management_loopback and admin_secret == null)
             return error.ManagementListenerRequiresAdminSecret;
 
@@ -390,6 +398,7 @@ pub const Server = struct {
         self.revisions = .{ .current = generation };
         published = true;
         errdefer self.revisions.deinit();
+        self.console_origin = try a.dupe(u8, console_origin);
         self.management_context = self.context;
         self.management_context.surface = .management;
         self.management_context.open_metrics = management_loopback;
@@ -841,7 +850,18 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     const target = request.head.target;
     if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
         std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations")))
+    {
+        // A browser manages revisions only from the console an operator named.
+        if (self.console_origin.len != 0) {
+            var console = ctx.*;
+            console.cors_origins = self.console_origin;
+            // Also refuses a Host that is not this machine.
+            console.dev_mode = false;
+            if (!routes.loopbackHost(request)) return routes.respondJson(request, "{\"error\":\"host not allowed\"}", .forbidden);
+            if (try routes.screenOrigin(request, &console)) return;
+        }
         return @import("revision_route.zig").handle(self, io, request);
+    }
     const generation = self.revisions.pin(io);
     defer self.revisions.unpin(io, generation);
     var pinned = ctx.*;

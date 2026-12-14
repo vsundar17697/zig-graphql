@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useConnection } from "@/features/connection/connection-context"
 import { TransportError } from "@/lib/graphql/types"
 import type { CollectionModel } from "./collection-model"
+import { rowsQuery } from "./values"
 
 export type Row = Record<string, unknown>
 
@@ -11,8 +12,7 @@ export type RowsState =
   | { status: "ready"; rows: Row[]; total: number | null }
 
 /**
- * One page of a collection, ordered by primary key (falling back to the
- * first column) so pagination is deterministic. Total row count rides along
+ * One page of a collection (see `rowsQuery` for its order). Total row count rides along
  * from the aggregate root field when the schema exposes one. Refetches on
  * collection/page change; `refresh` is for after mutations.
  */
@@ -26,21 +26,11 @@ export function useCollectionRows(collection: CollectionModel, page: number, pag
     const controller = new AbortController()
     abortRef.current = controller
 
-    const orderColumn = collection.pkColumns[0]?.name ?? collection.columns[0]?.name
-    const orderArg = orderColumn ? `, order_by: [{ ${orderColumn}: asc }]` : ""
-    const columns = collection.columns.map((c) => c.name).join("\n      ")
-    const aggregate = collection.aggregateField
-      ? `\n  total: ${collection.aggregateField} { count }`
-      : ""
-    const query = `query BrowseRows($limit: Int, $offset: Int) {
-  rows: ${collection.name}(limit: $limit, offset: $offset${orderArg}) {
-      ${columns}
-  }${aggregate}
-}`
+    const query = rowsQuery(collection)
 
     setState({ status: "loading" })
     client
-      .execute<{ rows: Row[]; total?: { count: number } }>({
+      .execute<{ rows: Row[]; total?: { aggregate: { count: number } } }>({
         query,
         variables: { limit: pageSize, offset: page * pageSize },
         signal: controller.signal,
@@ -57,7 +47,7 @@ export function useCollectionRows(collection: CollectionModel, page: number, pag
         setState({
           status: "ready",
           rows: response.data.rows,
-          total: response.data.total?.count ?? null,
+          total: response.data.total?.aggregate.count ?? null,
         })
       })
       .catch((err) => {

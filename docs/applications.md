@@ -510,6 +510,11 @@ metadata replaces the old without a restart. Read the active revision:
 curl -H "x-hasura-admin-secret: $PG_GQL_ADMIN_SECRET" http://127.0.0.1:$PG_GQL_MANAGEMENT_PORT/revision
 ```
 
+Browsers are refused here. To use the console's Access tab, name its origin in
+`PG_GQL_CONSOLE_ORIGIN`; the management listener must then be on loopback, and
+the console still sends the admin secret. Reach a remote server's through a
+tunnel.
+
 `POST /revision` with `{"expected": "<revision>", "metadata": {...}}` compiles
 the metadata against the database as it is now. It activates it only if
 `expected` still names the active revision.

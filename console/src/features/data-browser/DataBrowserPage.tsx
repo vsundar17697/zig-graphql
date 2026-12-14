@@ -17,6 +17,7 @@ import { useConnection } from "@/features/connection/connection-context"
 import { deriveCollections, type CollectionModel } from "./collection-model"
 import { useCollectionRows, type Row } from "./use-collection-rows"
 import { RowFormDialog } from "./RowFormDialog"
+import { toText } from "./values"
 
 const PAGE_SIZE = 25
 
@@ -46,8 +47,8 @@ export function DataBrowserPage() {
   const selected = collections.find((c) => c.name === selectedName) ?? collections[0] ?? null
 
   return (
-    <div className="grid h-full grid-cols-[220px_minmax(0,1fr)]">
-      <aside className="min-h-0 border-r">
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[10rem_minmax(0,1fr)] md:grid-cols-[220px_minmax(0,1fr)] md:grid-rows-1">
+      <aside className="min-h-0 border-b md:border-r md:border-b-0">
         <ScrollArea className="h-full">
           <div className="p-3">
             <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -86,6 +87,10 @@ function CollectionGrid({ collection }: { collection: CollectionModel }) {
   const { state, refresh } = useCollectionRows(collection, page, PAGE_SIZE)
   const [insertOpen, setInsertOpen] = useState(false)
   const [editingRow, setEditingRow] = useState<Row | null>(null)
+
+  const nullable = new Set(
+    collection.columns.filter((c) => !c.displayType.endsWith("!")).map((c) => c.name),
+  )
 
   const pkArgs = (row: Row) =>
     Object.fromEntries(collection.pkColumns.map((pk) => [pk.name, row[pk.name]]))
@@ -135,10 +140,10 @@ function CollectionGrid({ collection }: { collection: CollectionModel }) {
     if (!window.confirm(`Delete the ${collection.typeName} row with ${label}?`)) return
     const failure = await runMutation(
       `deleted from ${collection.name}`,
-      `mutation Delete($pk: ${collection.typeName}_pk_columns_input!) {
-  ${collection.delete!.mutation}(pk_columns: $pk) { ${returning} }
+      `mutation Delete(${collection.delete!.args.map((arg) => `$${arg}`).join(", ")}) {
+  ${collection.delete!.mutation}(${Object.keys(pk).map((name) => `${name}: $${name}`).join(", ")}) { ${returning} }
 }`,
-      { pk },
+      pk,
     )
     if (failure) toast.error(failure)
   }
@@ -202,6 +207,7 @@ function CollectionGrid({ collection }: { collection: CollectionModel }) {
           title={`Insert into ${collection.name}`}
           fields={collection.insert.fields}
           submitLabel="Insert"
+          nullable={nullable}
           onSubmit={({ values }) => insertRow(values)}
         />
       )}
@@ -218,12 +224,18 @@ function CollectionGrid({ collection }: { collection: CollectionModel }) {
           fields={collection.update.setFields}
           initialValues={editingRow ?? undefined}
           submitLabel="Save changes"
+          nullable={nullable}
           onSubmit={({ values }) => updateRow(editingRow!, values)}
         />
       )}
     </section>
   )
 }
+
+const rowKey = (collection: CollectionModel, row: Row, index: number) =>
+  collection.pkColumns.length
+    ? JSON.stringify(collection.pkColumns.map((pk) => row[pk.name]))
+    : index
 
 function GridBody({
   collection,
@@ -280,13 +292,15 @@ function GridBody({
           </TableRow>
         )}
         {state.rows.map((row, i) => (
-          <TableRow key={i}>
+          <TableRow key={rowKey(collection, row, i)}>
             {collection.columns.map((c) => (
               <TableCell key={c.name} className="font-mono text-xs">
                 {row[c.name] === null ? (
                   <span className="italic text-muted-foreground">null</span>
+                ) : row[c.name] === "" ? (
+                  <span className="italic text-muted-foreground">empty</span>
                 ) : (
-                  String(row[c.name])
+                  toText(row[c.name])
                 )}
               </TableCell>
             ))}

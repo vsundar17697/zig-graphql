@@ -21,7 +21,7 @@ zig build test-integration --summary all
 ./scripts/app-test.sh
 python3 test/integration/snapshot_e2e.py
 ./scripts/tls-test.sh
-(cd console && npm ci --offline --no-audit --no-fund && npm run build && npm run lint)
+(cd console && npm ci --offline --no-audit --no-fund && npm test && npm run build && npm run lint)
 python3 docs/production/build_view.py
 git diff --exit-code --stat
 echo "CLEAN CHECKOUT PASSED"

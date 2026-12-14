@@ -94,10 +94,10 @@ const capabilities_json =
     \\{"query":{"variables":{},"aggregates":{},"explain":null,"exists":{"nested_collections":null,"named_scopes":null,"unrelated":{},"nested_scalar_collections":null},"nested_fields":{"filter_by":null,"order_by":null,"aggregates":null,"nested_collections":null}},"mutation":{"transactional":{},"explain":null},"relationships":{"relation_comparisons":{},"order_by_aggregate":null,"nested":null},"relational_query":null,"relational_mutation":null}
 ;
 
-pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
-    const target = request.head.target;
+/// Applies the origin and dev-host rules and answers a preflight. True when the
+/// request has been answered.
+pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext) !bool {
     const method = request.head.method;
-
     var origin: ?[]const u8 = null;
     var host: ?[]const u8 = null;
     var request_headers = request.iterateHeaders();
@@ -108,32 +108,60 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             &host
         else
             continue;
-        if (slot.* != null) return respondJson(request, "{\"error\":\"duplicate header\"}", .bad_request);
+        if (slot.* != null) return refuse(request, "{\"error\":\"duplicate header\"}", .bad_request);
         slot.* = header.value;
     }
     // Without credentials, a rebound DNS name must not reach the dev server.
     if (ctx.dev_mode) {
         const name = startup_policy.authorityHost(host orelse "") orelse "";
         if (name.len == 0 or !startup_policy.isLoopbackHost(name))
-            return respondJson(request, "{\"error\":\"host not allowed\"}", .forbidden);
+            return refuse(request, "{\"error\":\"host not allowed\"}", .forbidden);
     }
     if (origin) |value| {
         if (!startup_policy.originAllowed(value, ctx.cors_origins, ctx.dev_mode))
-            return respondJson(request, "{\"error\":\"origin not allowed\"}", .forbidden);
+            return refuse(request, "{\"error\":\"origin not allowed\"}", .forbidden);
         // Copied: header memory is invalid once the body has been read.
         @memcpy(cors_buffer[0..value.len], value);
         cors_origin = cors_buffer[0..value.len];
     }
 
     if (method == .OPTIONS) {
-        return respond(request, "", .{
+        try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
                 .{ .name = "access-control-allow-methods", .value = if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
                 .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
             },
         });
+        return true;
     }
+    return false;
+}
+
+/// Whether the request names this machine, so a rebound DNS name does not.
+pub fn loopbackHost(request: *const std.http.Server.Request) bool {
+    var headers = request.iterateHeaders();
+    var found = false;
+    while (headers.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "host")) continue;
+        if (found) return false;
+        const name = startup_policy.authorityHost(header.value) orelse return false;
+        if (!startup_policy.isLoopbackHost(name)) return false;
+        found = true;
+    }
+    return found;
+}
+
+fn refuse(request: *std.http.Server.Request, body: []const u8, status: std.http.Status) !bool {
+    try respondJson(request, body, status);
+    return true;
+}
+
+pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
+    const target = request.head.target;
+    const method = request.head.method;
+
+    if (try screenOrigin(request, ctx)) return;
 
     if (method == .GET and (std.mem.eql(u8, target, "/healthz") or std.mem.eql(u8, target, "/readyz"))) observed.route = .health;
     if (method == .GET and std.mem.eql(u8, target, "/healthz")) {

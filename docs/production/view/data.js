@@ -1246,7 +1246,7 @@ const project = {
     },
     {
      "id": "G3.13",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Native console · C3",
      "test": "Explorer, data grid, SQL and policy edit produce the CLI digest. Test keyboard and narrow screens.",
      "edge": "Composite paging, large integers, blank vs null, role switch."
@@ -2230,6 +2230,14 @@ const project = {
    "lesson": "Run administration under a DDL role, the server without one",
    "link": "../../test/cli/migrations_e2e.py",
    "id": "G3.12"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Console (part): unit tests for exact numbers, null/blank/default, whole-key paging and grant editing; in the built-in browser against a disposable database: bigint keys past 2^53 kept, composite delete and page boundary, role switch showing no earlier columns, keyboard open/close, 375px width, and a permission edit whose revision the CLI reproduced after revert. The data browser had stopped working against the v2-shaped count and delete; fixed. Browsers reach `/revision` only with `PG_GQL_CONSOLE_ORIGIN` on a loopback listener. Missing: the SQL editor. Browser steps were driven by hand, not in CI",
+   "lesson": "Never run DDL from the server; a SQL editor needs a local migration runner",
+   "link": "../../console/test/values.test.ts",
+   "id": "G3.13"
   }
  ],
  "reference": [

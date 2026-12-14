@@ -95,7 +95,8 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     }
     // Without a secret there is no one to authorize, so there is no route.
     const secret = server.context.admin_secret orelse return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
-    if (browser or credentials.authorization != null or !credentials.authenticate(secret) or
+    // No browser reaches this but the named console, whose origin was checked.
+    if ((browser and server.console_origin.len == 0) or credentials.authorization != null or !credentials.authenticate(secret) or
         (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
         return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
 

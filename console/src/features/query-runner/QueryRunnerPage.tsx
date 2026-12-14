@@ -34,7 +34,7 @@ export function QueryRunnerPage() {
   }
 
   return (
-    <div className="grid h-full grid-cols-[260px_minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] auto-rows-[minmax(16rem,1fr)] overflow-y-auto md:auto-rows-auto md:grid-cols-[260px_minmax(0,1fr)_minmax(0,1fr)] md:overflow-hidden">
       <aside className="min-h-0 border-r">
         <SchemaExplorer onInsert={setDocument} />
       </aside>

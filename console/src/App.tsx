@@ -1,9 +1,28 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Toaster } from "@/components/ui/sonner"
 import { AppShell } from "@/components/layout/AppShell"
-import { ConnectionProvider } from "@/features/connection/connection-context"
+import { AccessPage } from "@/features/access/AccessPage"
+import { ConnectionProvider, useConnection } from "@/features/connection/connection-context"
 import { DataBrowserPage } from "@/features/data-browser/DataBrowserPage"
 import { QueryRunnerPage } from "@/features/query-runner/QueryRunnerPage"
+
+/** Pages hold results; a new endpoint or identity starts them empty. */
+function Pages() {
+  const { connectionKey } = useConnection()
+  return (
+    <>
+      <TabsContent key={`graphiql-${connectionKey}`} value="graphiql" className="h-full min-h-0">
+        <QueryRunnerPage />
+      </TabsContent>
+      <TabsContent key={`data-${connectionKey}`} value="data" className="h-full min-h-0">
+        <DataBrowserPage />
+      </TabsContent>
+      <TabsContent key={`access-${connectionKey}`} value="access" className="h-full min-h-0">
+        <AccessPage />
+      </TabsContent>
+    </>
+  )
+}
 
 export default function App() {
   return (
@@ -14,15 +33,11 @@ export default function App() {
             <TabsList>
               <TabsTrigger value="graphiql">GraphiQL</TabsTrigger>
               <TabsTrigger value="data">Data</TabsTrigger>
+              <TabsTrigger value="access">Access</TabsTrigger>
             </TabsList>
           }
         >
-          <TabsContent value="graphiql" className="h-full">
-            <QueryRunnerPage />
-          </TabsContent>
-          <TabsContent value="data" className="h-full">
-            <DataBrowserPage />
-          </TabsContent>
+          <Pages />
         </AppShell>
       </Tabs>
       <Toaster position="bottom-right" />

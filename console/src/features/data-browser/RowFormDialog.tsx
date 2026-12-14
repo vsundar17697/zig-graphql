@@ -9,18 +9,17 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { coerceScalar, type InputFieldModel } from "./collection-model"
+import type { InputFieldModel } from "./collection-model"
+import { entryOf, fieldValue, type Entry } from "./values"
 
 export interface RowFormSubmit {
   values: Record<string, unknown>
 }
 
 /**
- * Insert/edit form generated from introspected input fields. Values are
- * edited as text and coerced per scalar type on submit; coercion errors
- * surface inline instead of sending a doomed mutation. On edit, only fields
- * the user actually changed are included (so an untouched column is not
- * rewritten — matters once permissions land).
+ * Insert/edit form generated from introspected input fields. Each field sends
+ * its text, null, or (on insert) nothing, so that the column default applies.
+ * On edit, only fields the user changed are sent.
  */
 export function RowFormDialog({
   open,
@@ -28,6 +27,7 @@ export function RowFormDialog({
   title,
   description,
   fields,
+  nullable,
   initialValues,
   submitLabel,
   onSubmit,
@@ -37,44 +37,48 @@ export function RowFormDialog({
   title: string
   description?: string
   fields: InputFieldModel[]
+  /** Columns that may hold null. */
+  nullable: Set<string>
   /** Present when editing: prefills, and diffing decides what to send. */
   initialValues?: Record<string, unknown>
   submitLabel: string
   onSubmit: (submit: RowFormSubmit) => Promise<string | null>
 }) {
-  const toText = (v: unknown) => (v === null || v === undefined ? "" : String(v))
-  const initialText = () =>
-    Object.fromEntries(fields.map((f) => [f.name, toText(initialValues?.[f.name])]))
+  const editing = initialValues !== undefined
+  const initialEntries = (): Record<string, Entry> =>
+    Object.fromEntries(fields.map((f) => [f.name, entryOf(initialValues?.[f.name], editing)]))
 
-  const [draft, setDraft] = useState<Record<string, string>>(initialText)
+  const [draft, setDraft] = useState<Record<string, Entry>>(initialEntries)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   // Re-prime when the dialog opens for a different row/collection.
   useEffect(() => {
     if (open) {
-      setDraft(initialText())
+      setDraft(initialEntries())
       setError(null)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
+  const set = (name: string, entry: Entry) => setDraft((d) => ({ ...d, [name]: entry }))
+
   const submit = async () => {
     const values: Record<string, unknown> = {}
     try {
       for (const f of fields) {
-        const text = draft[f.name] ?? ""
-        const untouched = initialValues !== undefined && text === toText(initialValues[f.name])
-        if (untouched) continue
-        // On insert, skip empty optional fields entirely (let defaults apply).
-        if (initialValues === undefined && text.trim() === "" && !f.required) continue
-        values[f.name] = coerceScalar(f, text)
+        const entry = draft[f.name] ?? entryOf(undefined, false)
+        const before = entryOf(initialValues?.[f.name], editing)
+        const untouched = entry.mode === before.mode && (entry.mode !== "value" || entry.text === before.text)
+        if (editing && untouched) continue
+        const sent = fieldValue(f, entry)
+        if (sent.send) values[f.name] = sent.value
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
       return
     }
-    if (initialValues !== undefined && Object.keys(values).length === 0) {
+    if (editing && Object.keys(values).length === 0) {
       setError("nothing changed")
       return
     }
@@ -89,7 +93,7 @@ export function RowFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
@@ -101,23 +105,41 @@ export function RowFormDialog({
             void submit()
           }}
         >
-          {fields.map((f) => (
-            <label key={f.name} className="block space-y-1">
-              <span className="font-mono text-xs">
-                {f.name}
-                <span className="ml-1.5 text-muted-foreground">
-                  {f.scalarType}
-                  {f.required ? "!" : ""}
-                </span>
-              </span>
-              <Input
-                value={draft[f.name] ?? ""}
-                onChange={(e) => setDraft((d) => ({ ...d, [f.name]: e.target.value }))}
-                spellCheck={false}
-                className="font-mono text-xs"
-              />
-            </label>
-          ))}
+          {fields.map((f) => {
+            const entry = draft[f.name] ?? entryOf(undefined, false)
+            const id = `field-${f.name}`
+            return (
+              <div key={f.name} className="space-y-1">
+                <label htmlFor={id} className="font-mono text-xs">
+                  {f.name}
+                  <span className="ml-1.5 text-muted-foreground">
+                    {f.scalarType}
+                    {f.required ? "!" : ""}
+                  </span>
+                </label>
+                <div className="flex gap-1.5">
+                  <Input
+                    id={id}
+                    value={entry.mode === "value" ? entry.text : ""}
+                    placeholder={entry.mode === "value" ? "empty" : entry.mode}
+                    onChange={(e) => set(f.name, { mode: "value", text: e.target.value })}
+                    spellCheck={false}
+                    className="font-mono text-xs"
+                  />
+                  <select
+                    aria-label={`${f.name} sends`}
+                    value={entry.mode}
+                    onChange={(e) => set(f.name, { ...entry, mode: e.target.value as Entry["mode"] })}
+                    className="rounded-md border bg-background px-1 text-xs"
+                  >
+                    <option value="value">value</option>
+                    {nullable.has(f.name) && <option value="null">null</option>}
+                    {!editing && <option value="default">default</option>}
+                  </select>
+                </div>
+              </div>
+            )
+          })}
           {error && (
             <p role="alert" className="text-xs text-destructive">
               {error}

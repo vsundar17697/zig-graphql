@@ -1,32 +1,23 @@
-# React + TypeScript + Vite
+# pg-gql console
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
-
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm run dev
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Connect with the GraphQL URL and, as needed, the admin secret with a role, or a
+bearer token. Credentials stay in memory and are dropped on reload. The server
+must list this origin in `PG_GQL_CORS_ORIGINS`.
+
+- **GraphiQL** runs documents beside a schema explorer.
+- **Data** pages rows by their whole primary key and inserts, edits and deletes
+  them. A field sends its text, null, or (on insert) nothing. Numbers a browser
+  would round are kept as written.
+- **Access** edits the active metadata and activates it; the revision is the one
+  `pg-gql apply` gives for the same metadata. It needs
+  `PG_GQL_CONSOLE_ORIGIN` on the server.
+
+Schema changes are not made here: write a migration and run `pg-gql migrate`.
+
+```bash
+npm test
+```
