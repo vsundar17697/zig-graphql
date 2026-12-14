@@ -19,6 +19,21 @@ pub const FieldArgument = struct {
     name: []const u8,
     type: TypeRef,
     default_value: ?[]const u8 = null,
+    /// What a role's permission fills it with.
+    preset: ?Preset = null,
+
+    pub const Preset = struct {
+        /// The value as written.
+        value: []const u8,
+        /// A string that only looks like a session variable's name.
+        static: bool = false,
+    };
+
+    pub fn withPreset(self: FieldArgument, preset: Preset) FieldArgument {
+        var out = self;
+        out.preset = preset;
+        return out;
+    }
 };
 
 pub const ObjectField = struct {

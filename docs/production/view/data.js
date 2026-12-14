@@ -2510,6 +2510,14 @@ const project = {
    "lesson": "Testing the command against pg-gql itself found a crash: a built-in scalar only a remote used was missing from the composed schema, so introspection stopped the server.",
    "link": "../../test/remote/remote_schema_e2e.py",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G5.02 step 4: a role sees only its permitted part of a remote, presets fill arguments from literals or its session, and a permission that adds, changes or omits what a call needs is refused",
+   "lesson": "A preset on an object's field but not its interface's would be passed by selecting through the interface; the two must agree.",
+   "link": "../../src/engine/remotes_test.zig",
+   "id": "G5.02"
   }
  ],
  "reference": [

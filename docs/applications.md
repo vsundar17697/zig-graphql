@@ -886,8 +886,25 @@ may select the fields of one service and nothing else. `https` or loopback only;
 a service gets the declared headers, and the caller's own only with
 `forward_client_headers`.
 
-Not yet: roles (only the operator sees these fields), namespaces, joins between
-a table and a service, and Apollo Federation.
+The operator has all of a service. A role has what `roles` gives it, as part of
+`sdl` in the service's own names, and nothing without an entry; an inherited role
+needs its own.
+
+```json
+"roles": [{"role": "user", "sdl":
+  "type Query { pet(id: ID!, owner: ID @preset(value: \"x-hasura-user-id\")): Pet } type Pet { name: String }"}]
+```
+
+`@preset(value: ...)` takes an argument out of the role's schema and fills it:
+a session variable where the string starts `x-hasura-`, unless `static: true`,
+and otherwise the value as written. A request without the variable is refused.
+A permission may only leave things out, and not a required argument or input
+field. Presets on input fields are refused, and an interface's field and its
+implementers' must be preset alike, since either way of selecting it must fill
+the same values.
+
+Not yet: namespaces, joins between a table and a service, and Apollo
+Federation.
 
 ## Telemetry
 

@@ -1,6 +1,6 @@
 # 0019: Remote schemas are pinned snapshots
 
-Status: accepted; steps 1 to 3 implemented. Covers G5.02. Remote joins are G5.03.
+Status: accepted; steps 1 to 4 implemented. Covers G5.02. Remote joins are G5.03.
 
 ## Context
 

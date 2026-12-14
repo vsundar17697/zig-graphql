@@ -20,6 +20,7 @@ pub const InputObjectTypeDef = type_system.InputObjectTypeDef;
 pub const EnumTypeDef = type_system.EnumTypeDef;
 pub const UnionTypeDef = type_system.UnionTypeDef;
 pub const readSdl = @import("sdl_read.zig").read;
+pub const readPermissionSdl = @import("sdl_read.zig").readPermission;
 pub const introspected = @import("sdl_introspected.zig");
 pub const FieldArgument = type_system.FieldArgument;
 pub const collectionArguments = type_system.collectionArguments;
@@ -31,6 +32,7 @@ pub const Error = type_system.Error;
 
 const input_coercion = @import("input_coercion.zig");
 pub const resolveOperation = input_coercion.resolveOperation;
+pub const coerceValue = input_coercion.coerceValue;
 pub const validateArguments = input_coercion.validateArguments;
 
 pub const renderSdl = sdl.render;

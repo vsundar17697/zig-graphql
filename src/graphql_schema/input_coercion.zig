@@ -21,6 +21,11 @@ pub fn resolveOperation(
 
 pub const ArgumentError = Error || error{ MissingSelection, InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType, UnsetFilterVariable };
 
+/// A value written in metadata, as `ref` takes it.
+pub fn coerceValue(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: schema.TypeRef, value: parser.Value) Error!parser.Value {
+    return coerce(allocator, types, ref, value, 0, true);
+}
+
 fn isPolymorphic(context: *const anyopaque, name: []const u8) bool {
     const types: *const schema.TypeSystem = @ptrCast(@alignCast(context));
     return types.polymorphic.contains(name);

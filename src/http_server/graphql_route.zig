@@ -317,7 +317,10 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover remote schemas");
         routes.observed.write = true;
         const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
-        const answered = try remote_forward.run(a, work.io, ctx.environment, &ctx.remotes, .mutation, resolved.root_fields, resolved.unset_variables, types, work.deadline);
+        const answered = remote_forward.run(a, work.io, ctx.environment, &ctx.remotes, .mutation, resolved.root_fields, resolved.unset_variables, types, session, work.deadline) catch |err| switch (err) {
+            error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
+            else => return err,
+        };
         var ordered: std.json.ObjectMap = .empty;
         for (resolved.root_fields) |field| {
             if (answered.data.get(field.responseKey())) |value| try ordered.put(a, field.responseKey(), value);
@@ -515,7 +518,10 @@ fn handleQueryOperation(
     const remote: remote_forward.Answered = if (remote_fields.items.len == 0)
         .{}
     else
-        try remote_forward.run(a, io, ctx.environment, &ctx.remotes, .query, remote_fields.items, unset, types, deadline);
+        remote_forward.run(a, io, ctx.environment, &ctx.remotes, .query, remote_fields.items, unset, types, session, deadline) catch |err| switch (err) {
+            error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
+            else => return err,
+        };
     var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0)
         null
     else

@@ -28,6 +28,13 @@ type Dog { id: ID! name: String friend: Pet }
 type Cat { id: ID! lives: Int }
 union Pet = Dog | Cat
 """
+# What `user` may use of it: one field, its second argument filled in, and part
+# of one of the types it may answer.
+PERMITTED = """
+type Query { pet(id: ID!, note: String @preset(value: "x-hasura-user-id")): Pet }
+type Dog { name: String }
+union Pet = Dog
+"""
 CALLS = []
 # What the service says next, by a word in the document it is sent.
 ANSWERS = {}
@@ -75,7 +82,8 @@ def main():
         remotes = [
             {"name": "pets", "url": service + "/pets", "sdl": SDL, "timeout_seconds": 2,
              "headers": [{"name": "x-key", "value_from_env": "PETS_KEY"}],
-             "root_fields": {"prefix": "pets_"}, "type_names": {"prefix": "Pets"}},
+             "root_fields": {"prefix": "pets_"}, "type_names": {"prefix": "Pets"},
+             "roles": [{"role": "user", "sdl": PERMITTED}]},
             {"name": "other", "url": service + "/other", "sdl": "type Query { seen: Int } type Mutation { poke: Int }",
              "forward_client_headers": True},
         ]
@@ -84,7 +92,8 @@ def main():
         def write(declared):
             file.write_text(json.dumps({
                 "version": 1, "tables": ["todo"], "remote_schemas": declared,
-                "roles": [{"name": "user", "select": [{"collection": "todo", "columns": ["id"], "predicate": {}}]}]}))
+                "roles": [{"name": r, "select": [{"collection": "todo", "columns": ["id"], "predicate": {}}]}
+                          for r in ("user", "guest")]}))
 
         write(remotes)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
@@ -179,13 +188,30 @@ def main():
             answer, calls = ask(query)
             assert "errors" in answer and not calls, (query, answer)
 
-        # The operator sees the service; a role that was given none of it does not.
-        answer, calls = ask('{ pets_pets { __typename } }', role="user")
+        # A role has what it was permitted and nothing else, its preset filled
+        # from its own session.
+        answer, calls = ask('{ pets_pet(id: "1") { ... on PetsDog { name } } todo { id } }', role="user",
+                            answers=pets({"pets_pet": {"name": "Rex", "id": "hidden"}}), **{"x-hasura-user-id": "u1"})
+        assert answer == {"data": {"pets_pet": {"name": "Rex"}, "todo": [{"id": 1}]}}, (answer, log.seek(0), log.read()[-2000:])
+        assert len(calls) == 1 and calls[0]["variables"] == {"v0": "1", "v1": "u1"} and "note: $v1" in calls[0]["query"], calls
+        # No session, no call; and nothing hidden can be asked or set.
+        for query, headers in (('{ pets_pet(id: "1") { __typename } }', {}),
+                               ('{ pets_pet(id: "1", note: "u2") { __typename } }', {"x-hasura-user-id": "u1"}),
+                               ('{ pets_pet(id: "1") { ... on PetsDog { id } } }', {"x-hasura-user-id": "u1"}),
+                               ('{ pets_pet(id: "1") { ... on PetsCat { lives } } }', {"x-hasura-user-id": "u1"}),
+                               ('{ pets_pets { __typename } }', {"x-hasura-user-id": "u1"}),
+                               ('mutation { pets_feed(id: 1) { id } }', {"x-hasura-user-id": "u1"})):
+            answer, calls = ask(query, role="user", **headers)
+            assert "errors" in answer and not calls, (query, answer)
+        answer, calls = ask('{ pets_pet(id: "1") { __typename } }', role="guest", **{"x-hasura-user-id": "u1"})
         assert "errors" in answer and not calls, answer
-        for role, expected in ((None, True), ("user", False)):
-            answer, calls = ask('{ __type(name: "PetsPet") { kind possibleTypes { name } } }', role=role)
-            assert not calls and (answer["data"]["__type"] == {"kind": "UNION", "possibleTypes": [{"name": "PetsDog"}, {"name": "PetsCat"}]}
-                                  if expected else answer["data"]["__type"] is None), (role, answer)
+        for role, expected in ((None, ["PetsDog", "PetsCat"]), ("user", ["PetsDog"]), ("guest", None)):
+            answer, calls = ask('{ __type(name: "PetsPet") { possibleTypes { name } } }', role=role)
+            found = answer["data"]["__type"]
+            assert not calls and (found and [t["name"] for t in found["possibleTypes"]]) == expected, (role, answer)
+        answer, _ = ask('{ __schema { queryType { fields { name args { name } } } } }', role="user")
+        published = {f["name"]: [a["name"] for a in f["args"]] for f in answer["data"]["__schema"]["queryType"]["fields"]}
+        assert published["pets_pet"] == ["id"] and "pets_pets" not in published and "seen" not in published, published
         answer, calls = ask('{ pets_pet(id: 1) { ... on PetsDog { nope } } }')
         assert "errors" in answer and not calls, answer
         process.kill()
@@ -218,7 +244,8 @@ def main():
         # A service whose names are taken, or that is not to be trusted with the
         # request, stops the server starting.
         for declared in ([remotes[1], dict(remotes[1], name="again")], [dict(remotes[1], sdl="type Query { todo: Int }")],
-                         [dict(remotes[1], url="http://example.internal/graphql")]):
+                         [dict(remotes[1], url="http://example.internal/graphql")],
+                         [dict(remotes[0], roles=[{"role": "user", "sdl": "type Query { more: Int }"}])]):
             write(declared)
             refused, _ = start()
             assert refused.wait(timeout=30) != 0, declared

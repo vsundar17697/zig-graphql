@@ -179,6 +179,15 @@ pub const RemoteSchema = struct {
     /// New names for its query and mutation fields, and for its types.
     root_fields: Renaming = .{},
     type_names: Renaming = .{},
+    /// A role without one of these has none of this service.
+    roles: []const Permission = &.{},
+
+    pub const Permission = struct {
+        role: []const u8,
+        /// What the role may use of `sdl`, in the service's own names. An
+        /// argument marked `@preset(value: ...)` is filled in here.
+        sdl: []const u8,
+    };
 
     pub const Renaming = struct {
         prefix: []const u8 = "",

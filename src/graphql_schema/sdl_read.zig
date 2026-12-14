@@ -25,6 +25,9 @@ const Reader = struct {
     arena: std.mem.Allocator,
     lexer: Lexer,
     depth: usize = 0,
+    /// Set for a role's permission, which alone has presets.
+    permission: bool = false,
+    preset: ?FieldArgument.Preset = null,
 
     fn peek(self: *Reader) u8 {
         self.lexer.skipIgnored();
@@ -108,15 +111,33 @@ const Reader = struct {
         }
     }
 
+    /// Reads past directives, keeping a permission's `@preset`.
     fn directives(self: *Reader) Error!void {
+        self.preset = null;
         while (self.eat('@')) {
-            _ = try self.name();
+            const named_preset = std.mem.eql(u8, try self.name(), "preset");
+            const preset = self.permission and named_preset;
+            var written: ?[]const u8 = null;
+            var static = false;
             if (self.eat('(')) while (!self.eat(')')) {
-                _ = try self.name();
+                const argument = try self.name();
                 try self.expect(':');
-                try self.skipValue();
+                const text = try self.value();
+                if (!preset) continue;
+                if (std.mem.eql(u8, argument, "value") and written == null) written = text else if (std.mem.eql(u8, argument, "static") and std.mem.eql(u8, text, "true"))
+                    static = true
+                else if (!std.mem.eql(u8, argument, "static") or !std.mem.eql(u8, text, "false")) return error.InvalidSchema;
             };
+            if (!preset) continue;
+            if (self.preset != null) return error.InvalidSchema;
+            self.preset = .{ .value = written orelse return error.InvalidSchema, .static = static };
         }
+    }
+
+    /// Directives where no preset may stand.
+    fn plainDirectives(self: *Reader) Error!void {
+        try self.directives();
+        if (self.preset != null) return error.InvalidSchema;
     }
 
     fn typeRef(self: *Reader) Error!TypeRef {
@@ -151,10 +172,11 @@ const Reader = struct {
             const ref = try self.typeRef();
             const default = try self.defaultValue();
             try self.directives();
+            const preset = self.preset;
             for (out.items) |previous| {
                 if (std.mem.eql(u8, previous.name, argument)) return error.InvalidSchema;
             }
-            try out.append(self.arena, .{ .name = argument, .type = ref, .default_value = default });
+            try out.append(self.arena, .{ .name = argument, .type = ref, .default_value = default, .preset = preset });
         };
         return out.toOwnedSlice(self.arena);
     }
@@ -168,7 +190,7 @@ const Reader = struct {
             try interfaces.append(self.arena, try self.name());
             while (self.eat('&')) try interfaces.append(self.arena, try self.name());
         }
-        try self.directives();
+        try self.plainDirectives();
         try self.expect('{');
         var fields: std.ArrayListUnmanaged(ObjectField) = .empty;
         while (!self.eat('}')) {
@@ -177,7 +199,7 @@ const Reader = struct {
             const declared = try self.arguments();
             try self.expect(':');
             const ref = try self.typeRef();
-            try self.directives();
+            try self.plainDirectives();
             try fields.append(self.arena, .{ .name = field, .type = ref, .arguments = declared });
         }
         if (fields.items.len == 0) return error.InvalidSchema;
@@ -187,7 +209,16 @@ const Reader = struct {
 
 /// The result borrows names and values from `text`.
 pub fn read(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
-    var reader: Reader = .{ .arena = arena, .lexer = Lexer.init(arena, text) };
+    return readAs(arena, text, false);
+}
+
+/// A role's permission: a schema whose field arguments may carry `@preset`.
+pub fn readPermission(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
+    return readAs(arena, text, true);
+}
+
+fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!TypeSystem {
+    var reader: Reader = .{ .arena = arena, .lexer = Lexer.init(arena, text), .permission = permission };
     var ts: TypeSystem = .{};
     for (builtins) |name| try ts.register(arena, name, .{ .scalar = name });
     var query: ?[]const u8 = null;
@@ -201,7 +232,7 @@ pub fn read(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
         if (eql(u8, keyword, "schema")) {
             if (declared_roots) return error.InvalidSchema;
             declared_roots = true;
-            try reader.directives();
+            try reader.plainDirectives();
             try reader.expect('{');
             while (!reader.eat('}')) {
                 const operation = try reader.name();
@@ -229,11 +260,11 @@ pub fn read(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
             else if (eql(u8, keyword, "interface"))
                 .{ .interface = try reader.objectType(name) }
             else if (eql(u8, keyword, "scalar")) scalar: {
-                try reader.directives();
+                try reader.plainDirectives();
                 try ts.open_scalars.put(arena, name, {});
                 break :scalar .{ .scalar = name };
             } else if (eql(u8, keyword, "union")) members: {
-                try reader.directives();
+                try reader.plainDirectives();
                 try reader.expect('=');
                 var members: std.ArrayListUnmanaged([]const u8) = .empty;
                 _ = reader.eat('|');
@@ -241,18 +272,18 @@ pub fn read(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
                 while (reader.eat('|')) try members.append(arena, try reader.name());
                 break :members .{ .union_ = .{ .name = name, .members = try members.toOwnedSlice(arena) } };
             } else if (eql(u8, keyword, "enum")) values: {
-                try reader.directives();
+                try reader.plainDirectives();
                 try reader.expect('{');
                 var values: std.ArrayListUnmanaged([]const u8) = .empty;
                 while (!reader.eat('}')) {
                     try reader.description();
                     try values.append(arena, try reader.name());
-                    try reader.directives();
+                    try reader.plainDirectives();
                 }
                 if (values.items.len == 0) return error.InvalidSchema;
                 break :values .{ .enum_ = .{ .name = name, .values = try values.toOwnedSlice(arena) } };
             } else if (eql(u8, keyword, "input")) inputs: {
-                try reader.directives();
+                try reader.plainDirectives();
                 try reader.expect('{');
                 var fields: std.ArrayListUnmanaged(InputField) = .empty;
                 while (!reader.eat('}')) {
@@ -261,7 +292,7 @@ pub fn read(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
                     try reader.expect(':');
                     const ref = try reader.typeRef();
                     const default = try reader.defaultValue();
-                    try reader.directives();
+                    try reader.plainDirectives();
                     try fields.append(arena, .{ .name = field, .type = ref, .default_value = default });
                 }
                 break :inputs .{ .input_object = .{ .name = name, .fields = try fields.toOwnedSlice(arena) } };

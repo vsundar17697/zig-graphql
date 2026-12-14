@@ -118,7 +118,7 @@ test "one document asks a service for its fields, values apart" {
     try variables.put(a, "id", .{ .string = "7" });
     const resolved = try graphql_schema.resolveOperation(a, &parsed, null, .{ .object = variables }, &project.types);
     const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
-    const call = try remotes.document(a, &project.remotes, 0, .query, fields, resolved.unset_variables);
+    const call = try remotes.document(a, &project.remotes, 0, .query, fields, resolved.unset_variables, null);
     try std.testing.expectEqualStrings("query($v0: ID!, $v1: Size, $v2: ID!) { first: pet(id: $v0, size: $v1) { __typename ... on Dog { x: name } ... on Dog { friend { __typename } } ... on Cat { x: lives } } pets_pet: pet(id: $v2) { ... on Named { name } } }", call.query);
     try std.testing.expectEqualStrings(
         \\{"v0":"7","v1":"BIG","v2":"\") { evil }"}
@@ -133,4 +133,104 @@ test "one document asks a service for its fields, values apart" {
     try std.testing.expectEqualStrings(
         \\{"first":{"__typename":"PetsDog","x":"a","friend":[{"__typename":"PetsCat"}]},"pets_pet":{"name":"n"}}
     , try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = shaped }, .{}));
+}
+
+const notes: []const u8 =
+    \\type Query { note(owner: String!, limit: Int, mode: Mode): [Note!]!  all: [Note!]!  find(where: Where): Note  named: Named }
+    \\type Mutation { wipe(owner: ID!): Int }
+    \\interface Named { child(owner: String, depth: Int = 1): String }
+    \\type Note implements Named { id: ID! secret: String child(owner: String, depth: Int = 1): String }
+    \\input Where { owner: String  id: ID! }
+    \\enum Mode { FAST SLOW }
+;
+
+fn scoped(arena: std.mem.Allocator, sdl: []const u8) !engine.Project {
+    return engine.compileProject(arena, .{
+        .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
+        .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
+        .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
+    }, null, .{
+        .version = 1,
+        .tables = &.{"todo"},
+        .remote_schemas = &.{.{ .name = "notes", .url = "https://notes.internal/", .sdl = notes, .type_names = .{ .prefix = "N" }, .roles = &.{.{ .role = "user", .sdl = sdl }} }},
+        .roles = &.{.{ .name = "user", .select = &.{} }},
+    });
+}
+
+test "role schema, presets and the document they make" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const project = try scoped(a,
+        \\type Query {
+        \\  note(owner: String! @preset(value: "X-Hasura-User-Id"), limit: Int @preset(value: 5), mode: Mode @preset(value: FAST)): [Note!]!
+        \\  named: Named
+        \\}
+        \\interface Named { child(owner: String @preset(value: "x-hasura-user-id"), depth: Int = 1): String }
+        \\type Note implements Named { id: ID! child(owner: String @preset(value: "x-hasura-user-id"), depth: Int = 1): String }
+        \\enum Mode { FAST }
+    );
+    const role = project.roles.getPtr("user").?;
+    try std.testing.expect(role.claim_names.contains("x-hasura-user-id"));
+    const text = try graphql_schema.renderSdl(a, &role.type_system);
+    for ([_][]const u8{ "  note: [NNote!]!\n", "  named: NNamed\n", "child(depth: Int = 1): String", "type NNote implements NNamed {" }) |expected|
+        try std.testing.expect(std.mem.indexOf(u8, text, expected) != null);
+    for ([_][]const u8{ "secret", "all:", "find", "NWhere", "wipe", "owner" }) |absent|
+        std.testing.expect(std.mem.indexOf(u8, text, absent) == null) catch |err| {
+            std.debug.print("{s} is published:\n{s}", .{ absent, text });
+            return err;
+        };
+
+    const graphql_parser = @import("graphql_parser");
+    const parsed = try graphql_parser.parse(a, "{ note { id child(depth: 2) } named { child ... on NNote { child(depth: 3) } } }");
+    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &role.type_system);
+    const fields = (try graphql_schema.validateArguments(a, resolved, &role.type_system)).root_fields;
+    var session: std.json.ObjectMap = .empty;
+    try session.put(a, "x-hasura-user-id", .{ .string = "u1" });
+    const presets = &project.remotes.presets.get("user").?[0];
+    const call = try remotes.document(a, &project.remotes, 0, .query, fields, &.{}, .{ .presets = presets, .session = .{ .object = session } });
+    try std.testing.expectEqualStrings(
+        "query($v0: String!, $v1: Int, $v2: Mode, $v3: Int, $v4: String, $v5: String, $v6: Int, $v7: String) { note(owner: $v0, limit: $v1, mode: $v2) { id child(depth: $v3, owner: $v4) } named { child(owner: $v5) ... on Note { child(depth: $v6, owner: $v7) } } }",
+        call.query,
+    );
+    try std.testing.expectEqualStrings(
+        \\{"v0":"u1","v1":5,"v2":"FAST","v3":2,"v4":"u1","v5":"u1","v6":3,"v7":"u1"}
+    , try std.json.Stringify.valueAlloc(a, call.variables, .{}));
+
+    session = .empty;
+    try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, fields, &.{}, .{ .presets = presets, .session = .{ .object = session } }));
+}
+
+test "a permission that adds, changes, or lets a preset be passed by is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{
+        "type Query { more: Int }",
+        "type Query { all: [Other!]! } type Other { id: ID! }",
+        "type Query { all: [Note]! } type Note { id: ID! }",
+        "type Query { all: [Note!]! } type Note { id: String! }",
+        "type Query { all: [Note!]! } type Note { id: ID! more: Int }",
+        "type Query { note(limit: Int): [Note!]! } type Note { id: ID! }",
+        "type Query { note(owner: String!, other: Int): [Note!]! } type Note { id: ID! }",
+        "type Query { note(owner: String): [Note!]! } type Note { id: ID! }",
+        "type Query { note(owner: String!, limit: Int = 9): [Note!]! } type Note { id: ID! }",
+        "type Query { find(where: Where): Note } input Where { owner: String } type Note { id: ID! }",
+        "type Query { find(where: Where): Note } input Where { id: ID! owner: String @preset(value: \"x-hasura-user-id\") } type Note { id: ID! }",
+        "type Query { note(owner: String!, limit: Int @preset(value: \"many\")): [Note!]! } type Note { id: ID! }",
+        "type Query { note(owner: String!, limit: Int @preset(value: $v)): [Note!]! } type Note { id: ID! }",
+        "type Query { note(owner: String!, mode: Mode @preset(value: \"x-hasura-mode\", static: true)): [Note!]! } type Note { id: ID! } enum Mode { FAST }",
+        "type Query { named: Named } interface Named { child(owner: String): String } type Note implements Named { child(owner: String @preset(value: \"x-hasura-user-id\")): String }",
+        // The type drops the interface, but the service still answers it there.
+        "type Query { named: Named  all: [Note!]! } interface Named { child(owner: String): String } type Note { id: ID! child(owner: String @preset(value: \"x-hasura-user-id\")): String }",
+        "type Query { named: Named } interface Named { child: String } type Note implements Named { child(owner: String @preset(value: \"x-hasura-user-id\")): String }",
+    }, 0..) |sdl, index| {
+        if (scoped(a, sdl)) |_| {
+            std.debug.print("case {d} compiled\n", .{index});
+            return error.TestUnexpectedResult;
+        } else |err| std.testing.expectEqual(error.InvalidRemoteSchema, err) catch |failed| {
+            std.debug.print("case {d}\n", .{index});
+            return failed;
+        };
+    }
 }

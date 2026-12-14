@@ -147,17 +147,19 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     try identity.apply(arena, &model, identified);
     var types = try graphql_schema.buildTypeSystem(arena, &model);
     const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles), config.inherited_roles) else &.{};
-    // A role with no table is there to call an action, itself or as a parent.
+    // A role with no table is there to call an action, itself or as a parent,
+    // or to use a remote service.
     for (declared) |role| {
         if (role.select.len != 0) continue;
-        if (!callsAction(metadata.?, role.name)) return error.EmptyRole;
+        if (!callsAction(metadata.?, role.name) and !usesRemote(metadata.?, role.name)) return error.EmptyRole;
     }
     var compiled = try compileRoles(arena, &model, declared);
     if (metadata) |config| try controls.apply(arena, &compiled, config);
     const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
     try pages.publish(arena, &model, &types, &compiled, paged);
     try identity.publish(arena, &types, &compiled, identified);
-    const composed = try remotes.publish(arena, &types, if (metadata) |config| config.remote_schemas else &.{});
+    var composed = try remotes.publish(arena, &types, if (metadata) |config| config.remote_schemas else &.{});
+    try remotes.permit(arena, &composed, &compiled);
     const published: actions.Actions = if (metadata) |config|
         try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
     else
@@ -172,6 +174,13 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .endpoints = try endpoints.compile(arena, &model, &types, &compiled, if (metadata) |config| config.endpoints else &.{}),
         .documents = try persisted.compile(arena, if (metadata) |config| config.persisted else &.{}),
     };
+}
+
+fn usesRemote(config: schema.metadata.Metadata, role: []const u8) bool {
+    for (config.remote_schemas) |remote| for (remote.roles) |permission| {
+        if (std.mem.eql(u8, permission.role, role)) return true;
+    };
+    return false;
 }
 
 fn callsAction(config: schema.metadata.Metadata, role: []const u8) bool {

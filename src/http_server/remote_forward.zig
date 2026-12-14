@@ -32,8 +32,10 @@ pub fn run(
     fields: []const Field,
     unset: []const []const u8,
     types: *const pg_gql.graphql_schema.TypeSystem,
+    session: ?engine.Session,
     deadline: i64,
 ) !Answered {
+    const variables = try engine.sessionVariables(a, session);
     var out: Answered = .{};
     const root_name = if (operation == .query) types.query_type_name else types.mutation_type_name.?;
     for (remotes.items, 0..) |*remote, index| {
@@ -44,7 +46,11 @@ pub fn run(
         }
         if (own.items.len == 0) continue;
         const before = out.errors.items.len;
-        const answer = try ask(a, io, environment, remotes, index, operation, own.items, unset, deadline, &out.errors);
+        const bound: ?engine.remotes.Bound = if (session) |scoped| .{
+            .presets = &(remotes.presets.get(scoped.role.name) orelse return error.InvalidRemoteSchema)[index],
+            .session = variables,
+        } else null;
+        const answer = try ask(a, io, environment, remotes, index, operation, own.items, unset, bound, deadline, &out.errors);
         const explained = out.errors.items.len != before;
         for (own.items) |field| {
             const key = field.responseKey();
@@ -77,12 +83,13 @@ fn ask(
     operation: Operation,
     fields: []const Field,
     unset: []const []const u8,
+    bound: ?engine.remotes.Bound,
     deadline: i64,
     errors: *std.ArrayListUnmanaged(Value),
 ) !?std.json.ObjectMap {
     const declared = &remotes.items[index].declared;
     const trace = pg_gql.pg_wire.trace.id();
-    const call = try engine.remotes.document(a, remotes, index, operation, fields, unset);
+    const call = try engine.remotes.document(a, remotes, index, operation, fields, unset, bound);
     const remaining = deadline - pg_gql.pg_wire.monotonicMs();
     if (remaining <= 0) return null;
     const from_client = if (declared.forward_client_headers) try handler_call.clientHeaders(a) else &.{};
