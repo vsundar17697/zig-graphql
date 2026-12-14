@@ -170,6 +170,8 @@ fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void
     const a = work.a;
     if (entries.len == 0 or entries.len > max_batch)
         return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{max_batch}));
+    if (work.session) |scoped| if (scoped.role.controls.limits.batch) |limit| if (entries.len > limit)
+        return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{limit}));
     // All shapes first: a malformed batch runs nothing.
     for (entries) |entry| if (entry != .object)
         return respondRequestError(reply, a, .bad_request, "every batch entry must be a JSON object");
@@ -209,6 +211,8 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     const session = work.session;
     const media = reply.media;
 
+    if (session) |scoped| if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
+        return respondCodedError(reply, a, .too_many_requests, "rate-limit-exceeded", "rate limit exceeded");
     if (parameters.get("extensions")) |value| {
         if (value != .object and value != .null)
             return respondRequestError(reply, a, .bad_request, "\"extensions\" must be an object");
@@ -240,6 +244,9 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         const code = if (err == error.UnknownDirective or err == error.DuplicateDirective) "validation-failed" else "parse-failed";
         return respondCodedError(reply, a, if (media != .legacy) .bad_request else .ok, code, try errMessage(a, "invalid GraphQL syntax", err));
     };
+    const refused: std.http.Status = if (media != .legacy) .bad_request else .ok;
+    if (session) |scoped| if (!try scoped.role.controls.allows(a, &document))
+        return respondCodedError(reply, a, refused, "validation-failed", "query is not allowed");
     if (is_get) {
         const operation = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch |err| {
             return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "failed to select operation", err));
@@ -258,6 +265,8 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "invalid GraphQL selection", err));
     };
 
+    if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |refusal|
+        return respondCodedError(reply, a, refused, "validation-failed", refusalMessage(refusal));
     if (resolved.operation_type == .mutation)
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
     // Registered queries run like commands, in one read-only transaction.
@@ -268,6 +277,14 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, true);
     }
     return handleQueryOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline);
+}
+
+fn refusalMessage(refusal: engine.controls.Controls.Refusal) []const u8 {
+    return switch (refusal) {
+        .introspection => "introspection is disabled for this role",
+        .depth => "the query is deeper than the role's limit",
+        .nodes => "the query selects more fields than the role's limit",
+    };
 }
 
 /// The wording and code persisted-query clients retry on.
@@ -765,6 +782,12 @@ pub fn handleEndpoint(
             .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch
                 return rest_route.problem(request, .bad_request, "invalid_session_headers") },
     } else null;
+    if (session) |scoped| {
+        if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
+            return rest_route.problem(request, .too_many_requests, "rate_limit_exceeded");
+        if (!try scoped.role.controls.allows(a, &endpoint.document))
+            return rest_route.problem(request, .bad_request, "query_not_allowed");
+    }
 
     // Copied: header memory is invalid once the body has been read.
     const target = try a.dupe(u8, request.head.target);
@@ -791,6 +814,8 @@ pub fn handleEndpoint(
         error.OutOfMemory => return err,
         else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
     };
+    if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |_|
+        return rest_route.problem(request, .bad_request, "query_over_limit");
     if (endpoint.mutation)
         return handleMutationOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline, false);
     return handleQueryOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline);

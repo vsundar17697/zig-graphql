@@ -20,6 +20,7 @@ pub const Invocation = commands.Invocation;
 pub const planCommand = commands.plan;
 pub const planCall = commands.planCall;
 pub const run = commands.run;
+pub const controls = @import("controls.zig");
 pub const Role = roles.Role;
 pub const Registry = roles.Registry;
 pub const compileRoles = roles.compile;
@@ -76,7 +77,8 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     }
     const types = try graphql_schema.buildTypeSystem(arena, &model);
     const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, config.roles, config.inherited_roles) else &.{};
-    const compiled = try compileRoles(arena, &model, declared);
+    var compiled = try compileRoles(arena, &model, declared);
+    if (metadata) |config| try controls.apply(arena, &compiled, config);
     return .{
         .model = model,
         .types = types,
@@ -469,6 +471,7 @@ fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admi
 test {
     _ = roles;
     _ = @import("inherit.zig");
+    _ = @import("controls.zig");
     _ = commands;
     _ = endpoints;
     _ = tenancy;

@@ -11,6 +11,19 @@ pub const InheritedRole = struct {
     roles: []const []const u8,
 };
 
+/// A document a role may run. No roles means every role.
+pub const Allowed = struct { query: []const u8, roles: ?[]const []const u8 = null };
+
+/// What bounds a role's requests. `depth` counts nested fields, a root field
+/// being 1; `nodes` counts every selected field; `batch` the entries of one
+/// request.
+pub const Limits = struct {
+    depth: ?u32 = null,
+    nodes: ?u32 = null,
+    batch: ?u32 = null,
+    requests_per_minute: ?u32 = null,
+};
+
 pub const QueryRoot = enum { select, select_by_pk, select_aggregate };
 
 pub const SelectGrant = struct {
@@ -82,6 +95,15 @@ pub const Endpoint = struct {
 
 pub const Metadata = struct {
     version: u32,
+    /// When present, a role runs only the documents listed for it.
+    allowlist: ?[]const Allowed = null,
+    /// Roles that may not read the schema.
+    introspection_disabled: []const []const u8 = &.{},
+    /// A role's own value replaces the global one.
+    limits: struct {
+        global: Limits = .{},
+        roles: std.json.ArrayHashMap(Limits) = .{},
+    } = .{},
     tables: []const []const u8,
     collection_names: std.json.ArrayHashMap([]const u8) = .{},
     /// Table to database column to API name, as v2's `custom_name` of a column.

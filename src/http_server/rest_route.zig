@@ -86,6 +86,8 @@ pub fn handle(
             .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch
                 return problem(request, .bad_request, "invalid_session_headers") },
     } else null;
+    if (session) |scoped| if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
+        return problem(request, .too_many_requests, "rate_limit_exceeded");
 
     const status = command.rest.?.status;
     const arguments = if (request.head.method == .GET)

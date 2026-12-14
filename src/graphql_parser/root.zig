@@ -3,7 +3,7 @@
 //! the two producers that must both target the exact same ndc_ir.Query shape.
 
 const lexer = @import("lexer.zig");
-const ast = @import("ast.zig");
+pub const ast = @import("ast.zig");
 const parser = @import("parser.zig");
 const to_ir = @import("to_ir.zig");
 const request_mod = @import("request.zig");

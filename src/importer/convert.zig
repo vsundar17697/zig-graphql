@@ -134,6 +134,9 @@ const Converter = struct {
     parents: std.StringHashMapUnmanaged(void) = .empty,
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
+    has_allowlist: bool = false,
+    allowed: std.ArrayListUnmanaged(schema.metadata.Allowed) = .empty,
+    unintrospectable: std.ArrayListUnmanaged([]const u8) = .empty,
     blocked: usize = 0,
     /// The source's lists, converted once every table is known.
     logic_lists: struct { functions: ?Value = null, native_queries: ?Value = null, logical_models: ?Value = null, path: []const u8 = "" } = .{},
@@ -186,16 +189,15 @@ const Converter = struct {
             .{ "custom_types", "action types are not imported" },
             .{ "action_types_sdl", "action types are not imported" },
             .{ "remote_schemas", "remote schemas are not imported" },
-            .{ "allow_list", "allow lists are not imported" },
-            .{ "allowlist", "allow lists are not imported" },
+            .{ "allow_list", "the older allow list form is not imported; export again" },
             .{ "api_limits", "API limits are deployment settings" },
             .{ "network", "network settings are not imported" },
-            .{ "graphql_schema_introspection", "per-role introspection settings are not imported" },
             .{ "metrics_config", "metrics settings are not imported" },
             .{ "backend_configs", "backend settings are not imported" },
             .{ "opentelemetry", "telemetry settings are not imported" },
         }) |feature| try root.unused(feature[0], feature[1]);
-        try self.rest(try root.take("query_collections"), try root.take("rest_endpoints"));
+        try self.rest(try root.take("query_collections"), try root.take("rest_endpoints"), try root.take("allowlist"));
+        try self.introspection(try root.take("graphql_schema_introspection"));
         for (try self.items(try root.take("inherited_roles"), "inherited_roles"), 0..) |item, index|
             try self.inheritedRole(item, try self.print("inherited_roles[{d}]", .{index}));
 
@@ -231,7 +233,40 @@ const Converter = struct {
 
     /// A query is stored for the endpoints that name it. Without an allow list
     /// a collection restricts nothing, so an unused one is dropped.
-    fn rest(self: *Converter, collections: ?Value, endpoints: ?Value) Allocator.Error!void {
+    fn introspection(self: *Converter, value: ?Value) Allocator.Error!void {
+        var object = try self.fields(value orelse return, "graphql_schema_introspection") orelse return;
+        const listed = try object.take("disabled_for_roles");
+        for (try self.items(listed, "graphql_schema_introspection.disabled_for_roles")) |role| {
+            if (role == .string) try self.unintrospectable.append(self.arena, role.string) else try self.mark("graphql_schema_introspection", .blocked, "expected role names");
+        }
+        try object.mark("disabled_for_roles", .converted, "");
+        try object.finish();
+    }
+
+    /// One allow list entry: every query of a collection, for some roles.
+    fn allowEntry(self: *Converter, value: Value, path: []const u8) Allocator.Error!?struct { []const u8, ?[]const []const u8 } {
+        var object = try self.fields(value, path) orelse return null;
+        const collection = try self.required(&object, "collection") orelse return null;
+        var roles: ?[]const []const u8 = null;
+        if (try object.take("scope")) |scope_value| {
+            var scope = try self.fields(scope_value, try object.at("scope")) orelse return null;
+            const global = try scope.take("global") orelse .null;
+            var named: std.ArrayListUnmanaged([]const u8) = .empty;
+            for (try self.items(try scope.take("roles"), try scope.at("roles"))) |role| {
+                if (role == .string) try named.append(self.arena, role.string) else try self.mark(path, .blocked, "expected role names");
+            }
+            if (global == .bool and !global.bool) roles = named.items;
+            try scope.mark("global", .converted, "");
+            try scope.mark("roles", .converted, "");
+            try scope.finish();
+        }
+        try object.mark("collection", .converted, "enforced here; v2 enforces it only with HASURA_GRAPHQL_ENABLE_ALLOWLIST");
+        try object.mark("scope", .converted, "");
+        try object.finish();
+        return .{ collection, roles };
+    }
+
+    fn rest(self: *Converter, collections: ?Value, endpoints: ?Value, allowlist: ?Value) Allocator.Error!void {
         const Query = struct { path: []const u8, text: []const u8, used: bool = false };
         var queries: std.StringArrayHashMapUnmanaged(Query) = .empty;
         for (try self.items(collections, "query_collections"), 0..) |item, index| {
@@ -291,8 +326,19 @@ const Converter = struct {
                 } });
             }
         }
+        for (try self.items(allowlist, "allowlist"), 0..) |item, index| {
+            const entry = try self.allowEntry(item, try self.print("allowlist[{d}]", .{index})) orelse continue;
+            const collection, const roles = entry;
+            const prefix = try std.mem.concat(self.arena, u8, &.{ collection, "\x00" });
+            self.has_allowlist = true;
+            for (queries.keys(), queries.values()) |key, *query| {
+                if (!std.mem.startsWith(u8, key, prefix)) continue;
+                query.used = true;
+                try self.allowed.append(self.arena, .{ .query = query.text, .roles = roles });
+            }
+        }
         for (queries.values()) |query| {
-            try self.mark(query.path, if (query.used) .converted else .ignored, if (query.used) "" else "no endpoint uses it");
+            try self.mark(query.path, if (query.used) .converted else .ignored, if (query.used) "" else "nothing uses it");
         }
     }
 
@@ -1208,6 +1254,12 @@ const Converter = struct {
         return out;
     }
 
+    fn among(self: *Converter, defined: std.StringHashMapUnmanaged(void), wanted: []const []const u8) Allocator.Error![]const []const u8 {
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (wanted) |name| if (defined.contains(name)) try out.append(self.arena, name);
+        return out.items;
+    }
+
     fn run(self: *Converter, bundle: load.Bundle) Allocator.Error!?[]const u8 {
         for (bundle.unread) |file| try self.mark(file, .blocked, "the file is not part of the metadata");
         try self.document(bundle.metadata);
@@ -1301,6 +1353,20 @@ const Converter = struct {
         }
         metadata.roles = list;
         metadata.inherited_roles = self.inherited.items;
+        // Only roles that have permissions here can be named.
+        var defined: std.StringHashMapUnmanaged(void) = .empty;
+        for (list) |role| try defined.put(self.arena, role.name, {});
+        for (self.inherited.items) |role| try defined.put(self.arena, role.name, {});
+        if (self.has_allowlist) {
+            var allowed: std.ArrayListUnmanaged(schema.metadata.Allowed) = .empty;
+            for (self.allowed.items) |entry| {
+                var scoped = entry;
+                if (entry.roles) |named| scoped.roles = try self.among(defined, named);
+                try allowed.append(self.arena, scoped);
+            }
+            metadata.allowlist = allowed.items;
+        }
+        metadata.introspection_disabled = try self.among(defined, self.unintrospectable.items);
         if (self.blocked != 0) return null;
         var columns: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
         for (metadata.native_queries) |query| for (metadata.logical_models) |logical| {

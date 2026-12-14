@@ -250,7 +250,32 @@ SHA-256 of the exact text in place of `query`, by `POST` or `GET`. Declaring a
 document grants nothing, and clients cannot add one: an unknown hash answers
 `PersistedQueryNotFound`, and clients such as Apollo's then send the text,
 which runs but is not kept. Sending both requires them to match. Documents are
-part of the bundle digest. This is not an allowlist: other text still runs.
+part of the bundle digest. This is not an allowlist: other text still runs, unless
+[`allowlist`](#api-controls) is set.
+
+## API controls
+
+Metadata bounds what a role may ask. The administrator is exempt.
+
+```json
+{"allowlist": [{"query": "{ todo { id } }"}, {"query": "query Mine { todo { title } }", "roles": ["user"]}],
+ "introspection_disabled": ["anonymous"],
+ "limits": {"global": {"depth": 4, "nodes": 100, "batch": 5},
+            "roles": {"anonymous": {"depth": 2, "requests_per_minute": 60}}}}
+```
+
+With `allowlist`, a role runs only the documents listed for it, over GraphQL and
+REST endpoints alike. A document matches by structure: layout and `__typename`
+are ignored, while names, aliases, field order and fragments count. An entry
+without `roles` serves every role.
+
+`depth` counts nested fields, a root field being 1. `nodes` is the cost of a
+request: every selected field, with fragments spread and aliases counted. Neither
+counts introspection, which `introspection_disabled` refuses outright. `batch`
+caps the entries of one request, within the overall 10. `requests_per_minute`
+counts operations per role in one process, in fixed minutes, and also covers
+typed commands; replicas each count their own. A role's value replaces the global
+one, key by key.
 
 ## REST endpoints over stored operations
 

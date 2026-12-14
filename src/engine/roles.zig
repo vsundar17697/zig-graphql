@@ -17,6 +17,7 @@ pub const Role = struct {
     type_system: graphql_schema.TypeSystem,
     /// The role with its backend-only writes, where it has any.
     backend: ?*const Role = null,
+    controls: @import("controls.zig").Controls = .{},
 };
 
 pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declarations: []const schema.metadata.Role) !Registry {

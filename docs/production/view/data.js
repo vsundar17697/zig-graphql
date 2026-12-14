@@ -1225,7 +1225,7 @@ const project = {
     },
     {
      "id": "G3.10",
-     "state": "Planned",
+     "state": "Verified",
      "name": "API controls · B3",
      "test": "Enforce role allowlists, introspection policy, query cost, rate and batch limits.",
      "edge": "Alias expansion, override precedence, stale operation hash."
@@ -2206,6 +2206,14 @@ const project = {
    "lesson": "Merge permissions field by field, never by copying a parent",
    "link": "../../src/engine/inherit.zig",
    "id": "G3.09"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "API controls: `controls_e2e.py` matches v2 on 14 allow list cases (imported, enforcement on) and checks role-scoped lists, hashes of unlisted and removed documents, REST endpoints, depth, node and batch limits with role override and alias and fragment expansion, introspection policy and a per-role rate. Introspection policy, role lists and limits are Enterprise in v2, so are not compared. Rate counters are per process (replicas: G6); API enablement switches and v2 `api_limits` import are not provided. macOS ARM64, CI not run",
+   "lesson": "Probe which v2 settings the open-source build enforces before calling them parity",
+   "link": "../../test/permission/controls_e2e.py",
+   "id": "G3.10"
   }
  ],
  "reference": [
