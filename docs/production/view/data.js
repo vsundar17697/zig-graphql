@@ -1295,7 +1295,7 @@ const project = {
     },
     {
      "id": "G3.20",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Cursor pages",
      "test": "Walk a fixed dataset both ways via REST and GraphQL with equal results. Reject invalid scope and order.",
      "edge": "Ties, nulls, deleted boundary, tampering, key rotation, empty page."
@@ -2278,6 +2278,14 @@ const project = {
    "lesson": "Record shared steps in every tenant's history so no second ordering rule is needed.",
    "link": "../../test/cli/isolation_e2e.py",
    "id": "G3.23"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Cursor pages: a fixed set with ties, nulls and 64-bit values walks both ways over GraphQL and REST at several sizes and six orders, equal to the unpaged read, also under a masked column and a role row limit; each transport takes the other's cursor; a deleted boundary row, empty page, altered or foreign cursor (role, user, filter, order, table), rotation, expiry, bad sizes and an oversized sort value behave. Tenant is part of the signed scope; only the role and claims cases run end to end. At 5734c95: 25 suites and `verify-clean.sh` pass",
+   "lesson": "A page lowers to the ordinary planner, so grants apply unchanged; tables opt in, so existing schemas keep their shape.",
+   "link": "../../test/http/pages_e2e.py",
+   "id": "G3.20"
   }
  ],
  "reference": [
