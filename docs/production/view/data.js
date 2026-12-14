@@ -2342,6 +2342,14 @@ const project = {
    "lesson": "A smoke run shows the drills work, not that nothing grows.",
    "link": "performance.md",
    "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "v2 logical model select permissions import as grants on the model: `database_logic_e2e.py` matches v2 on 10 calls (own rows, filtered, unfiltered role) and both refuse a hidden column and an unknown role; unit tests block wildcard or unknown columns, a missing filter, `_exists`, a limit, `admin` and a repeated role",
+   "lesson": "A native grant already names the returned model, so only the conversion was missing.",
+   "link": "../../test/import/database_logic_e2e.py",
+   "id": "G3.07"
   }
  ],
  "reference": [

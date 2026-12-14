@@ -33,10 +33,16 @@ CASES = [dict(name=name, query=query, **({"headers": headers} if headers else {}
     ("function as user", '{ search_item(args: {q: "a"}) { id label } }', LOGGED_IN),
     ("session", "{ my_items { id name } }", LOGGED_IN),
     ("native", '{ cheap(args: {below: 6}) { id title } }', None),
+    ("native as user", '{ cheap(args: {below: 99}, order_by: {id: desc}) { id title } }', LOGGED_IN),
+    ("native filtered by role", '{ cheap(args: {below: 99}, where: {title: {_neq: "cherry"}}) { id title } }', LOGGED_IN),
+    ("native unfiltered role", "{ cheap(args: {below: 99}) { owner } }", {"x-hasura-role": "auditor"}),
     ("computed filter", '{ item(where: {label: {_like: "a%"}}) { id label } }', LOGGED_IN),
     ("write", 'mutation { add_item(args: {n: "fig"}) { id label } }', LOGGED_IN),
     ("stored", "{ item(order_by: {id: asc}) { name label } }", None),
 ]]
+# Both must refuse these; their wording differs.
+REFUSED = [dict(name="native hidden column", query="{ cheap(args: {below: 99}) { owner } }", headers=LOGGED_IN),
+           dict(name="native unknown role", query="{ cheap(args: {below: 99}) { id } }", headers={"x-hasura-role": "nobody"})]
 
 
 def configure(_, admin):
@@ -51,10 +57,16 @@ def configure(_, admin):
     call("pg_track_function", function="add_item", configuration={"exposed_as": "mutation"})
     call("pg_add_computed_field", table="item", name="label", definition={"function": "item_label"})
     call("pg_track_logical_model", name="hit", fields=[
-        {"name": "id", "type": "integer", "nullable": False}, {"name": "title", "type": "text", "nullable": True}])
+        {"name": "id", "type": "integer", "nullable": False}, {"name": "title", "type": "text", "nullable": True},
+        {"name": "owner", "type": "text", "nullable": True}])
     call("pg_track_native_query", type="query", root_field_name="cheap", returns="hit",
-         code="SELECT id, name AS title FROM item WHERE price < {{below}} ORDER BY id",
+         code="SELECT id, name AS title, owner FROM item WHERE price < {{below}} ORDER BY id",
          arguments={"below": {"type": "integer", "nullable": False}})
+    call("pg_create_logical_model_select_permission", name="hit", role="user", permission={
+        "columns": ["id", "title"],
+        "filter": {"_or": [{"owner": {"_eq": "X-Hasura-User"}}, {"_not": {"id": {"_lt": 3}}}]}})
+    call("pg_create_logical_model_select_permission", name="hit", role="auditor", permission={
+        "columns": ["id", "title", "owner"], "filter": {}})
     call("pg_create_select_permission", table="item", role="user", permission={
         "columns": ["id", "name"], "computed_fields": ["label"], "filter": {}})
     call("pg_create_function_permission", function="add_item", role="user")
@@ -83,14 +95,16 @@ def prepare(admin, environment):
 
 
 def main():
-    observed = replay.run_engines(CASES, None, SEED, configure, prepare)
+    observed = replay.run_engines(CASES + REFUSED, None, SEED, configure, prepare)
+    refused = {case["name"] for case in REFUSED}
     failed = [name for name, result in observed.items()
-              if not same(result["hasura"]["body"], result["zig"]["body"])
-              or result["hasura"]["body"].get("errors")]
+              if (not all(result[engine]["body"].get("errors") and not result[engine]["body"].get("data") for engine in ("hasura", "zig"))
+                  if name in refused else
+                  not same(result["hasura"]["body"], result["zig"]["body"]) or result["hasura"]["body"].get("errors"))]
     for name in failed:
         print(name, observed[name]["hasura"]["body"], observed[name]["zig"]["body"], sep="\n  ")
     assert not failed, failed
-    print(f"database logic import passed: {len(CASES)} calls match v2")
+    print(f"database logic import passed: {len(CASES)} calls match v2, {len(REFUSED)} refused by both")
 
 
 if __name__ == "__main__":

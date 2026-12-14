@@ -265,3 +265,46 @@ test "custom column and root field names convert, and grants follow the columns"
     try std.testing.expect(todo.predicate.?.object.get("userId") != null);
     try std.testing.expectEqualStrings("x-hasura-user-id", todo.insert_session_presets.map.get("userId").?);
 }
+
+test "a logical model permission converts, or blocks what a grant cannot say" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const base = try (Parts{}).text(arena);
+    const cases = [_]struct { permissions: []const u8, blocked: ?[]const u8 }{
+        .{ .permissions =
+        \\{"role":"user","permission":{"columns":["id"],"filter":{"_or":[{"owner":{"_eq":"X-Hasura-User-Id"}},{"_not":{"id":{"_gt":3}}}]}}}
+        , .blocked = null },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":\"*\",\"filter\":{}}}", .blocked = "permission.columns" },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"nope\"],\"filter\":{}}}", .blocked = "permission.columns" },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"]}}", .blocked = "permission.filter" },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"],\"filter\":{\"_exists\":{}}}}", .blocked = "filter._exists" },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"],\"filter\":{},\"limit\":1}}", .blocked = "permission.limit" },
+        .{ .permissions = "{\"role\":\"admin\",\"permission\":{\"columns\":[\"id\"],\"filter\":{}}}", .blocked = "select_permissions[0]" },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"],\"filter\":{}}},{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"],\"filter\":{}}}", .blocked = "select_permissions[1]" },
+    };
+    for (cases) |case| {
+        const model = try std.fmt.allocPrint(arena,
+            \\"logical_models":[{{"name":"hit","fields":[{{"name":"id","type":{{"scalar":"integer","nullable":false}}}},{{"name":"owner","type":{{"scalar":"text","nullable":true}}}}],"select_permissions":[{s}]}}],"tables":[
+        , .{case.permissions});
+        const text = try std.mem.replaceOwned(u8, arena, base, "\"tables\":[", model);
+        const report = try convertText(arena, text);
+        if (case.blocked) |path| {
+            expectBlocked(report, path) catch |err| {
+                std.debug.print("case {s}\n", .{case.permissions});
+                return err;
+            };
+            continue;
+        }
+        for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+        try std.testing.expectEqual(@as(usize, 0), report.blocked());
+        try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, text, .{}), "", report.entries);
+        const metadata = try schema.metadata.parse(arena, report.metadata.?);
+        var found = false;
+        for (metadata.roles[0].select) |grant| if (std.mem.eql(u8, grant.collection, "hit")) {
+            found = true;
+            try std.testing.expect(grant.predicate.?.object.get("_or") != null);
+        };
+        try std.testing.expect(found);
+    }
+}

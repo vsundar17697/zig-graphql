@@ -144,6 +144,8 @@ const Converter = struct {
     function_grants: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged([]const u8)) = .empty,
     native_queries: std.ArrayListUnmanaged(schema.NativeQuery) = .empty,
     logical_models: std.ArrayListUnmanaged(schema.LogicalModel) = .empty,
+    /// Grants on logical models, which native queries return.
+    model_grants: std.ArrayListUnmanaged(struct { role: []const u8, grant: Grant }) = .empty,
 
     fn mark(self: *Converter, path: []const u8, class: Class, note: []const u8) Allocator.Error!void {
         self.blocked += @intFromBool(class == .blocked);
@@ -560,13 +562,91 @@ const Converter = struct {
                 try columns.append(self.arena, .{ .name = column.?, .type = scalar.?, .nullable = nullable == null or nullable.? != .bool or nullable.?.bool });
             }
             try self.mark(fields_path, if (usable) .converted else .blocked, if (usable) "" else "only named scalar fields are supported");
-            try object.unused("select_permissions", "logical model permissions are not imported; add the grant by hand");
+            const granted = try object.take("select_permissions");
             try object.ignore("description", "descriptions are not published");
             try object.finish();
             if (!usable) continue;
             try self.mark(try object.at("name"), .converted, "");
             try self.logical_models.append(self.arena, .{ .name = name.?, .fields = columns.items });
+            try self.modelPermissions(name.?, columns.items, granted, try object.at("select_permissions"));
         }
+    }
+
+    fn modelPermissions(self: *Converter, model: []const u8, columns: []const schema.LogicalModel.Field, value: ?Value, list_path: []const u8) Allocator.Error!void {
+        for (try self.items(value, list_path), 0..) |entry, position| {
+            const path = try self.print("{s}[{d}]", .{ list_path, position });
+            var object = try self.fields(entry, path) orelse continue;
+            const role = try object.take("role") orelse .null;
+            const body = try object.take("permission") orelse .null;
+            try object.ignore("comment", "descriptions are not published");
+            try object.finish();
+            if (role != .string or role.string.len == 0 or std.mem.eql(u8, role.string, "admin")) {
+                try self.mark(path, .blocked, "expected a role other than admin");
+                continue;
+            }
+            const twice = for (self.model_grants.items) |known| {
+                if (std.mem.eql(u8, known.role, role.string) and std.mem.eql(u8, known.grant.collection, model)) break true;
+            } else false;
+            if (twice) {
+                try self.mark(path, .blocked, "the role has this permission twice");
+                continue;
+            }
+            try self.mark(try object.at("role"), .converted, "");
+            var permission = try self.fields(body, try object.at("permission")) orelse continue;
+            const columns_path = try permission.at("columns");
+            const list = try self.names(try permission.take("columns") orelse .null);
+            const known = list != null and for (list.?) |name| {
+                if (!hasField(columns, name)) break false;
+            } else true;
+            try self.mark(columns_path, if (known) .converted else .blocked, if (known) "" else "list the fields of the logical model");
+            const filter_path = try permission.at("filter");
+            const condition = try permission.take("filter");
+            const predicate = if (condition) |found| try self.modelFilter(found, columns, filter_path, 0) else null;
+            try self.mark(filter_path, if (predicate != null) .converted else .blocked, if (predicate != null) "" else "a select permission needs a filter");
+            try permission.finish();
+            if (!known or predicate == null) continue;
+            try self.model_grants.append(self.arena, .{ .role = role.string, .grant = .{ .collection = model, .columns = list.?, .predicate = predicate } });
+        }
+    }
+
+    fn hasField(columns: []const schema.LogicalModel.Field, name: []const u8) bool {
+        return for (columns) |column| {
+            if (std.mem.eql(u8, column.name, name)) break true;
+        } else false;
+    }
+
+    /// `filter` over a logical model, which has no relationships.
+    fn modelFilter(self: *Converter, value: Value, columns: []const schema.LogicalModel.Field, path: []const u8, depth: usize) Allocator.Error!?Value {
+        if (value != .object or depth >= 30) {
+            try self.mark(path, .blocked, "expected a filter object");
+            return null;
+        }
+        var out: ObjectMap = .empty;
+        var ok = true;
+        for (value.object.keys(), value.object.values()) |key, operand| {
+            const at = try self.print("{s}.{s}", .{ path, key });
+            if (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or")) {
+                if (operand != .array or operand.array.items.len == 0) {
+                    try self.mark(at, .blocked, "expected a non-empty list");
+                    ok = false;
+                    continue;
+                }
+                var terms = std.json.Array.init(self.arena);
+                for (operand.array.items, 0..) |term, position| {
+                    const child = try self.modelFilter(term, columns, try self.print("{s}[{d}]", .{ at, position }), depth + 1);
+                    if (child) |converted| try terms.append(converted) else ok = false;
+                }
+                try out.put(self.arena, key, .{ .array = terms });
+            } else if (std.mem.eql(u8, key, "_not")) {
+                if (try self.modelFilter(operand, columns, at, depth + 1)) |child| try out.put(self.arena, key, child) else ok = false;
+            } else if (hasField(columns, key)) {
+                if (try self.comparisons(operand, at)) |converted| try out.put(self.arena, key, converted) else ok = false;
+            } else {
+                try self.mark(at, .blocked, "not a field or supported operator");
+                ok = false;
+            }
+        }
+        return if (ok) .{ .object = out } else null;
     }
 
     fn nativeQueries(self: *Converter) Allocator.Error!void {
@@ -1283,6 +1363,11 @@ const Converter = struct {
                 .{ "apollo_federation_config", "federation is not supported" },
             }) |feature| try table.fields.unused(feature[0], feature[1]);
             try table.fields.finish();
+        }
+        for (self.model_grants.items) |granted| {
+            const entry = try roles.getOrPut(self.arena, granted.role);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            try entry.value_ptr.append(self.arena, granted.grant);
         }
         if (self.blocked != 0) return null;
         return self.assemble(roles);
