@@ -82,7 +82,8 @@ pub fn setup(arena: Allocator, manifest_json: []const u8, databases_json: []cons
     return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes.items };
 }
 
-/// The `.sql` files of `directory`, in name order.
+/// The `.sql` files of `directory`, in name order. `<name>.down.sql` undoes
+/// `<name>.sql` and is not a migration of its own.
 pub fn migrations(arena: Allocator, io: Io, parent: Io.Dir, directory: []const u8) ![]const isolation.Migration {
     var opened = try parent.openDir(io, directory, .{ .iterate = true });
     defer opened.close(io);
@@ -91,7 +92,16 @@ pub fn migrations(arena: Allocator, io: Io, parent: Io.Dir, directory: []const u
     while (try entries.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".sql")) continue;
         const name = try arena.dupe(u8, entry.name);
-        try out.append(arena, .{ .name = name, .sql = try opened.readFileAlloc(io, name, arena, .limited(1024 * 1024)) });
+        const stem = name[0 .. name.len - ".sql".len];
+        if (std.mem.endsWith(u8, stem, ".down")) {
+            opened.access(io, try std.fmt.allocPrint(arena, "{s}.sql", .{stem[0 .. stem.len - ".down".len]}), .{}) catch return error.OrphanedDownMigration;
+            continue;
+        }
+        const down = opened.readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}.down.sql", .{stem}), arena, .limited(1024 * 1024)) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => return err,
+        };
+        try out.append(arena, .{ .name = name, .sql = try opened.readFileAlloc(io, name, arena, .limited(1024 * 1024)), .down = down });
     }
     std.mem.sort(isolation.Migration, out.items, {}, struct {
         fn less(_: void, a: isolation.Migration, b: isolation.Migration) bool {
@@ -118,6 +128,125 @@ pub fn migrate(arena: Allocator, io: Io, manifest_json: []const u8, databases_js
         var applied: std.ArrayListUnmanaged([]const u8) = .empty;
         for (wanted) |migration| {
             if (try isolation.apply(arena, connection, target.schema, migration)) try applied.append(arena, migration.name);
+        }
+        outcome.* = .{ .target = target.name, .schema = target.schema, .applied = applied.items };
+    }
+    return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes };
+}
+
+/// Every target, checked to be bound to this project before anything changes.
+fn bound(arena: Allocator, project: *const Project) !void {
+    for (project.targets) |target| {
+        const connection = project.connections.get(target.name).?;
+        try isolation.compare(try isolation.read(arena, connection) orelse return error.ProjectNotSetUp, project.record(target.name));
+    }
+}
+
+pub const State = struct {
+    target: []const u8,
+    schema: []const u8,
+    applied: []const []const u8 = &.{},
+    pending: []const []const u8 = &.{},
+    /// Why this release cannot migrate the target.
+    problem: ?[]const u8 = null,
+};
+pub const States = struct { project: []const u8, isolation: isolation.Model, current: bool, targets: []const State };
+
+/// What each target has and lacks. Changes nothing.
+pub fn state(arena: Allocator, io: Io, manifest_json: []const u8, databases_json: []const u8, password: []const u8, directory: []const u8) !States {
+    const release = try migrations(arena, io, Io.Dir.cwd(), directory);
+    var project = try open(arena, manifest_json, databases_json, password);
+    defer project.close();
+    try bound(arena, &project);
+    var current = true;
+    const targets = try arena.alloc(State, project.targets.len);
+    for (project.targets, targets) |target, *out| {
+        const connection = project.connections.get(target.name).?;
+        out.* = .{ .target = target.name, .schema = target.schema, .applied = try isolation.history(arena, connection, target.schema) };
+        if (isolation.pending(arena, connection, target.schema, release)) |missing| {
+            out.pending = try names(arena, missing);
+        } else |err| switch (err) {
+            error.ChecksumMismatch, error.OutOfOrderMigration, error.OlderRelease => out.problem = @errorName(err),
+            else => return err,
+        }
+        current = current and out.problem == null and out.pending.len == 0;
+    }
+    return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .current = current, .targets = targets };
+}
+
+fn names(arena: Allocator, list: []const isolation.Migration) ![]const []const u8 {
+    const out = try arena.alloc([]const u8, list.len);
+    for (list, out) |migration, *name| name.* = migration.name;
+    return out;
+}
+
+fn position(release: []const isolation.Migration, name: []const u8) ?usize {
+    for (release, 0..) |migration, index| if (std.mem.eql(u8, migration.name, name)) return index;
+    return null;
+}
+
+/// Adopts a populated database: everything up to `through` counts as applied.
+pub fn baseline(arena: Allocator, io: Io, manifest_json: []const u8, databases_json: []const u8, password: []const u8, directory: []const u8, through: []const u8) !Report {
+    const release = try migrations(arena, io, Io.Dir.cwd(), directory);
+    const adopted = release[0 .. (position(release, through) orelse return error.UnknownMigration) + 1];
+    var project = try open(arena, manifest_json, databases_json, password);
+    defer project.close();
+    try bound(arena, &project);
+    for (project.targets) |target| {
+        if ((try isolation.history(arena, project.connections.get(target.name).?, target.schema)).len != 0) return error.AlreadyMigrated;
+    }
+    const outcomes = try arena.alloc(Outcome, project.targets.len);
+    for (project.targets, outcomes) |target, *outcome| {
+        try isolation.baseline(arena, project.connections.get(target.name).?, target.schema, adopted);
+        outcome.* = .{ .target = target.name, .schema = target.schema, .applied = try names(arena, adopted) };
+    }
+    return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes };
+}
+
+/// Undoes, newest first, every migration after `keep`; `none` undoes them all.
+pub fn rollback(arena: Allocator, io: Io, manifest_json: []const u8, databases_json: []const u8, password: []const u8, directory: []const u8, keep: []const u8) !Report {
+    const release = try migrations(arena, io, Io.Dir.cwd(), directory);
+    const kept: usize = if (std.mem.eql(u8, keep, "none")) 0 else (position(release, keep) orelse return error.UnknownMigration) + 1;
+    var project = try open(arena, manifest_json, databases_json, password);
+    defer project.close();
+    try bound(arena, &project);
+    // Nothing is undone unless everything asked for can be.
+    const undone = try arena.alloc([]const isolation.Migration, project.targets.len);
+    for (project.targets, undone) |target, *out| {
+        const connection = project.connections.get(target.name).?;
+        _ = try isolation.pending(arena, connection, target.schema, release);
+        var list: std.ArrayListUnmanaged(isolation.Migration) = .empty;
+        var applied = std.mem.reverseIterator(try isolation.history(arena, connection, target.schema));
+        while (applied.next()) |name| {
+            const index = position(release, name).?;
+            if (index < kept) break;
+            if (release[index].down == null) return error.IrreversibleMigration;
+            try list.append(arena, release[index]);
+        }
+        out.* = list.items;
+    }
+    const outcomes = try arena.alloc(Outcome, project.targets.len);
+    for (project.targets, undone, outcomes) |target, wanted, *outcome| {
+        for (wanted) |migration| try isolation.revert(arena, project.connections.get(target.name).?, target.schema, migration);
+        outcome.* = .{ .target = target.name, .schema = target.schema, .applied = try names(arena, wanted) };
+    }
+    return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes };
+}
+
+/// Runs each seed file once in every target, each in its own transaction.
+pub fn seed(arena: Allocator, io: Io, manifest_json: []const u8, databases_json: []const u8, password: []const u8, directory: []const u8) !Report {
+    const files = try migrations(arena, io, Io.Dir.cwd(), directory);
+    var project = try open(arena, manifest_json, databases_json, password);
+    defer project.close();
+    try bound(arena, &project);
+    const outcomes = try arena.alloc(Outcome, project.targets.len);
+    for (project.targets, outcomes) |target, *outcome| {
+        const connection = project.connections.get(target.name).?;
+        var applied: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (files) |file| {
+            // Not ending in `.sql`, so migration history never counts it.
+            const entry = try std.fmt.allocPrint(arena, "seed/{s}", .{file.name[0 .. file.name.len - ".sql".len]});
+            if (try isolation.apply(arena, connection, target.schema, .{ .name = entry, .sql = file.sql })) try applied.append(arena, file.name);
         }
         outcome.* = .{ .target = target.name, .schema = target.schema, .applied = applied.items };
     }

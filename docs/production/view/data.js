@@ -1239,7 +1239,7 @@ const project = {
     },
     {
      "id": "G3.12",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Migrations and seeds · C2",
      "test": "Install fresh, adopt populated DB, upgrade and restore. Verify checksums and operations.",
      "edge": "Nontransactional DDL, long locks, old binary, partial seed."
@@ -2222,6 +2222,14 @@ const project = {
    "lesson": "Recording is per request thread; overflow is reported, not hidden",
    "link": "../../test/http/telemetry_e2e.py",
    "id": "G3.11"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Migrations: `migrations_e2e.py` installs fresh per tenant schema, upgrades, reports state, refuses an older release, rolls back with down files (all or nothing), adopts a populated database by baseline, seeds whole-or-not once, fails under a held lock and on non-transactional DDL with nothing recorded, and restores a dump with history and checksums. Not provided: squash, a schema dump command (`pg_dump`), online index builds inside a release, and Hasura migration directory conversion (documented rename). macOS ARM64, CI not run",
+   "lesson": "Run administration under a DDL role, the server without one",
+   "link": "../../test/cli/migrations_e2e.py",
+   "id": "G3.12"
   }
  ],
  "reference": [

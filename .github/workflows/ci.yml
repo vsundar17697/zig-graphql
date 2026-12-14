@@ -172,6 +172,7 @@ jobs:
       - run: python3 test/permission/permission_compare.py
       - run: python3 test/permission/controls_e2e.py
       - run: python3 test/cli/isolation_e2e.py
+      - run: python3 test/cli/migrations_e2e.py
       - run: python3 test/cli/standard_e2e.py
 
       - run: python3 test/cli/scaffold_e2e.py

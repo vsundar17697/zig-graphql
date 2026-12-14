@@ -120,6 +120,8 @@ pub fn lock(arena: std.mem.Allocator, connection: *Connection, wanted: Record) !
 pub const Migration = struct {
     name: []const u8,
     sql: []const u8,
+    /// Undoes `sql`, from the file beside it.
+    down: ?[]const u8 = null,
 
     fn digest(self: Migration) [64]u8 {
         var hash: [32]u8 = undefined;
@@ -155,6 +157,64 @@ pub fn pending(arena: std.mem.Allocator, connection: *Connection, scope: []const
     return missing.items;
 }
 
+/// How long a migration waits for a lock before giving up, so that it cannot
+/// queue every request behind itself. A script may set its own.
+const lock_wait = "SET LOCAL lock_timeout = '5s'";
+
+fn enter(arena: std.mem.Allocator, connection: *Connection, scope: []const u8) !void {
+    try connection.script(lock_wait);
+    if (scope.len != 0) try connection.script(try std.fmt.allocPrint(arena, "CREATE SCHEMA IF NOT EXISTS \"{s}\"; SET LOCAL search_path TO \"{s}\"", .{ scope, scope }));
+}
+
+/// Runs an operator's own script inside the open transaction.
+fn execute(connection: *Connection, name: []const u8, sql: []const u8) !void {
+    connection.script(sql) catch |err| {
+        // The operator wrote this SQL and has to fix it.
+        std.log.warn("{s}: {s}", .{ name, connection.lastMessage() });
+        return err;
+    };
+    // A script that committed for itself may be half applied; say so.
+    if (!connection.inTransaction()) return error.NontransactionalMigration;
+}
+
+/// The names of the migrations `scope` has recorded, in order.
+pub fn history(arena: std.mem.Allocator, connection: *Connection, scope: []const u8) ![]const []const u8 {
+    var found = try connection.query("SELECT name FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name LIKE '%.sql' ORDER BY name COLLATE \"C\"", &.{text(scope)});
+    defer found.deinit();
+    const names = try arena.alloc([]const u8, found.rows.len);
+    for (found.rows, names) |row, *name| name.* = try arena.dupe(u8, row.columns[0].?);
+    return names;
+}
+
+/// Records migrations as applied without running them, for a database that
+/// already holds what they create. Only a scope with no history can adopt one.
+pub fn baseline(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, adopted: []const Migration) !void {
+    try exclude(connection);
+    defer release(connection);
+    try connection.begin();
+    errdefer connection.rollback() catch {};
+    if ((try history(arena, connection, scope)).len != 0) return error.AlreadyMigrated;
+    for (adopted) |migration| {
+        const sha256 = migration.digest();
+        try run(connection, "INSERT INTO " ++ control_schema ++ ".ledger (scope, name, sha256) VALUES ($1, $2, $3)", &.{ text(scope), text(migration.name), text(&sha256) });
+    }
+    try connection.commit();
+}
+
+/// Undoes one applied migration and forgets it, in one transaction.
+pub fn revert(arena: std.mem.Allocator, connection: *Connection, scope: []const u8, migration: Migration) !void {
+    if (scope.len != 0 and !tenancy.isTenantSchema(scope)) return error.UnsafeTenantSchema;
+    const down = migration.down orelse return error.IrreversibleMigration;
+    try exclude(connection);
+    defer release(connection);
+    try connection.begin();
+    errdefer connection.rollback() catch {};
+    try enter(arena, connection, scope);
+    try execute(connection, migration.name, down);
+    try run(connection, "DELETE FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name = $2", &.{ text(scope), text(migration.name) });
+    try connection.commit();
+}
+
 /// Applies one migration to one scope, with its ledger entry, in one
 /// transaction. False if another runner got there first. An empty `scope` is
 /// the database; otherwise it is a tenant schema, created if absent.
@@ -172,14 +232,8 @@ pub fn apply(arena: std.mem.Allocator, connection: *Connection, scope: []const u
         try connection.commit();
         return false;
     }
-    if (scope.len != 0) try connection.script(try std.fmt.allocPrint(arena, "CREATE SCHEMA IF NOT EXISTS \"{s}\"; SET LOCAL search_path TO \"{s}\"", .{ scope, scope }));
-    connection.script(migration.sql) catch |err| {
-        // The operator wrote this SQL and has to fix it.
-        std.log.warn("{s}: {s}", .{ migration.name, connection.lastMessage() });
-        return err;
-    };
-    // A script that committed for itself may be half applied; say so.
-    if (!connection.inTransaction()) return error.NontransactionalMigration;
+    try enter(arena, connection, scope);
+    try execute(connection, migration.name, migration.sql);
     try run(connection, "INSERT INTO " ++ control_schema ++ ".ledger (scope, name, sha256) VALUES ($1, $2, $3)", &.{ text(scope), text(migration.name), text(&sha256) });
     try connection.commit();
     return true;

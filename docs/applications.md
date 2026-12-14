@@ -381,6 +381,24 @@ there with its checksum. It changes nothing unless every target agrees with the
 lock and the files. Each file runs in one transaction; one that commits for
 itself is reported and needs inspection. PostgreSQL 14 or later.
 
+A migration waits 5 seconds for a lock and then fails whole, rather than holding
+every later query behind it; a script may `SET LOCAL lock_timeout` itself. DDL
+that PostgreSQL refuses inside a transaction, such as `CREATE INDEX
+CONCURRENTLY`, is refused here too: run it by hand, outside the release.
+
+```bash
+pg-gql migrations tenancy.json targets.json migrations          # applied and pending; exit 2 unless current
+pg-gql baseline tenancy.json targets.json migrations 0007_x.sql # adopt a populated database, running nothing
+pg-gql rollback tenancy.json targets.json migrations 0007_x.sql # undo what came after, newest first; `none` undoes all
+pg-gql seed tenancy.json targets.json seeds                     # each file once, whole or not at all
+```
+
+`baseline` needs an empty history. `rollback` needs a `<name>.down.sql` beside
+each migration it undoes, and refuses before changing anything if one is
+missing; a down file restores structure, not data a column held. Back up with
+`pg_dump`: a restored database carries its lock and history, so the targets file
+alone changes. Test the restore.
+
 The server refuses to start on a database with no lock, when project, model or
 target differ, or when a `schema` project runs without tenancy. A server started from a schema snapshot while the database is away
 checks each connection before using it. Shared rows can be set up and migrated but not served: mandatory tenant
@@ -480,7 +498,8 @@ process may run several, each with its own `Config.environment`.
 
 ## Not yet provided
 
-Non-scalar arguments, signal handling in `run`, and applying migrations. Apply them with your own tool.
+Non-scalar arguments and signal handling in `run`. The server applies no migrations: a release runs
+`pg-gql migrate` with a role that may change the schema, then starts the server with one that may not.
 
 ## Activating metadata
 
@@ -549,5 +568,4 @@ and boundary hold. These parts of the contract are not met:
 | Contract | Today | Gate |
 |---|---|---|
 | Fixtures live in the app | Seed data is in `dev/`; the example's database test is still in the engine's `test/app/` | Open |
-| One command provisions, migrates and starts | Local development only (`pg-gql dev`) | G3.12 |
 | Deploy and roll back an app with its bundle | Metadata revisions only; no release manifest for the binary | G3 |

@@ -13,6 +13,8 @@
 //! Against the project's databases, with PGPASSWORD:
 //!   setup    <tenancy.json> <targets.json>
 //!   migrate  <tenancy.json> <targets.json> <migrations dir>
+//!   migrations | baseline <name> | rollback <name>|none, same arguments
+//!   seed     <tenancy.json> <targets.json> <seeds dir>
 //! An application that owns its feature source:
 //!   new      <dir> --engine <engine checkout> --isolation database|schema|shared
 //!   upgrade  <dir> [--engine <engine checkout>]
@@ -49,6 +51,10 @@ const usage =
     \\       pg-gql test <metadata> <catalog> <cases.json>
     \\       pg-gql setup <tenancy> <targets>
     \\       pg-gql migrate <tenancy> <targets> <migrations dir>
+    \\       pg-gql migrations <tenancy> <targets> <migrations dir>
+    \\       pg-gql baseline <tenancy> <targets> <migrations dir> <name>
+    \\       pg-gql rollback <tenancy> <targets> <migrations dir> <name>|none
+    \\       pg-gql seed <tenancy> <targets> <seeds dir>
     \\       pg-gql new <dir> --engine <path> --isolation database|schema|shared
     \\       pg-gql upgrade <dir> [--engine <path>]
     \\       pg-gql dev <app> [--port n] [--management-port n] [--reset]
@@ -126,6 +132,23 @@ const Cli = struct {
         }
         if (eql(u8, command, "migrate") and args.len == 3) {
             try self.print(try setup.migrate(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2]));
+            return 0;
+        }
+        if (eql(u8, command, "migrations") and args.len == 3) {
+            const report = try setup.state(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2]);
+            try self.print(report);
+            return if (report.current) 0 else 2;
+        }
+        if (eql(u8, command, "baseline") and args.len == 4) {
+            try self.print(try setup.baseline(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2], args[3]));
+            return 0;
+        }
+        if (eql(u8, command, "rollback") and args.len == 4) {
+            try self.print(try setup.rollback(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2], args[3]));
+            return 0;
+        }
+        if (eql(u8, command, "seed") and args.len == 3) {
+            try self.print(try setup.seed(self.arena, self.io, try self.read(args[0]), try self.read(args[1]), password, args[2]));
             return 0;
         }
         if (eql(u8, command, "bundle") and args.len == 2) {
