@@ -18,6 +18,8 @@ pub const ObjectTypeDef = type_system.ObjectTypeDef;
 pub const InputField = type_system.InputField;
 pub const InputObjectTypeDef = type_system.InputObjectTypeDef;
 pub const EnumTypeDef = type_system.EnumTypeDef;
+pub const UnionTypeDef = type_system.UnionTypeDef;
+pub const readSdl = @import("sdl_read.zig").read;
 pub const FieldArgument = type_system.FieldArgument;
 pub const collectionArguments = type_system.collectionArguments;
 pub const buildTypeSystem = type_system.build;
@@ -47,4 +49,5 @@ test {
     _ = sdl;
     _ = introspection;
     _ = envelope;
+    _ = @import("sdl_read_test.zig");
 }

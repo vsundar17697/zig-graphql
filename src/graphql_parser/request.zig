@@ -55,6 +55,7 @@ pub fn resolveOperation(
 pub const InputCoercion = struct {
     context: *const anyopaque,
     coerceNamed: *const fn (*const anyopaque, std.mem.Allocator, []const u8, ast.Value) Error!ast.Value,
+    polymorphic: ?field_merge.Polymorphic = null,
 };
 
 pub fn resolveOperationWithInputs(
@@ -102,9 +103,10 @@ pub fn resolveOperationWithInputs(
     };
 
     const fields = try resolver.resolveSelectionSet(operation.selection_set, &.{}, 0);
-    const all_fields = try field_merge.merge(allocator, fields, 0);
+    const polymorphic = if (inputs) |schema_inputs| schema_inputs.polymorphic else null;
+    const all_fields = try field_merge.merge(allocator, fields, 0, polymorphic);
     const active = if (resolver.has_excluded_fields)
-        try field_merge.merge(allocator, try pruneSelections(allocator, fields), 0)
+        try field_merge.merge(allocator, try pruneSelections(allocator, fields), 0, polymorphic)
     else
         all_fields;
     if (active.len > max_root_fields) return Error.DocumentTooComplex;

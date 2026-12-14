@@ -102,6 +102,8 @@ fn kindOf(ts: *const TypeSystem, ref: TypeRef) []const u8 {
             .object => "OBJECT",
             .input_object => "INPUT_OBJECT",
             .enum_ => "ENUM",
+            .interface => "INTERFACE",
+            .union_ => "UNION",
         },
     };
 }
@@ -132,14 +134,22 @@ fn resolveTypeRef(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: Type
         } else if (std.mem.eql(u8, f.name, "inputFields")) {
             try obj.put(allocator, f.responseKey(), try resolveInputFieldsList(allocator, ts, ref, f.selection_set));
         } else if (std.mem.eql(u8, f.name, "interfaces")) {
-            try obj.put(allocator, f.responseKey(), switch (ref) {
-                .named => |n| if (ts.get(n).? == .object) std.json.Value{ .array = std.json.Array.init(allocator) } else .null,
-                else => .null,
-            });
+            const named_type = if (ref == .named) ts.get(ref.named) else null;
+            const listed: ?[]const []const u8 = if (named_type) |definition| switch (definition) {
+                .object, .interface => |object| object.interfaces,
+                else => null,
+            } else null;
+            try obj.put(allocator, f.responseKey(), try resolveNamedList(allocator, ts, listed, f.selection_set));
         } else if (std.mem.eql(u8, f.name, "enumValues")) {
             try obj.put(allocator, f.responseKey(), try resolveEnumValuesList(allocator, ts, ref, f.selection_set));
         } else if (std.mem.eql(u8, f.name, "possibleTypes")) {
-            try obj.put(allocator, f.responseKey(), .null);
+            const named_type = if (ref == .named) ts.get(ref.named) else null;
+            const listed: ?[]const []const u8 = if (named_type) |definition| switch (definition) {
+                .union_ => |union_| union_.members,
+                .interface => try implementers(allocator, ts, ref.named),
+                else => null,
+            } else null;
+            try obj.put(allocator, f.responseKey(), try resolveNamedList(allocator, ts, listed, f.selection_set));
         } else if (std.mem.eql(u8, f.name, "ofType")) {
             const inner: ?TypeRef = switch (ref) {
                 .list => |i| i.*,
@@ -154,17 +164,30 @@ fn resolveTypeRef(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: Type
     return .{ .object = obj };
 }
 
+fn resolveNamedList(allocator: std.mem.Allocator, ts: *const TypeSystem, names: ?[]const []const u8, selection_set: []const ast.Field) Error!std.json.Value {
+    const listed = names orelse return .null;
+    var arr = std.json.Array.init(allocator);
+    for (listed) |name| try arr.append(try resolveTypeRef(allocator, ts, .{ .named = name }, selection_set));
+    return .{ .array = arr };
+}
+
+/// The object types that implement an interface, in name order.
+fn implementers(allocator: std.mem.Allocator, ts: *const TypeSystem, interface: []const u8) Error![]const []const u8 {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (try sortedTypeNames(allocator, ts)) |name| {
+        if (ts.get(name).? == .object and ts.includes(interface, name)) try out.append(allocator, name);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 fn resolveFieldsList(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: TypeRef, selection_set: []const ast.Field) Error!std.json.Value {
     const name = switch (ref) {
         .named => |n| n,
         else => return .null,
     };
-    const object_def = switch (ts.get(name).?) {
-        .object => |o| o,
-        else => return .null,
-    };
+    const fields = ts.get(name).?.selectable() orelse return .null;
     var arr = std.json.Array.init(allocator);
-    for (object_def.fields) |field| try arr.append(try resolveFieldIntrospection(allocator, ts, field, selection_set));
+    for (fields) |field| try arr.append(try resolveFieldIntrospection(allocator, ts, field, selection_set));
     return .{ .array = arr };
 }
 
@@ -177,7 +200,7 @@ fn resolveFieldIntrospection(allocator: std.mem.Allocator, ts: *const TypeSystem
             try obj.put(allocator, f.responseKey(), .null);
         } else if (std.mem.eql(u8, f.name, "args")) {
             var args_arr = std.json.Array.init(allocator);
-            for (field.arguments) |arg| try args_arr.append(try resolveInputValue(allocator, ts, arg.name, arg.type, null, f.selection_set));
+            for (field.arguments) |arg| try args_arr.append(try resolveInputValue(allocator, ts, arg.name, arg.type, arg.default_value, f.selection_set));
             try obj.put(allocator, f.responseKey(), .{ .array = args_arr });
         } else if (std.mem.eql(u8, f.name, "type")) {
             try obj.put(allocator, f.responseKey(), try resolveTypeRef(allocator, ts, field.type, f.selection_set));

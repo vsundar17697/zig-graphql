@@ -132,6 +132,8 @@ fn sdlDigest(arena: Allocator, types: *const graphql_schema.TypeSystem) !Digest 
             },
             .enum_ => |*enumeration| enumeration.values = try sorted(arena, enumeration.values),
             .scalar => {},
+            .interface => {},
+            .union_ => |*union_| union_.members = try sorted(arena, union_.members),
         }
         try ordered.types.put(arena, name, copy);
     }

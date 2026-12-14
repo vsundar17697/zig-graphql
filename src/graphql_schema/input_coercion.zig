@@ -15,10 +15,16 @@ pub fn resolveOperation(
     return parser.resolveOperationWithInputs(allocator, document, operation_name, variables, .{
         .context = types,
         .coerceNamed = coerceNamed,
+        .polymorphic = .{ .context = types, .is = isPolymorphic },
     });
 }
 
 pub const ArgumentError = Error || error{ MissingSelection, InvalidFieldArgument, UnknownOutputField, InvalidVariablePosition, InvalidFragmentType, UnsetFilterVariable };
+
+fn isPolymorphic(context: *const anyopaque, name: []const u8) bool {
+    const types: *const schema.TypeSystem = @ptrCast(@alignCast(context));
+    return types.polymorphic.contains(name);
+}
 
 fn isFilter(type_name: []const u8) bool {
     return std.mem.endsWith(u8, type_name, "_bool_exp") or std.mem.endsWith(u8, type_name, "_comparison_exp");
@@ -64,11 +70,18 @@ fn validateFields(
 ) ArgumentError![]const parser.Field {
     if (depth >= 64) return error.InvalidFieldArgument;
     const definition = types.get(type_name) orelse return error.UnknownOutputField;
-    if (definition != .object) return error.UnknownOutputField;
+    if (!definition.isComposite()) return error.UnknownOutputField;
     const out = try allocator.dupe(parser.Field, fields);
     for (out) |*field| {
-        for (field.fragment_types) |condition| {
-            if (!std.mem.eql(u8, condition, type_name)) return error.InvalidFragmentType;
+        // Innermost first: each fragment must be able to apply where it stands,
+        // and the field is one of the innermost's.
+        var within = type_name;
+        var index = field.fragment_types.len;
+        while (index > 0) {
+            index -= 1;
+            const condition = field.fragment_types[index];
+            if (!types.overlaps(within, condition)) return error.InvalidFragmentType;
+            within = condition;
         }
         if (std.mem.eql(u8, field.name, "__typename")) {
             if (field.arguments.len != 0 or field.hasSelection()) return error.InvalidFieldArgument;
@@ -76,7 +89,8 @@ fn validateFields(
         }
         if (depth == 0 and std.mem.eql(u8, type_name, types.query_type_name) and
             (std.mem.eql(u8, field.name, "__schema") or std.mem.eql(u8, field.name, "__type"))) continue;
-        const declared = for (definition.object.fields) |candidate| {
+        const scope = types.get(within) orelse return error.InvalidFragmentType;
+        const declared = for (scope.selectable() orelse return error.UnknownOutputField) |candidate| {
             if (std.mem.eql(u8, candidate.name, field.name)) break candidate;
         } else return error.UnknownOutputField;
         const args = try allocator.dupe(parser.Argument, field.arguments);
@@ -87,7 +101,7 @@ fn validateFields(
             const ref = for (declared.arguments) |parameter| {
                 if (std.mem.eql(u8, parameter.name, arg.name)) break parameter.type;
             } else if (std.mem.eql(u8, field.name, "count") and std.mem.eql(u8, arg.name, "column") and
-                (std.mem.endsWith(u8, type_name, "_aggregate") or std.mem.endsWith(u8, type_name, "_aggregate_fields")))
+                (std.mem.endsWith(u8, within, "_aggregate") or std.mem.endsWith(u8, within, "_aggregate_fields")))
                 schema.TypeRef{ .named = "String" }
             else
                 return error.InvalidFieldArgument;
@@ -101,14 +115,14 @@ fn validateFields(
             };
         }
         for (declared.arguments) |parameter| {
-            if (parameter.type != .non_null) continue;
+            if (parameter.type != .non_null or parameter.default_value != null) continue;
             for (args) |arg| {
                 if (std.mem.eql(u8, arg.name, parameter.name)) break;
             } else return error.InvalidFieldArgument;
         }
         field.arguments = args;
         const result = types.get(namedType(declared.type));
-        if (result != null and result.? == .object and !field.hasSelection()) return error.MissingSelection;
+        if (result != null and result.?.isComposite() and !field.hasSelection()) return error.MissingSelection;
         if (field.hasSelection()) {
             const child = namedType(declared.type);
             field.selection_set = try validateFields(allocator, types, child, field.selection_set, operation, depth + 1);
@@ -205,7 +219,7 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
             if (definition == .object) return Error.InvalidVariableValue;
             if (value == .null_) return value;
             switch (definition) {
-                .object => unreachable,
+                .object, .interface, .union_ => unreachable,
                 .scalar => |scalar| {
                     if (std.mem.eql(u8, scalar, "numeric") or std.mem.eql(u8, scalar, "money")) return switch (value) {
                         .int, .float, .decimal => value,

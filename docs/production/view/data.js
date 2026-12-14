@@ -1387,7 +1387,7 @@ const project = {
     },
     {
      "id": "G5.02",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Remote schemas · C5",
      "test": "Compose schemas and Apollo Federation entities under role restrictions. Validate outbound destinations.",
      "edge": "Name collisions, changed schema, timeout, sensitive headers."
@@ -2494,6 +2494,14 @@ const project = {
    "lesson": "A check's own words can be narrower than the parity row it serves; record the difference.",
    "link": "../../test/mutation/action_delivery_e2e.py",
    "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G5.02 step 1: interface and union types, fragments over them, their introspection, and an SDL reader whose output reads back unchanged. Fields under fragments on such types are merged apart; local schemas have none, so their merging is unchanged",
+   "lesson": "A union may give one response key two types; merging by key alone loses one.",
+   "link": "../../src/graphql_schema/sdl_read_test.zig",
+   "id": "G5.02"
   }
  ],
  "reference": [

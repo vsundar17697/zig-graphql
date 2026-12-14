@@ -1,6 +1,6 @@
 # 0019: Remote schemas are pinned snapshots
 
-Status: accepted, not yet implemented. Covers G5.02. Remote joins are G5.03.
+Status: accepted; step 1 implemented. Covers G5.02. Remote joins are G5.03.
 
 ## Context
 
@@ -53,6 +53,8 @@ caller's permissions like any other query.
 G5.02 is not Verified until all six pass.
 
 ## Consequences
+
+Descriptions and deprecations in a remote schema are not passed on.
 
 A service that changes its schema needs its snapshot written again and the
 change reviewed. An import from v2 needs each service reachable once to write

@@ -30,6 +30,10 @@ fn renderArguments(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocato
         try buf.appendSlice(allocator, arg.name);
         try buf.appendSlice(allocator, ": ");
         try renderTypeRef(buf, allocator, arg.type);
+        if (arg.default_value) |value| {
+            try buf.appendSlice(allocator, " = ");
+            try buf.appendSlice(allocator, value);
+        }
     }
     try buf.append(allocator, ')');
 }
@@ -38,6 +42,10 @@ fn renderObjectType(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocat
     try buf.appendSlice(allocator, keyword);
     try buf.appendSlice(allocator, " ");
     try buf.appendSlice(allocator, def.name);
+    for (def.interfaces, 0..) |name, index| {
+        try buf.appendSlice(allocator, if (index == 0) " implements " else " & ");
+        try buf.appendSlice(allocator, name);
+    }
     try buf.appendSlice(allocator, " {\n");
     for (def.fields) |field| {
         try buf.appendSlice(allocator, "  ");
@@ -128,6 +136,16 @@ pub fn render(allocator: std.mem.Allocator, ts: *const TypeSystem) Error![]const
             .object => |object_def| try renderObjectType(&buf, allocator, "type", object_def),
             .input_object => |input_def| try renderInputObjectType(&buf, allocator, input_def),
             .enum_ => |enum_def| try renderEnumType(&buf, allocator, enum_def),
+            .interface => |interface| try renderObjectType(&buf, allocator, "interface", interface),
+            .union_ => |union_| {
+                try buf.appendSlice(allocator, "union ");
+                try buf.appendSlice(allocator, union_.name);
+                for (union_.members, 0..) |member, index| {
+                    try buf.appendSlice(allocator, if (index == 0) " = " else " | ");
+                    try buf.appendSlice(allocator, member);
+                }
+                try buf.appendSlice(allocator, "\n\n");
+            },
         }
     }
 

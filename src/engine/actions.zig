@@ -403,7 +403,7 @@ pub fn shape(
         .named => |name| {
             const definition = types.get(name) orelse return .{ .invalid = "unknown type" };
             switch (definition) {
-                .input_object => return .{ .invalid = "unknown type" },
+                .input_object, .interface, .union_ => return .{ .invalid = "unknown type" },
                 .enum_ => |enumeration| {
                     if (answer != .string or !listed(enumeration.values, answer.string)) return .{ .invalid = "not a value of its enum" };
                     return .{ .value = answer };

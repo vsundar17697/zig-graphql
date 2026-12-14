@@ -18,6 +18,7 @@ pub const TypeRef = union(enum) {
 pub const FieldArgument = struct {
     name: []const u8,
     type: TypeRef,
+    default_value: ?[]const u8 = null,
 };
 
 pub const ObjectField = struct {
@@ -31,6 +32,15 @@ pub const ObjectField = struct {
 pub const ObjectTypeDef = struct {
     name: []const u8,
     fields: []const ObjectField,
+    interfaces: []const []const u8 = &.{},
+};
+
+/// Interfaces and unions come only from a remote service's schema.
+pub const InterfaceTypeDef = ObjectTypeDef;
+
+pub const UnionTypeDef = struct {
+    name: []const u8,
+    members: []const []const u8,
 };
 
 pub const InputField = struct {
@@ -57,6 +67,20 @@ pub const TypeDef = union(enum) {
     object: ObjectTypeDef,
     input_object: InputObjectTypeDef,
     enum_: EnumTypeDef,
+    interface: InterfaceTypeDef,
+    union_: UnionTypeDef,
+
+    /// The fields that can be selected from it by name.
+    pub fn selectable(self: TypeDef) ?[]const ObjectField {
+        return switch (self) {
+            .object, .interface => |object| object.fields,
+            else => null,
+        };
+    }
+
+    pub fn isComposite(self: TypeDef) bool {
+        return self == .object or self == .interface or self == .union_;
+    }
 };
 
 /// Every named type in the schema, keyed by name -- scalars, object types,
@@ -74,17 +98,68 @@ pub const TypeSystem = struct {
     mutation_type_name: ?[]const u8 = null,
     /// Published root field name to the generated one that lowering reads.
     root_names: std.StringHashMapUnmanaged([]const u8) = .{},
+    /// Types a value can be more than one of. A fragment on one of them may
+    /// not apply to every value, so its fields are kept apart from others.
+    polymorphic: std.StringHashMapUnmanaged(void) = .empty,
 
-    fn register(self: *TypeSystem, allocator: std.mem.Allocator, name: []const u8, definition: TypeDef) Error!void {
+    pub fn register(self: *TypeSystem, allocator: std.mem.Allocator, name: []const u8, definition: TypeDef) Error!void {
         const entry = try self.types.getOrPut(allocator, name);
         if (entry.found_existing) return error.DuplicateGraphQLTypeName;
         // A repeated field would answer with whichever table came first.
         switch (definition) {
-            .object => |object| try distinct(allocator, object.fields),
+            .object, .interface => |object| try distinct(allocator, object.fields),
             .input_object => |input| try distinct(allocator, input.fields),
             else => {},
         }
         entry.value_ptr.* = definition;
+        switch (definition) {
+            .union_ => |union_| {
+                try self.polymorphic.put(allocator, name, {});
+                for (union_.members) |member| try self.polymorphic.put(allocator, member, {});
+            },
+            .interface => try self.polymorphic.put(allocator, name, {}),
+            .object => |object| if (object.interfaces.len != 0) try self.polymorphic.put(allocator, name, {}),
+            else => {},
+        }
+    }
+
+    /// Whether a value of the object type `concrete` is one of `condition`.
+    pub fn includes(self: *const TypeSystem, condition: []const u8, concrete: []const u8) bool {
+        if (std.mem.eql(u8, condition, concrete)) return true;
+        const definition = self.types.get(condition) orelse return false;
+        switch (definition) {
+            .union_ => |union_| for (union_.members) |member| {
+                if (std.mem.eql(u8, member, concrete)) return true;
+            },
+            .interface => {
+                const object = self.types.get(concrete) orelse return false;
+                if (object == .object) for (object.object.interfaces) |name| {
+                    if (std.mem.eql(u8, name, condition)) return true;
+                };
+            },
+            else => {},
+        }
+        return false;
+    }
+
+    /// Whether some value is both.
+    pub fn overlaps(self: *const TypeSystem, one: []const u8, other: []const u8) bool {
+        if (std.mem.eql(u8, one, other)) return true;
+        const definition = self.types.get(one) orelse return false;
+        switch (definition) {
+            .object => return self.includes(other, one),
+            .union_ => |union_| for (union_.members) |member| {
+                if (self.includes(other, member)) return true;
+            },
+            .interface => {
+                const names = self.types.keys();
+                for (names, self.types.values()) |name, candidate| {
+                    if (candidate == .object and self.includes(one, name) and self.includes(other, name)) return true;
+                }
+            },
+            else => {},
+        }
+        return false;
     }
 
     pub fn get(self: *const TypeSystem, name: []const u8) ?TypeDef {
@@ -936,7 +1011,7 @@ fn renameArguments(allocator: std.mem.Allocator, arguments: []const FieldArgumen
 /// Gives a type another name, and every reference to it.
 fn renameType(allocator: std.mem.Allocator, ts: *TypeSystem, old: []const u8, new: []const u8) Error!void {
     for (ts.types.values()) |*definition| switch (definition.*) {
-        .object => |*object| {
+        .object, .interface => |*object| {
             const fields = try allocator.dupe(ObjectField, object.fields);
             for (fields) |*field| {
                 field.type = try renamedRef(allocator, field.type, old, new);
