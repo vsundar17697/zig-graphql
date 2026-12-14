@@ -1401,7 +1401,7 @@ const project = {
     },
     {
      "id": "G5.04",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Database events · C6",
      "test": "Capture external and API writes in the source transaction. Rollback emits nothing.",
      "edge": "Bulk updates, trigger changes, deleted rows, worker outage."
@@ -2550,6 +2550,14 @@ const project = {
    "lesson": "Stricter than v2: a preset on a bound argument removes the join. A failure costs the field, not the response. Joins from remote types, across database sources and beneath actions are not built. Linux untested",
    "link": "../../test/remote/join_compare.py",
    "id": "G5.03"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G5.04: all 43 suites and the clean checkout pass at df57875. Migrated triggers capture what v2 captures from external SQL and API writes; rollback emits nothing; bulk, deleted rows, outage, lost or edited triggers and tenants are exercised ([0021](../decisions/0021-events-are-captured-by-migrated-triggers.md))",
+   "lesson": "A project with triggers needs its database to start. Whoever may alter a captured table can run code as the trigger owner. Linux untested",
+   "link": "../../test/event/capture_e2e.py",
+   "id": "G5.04"
   }
  ],
  "reference": [
