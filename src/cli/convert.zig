@@ -47,6 +47,9 @@ const Conversion = struct {
     problems: std.ArrayListUnmanaged([]const u8) = .empty,
     patched: std.ArrayListUnmanaged(Patched) = .empty,
     documents: std.ArrayListUnmanaged(Document) = .empty,
+    /// The source declares no REST calls, so a client without documents has
+    /// nothing to have been checked.
+    documents_needed: bool,
 
     fn problem(self: *Conversion, comptime format: []const u8, args: anytype) !void {
         try self.problems.append(self.arena, try std.fmt.allocPrint(self.arena, format, args));
@@ -67,6 +70,8 @@ const Conversion = struct {
                 try names.append(self.arena, try self.arena.dupe(u8, entry.name));
             } else try self.problem("unaccounted client file {s}{s}", .{ prefix, entry.name });
         }
+        if (names.items.len == 0 and self.documents_needed)
+            try self.problem("missing client: no documents in {s}", .{directory});
         std.mem.sort([]const u8, names.items, {}, struct {
             fn less(_: void, a: []const u8, b: []const u8) bool {
                 return std.mem.lessThan(u8, a, b);
@@ -115,7 +120,7 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
     // Tables live elsewhere in each tenant; the client contract is what they share.
     const semantic = try arena.dupe(u8, if (request.names != null) &manifest.contract else &manifest.bundle);
 
-    var conversion: Conversion = .{ .arena = arena, .io = io };
+    var conversion: Conversion = .{ .arena = arena, .io = io, .documents_needed = imported.routes.len == 0 };
     if (request.names) |names| {
         for (names.tenants) |tenant| {
             const renaming = try importer.tenants.renaming(arena, input, tenant);

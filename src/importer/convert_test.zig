@@ -387,3 +387,56 @@ test "saved REST calls move to /api/v1, or stop the import" {
         try std.testing.expectEqual(@as(usize, 0), report.routes.len);
     }
 }
+
+test "every excluded dependency is named by path and blocks the cutover" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const base = try (Parts{}).text(arena);
+    const Probe = struct {
+        fn report(a: std.mem.Allocator, extra: []const u8, text: []const u8) !conversion.Report {
+            return convertText(a, try std.fmt.allocPrint(a, "{{{s},{s}", .{ extra, text[1..] }));
+        }
+        fn class(found: conversion.Report, path: []const u8) !conversion.Class {
+            for (found.entries) |entry| if (std.mem.eql(u8, entry.path, path)) return entry.class;
+            std.debug.print("not reported: {s}\n", .{path});
+            return error.NotReported;
+        }
+    };
+
+    // One collection holding a saved call, a subscription and a leftover.
+    const collections =
+        \\"query_collections":[{"name":"c","definition":{"queries":[
+        \\ {"name":"open","query":"{ todo { id } }"},
+        \\ {"name":"watch","query":"subscription { todo { id } }"},
+        \\ {"name":"old","query":"{ account { id } }"}]}}],
+        \\"rest_endpoints":[{"name":"open","url":"open","methods":["GET"],
+        \\ "definition":{"query":{"collection_name":"c","query_name":"open"}}}]
+    ;
+    // Without an allow list, v2 serves neither of the other two.
+    const open = try Probe.report(arena, collections, base);
+    try std.testing.expectEqual(0, open.blocked());
+    try std.testing.expectEqual(.converted, try Probe.class(open, "query_collections[0].definition.queries[0]"));
+    try std.testing.expectEqual(.ignored, try Probe.class(open, "query_collections[0].definition.queries[1]"));
+    try std.testing.expectEqual(.ignored, try Probe.class(open, "query_collections[0].definition.queries[2]"));
+    // With one, a client may be subscribing: that is a dependency.
+    const listed = try Probe.report(arena, collections ++ ",\"allowlist\":[{\"collection\":\"c\"}]", base);
+    try std.testing.expect(listed.metadata == null);
+    try std.testing.expectEqual(1, listed.blocked());
+    try std.testing.expectEqual(.blocked, try Probe.class(listed, "query_collections[0].definition.queries[1]"));
+
+    // A join into a warehouse, and the warehouse itself.
+    const joined = try std.mem.replaceOwned(u8, arena, base,
+        \\"object_relationships":[{"name":"user",
+    ,
+        \\"remote_relationships":[{"name":"sales","definition":{"to_source":{"source":"warehouse","table":{"dataset":"d","name":"sales"},"relationship_type":"array","field_mapping":{"id":"todo_id"}}}}],
+        \\ "object_relationships":[{"name":"user",
+    );
+    const both = try std.mem.replaceOwned(u8, arena, joined, "}]}],\n",
+        \\}]},{"name":"warehouse","kind":"bigquery","tables":[]}],
+    );
+    const report = try convertText(arena, both);
+    try std.testing.expect(report.metadata == null);
+    try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[1]"));
+    try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[0].tables[1].remote_relationships"));
+}

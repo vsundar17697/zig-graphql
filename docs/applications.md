@@ -320,6 +320,15 @@ every old call beside its new one in the report's `routes`, with the key each
 client must now unwrap. An endpoint with two root fields, or a read whose
 variables a URL cannot carry, blocks the import.
 
+### What stops a conversion
+
+`convert` writes nothing until every dependency is retired or served another way,
+and names each: by its path in the export for metadata (an unsupported feature,
+a second source, a remote relationship, a listed subscription), and by file for
+client documents. A client directory with no documents is a missing client,
+unless the clients are the saved REST calls. An unused query is reported as
+`ignored`: without an allow list v2 serves no collection by itself.
+
 ## Cursor pages
 
 `"pages": ["item"]` in the metadata gives a tracked table with a primary key a

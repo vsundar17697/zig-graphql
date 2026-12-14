@@ -217,6 +217,8 @@ def refusals(cli, write, directory, catalog, native, source, names, contract, ps
     (partial / "north").mkdir(parents=True)
     unconverted(source, partial, "missing client")
     (partial / "south").mkdir()
+    # A directory nobody filled is a client nobody listed.
+    unconverted(source, partial, "missing client: no documents")
     (partial / "north/gone.graphql").write_text("{ north_invoices { id } }")
     unconverted(source, partial, "no root field north_invoices")
     (partial / "north/gone.graphql").write_text("subscription { north_orders { id } }")

@@ -343,7 +343,7 @@ const Converter = struct {
     }
 
     fn rest(self: *Converter, collections: ?Value, endpoints: ?Value, allowlist: ?Value) Allocator.Error!void {
-        const Query = struct { path: []const u8, text: []const u8, used: bool = false };
+        const Query = struct { path: []const u8, text: []const u8, used: bool = false, subscription: bool = false };
         var queries: std.StringArrayHashMapUnmanaged(Query) = .empty;
         for (try self.items(collections, "query_collections"), 0..) |item, index| {
             const path = try self.print("query_collections[{d}]", .{index});
@@ -398,11 +398,16 @@ const Converter = struct {
             for (queries.keys(), queries.values()) |key, *query| {
                 if (!std.mem.startsWith(u8, key, prefix)) continue;
                 query.used = true;
-                try self.allowed.append(self.arena, .{ .query = query.text, .roles = roles });
+                // Listed, so some client may be subscribing.
+                query.subscription = try subscribes(self.arena, query.text);
+                if (!query.subscription) try self.allowed.append(self.arena, .{ .query = query.text, .roles = roles });
             }
         }
         for (queries.values()) |query| {
-            try self.mark(query.path, if (query.used) .converted else .ignored, if (query.used) "" else "nothing uses it");
+            if (query.subscription)
+                try self.mark(query.path, .blocked, "subscriptions are not served; retire this client or serve it elsewhere")
+            else
+                try self.mark(query.path, if (query.used) .converted else .ignored, if (query.used) "" else "nothing uses it");
         }
     }
 
@@ -1636,6 +1641,26 @@ fn isEmpty(value: Value) bool {
 
 fn isSession(text: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(text, "x-hasura-");
+}
+
+/// Whether a definition starts with `subscription`, which the parser refuses
+/// without saying which query it was.
+fn subscribes(arena: Allocator, text: []const u8) error{OutOfMemory}!bool {
+    var lexer: graphql_parser.Lexer = .init(arena, text);
+    var depth: usize = 0;
+    var starts = true;
+    while (true) {
+        const token = lexer.next() catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
+        switch (token.type) {
+            .eof => return false,
+            .brace_l => depth += 1,
+            .brace_r => depth -|= 1,
+            .name => if (starts and std.mem.eql(u8, token.text, "subscription")) return true,
+            else => {},
+        }
+        // The next definition follows the brace that closes this one.
+        starts = token.type == .brace_r and depth == 0;
+    }
 }
 
 fn oneOf(value: []const u8, allowed: []const []const u8) bool {

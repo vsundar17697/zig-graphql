@@ -1362,7 +1362,7 @@ const project = {
     },
     {
      "id": "G4.09",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Scope check",
      "test": "Report excluded clients and sources by path. Block cutover until each dependency is retired or served independently.",
      "edge": "Mixed query collection, hidden warehouse join, missing client, unsupported subscription."
@@ -2406,6 +2406,14 @@ const project = {
    "lesson": "Compare pages with the ordinary list, not only with the old pager.",
    "link": "../../test/http/relay_migration_e2e.py",
    "id": "G4.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Scope report: a mixed query collection, a listed subscription, a second warehouse source, a remote relationship, an empty or absent client directory and subscription or Relay documents each stop the conversion and are named by path or file (`convert_test.zig`, `tenants_stable.py`, `relay_migration_e2e.py`)",
+   "lesson": "A listed subscription and an empty client directory passed silently before.",
+   "link": "../applications.md",
+   "id": "G4.09"
   }
  ],
  "reference": [
