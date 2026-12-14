@@ -12,6 +12,20 @@ const engine = pg_gql.engine;
 const ServerContext = graphql_route.ServerContext;
 
 pub fn problem(request: *std.http.Server.Request, status: std.http.Status, code: []const u8) !void {
+    // What a client needs to act on the status, where it is known.
+    const hint: ?std.http.Header = switch (status) {
+        .unauthorized => .{ .name = "www-authenticate", .value = "Bearer" },
+        .service_unavailable => .{ .name = "retry-after", .value = "1" },
+        else => null,
+    };
+    return answer(request, status, code, hint);
+}
+
+pub fn notAllowed(request: *std.http.Server.Request, allow: []const u8) !void {
+    return answer(request, .method_not_allowed, "method_not_allowed", .{ .name = "allow", .value = allow });
+}
+
+fn answer(request: *std.http.Server.Request, status: std.http.Status, code: []const u8, hint: ?std.http.Header) !void {
     var buffer: [512]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
     try std.json.Stringify.value(.{
@@ -21,46 +35,125 @@ pub fn problem(request: *std.http.Server.Request, status: std.http.Status, code:
         .code = code,
         .requestId = pg_gql.pg_wire.trace.id(),
     }, .{}, &writer);
+    var headers = [_]std.http.Header{
+        .{ .name = "content-type", .value = "application/problem+json" },
+        .{ .name = "cache-control", .value = "no-store" },
+        undefined,
+    };
+    if (hint) |header| headers[2] = header;
     return routes.respond(request, writer.buffered(), .{
         .status = status,
-        .extra_headers = &.{
-            .{ .name = "content-type", .value = "application/problem+json" },
-            .{ .name = "cache-control", .value = "no-store" },
-        },
+        .extra_headers = headers[0..if (hint == null) 2 else 3],
     });
 }
 
-/// `name=value` pairs, converted to the type each parameter declares.
-fn queryArguments(a: std.mem.Allocator, command: *const engine.Command, target: []const u8) !std.json.ObjectMap {
+/// Whether a JSON answer is acceptable. No `Accept` accepts anything; an entry
+/// with `q=0` refuses its type.
+fn acceptsJson(request: *const std.http.Server.Request) bool {
+    var headers = request.iterateHeaders();
+    var named = false;
+    while (headers.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "accept")) continue;
+        named = true;
+        var entries = std.mem.splitScalar(u8, header.value, ',');
+        while (entries.next()) |entry| {
+            var parts = std.mem.splitScalar(u8, entry, ';');
+            const media = std.mem.trim(u8, parts.first(), " \t");
+            const refused = while (parts.next()) |part| {
+                const value = std.mem.trim(u8, part, " \t");
+                if (std.mem.startsWith(u8, value, "q=0") and std.mem.indexOfAny(u8, value[3..], "123456789") == null) break true;
+            } else false;
+            if (refused) continue;
+            for ([_][]const u8{ "application/json", "application/*", "*/*" }) |json| {
+                if (std.ascii.eqlIgnoreCase(media, json)) return true;
+            }
+        }
+    }
+    return !named;
+}
+
+/// The text one path segment or query value stands for.
+fn decoded(a: std.mem.Allocator, raw: []const u8) ![]u8 {
+    const text = std.Uri.percentDecodeInPlace(try a.dupe(u8, raw));
+    if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidParameter;
+    return text;
+}
+
+/// Adds `name`, converted to the type the command declares for it. A name may
+/// come from one place only.
+fn put(a: std.mem.Allocator, command: *const engine.Command, arguments: *std.json.ObjectMap, name: []const u8, text: []const u8) !void {
+    const declared = for (command.arguments) |argument| {
+        if (std.mem.eql(u8, argument.name, name)) break argument;
+    } else return error.InvalidParameter;
+    const value: std.json.Value = switch (declared.type) {
+        .String => .{ .string = text },
+        .Int => .{ .integer = try std.fmt.parseInt(i32, text, 10) },
+        .Boolean => if (std.mem.eql(u8, text, "true"))
+            .{ .bool = true }
+        else if (std.mem.eql(u8, text, "false"))
+            .{ .bool = false }
+        else
+            return error.InvalidParameter,
+    };
+    const entry = try arguments.getOrPut(a, declared.name);
+    if (entry.found_existing) return error.InvalidParameter;
+    entry.value_ptr.* = value;
+}
+
+/// The arguments the target itself carries: path segments, then `name=value`
+/// pairs on a GET.
+fn targetArguments(a: std.mem.Allocator, command: *const engine.Command, target: []const u8, with_query: bool) !std.json.ObjectMap {
     var arguments: std.json.ObjectMap = .empty;
-    const start = std.mem.indexOfScalar(u8, target, '?') orelse return arguments;
-    var pairs = std.mem.splitScalar(u8, target[start + 1 ..], '&');
+    const start = std.mem.indexOfScalar(u8, target, '?');
+    var expected = std.mem.splitScalar(u8, command.rest.?.path, '/');
+    var given = std.mem.splitScalar(u8, target[0 .. start orelse target.len], '/');
+    while (expected.next()) |segment| {
+        const actual = given.next().?;
+        const name = engine.commands.parameter(segment) orelse continue;
+        const text = try decoded(a, actual);
+        // An encoded separator would name a different resource to a proxy.
+        if (std.mem.indexOfScalar(u8, text, '/') != null) return error.InvalidParameter;
+        try put(a, command, &arguments, name, text);
+    }
+    const query = start orelse return arguments;
+    if (!with_query) return error.InvalidParameter;
+    var pairs = std.mem.splitScalar(u8, target[query + 1 ..], '&');
     while (pairs.next()) |pair| {
         if (pair.len == 0) continue;
         const equals = std.mem.indexOfScalar(u8, pair, '=') orelse return error.InvalidParameter;
-        const name = pair[0..equals];
         const raw = try a.dupe(u8, pair[equals + 1 ..]);
         std.mem.replaceScalar(u8, raw, '+', ' ');
-        const text = std.Uri.percentDecodeInPlace(raw);
-        if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidParameter;
-        const declared = for (command.arguments) |argument| {
-            if (std.mem.eql(u8, argument.name, name)) break argument;
-        } else return error.InvalidParameter;
-        const value: std.json.Value = switch (declared.type) {
-            .String => .{ .string = text },
-            .Int => .{ .integer = try std.fmt.parseInt(i32, text, 10) },
-            .Boolean => if (std.mem.eql(u8, text, "true"))
-                .{ .bool = true }
-            else if (std.mem.eql(u8, text, "false"))
-                .{ .bool = false }
-            else
-                return error.InvalidParameter,
-        };
-        const entry = try arguments.getOrPut(a, declared.name);
-        if (entry.found_existing) return error.InvalidParameter;
-        entry.value_ptr.* = value;
+        try put(a, command, &arguments, pair[0..equals], try decoded(a, raw));
     }
     return arguments;
+}
+
+/// `rest.location` filled from the result, percent-encoded.
+fn location(a: std.mem.Allocator, template: []const u8, result: std.json.Value) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(a);
+    var segments = std.mem.splitScalar(u8, template, '/');
+    var first = true;
+    while (segments.next()) |segment| {
+        if (!first) try out.writer.writeByte('/');
+        first = false;
+        const name = engine.commands.parameter(segment) orelse {
+            try out.writer.writeAll(segment);
+            continue;
+        };
+        const value = result.object.get(name) orelse return error.MissingLocationField;
+        const text = switch (value) {
+            .string => |string| string,
+            .integer => |integer| try std.fmt.allocPrint(a, "{d}", .{integer}),
+            .bool => |boolean| if (boolean) "true" else "false",
+            else => return error.MissingLocationField,
+        };
+        for (text) |byte| {
+            if (std.ascii.isAlphanumeric(byte) or std.mem.indexOfScalar(u8, "-._~", byte) != null) {
+                try out.writer.writeByte(byte);
+            } else try out.writer.print("%{X:0>2}", .{byte});
+        }
+    }
+    return out.written();
 }
 
 pub fn handle(
@@ -93,21 +186,39 @@ pub fn handle(
         routes.observed.write = true;
         // A lost response must be safe to ask about again.
         if (routes.invalid_key) return problem(request, .bad_request, "invalid_idempotency_key");
+        // PUT and DELETE are repeatable by their meaning; a POST needs telling.
         if (request.head.method == .POST and routes.idempotency_key == null)
             return problem(request, .bad_request, "idempotency_key_required");
     }
-    const status = command.rest.?.status;
-    const arguments = if (request.head.method == .GET)
-        queryArguments(a, command, request.head.target) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => return problem(request, .bad_request, "invalid_parameters"),
-        }
-    else blk: {
-        if (!graphql_route.hasJsonContentType(request)) return problem(request, .unsupported_media_type, "unsupported_media_type");
-        const parsed = try routes.readJsonBody(a, request) orelse return;
-        if (parsed.value != .object) return problem(request, .bad_request, "invalid_body");
-        break :blk parsed.value.object;
+    // Checked before anything runs: an answer nobody can read must not commit.
+    if (!acceptsJson(request)) return problem(request, .not_acceptable, "not_acceptable");
+    const rest = command.rest.?;
+    const method = request.head.method;
+    const reads = method == .GET or method == .HEAD;
+    var arguments = targetArguments(a, command, request.head.target, reads) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return problem(request, .bad_request, "invalid_parameters"),
     };
+    // A DELETE usually has nothing to say beyond its path.
+    const bare = method == .DELETE and request.head.transfer_encoding == .none and (request.head.content_length orelse 0) == 0;
+    if (!reads and !bare) {
+        if (!graphql_route.hasJsonContentType(request)) return problem(request, .unsupported_media_type, "unsupported_media_type");
+        const parsed = routes.parseJsonBody(a, request) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.LengthRequired => return problem(request, .length_required, "length_required"),
+            error.TooLarge => return problem(request, .payload_too_large, "body_too_large"),
+            error.ReadTimedOut => return problem(request, .request_timeout, "read_timeout"),
+            error.ReadFailed, error.InvalidJson => return problem(request, .bad_request, "invalid_json"),
+        };
+        if (parsed.value != .object) return problem(request, .bad_request, "invalid_body");
+        var fields = parsed.value.object.iterator();
+        while (fields.next()) |field| {
+            const entry = try arguments.getOrPut(a, field.key_ptr.*);
+            // The path already said it.
+            if (entry.found_existing) return problem(request, .unprocessable_entity, "invalid_arguments");
+            entry.value_ptr.* = field.value_ptr.*;
+        }
+    }
 
     const operation = engine.planCall(a, published, arguments, session) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -128,7 +239,8 @@ pub fn handle(
     };
     var result = engine.run(a, lease.conn, &ctx.commands, &invocation, published, operation, session, engine.surface(ctx.schema_model, ctx.type_system)) catch |err| {
         lease.markBrokenUnless(err);
-        if (invocation.rejection) |code| return problem(request, .conflict, code);
+        // Missing and hidden rows answer alike: the handler says neither.
+        if (invocation.rejection) |code| return problem(request, if (std.mem.eql(u8, code, "not_found")) .not_found else .conflict, code);
         std.log.warn("rest operation failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         return switch (err) {
             error.CommitUnknown => problem(request, .internal_server_error, "commit_unknown"),
@@ -138,12 +250,18 @@ pub fn handle(
     };
     defer result.deinit();
 
-    const text = try std.json.Stringify.valueAlloc(a, result.value.object.get("operation_results").?.array.items[0], .{});
-    return routes.respond(request, text, .{
-        .status = status,
-        .extra_headers = &.{
-            .{ .name = "content-type", .value = "application/json" },
-            .{ .name = "cache-control", .value = "no-store" },
-        },
-    });
+    const value = result.value.object.get("operation_results").?.array.items[0];
+    var headers = [_]std.http.Header{
+        .{ .name = "cache-control", .value = "no-store" },
+        .{ .name = "content-type", .value = "application/json" },
+        .{ .name = "location", .value = "" },
+    };
+    const empty = rest.status == .no_content;
+    var count: usize = if (empty) 1 else 2;
+    if (rest.location.len != 0) {
+        headers[2].value = try location(a, rest.location, value);
+        count = 3;
+    }
+    const text = if (empty) "" else try std.json.Stringify.valueAlloc(a, value, .{});
+    return routes.respond(request, text, .{ .status = rest.status, .extra_headers = headers[0..count] });
 }

@@ -1267,7 +1267,7 @@ const project = {
     },
     {
      "id": "G3.16",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Native REST",
      "test": "Exercise versioned resources and commands with a generated client. Verify method, status, Location, content negotiation, CORS and problem details.",
      "edge": "HEAD, OPTIONS, omitted field, 405, 415, hidden row, invalid JSON."
@@ -2254,6 +2254,14 @@ const project = {
    "lesson": "Reuse the contract digest as the deployment pin.",
    "link": "../../test/app/reservations_test.py",
    "id": "G3.15"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Native REST: a client built from `/operations` creates a reservation and reads it back at its `Location`; another member's row and a missing one give the same 404; `HEAD`, `OPTIONS`, 405 `Allow`, CORS exposure, 406 before commit, 415, 422 omitted field, duplicate and broken JSON, encoded separator and a 401 challenge behave; `PUT` and `DELETE` (204) in the integration suite. The client is generated from the server's operation list; OpenAPI is G3.21. `PATCH` is not offered",
+   "lesson": "Bind resources to the same commands and take path parameters as typed arguments.",
+   "link": "../../test/app/reservations_test.py",
+   "id": "G3.16"
   }
  ],
  "reference": [

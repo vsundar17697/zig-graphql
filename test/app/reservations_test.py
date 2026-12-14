@@ -126,7 +126,7 @@ def check_rest(port, stock_port):
     assert rest(port, "GET", "/api/v1/availability?seat_id=x")[0] == 400
     # A write is never reachable by GET.
     status, headers, _ = rest(port, "GET", reservations)
-    assert status == 405 and headers["allow"] == "POST", (status, headers)
+    assert status == 405 and headers["allow"] == "POST, OPTIONS", (status, headers)
     assert counts() == before
 
     status, headers, body = rest(port, "POST", reservations, {"seat_id": 7, "quantity": 1})
@@ -225,6 +225,112 @@ def check(port, stock_port):
     # The stock server is the same packages with nothing registered.
     assert graphql(stock_port, f"mutation {{ {reserve(2)} }}").get("errors")
     assert graphql(stock_port, "{ seat { seat_id } }")["data"]["seat"]
+
+
+def raw(port, method, path, body=None, headers=None):
+    """Status, headers and bytes, for answers that are not a JSON object."""
+    head = {"x-hasura-admin-secret": SECRET, "x-hasura-role": "member", "x-hasura-user-id": "7", **(headers or {})}
+    request = Request(f"http://127.0.0.1:{port}{path}", body, head, method=method)
+    try:
+        with urlopen(request, timeout=10) as response:
+            return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read()
+    except URLError as error:
+        return error.code, {k.lower(): v for k, v in error.headers.items()}, error.read()
+
+
+def generated_client(port, management):
+    """One function per operation, made from the server's own description."""
+    request = Request(f"http://127.0.0.1:{management}/operations", headers={"x-hasura-admin-secret": SECRET})
+    with urlopen(request, timeout=10) as response:
+        described = json.load(response)
+
+    def bind(operation):
+        binding = operation["rest"]
+
+        def call(**arguments):
+            path = binding["path"]
+            for name in [a["name"] for a in operation["arguments"] if "{" + a["name"] + "}" in path]:
+                path = path.replace("{" + name + "}", str(arguments.pop(name)))
+            if binding["method"] == "GET" and arguments:
+                path += "?" + "&".join(f"{k}={v}" for k, v in arguments.items())
+            status, headers, body = rest(port, binding["method"], path,
+                                         arguments if binding["method"] == "POST" else None)
+            assert status < 300 or "code" in body, body
+            if status < 300:
+                assert status == binding["status"], (operation["id"], status, body)
+                assert sorted(body) == sorted(operation["result"]), (operation["id"], body)
+            return status, {k.lower(): v for k, v in headers.items()}, body
+        return call
+
+    return {operation["id"]: bind(operation) for operation in described if operation["rest"]}
+
+
+def check_native(port, management):
+    """G3.16: resources and commands behave as HTTP says."""
+    sql("INSERT INTO seat VALUES (30, 3)")
+    client = generated_client(port, management)
+    assert set(client) == {"reserveSeat", "seatAvailability", "getReservation"}
+    assert client["seatAvailability"](seat_id=30)[2] == {"available": 3}
+    status, headers, made = client["reserveSeat"](seat_id=30, quantity=2)
+    assert status == 201
+    where = headers["location"]
+    assert where == f"/api/v1/reservations/{made['reservation_id']}", headers
+    assert rest(port, "GET", where)[::2] == (200, {"seat_id": 30, "quantity": 2})
+    assert client["getReservation"](reservation_id=made["reservation_id"])[2] == {"seat_id": 30, "quantity": 2}
+
+    # Hidden and missing are one answer.
+    hidden, missing = rest(port, "GET", where, user=8), rest(port, "GET", "/api/v1/reservations/999999")
+    for status, headers, body in (hidden, missing):
+        assert status == 404 and body["code"] == "not_found", (status, body)
+        assert headers["content-type"] == "application/problem+json"
+    assert {k: v for k, v in hidden[2].items() if k != "requestId"} == {k: v for k, v in missing[2].items() if k != "requestId"}
+    assert rest(port, "GET", "/api/v1/nothing")[2]["code"] == "not_found"
+
+    # HEAD is the GET without its body.
+    get, head = raw(port, "GET", where), raw(port, "HEAD", where)
+    assert head[0] == 200 and head[2] == b"" and head[1]["content-length"] == str(len(get[2])), (get, head)
+    assert head[1]["content-type"] == get[1]["content-type"] == "application/json"
+
+    # What a path takes is told to whoever asks, and to whoever guesses wrong.
+    for path, allowed in ((where, "GET, HEAD, OPTIONS"), ("/api/v1/reservations", "POST, OPTIONS")):
+        status, headers, _ = raw(port, "OPTIONS", path)
+        assert status == 204 and headers["allow"] == headers["access-control-allow-methods"] == allowed, (path, headers)
+        status, headers, body = raw(port, "PATCH", path)
+        assert status == 405 and headers["allow"] == allowed, (path, status, headers)
+        assert json.loads(body)["code"] == "method_not_allowed"
+
+    # A browser on an allowed origin can read where the new resource is.
+    status, headers, _ = raw(port, "GET", where, headers={"Origin": "http://app.test"})
+    assert status == 200 and headers["access-control-allow-origin"] == "http://app.test", headers
+    assert "location" in headers["access-control-expose-headers"]
+    assert raw(port, "GET", where, headers={"Origin": "http://elsewhere.test"})[0] == 403
+
+    # An answer the caller cannot read commits nothing.
+    before = counts()
+    post = {"Content-Type": "application/json", "Idempotency-Key": "accept-1"}
+    body = b'{"seat_id": 30, "quantity": 1}'
+    for accept in ("text/html", "application/json;q=0"):
+        status, _, problem = raw(port, "POST", "/api/v1/reservations", body, {**post, "Accept": accept})
+        assert status == 406 and json.loads(problem)["code"] == "not_acceptable", (accept, status, problem)
+    assert counts() == before
+    for accept in ("application/*;q=0.5, text/html", "*/*"):
+        assert raw(port, "GET", where, headers={"Accept": accept})[0] == 200
+
+    for sent, status, code_ in (
+            (b'{"seat_id": 30}', 422, "invalid_arguments"),
+            (b'{"seat_id": 30, "seat_id": 30, "quantity": 1}', 400, "invalid_json"),
+            (b'{"seat_id": 30,', 400, "invalid_json")):
+        got = raw(port, "POST", "/api/v1/reservations", sent, {**post, "Idempotency-Key": str(uuid.uuid4())})
+        assert (got[0], json.loads(got[2])["code"]) == (status, code_), (sent, got)
+        assert got[1]["content-type"] == "application/problem+json"
+    status, headers, problem = raw(port, "POST", "/api/v1/reservations", body, {**post, "Content-Type": "text/plain"})
+    assert status == 415 and json.loads(problem)["code"] == "unsupported_media_type"
+    assert counts() == before
+    for path in ("/api/v1/reservations/abc", "/api/v1/reservations/1%2F2",
+                 where + "?reservation_id=1", "/api/v1/availability?seat_id=30&extra=1"):
+        assert rest(port, "GET", path)[0] == 400, path
+    status, headers, _ = raw(port, "GET", where, headers={"x-hasura-admin-secret": "wrong"})
+    assert status == 401 and headers["www-authenticate"] == "Bearer", (status, headers)
 
 
 def lock_waiters():
@@ -475,6 +581,16 @@ def main():
                 check_rest(port, stock_port)
                 check_retries(port, binary)
                 check_receipt_grant(binary)
+                with socket.socket() as listener:
+                    listener.bind(("127.0.0.1", 0))
+                    management = listener.getsockname()[1]
+                native, native_port = serve(binary, log, PG_GQL_MANAGEMENT_PORT=str(management),
+                                            PG_GQL_CORS_ORIGINS="http://app.test")
+                try:
+                    check_native(native_port, management)
+                finally:
+                    native.terminate()
+                    native.wait(timeout=5)
                 check_promotion(binary, stock, changed, log)
                 sql("INSERT INTO seat VALUES (4, 1)")
                 assert "errors" not in graphql(single_port, f"mutation {{ {reserve(4)} }}")

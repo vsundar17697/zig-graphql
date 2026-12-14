@@ -300,12 +300,30 @@ own REST binding.
 
 ## REST and Zig bindings
 
-Set `Command.rest` to bind the same operation to `POST` or `GET` under
-`/api/v1/`. Authorization, transaction, limits and `x-request-id` are those of
-the GraphQL field. A success returns the result object with `Rest.status`.
-Errors are `application/problem+json` with a `code`: 400, 401, 403, 409 for
-`reject` or a reused key, 415, 422, 500 and 503. A wrong method is 405. From Zig,
-`engine.call` runs it with a session and an argument map.
+Set `Command.rest` to bind the same operation under `/api/v1/`. A query may
+bind `GET`; a command `POST`, `PUT` or `DELETE`. Authorization, transaction,
+limits and `x-request-id` are those of the GraphQL field.
+
+| Part of the request | Rule |
+|---|---|
+| `{name}` in the path | The argument `name`. `/reservations/mine` wins over `/reservations/{id}` |
+| Other arguments | The query string of a `GET`, else a JSON object. A `DELETE` may send none |
+| Each argument | One place only. An unknown, repeated or encoded-`/` value is 400 or 422 |
+| `Accept` | Must allow `application/json`, checked before anything runs: 406 |
+
+A success returns the result object with `Rest.status`; `.no_content` sends no
+body. `.created` with `Rest.location`, such as
+`/api/v1/reservations/{reservation_id}`, sends `Location` filled from the result.
+`HEAD` is the `GET` without a body. `OPTIONS` and 405 list what the path takes in
+`Allow`. From an allowed origin, a browser can read `Location` and
+`x-request-id`.
+
+Errors are `application/problem+json` with `status`, a stable `code` and
+`requestId`: 400, 401 with `WWW-Authenticate`, 403, 404, 406, 408, 409 for
+`reject` or a reused key, 411, 413, 415, 422, 429, 500 and 503 with
+`Retry-After`. `ctx.reject("not_found")` answers 404; use it for a missing row
+and a hidden one alike. From Zig, `engine.call` runs an operation with a session
+and an argument map.
 
 `kind = .query` publishes a GraphQL query field and runs in a read-only
 transaction, so it cannot write. Only queries may bind `GET`. A query document
@@ -332,7 +350,7 @@ that the command runs again. The database role needs
 does not start. Receipts hold command results: grant that to no other role. A
 database set up by an earlier release gets the table from `pg-gql setup`.
 
-There is no OpenAPI export or `Location` header yet.
+There is no OpenAPI export yet.
 
 ## Tenants
 

@@ -27,11 +27,45 @@ pub const Kind = enum {
 /// The REST binding of an operation.
 pub const Rest = struct {
     method: std.http.Method = .POST,
-    /// Under `/api/v1/`. Arguments come from the JSON body, or for GET from
-    /// the query string.
+    /// Under `/api/v1/`. A `{name}` segment is the argument of that name; the
+    /// others come from the JSON body, or for GET from the query string.
     path: []const u8,
     status: std.http.Status = .ok,
+    /// The `Location` of what a `.created` answer made: a path whose `{name}`
+    /// segments are filled from result fields.
+    location: []const u8 = "",
 };
+
+/// The name inside a `{name}` path segment.
+pub fn parameter(segment: []const u8) ?[]const u8 {
+    if (segment.len < 3 or segment[0] != '{' or segment[segment.len - 1] != '}') return null;
+    return segment[1 .. segment.len - 1];
+}
+
+/// Whether `path` is one `template` names.
+pub fn pathMatches(template: []const u8, path: []const u8) bool {
+    var expected = std.mem.splitScalar(u8, template, '/');
+    var given = std.mem.splitScalar(u8, path, '/');
+    while (expected.next()) |segment| {
+        const actual = given.next() orelse return false;
+        if (parameter(segment) != null) {
+            if (actual.len == 0) return false;
+        } else if (!std.mem.eql(u8, segment, actual)) return false;
+    }
+    return given.next() == null;
+}
+
+/// Two templates some one path would satisfy with neither more specific.
+fn ambiguous(a: []const u8, b: []const u8) bool {
+    var left = std.mem.splitScalar(u8, a, '/');
+    var right = std.mem.splitScalar(u8, b, '/');
+    while (left.next()) |segment| {
+        const other = right.next() orelse return false;
+        if ((parameter(segment) == null) != (parameter(other) == null)) return false;
+        if (parameter(segment) == null and !std.mem.eql(u8, segment, other)) return false;
+    }
+    return right.next() == null;
+}
 
 pub const Command = struct {
     /// The GraphQL field. Its result type is `<name>_result`.
@@ -168,16 +202,38 @@ pub const Commands = struct {
         return if (published.command.graphql) published else null;
     }
 
-    /// The operation bound to `path`, preferring one bound to `method`.
+    /// The operation bound to `path`, preferring one bound to `method` and
+    /// then the path spelled out over one with parameters. HEAD is a GET.
     pub fn bound(self: *const Commands, method: std.http.Method, path: []const u8) ?*const Published {
-        var other: ?*const Published = null;
+        const wanted: std.http.Method = if (method == .HEAD) .GET else method;
+        var best: ?*const Published = null;
+        var score: u8 = 0;
         for (self.items) |*published| {
             const rest = published.command.rest orelse continue;
-            if (!std.mem.eql(u8, rest.path, path)) continue;
-            if (rest.method == method) return published;
-            other = published;
+            if (!pathMatches(rest.path, path)) continue;
+            const rank = 1 + @as(u8, if (rest.method == wanted) 2 else 0) + @intFromBool(std.mem.eql(u8, rest.path, path));
+            if (rank > score) {
+                best = published;
+                score = rank;
+            }
         }
-        return other;
+        return best;
+    }
+
+    /// The `Allow` of a path: what is bound to it, and what that implies.
+    pub fn allow(self: *const Commands, path: []const u8, buffer: []u8) []const u8 {
+        var writer = std.Io.Writer.fixed(buffer);
+        for ([_]std.http.Method{ .GET, .POST, .PUT, .DELETE }) |method| {
+            const found = self.bound(method, path) orelse continue;
+            if (found.command.rest.?.method != method) continue;
+            writer.writeAll(if (method == .GET) "GET, HEAD, " else switch (method) {
+                .POST => "POST, ",
+                .PUT => "PUT, ",
+                else => "DELETE, ",
+            }) catch break;
+        }
+        writer.writeAll("OPTIONS") catch {};
+        return writer.buffered();
     }
 };
 
@@ -286,13 +342,40 @@ fn checkBindings(command: *const Command, published: []const Published) PublishE
     if (!std.mem.startsWith(u8, rest.path, "/api/v1/") or std.mem.indexOfAny(u8, rest.path, "?# ") != null)
         return error.UnsafeBinding;
     switch (rest.method) {
+        // A method that changes things runs a command; GET only reads.
         .POST => {},
+        .PUT, .DELETE => if (command.kind != .command) return error.UnsafeBinding,
         .GET => if (command.kind != .query) return error.UnsafeBinding,
         else => return error.UnsafeBinding,
     }
+    try checkTemplate(rest.path, command.arguments);
+    if (rest.location.len != 0) {
+        if (rest.status != .created or !std.mem.startsWith(u8, rest.location, "/api/v1/")) return error.UnsafeBinding;
+        try checkTemplate(rest.location, command.result);
+    }
     for (published) |other| {
         const taken = other.command.rest orelse continue;
-        if (taken.method == rest.method and std.mem.eql(u8, taken.path, rest.path)) return error.SchemaCollision;
+        if (taken.method == rest.method and ambiguous(taken.path, rest.path)) return error.SchemaCollision;
+    }
+}
+
+/// Every `{name}` segment names one of `fields`, once.
+fn checkTemplate(template: []const u8, fields: []const Field) PublishError!void {
+    var segments = std.mem.splitScalar(u8, template, '/');
+    var seen: usize = 0;
+    var used: [8][]const u8 = undefined;
+    while (segments.next()) |segment| {
+        const name = parameter(segment) orelse {
+            if (std.mem.indexOfAny(u8, segment, "{}") != null) return error.UnsafeBinding;
+            continue;
+        };
+        for (fields) |field| {
+            if (std.mem.eql(u8, field.name, name)) break;
+        } else return error.UnsafeBinding;
+        for (used[0..seen]) |previous| if (std.mem.eql(u8, previous, name)) return error.UnsafeBinding;
+        if (seen == used.len) return error.UnsafeBinding;
+        used[seen] = name;
+        seen += 1;
     }
 }
 
@@ -619,6 +702,18 @@ pub const Invocation = struct {
 };
 
 fn testHandler(_: *Context) anyerror!void {}
+
+test "commands: paths match by segment and templates that could collide are refused" {
+    try std.testing.expect(pathMatches("/api/v1/a/{id}", "/api/v1/a/7"));
+    for ([_][]const u8{ "/api/v1/a", "/api/v1/a/", "/api/v1/a/7/b", "/api/v1/b/7" }) |path|
+        try std.testing.expect(!pathMatches("/api/v1/a/{id}", path));
+    try std.testing.expect(ambiguous("/api/v1/a/{id}", "/api/v1/a/{other}"));
+    try std.testing.expect(!ambiguous("/api/v1/a/{id}", "/api/v1/a/mine"));
+    const fields = &[_]Field{.{ .name = "id", .type = .Int }};
+    try checkTemplate("/api/v1/a/{id}", fields);
+    for ([_][]const u8{ "/api/v1/a/{missing}", "/api/v1/{id}/{id}", "/api/v1/a/x{id}" }) |template|
+        try std.testing.expectError(error.UnsafeBinding, checkTemplate(template, fields));
+}
 
 test "commands: missing modules, cycles, collisions and unknown roles are refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

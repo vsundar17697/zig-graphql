@@ -126,10 +126,16 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
     }
 
     if (method == .OPTIONS) {
+        const target = request.head.target;
+        const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+        var buffer: [64]u8 = undefined;
+        // A bound REST path says exactly what it takes.
+        const own: ?[]const u8 = if (ctx.commands.bound(.OPTIONS, path) != null) ctx.commands.allow(path, &buffer) else null;
         try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
-                .{ .name = "access-control-allow-methods", .value = if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
+                .{ .name = "allow", .value = own orelse "GET, POST, OPTIONS" },
+                .{ .name = "access-control-allow-methods", .value = own orelse if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
                 .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
             },
         });
@@ -193,8 +199,10 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (bound) |published| observed.operation = published.command.name;
     // Connector and telemetry routes exist only on the management listener,
     // and application traffic only on the public one.
-    if ((ctx.surface == .public) != api)
+    if ((ctx.surface == .public) != api) {
+        if (ctx.surface == .public and std.mem.startsWith(u8, path, "/api/v1/")) return rest_route.problem(request, .not_found, "not_found");
         return respondJson(request, "{\"error\":\"not found\"}", .not_found);
+    }
     if (ctx.open_metrics and method == .GET and std.mem.eql(u8, target, "/metrics"))
         return handleMetrics(allocator, io, request, ctx);
 
@@ -203,9 +211,11 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     var headers = request.iterateHeaders();
     while (headers.next()) |header| credentials.add(header);
     if (bound) |published| {
-        const allowed = @tagName(published.command.rest.?.method);
-        if (method != published.command.rest.?.method)
-            return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", allowed);
+        const takes = published.command.rest.?.method;
+        if (method != takes and !(method == .HEAD and takes == .GET)) {
+            var buffer: [64]u8 = undefined;
+            return rest_route.notAllowed(request, ctx.commands.allow(path, &buffer));
+        }
     }
     if (bound == null) if (other_method) |allowed| return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", @tagName(allowed));
     if (!rest and graphql and method != .GET and method != .POST)
@@ -431,28 +441,34 @@ fn handleBearer(
 /// error response) on any failure, matching this file's existing
 /// early-return-on-error style. `pub` since `graphql_route.zig` reuses it.
 pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request) !?std.json.Parsed(std.json.Value) {
-    const content_length = request.head.content_length orelse {
-        try respondJson(request, "{\"error\":\"Content-Length required\"}", .length_required);
+    return parseJsonBody(arena, request) catch |err| {
+        const status: std.http.Status, const message: []const u8 = switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.LengthRequired => .{ .length_required, "{\"error\":\"Content-Length required\"}" },
+            error.TooLarge => .{ .payload_too_large, "{\"error\":\"request body too large\"}" },
+            error.ReadTimedOut => .{ .request_timeout, "{\"error\":\"request body read deadline exceeded\"}" },
+            error.ReadFailed => .{ .bad_request, "{\"error\":\"failed to read request body\"}" },
+            error.InvalidJson => .{ .bad_request, "{\"error\":\"invalid JSON\"}" },
+        };
+        try respondJson(request, message, status);
         return null;
     };
+}
+
+/// `readJsonBody` for a caller that words its own errors.
+pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request) error{ OutOfMemory, LengthRequired, TooLarge, ReadTimedOut, ReadFailed, InvalidJson }!std.json.Parsed(std.json.Value) {
+    const content_length = request.head.content_length orelse return error.LengthRequired;
     var body_buf: [64 * 1024]u8 = undefined;
-    if (content_length > body_buf.len) {
-        try respondJson(request, "{\"error\":\"request body too large\"}", .payload_too_large);
-        return null;
-    }
+    if (content_length > body_buf.len) return error.TooLarge;
     const body_reader = request.readerExpectNone(&body_buf);
     const body_text = body_reader.take(@intCast(content_length)) catch {
-        if (@import("deadline_reader.zig").timedOut(request.server.reader.in)) {
-            try respondJson(request, "{\"error\":\"request body read deadline exceeded\"}", .request_timeout);
-            return null;
-        }
-        try respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
-        return null;
+        if (@import("deadline_reader.zig").timedOut(request.server.reader.in)) return error.ReadTimedOut;
+        return error.ReadFailed;
     };
 
-    var parsed = std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always, .parse_numbers = false }) catch {
-        try respondJson(request, "{\"error\":\"invalid JSON\"}", .bad_request);
-        return null;
+    var parsed = std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always, .parse_numbers = false }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidJson,
     };
     pg_gql.ndc_ir.numbers.restore(&parsed.value);
     return parsed;
@@ -643,16 +659,17 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         request.head.expect = null;
     }
     var annotated = options;
-    var headers: [8]std.http.Header = undefined;
+    var headers: [10]std.http.Header = undefined;
     var count = options.extra_headers.len;
-    std.debug.assert(count + 3 <= headers.len);
+    std.debug.assert(count + 4 <= headers.len);
     @memcpy(headers[0..count], options.extra_headers);
     headers[count] = .{ .name = "x-request-id", .value = pg_gql.pg_wire.trace.id() };
     count += 1;
     if (cors_origin) |origin| {
         headers[count] = .{ .name = "access-control-allow-origin", .value = origin };
         headers[count + 1] = .{ .name = "vary", .value = "Origin" };
-        count += 2;
+        headers[count + 2] = .{ .name = "access-control-expose-headers", .value = "location, x-request-id" };
+        count += 3;
     }
     annotated.extra_headers = headers[0..count];
     observed.status = @intCast(@backingInt(options.status));

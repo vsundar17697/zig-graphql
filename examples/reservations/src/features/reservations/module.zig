@@ -15,7 +15,7 @@ pub const module: engine.Module = .{ .id = "reservations", .api = 1, .commands =
     .result = &.{.{ .name = "reservation_id", .type = .Int }},
     .roles = &.{"member"},
     .claims = &.{"x-hasura-user-id"},
-    .rest = .{ .path = "/api/v1/reservations", .status = .created },
+    .rest = .{ .path = "/api/v1/reservations", .status = .created, .location = "/api/v1/reservations/{reservation_id}" },
     .run = reserveSeat,
 }, .{
     .name = "seatAvailability",
@@ -25,7 +25,29 @@ pub const module: engine.Module = .{ .id = "reservations", .api = 1, .commands =
     .kind = .query,
     .rest = .{ .method = .GET, .path = "/api/v1/availability" },
     .run = seatAvailability,
+}, .{
+    .name = "getReservation",
+    .arguments = &.{.{ .name = "reservation_id", .type = .Int }},
+    .result = &.{ .{ .name = "seat_id", .type = .Int }, .{ .name = "quantity", .type = .Int } },
+    .roles = &.{"member"},
+    .claims = &.{"x-hasura-user-id"},
+    .kind = .query,
+    .rest = .{ .method = .GET, .path = "/api/v1/reservations/{reservation_id}" },
+    .run = getReservation,
 } } };
+
+/// Another member's reservation is answered like one that does not exist.
+fn getReservation(ctx: *engine.Context) !void {
+    const user = ctx.claimInt("x-hasura-user-id") catch return ctx.reject("not_found");
+    var found = try ctx.query(
+        "SELECT seat_id, quantity FROM reservation WHERE reservation_id = $1::int AND user_id = $2::int",
+        &.{ try number(ctx, ctx.int("reservation_id")), try number(ctx, user) },
+    );
+    defer found.deinit();
+    if (found.rows.len == 0) return ctx.reject("not_found");
+    try ctx.set("seat_id", .{ .integer = try std.fmt.parseInt(i64, found.rows[0].columns[0].?, 10) });
+    try ctx.set("quantity", .{ .integer = try std.fmt.parseInt(i64, found.rows[0].columns[1].?, 10) });
+}
 
 fn seatAvailability(ctx: *engine.Context) !void {
     var found = try ctx.query("SELECT available FROM seat WHERE seat_id = $1::int", &.{try number(ctx, ctx.int("seat_id"))});

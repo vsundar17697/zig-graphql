@@ -61,7 +61,7 @@ fn operations(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         result: []const []const u8,
         roles: []const []const u8,
         claims: []const []const u8,
-        rest: ?struct { method: []const u8, path: []const u8 },
+        rest: ?struct { method: []const u8, path: []const u8, status: u10, location: []const u8 },
     };
     const items = active.project.commands.items;
     const out = try a.alloc(Operation, items.len);
@@ -77,7 +77,7 @@ fn operations(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
             .result = result,
             .roles = command.roles,
             .claims = command.claims,
-            .rest = if (command.rest) |rest| .{ .method = @tagName(rest.method), .path = rest.path } else null,
+            .rest = if (command.rest) |rest| .{ .method = @tagName(rest.method), .path = rest.path, .status = @backingInt(rest.status), .location = rest.location } else null,
         };
     }
     return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, out, .{}), .ok);

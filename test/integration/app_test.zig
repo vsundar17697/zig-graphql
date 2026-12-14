@@ -249,14 +249,30 @@ test "lifecycle: a REST-only application opens no GraphQL endpoint" {
     const running = (try server.Server.start(allocator, .{
         .environment = &env,
         .graphql = false,
-        .modules = &.{.{ .id = "counting", .commands = &.{.{
+        .modules = &.{.{ .id = "counting", .commands = &.{ .{
             .name = "countCall",
             .result = &.{.{ .name = "calls", .type = .Int }},
             .state = &probe,
             .graphql = false,
             .rest = .{ .path = "/api/v1/calls" },
             .run = count,
-        }} }},
+        }, .{
+            .name = "replaceMark",
+            .arguments = &.{ .{ .name = "id", .type = .Int }, .{ .name = "label", .type = .String } },
+            .result = &.{.{ .name = "calls", .type = .Int }},
+            .state = &probe,
+            .graphql = false,
+            .rest = .{ .method = .PUT, .path = "/api/v1/marks/{id}" },
+            .run = count,
+        }, .{
+            .name = "dropMark",
+            .arguments = &.{.{ .name = "id", .type = .Int }},
+            .result = &.{.{ .name = "calls", .type = .Int }},
+            .state = &probe,
+            .graphql = false,
+            .rest = .{ .method = .DELETE, .path = "/api/v1/marks/{id}", .status = .no_content },
+            .run = count,
+        } } }},
     })).?;
     defer running.stop();
     const port = portOf(running);
@@ -266,6 +282,15 @@ test "lifecycle: a REST-only application opens no GraphQL endpoint" {
     try expectContains(try send(a, io, port, "POST", "/v1/graphql", "{\"query\":\"{__typename}\"}"), "404 Not Found");
     try expectContains(try send(a, io, port, "GET", "/api/v1/calls", ""), "405 Method Not Allowed");
     try std.testing.expectEqual(@as(i64, 1), probe.calls);
+
+    // PUT takes the rest of its input from the body, DELETE answers nothing.
+    try expectContains(try send(a, io, port, "PUT", "/api/v1/marks/7", "{\"label\":\"a\"}"), "{\"calls\":2}");
+    try expectContains(try send(a, io, port, "PUT", "/api/v1/marks/7", "{\"id\":8,\"label\":\"a\"}"), "422 ");
+    const dropped = try send(a, io, port, "DELETE", "/api/v1/marks/7", "");
+    try expectContains(dropped, "204 No Content");
+    try std.testing.expect(std.mem.endsWith(u8, dropped, "\r\n\r\n"));
+    try expectContains(try send(a, io, port, "OPTIONS", "/api/v1/marks/7", ""), "allow: PUT, DELETE, OPTIONS");
+    try std.testing.expectEqual(@as(i64, 3), probe.calls);
 }
 
 const jwt_key = "test-signing-key-of-32-bytes-or-more";
