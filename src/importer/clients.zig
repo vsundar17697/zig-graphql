@@ -127,7 +127,13 @@ const Walker = struct {
         const known = if (self.types.types.get(type_name)) |definition| for (definition.object.fields) |candidate| {
             if (std.mem.eql(u8, candidate.name, name)) break true;
         } else false else false;
-        if (!known) try self.problem("no root field {s}", .{token.text});
+        if (!known) {
+            // A Relay client has to be changed by hand: no root here answers it.
+            if (root == .query and (std.mem.eql(u8, token.text, "node") or std.mem.endsWith(u8, token.text, "_connection")))
+                try self.problem("no root field {s}: Relay is not served, so refetch by global ID and page by cursor", .{token.text})
+            else
+                try self.problem("no root field {s}", .{token.text});
+        }
         try self.replace(token, name);
     }
 
@@ -311,6 +317,9 @@ test "only roots and types are renamed, wherever they are written" {
 
     const unknown = try rewrite(a, "{ invoices { id } }", &renaming, &types);
     try std.testing.expectEqualStrings("no root field invoices", unknown.problems[0]);
+    const relay = try rewrite(a, "{ node(id: 1) { id } orders_connection { edges { cursor } } }", &renaming, &types);
+    try std.testing.expectEqual(2, relay.problems.len);
+    for (relay.problems) |found| try std.testing.expect(std.mem.indexOf(u8, found, "Relay is not served") != null);
     try std.testing.expectError(error.InvalidDocument, rewrite(a, "{ orders { id }", &renaming, &types));
     const deep = try a.alloc(u8, 400);
     for (deep, 0..) |*byte, i| byte.* = if (i % 2 == 0) '{' else 'a';

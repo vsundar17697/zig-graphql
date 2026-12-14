@@ -1334,7 +1334,7 @@ const project = {
    "tasks": [
     {
      "id": "G4.04",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Relay migration · A9",
      "test": "Migrate clients to global IDs and cursor pages. Verify refetch and paging without Relay routes.",
      "edge": "Legacy URL, Node refetch, connection fragments, unknown client."
@@ -2382,6 +2382,30 @@ const project = {
    "lesson": "Refuse input you will not read; give writes a request a browser cannot forge.",
    "link": "../applications.md",
    "id": "G4.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "At 8bd2916: 30 suites and `verify-clean.sh` pass with `/api/rest/` retired",
+   "lesson": "Rerun the whole suite after removing a surface: tests elsewhere still call it.",
+   "link": "../applications.md",
+   "id": "G4.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Relay migration: `relay_migration_e2e.py` walks pg-gql cursor pages both ways for two owners and four sorts and they add up to v2's rows; on non-null sorts they equal v2 `/v1beta1/relay` pages. 46 refetches by global ID, over GraphQL and REST, match v2 `node` including hidden rows; IDs and cursors survive a restart; v2 IDs and cursors are refused; both Relay paths are 404; `convert` writes nothing for `node` or `_connection` documents and names them",
+   "lesson": "A client changes four things: root, ID variable type, response shape, cached values.",
+   "link": "../applications.md",
+   "id": "G4.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "v2 Relay paging ordered by a nullable column leaves the null rows out; pg-gql pages return them. Documented as a behaviour difference",
+   "lesson": "Compare pages with the ordinary list, not only with the old pager.",
+   "link": "../../test/http/relay_migration_e2e.py",
+   "id": "G4.04"
   }
  ],
  "reference": [

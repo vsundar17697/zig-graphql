@@ -380,6 +380,29 @@ pages). Both APIs, mutation results and pages give the same ID.
   on the rows where it shows the key. A table needs a primary key.
 - It reads as a column, so it can be filtered and ordered by, without an index.
 
+### Moving from Relay
+
+There is no Relay mode: `/v1beta1/relay` and `/v1/relay` are not served. Add
+`pages` and `global_ids` for the tables a client pages or refetches, then change
+the client:
+
+| Relay | Here |
+|---|---|
+| `node(id: $id) { ... on album { title } }`, `$id: ID!` | `album_by_global_id(globalId: $id) { title }`, `$id: String!` |
+| `id` | `globalId` |
+| `album_connection(first:, after:)` | `album_page(first:, after:)` |
+| `edges { node { ... } }` | `items { ... }` |
+| `pageInfo.endCursor` with `hasNextPage` | `nextCursor`, null on the last page |
+| `pageInfo.startCursor` with `hasPreviousPage` | `previousCursor`, null on the first page |
+
+There are no per-row cursors. Cached IDs and cursors do not resolve
+(`invalid_global_id`, `invalid_cursor`): drop the client cache and start again.
+`pg-gql convert` writes nothing while a client document asks for `node` or a
+`_connection`, and names each one.
+
+v2's Relay paging can leave out rows whose sort value is null. Pages here return
+them, so a client sorted on a nullable column sees more rows than before.
+
 ## REST and Zig bindings
 
 Set `Command.rest` to bind the same operation under `/api/v1/`. A query may
