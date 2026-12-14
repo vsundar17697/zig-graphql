@@ -6,38 +6,46 @@ const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const routes = @import("routes.zig");
 const outbound = @import("outbound.zig");
-const ServerContext = @import("graphql_route.zig").ServerContext;
 const Declared = pg_gql.schema.metadata.Validation.Header;
 
 /// A larger answer from a handler is a failed call.
 const max_answer = 4 * 1024 * 1024;
 
-fn environmentValue(a: std.mem.Allocator, ctx: *const ServerContext, name: []const u8) ?[]const u8 {
-    if (ctx.environment) |map| return map.get(name);
+/// Where `value_from_env` reads; null reads the process environment.
+pub const Environment = ?*const std.StringArrayHashMapUnmanaged([]const u8);
+
+fn environmentValue(a: std.mem.Allocator, environment: Environment, name: []const u8) ?[]const u8 {
+    if (environment) |map| return map.get(name);
     const terminated = a.dupeSentinel(u8, name, 0) catch return null;
     return std.mem.span(std.c.getenv(terminated) orelse return null);
 }
 
-/// The declared headers and, where asked for, the client's own. Null where a
-/// secret the deployment should supply is missing.
-pub fn headers(a: std.mem.Allocator, ctx: *const ServerContext, declared: []const Declared, forward: bool) !?[]const std.http.Header {
+/// The headers of the request being served that a handler may be given.
+pub fn clientHeaders(a: std.mem.Allocator) ![]const std.http.Header {
+    var out: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    var sent = std.http.HeaderIterator.init(routes.client_head);
+    client: while (sent.next()) |header| {
+        if (!@import("auth_hook.zig").forwarded(header.name)) continue;
+        for ([_][]const u8{ "x-hasura-admin-secret", "origin", "referer", "accept-language", "cache-control", "accept-datetime", "dnt" }) |kept_back| {
+            if (std.ascii.eqlIgnoreCase(header.name, kept_back)) continue :client;
+        }
+        try out.append(a, header);
+    }
+    return out.items;
+}
+
+/// The declared headers, then the client's own that no declared one replaces.
+/// Null where a secret the deployment should supply is missing.
+pub fn headers(a: std.mem.Allocator, environment: Environment, declared: []const Declared, from_client: []const std.http.Header) !?[]const std.http.Header {
     var out: std.ArrayListUnmanaged(std.http.Header) = .empty;
     try out.append(a, .{ .name = "content-type", .value = "application/json" });
     for (declared) |header| {
-        const value = header.value orelse environmentValue(a, ctx, header.value_from_env.?) orelse return null;
+        const value = header.value orelse environmentValue(a, environment, header.value_from_env.?) orelse return null;
         try out.append(a, .{ .name = header.name, .value = value });
     }
-    if (forward) {
-        var sent = std.http.HeaderIterator.init(routes.client_head);
-        client: while (sent.next()) |header| {
-            if (!@import("auth_hook.zig").forwarded(header.name)) continue;
-            for ([_][]const u8{ "x-hasura-admin-secret", "origin", "referer", "accept-language", "cache-control", "accept-datetime", "dnt" }) |kept_back| {
-                if (std.ascii.eqlIgnoreCase(header.name, kept_back)) continue :client;
-            }
-            // The definition's own header wins.
-            for (out.items) |set| if (std.ascii.eqlIgnoreCase(set.name, header.name)) continue :client;
-            try out.append(a, header);
-        }
+    client: for (from_client) |header| {
+        for (out.items) |set| if (std.ascii.eqlIgnoreCase(set.name, header.name)) continue :client;
+        try out.append(a, header);
     }
     return out.items;
 }
@@ -52,7 +60,7 @@ pub const Outcome = union(enum) {
 
 /// As v2 tells a handler: a role's session, or for the operator the session
 /// headers it sent.
-fn sessionVariables(a: std.mem.Allocator, session: ?engine.Session) !std.json.Value {
+pub fn sessionVariables(a: std.mem.Allocator, session: ?engine.Session) !std.json.Value {
     var variables = try engine.sessionVariables(a, session);
     if (session != null) return variables;
     var sent = std.http.HeaderIterator.init(routes.client_head);
@@ -65,11 +73,62 @@ fn sessionVariables(a: std.mem.Allocator, session: ?engine.Session) !std.json.Va
     return variables;
 }
 
-/// Runs one action field for `session`, the operator where null.
+/// The body v2 sends a handler. An asynchronous call carries no document.
+pub fn payload(
+    a: std.mem.Allocator,
+    session: ?engine.Session,
+    declared: *const engine.actions.Action,
+    field: pg_gql.graphql_parser.Field,
+    request_query: ?[]const u8,
+) ![]const u8 {
+    return std.json.Stringify.valueAlloc(a, .{
+        .action = .{ .name = declared.declared.name },
+        .input = try engine.actions.input(a, field),
+        .session_variables = try sessionVariables(a, session),
+        .request_query = request_query,
+    }, .{});
+}
+
+/// Posts `body` to the action's handler and judges the answer against the
+/// declared type, as far as `selection` or, without one, all of it.
+pub fn send(
+    a: std.mem.Allocator,
+    io: std.Io,
+    declared: *const pg_gql.schema.metadata.Action,
+    sent: []const std.http.Header,
+    body: []const u8,
+    seconds: i64,
+    trace: []const u8,
+) !union(enum) { answered: std.json.Value, refused: engine.actions.Refusal, failed } {
+    const answer = outbound.fetch(io, a, .{
+        .url = declared.url,
+        .headers = sent,
+        .payload = body,
+        .max_body = max_answer,
+        .deadline_seconds = seconds,
+    }) catch |err| {
+        std.log.warn("action {s} failed trace={s}: {t}", .{ declared.name, trace, err });
+        return .failed;
+    };
+    const status: u16 = @backingInt(answer.status);
+    if (status >= 200 and status < 300) {
+        const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, answer.body, .{}) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            std.log.warn("action {s} answered with no JSON trace={s}", .{ declared.name, trace });
+            return .failed;
+        };
+        return .{ .answered = parsed };
+    }
+    if (try engine.actions.refusal(a, status, answer.body)) |refused| return .{ .refused = refused };
+    std.log.warn("action {s} answered {d} trace={s}", .{ declared.name, status, trace });
+    return .failed;
+}
+
+/// Runs one synchronous action field for `session`, the operator where null.
 pub fn action(
     a: std.mem.Allocator,
     io: std.Io,
-    ctx: *const ServerContext,
+    environment: Environment,
     session: ?engine.Session,
     declared: *const engine.actions.Action,
     field: pg_gql.graphql_parser.Field,
@@ -77,43 +136,23 @@ pub fn action(
     request_query: []const u8,
     deadline: i64,
 ) !Outcome {
-    const definition = declared.declared;
+    const definition = &declared.declared;
     const trace = pg_gql.pg_wire.trace.id();
     const remaining = deadline - pg_gql.pg_wire.monotonicMs();
     if (remaining <= 0) return .failed;
-    const sent = try headers(a, ctx, definition.headers, definition.forward_client_headers) orelse return .failed;
-    const payload = try std.json.Stringify.valueAlloc(a, .{
-        .action = .{ .name = definition.name },
-        .input = try engine.actions.input(a, field),
-        .session_variables = try sessionVariables(a, session),
-        .request_query = request_query,
-    }, .{});
-    const answer = outbound.fetch(io, a, .{
-        .url = definition.url,
-        .headers = sent,
-        .payload = payload,
-        .max_body = max_answer,
-        .deadline_seconds = @min(definition.timeout_seconds, @divFloor(remaining + 999, 1000)),
-    }) catch |err| {
-        std.log.warn("action {s} failed trace={s}: {t}", .{ definition.name, trace, err });
-        return .failed;
-    };
-    const status: u16 = @backingInt(answer.status);
-    if (status >= 200 and status < 300) {
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, a, answer.body, .{}) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            std.log.warn("action {s} answered with no JSON trace={s}", .{ definition.name, trace });
-            return .failed;
-        };
-        switch (try engine.actions.shape(a, types, declared.output, field.selection_set, parsed)) {
+    const from_client = if (definition.forward_client_headers) try clientHeaders(a) else &.{};
+    const sent = try headers(a, environment, definition.headers, from_client) orelse return .failed;
+    const body = try payload(a, session, declared, field, request_query);
+    const seconds = @min(definition.timeout_seconds, @divFloor(remaining + 999, 1000));
+    switch (try send(a, io, definition, sent, body, seconds, trace)) {
+        .refused => |refused| return .{ .refused = refused },
+        .failed => return .failed,
+        .answered => |answered| switch (try engine.actions.shape(a, types, declared.output, field.selection_set, answered)) {
             .value => |value| return .{ .value = value },
             .invalid => |why| {
                 std.log.warn("action {s} answered with the wrong shape trace={s}: {s}", .{ definition.name, trace, why });
                 return .failed;
             },
-        }
+        },
     }
-    if (try engine.actions.refusal(a, status, answer.body)) |refused| return .{ .refused = refused };
-    std.log.warn("action {s} answered {d} trace={s}", .{ definition.name, status, trace });
-    return .failed;
 }

@@ -739,14 +739,39 @@ A saved endpoint under `/api/v1/` may call an action. A handler's refusal is a
 400 problem with code `action_refused`, its message as `detail` and its
 `extensions`; any other failure is a 500 `action_failed`.
 
-`pg-gql import` and `convert` read v2's synchronous actions and custom types. A
+`pg-gql import` and `convert` read v2's actions and custom types. Stored results
+in `hdb_catalog.hdb_action_log` are not copied. A
 role that only calls actions is kept, with no table. These stop the conversion:
-an asynchronous action, a transform, a relationship from an output type, an
+a transform, a relationship from an output type, an
 environment template as the handler URL, a custom list of ignored headers, and
 actions across tenants.
 
-Not yet: asynchronous actions, request and response transforms, relationships
-from an action's output, and OpenAPI import.
+### Asynchronous actions
+
+`"kind": "asynchronous"` on a mutation action makes the mutation answer a `uuid`
+at once. A query field of the same name takes that `id` and answers `id`,
+`created_at`, `output` and `errors`; the last two are null until the handler has
+answered. `errors` is `{code, error, path}`, as v2 stores it.
+
+Only the role and session variables that made a call can read it, and the
+operator. v2 lets any permitted caller read any ID.
+
+Calls are kept in `pggql_control.action_call`. Run `pg-gql setup` again on an
+existing database, and grant the server's role
+`SELECT, INSERT, UPDATE ON pggql_control.action_call`, or it does not start.
+What is sent to the handler, including forwarded client headers, is stored until
+the call ends and then erased. Results are kept until you delete them. Multi-
+tenant deployments refuse asynchronous actions.
+
+Any instance delivers, eight calls at a time, with the call's ID as
+`Idempotency-Key`. A call that fails or times out is not retried. A stop waits
+ten seconds for calls in flight. If an instance dies while sending, or a stop
+outlasts that wait, the call ends with `delivery outcome unknown` once its
+lease lapses (`timeout_seconds` plus ten). Set `"idempotent": true` on an action
+whose handler acts once per `Idempotency-Key`, and it is sent again instead.
+
+Not yet: request and response transforms, relationships from an action's output,
+and OpenAPI import.
 
 ## Telemetry
 
@@ -797,14 +822,15 @@ reverse after it has drained. A failed start stops what had started. Pass a
 service to a command through `Command.state` or to a route through
 `Route.context`, and pass a substitute there in tests.
 
-`server.run` serves until the process ends. A host that needs more uses
+`server.run` serves until SIGTERM or SIGINT, finishes the requests in progress and
+stops; a second signal ends the process. A host that needs more uses
 `server.Server`: `start`, then `stop`, which stops admitting, finishes the
 requests in progress and releases everything. Servers share no state, so one
 process may run several, each with its own `Config.environment`.
 
 ## Not yet provided
 
-Non-scalar arguments and signal handling in `run`. The server applies no migrations: a release runs
+Non-scalar arguments. The server applies no migrations: a release runs
 `pg-gql migrate` with a role that may change the schema, then starts the server with one that may not.
 
 ## Activating metadata

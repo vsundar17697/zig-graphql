@@ -14,6 +14,7 @@ const Media = graphql_media.Media;
 const engine = pg_gql.engine;
 const session_headers = @import("session_headers.zig");
 const handler_call = @import("handler_call.zig");
+const action_delivery = @import("action_delivery.zig");
 
 /// Bundles what every request needs. `pool` is a lease source (see
 /// docs/decisions/0015-connection-pool.md) -- every handler acquires exactly
@@ -870,7 +871,8 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
     const remaining = deadline - pg_gql.pg_wire.monotonicMs();
     if (remaining <= 0) return .{ .failed = false };
 
-    const headers = try handler_call.headers(a, ctx, call.hook.headers, call.hook.forward_client_headers) orelse return .{ .failed = false };
+    const from_client = if (call.hook.forward_client_headers) try handler_call.clientHeaders(a) else &.{};
+    const headers = try handler_call.headers(a, ctx.environment, call.hook.headers, from_client) orelse return .{ .failed = false };
 
     var data: std.json.ObjectMap = .empty;
     try data.put(a, "input", call.input);
@@ -931,13 +933,42 @@ fn runActions(
             continue;
         };
         routes.observed.operation = declared.declared.name;
-        switch (try handler_call.action(a, io, ctx, session, declared, field, types, request_query, deadline)) {
+        const outcome: handler_call.Outcome = if (!declared.asynchronous())
+            try handler_call.action(a, io, ctx.environment, session, declared, field, types, request_query, deadline)
+        else
+            storedAction(a, io, ctx, session, declared, field, types, writes) catch |err| blk: {
+                if (err == error.OutOfMemory) return err;
+                std.log.warn("action {s} not stored or read trace={s}: {t}", .{ declared.declared.name, pg_gql.pg_wire.trace.id(), err });
+                break :blk .failed;
+            };
+        switch (outcome) {
             .value => |value| try data.put(a, field.responseKey(), value),
             .refused => |refused| return .{ .refused = refused },
             .failed => return .failed,
         }
     }
     return .{ .data = data };
+}
+
+/// The mutation of an asynchronous action stores a call; its query reads one.
+fn storedAction(
+    a: std.mem.Allocator,
+    io: std.Io,
+    ctx: *const ServerContext,
+    session: ?Session,
+    declared: *const engine.actions.Action,
+    field: pg_gql.graphql_parser.Field,
+    types: *const pg_gql.graphql_schema.TypeSystem,
+    writes: bool,
+) !handler_call.Outcome {
+    if (writes) return .{ .value = .{ .string = try action_delivery.submit(a, io, ctx.pool, session, declared, field) } };
+    return switch (try action_delivery.read(a, io, ctx.pool, session, declared, field, types)) {
+        .value => |value| .{ .value = value },
+        .invalid => |why| blk: {
+            std.log.warn("action {s} holds an answer of another shape: {s}", .{ declared.declared.name, why });
+            break :blk .failed;
+        },
+    };
 }
 
 /// As v2 answers: the data, or the handler's own message and extensions, or

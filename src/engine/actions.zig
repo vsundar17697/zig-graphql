@@ -34,10 +34,19 @@ pub const Action = struct {
     pub fn mutation(self: *const Action) bool {
         return self.declared.operation == .mutation;
     }
+
+    pub fn asynchronous(self: *const Action) bool {
+        return self.declared.kind == .asynchronous;
+    }
 };
 
 pub const Actions = struct {
     items: []const Action = &.{},
+
+    pub fn anyAsynchronous(self: Actions) bool {
+        for (self.items) |*action| if (action.asynchronous()) return true;
+        return false;
+    }
 
     pub fn find(self: Actions, name: []const u8) ?*const Action {
         for (self.items) |*action| if (std.mem.eql(u8, action.declared.name, name)) return action;
@@ -168,14 +177,37 @@ const Publication = struct {
         }
         try self.need(types, namedOf(action.output), .output);
 
-        const root = if (action.mutation()) types.mutation_type_name orelse "mutation_root" else types.query_type_name;
-        var existing: []const graphql_schema.ObjectField = if (types.get(root)) |definition| definition.object.fields else &.{};
-        if (existing.len == 1 and std.mem.eql(u8, existing[0].name, "no_queries_available") and !action.mutation()) existing = &.{};
+        if (!action.asynchronous())
+            return self.root(types, action.mutation(), .{ .name = declared.name, .type = action.output, .arguments = arguments });
+
+        for ([_][]const u8{ "uuid", "timestamptz", "json" }) |name| {
+            if (!types.types.contains(name)) try types.types.put(arena, name, self.admin.get(name) orelse .{ .scalar = name });
+        }
+        const uuid = try typeRef(arena, "uuid!");
+        const answered = try arena.alloc(graphql_schema.ObjectField, 4);
+        answered[0] = .{ .name = "created_at", .type = try typeRef(arena, "timestamptz!") };
+        answered[1] = .{ .name = "errors", .type = try typeRef(arena, "json") };
+        answered[2] = .{ .name = "id", .type = uuid };
+        // As v2 declares it, although it is null until the handler answers.
+        answered[3] = .{ .name = "output", .type = action.output };
+        try types.types.put(arena, declared.name, .{ .object = .{ .name = declared.name, .fields = answered } });
+        const by_id = try arena.alloc(graphql_schema.FieldArgument, 1);
+        by_id[0] = .{ .name = "id", .type = uuid };
+        try self.root(types, true, .{ .name = declared.name, .type = uuid, .arguments = arguments });
+        try self.root(types, false, .{ .name = declared.name, .type = .{ .named = declared.name }, .arguments = by_id });
+    }
+
+    fn root(self: Publication, types: *Types, writes: bool, field: graphql_schema.ObjectField) Error!void {
+        const arena = self.arena;
+        const name = if (writes) types.mutation_type_name orelse "mutation_root" else types.query_type_name;
+        var existing: []const graphql_schema.ObjectField = if (types.get(name)) |definition| definition.object.fields else &.{};
+        // The placeholder stands only while there is nothing else to query.
+        if (!writes and existing.len == 1 and std.mem.eql(u8, existing[0].name, "no_queries_available")) existing = &.{};
         const fields = try arena.alloc(graphql_schema.ObjectField, existing.len + 1);
         @memcpy(fields[0..existing.len], existing);
-        fields[existing.len] = .{ .name = declared.name, .type = action.output, .arguments = arguments };
-        try types.types.put(arena, root, .{ .object = .{ .name = root, .fields = fields } });
-        if (action.mutation()) types.mutation_type_name = root;
+        fields[existing.len] = field;
+        try types.types.put(arena, name, .{ .object = .{ .name = name, .fields = fields } });
+        if (writes) types.mutation_type_name = name;
     }
 };
 
@@ -193,6 +225,8 @@ fn check(declared: Declaration) Error!void {
     }
     if (declared.timeout_seconds == 0 or declared.timeout_seconds > max_timeout_seconds) return error.InvalidAction;
     if (!validation.secureUrl(declared.url) or !validation.soundHeaders(declared.headers)) return error.InvalidAction;
+    if (declared.kind == .asynchronous and declared.operation != .mutation) return error.InvalidAction;
+    if (declared.idempotent and declared.kind != .asynchronous) return error.InvalidAction;
 }
 
 /// Puts every action into the operator's schema and into the schema of each
@@ -215,6 +249,9 @@ pub fn publish(
             if (std.mem.startsWith(u8, declared.name, prefix)) return error.SchemaCollision;
         if (hasField(types, types.query_type_name, declared.name) or
             hasField(types, types.mutation_type_name orelse "mutation_root", declared.name)) return error.SchemaCollision;
+        // The result of an asynchronous call is a type of the action's name.
+        if (declared.kind == .asynchronous and (types.types.contains(declared.name) or publication.declaration(declared.name) != null))
+            return error.SchemaCollision;
         action.* = .{ .declared = declared, .output = try typeRef(arena, declared.output) };
         try publication.add(types, action);
         for (declared.roles) |name| if (!registry.contains(name)) return error.UnknownRole;
@@ -256,12 +293,13 @@ pub const Judged = union(enum) {
 };
 
 /// The handler's `answer` as `selection` asks for it, checked against the
-/// whole declared type. `types` is the schema that validated the selection.
+/// declared type. A null selection checks and keeps every declared field.
+/// `types` is the schema that validated the selection.
 pub fn shape(
     arena: Allocator,
     types: *const Types,
     ref: TypeRef,
-    selection: []const graphql_parser.Field,
+    selection: ?[]const graphql_parser.Field,
     answer: Value,
 ) Allocator.Error!Judged {
     if (ref == .non_null) {
@@ -313,7 +351,14 @@ pub fn shape(
                             return .{ .invalid = "a value that may not be null is null or missing" };
                     }
                     var out: std.json.ObjectMap = .empty;
-                    for (selection) |child| {
+                    if (selection == null) for (object.fields) |field| {
+                        const given = answer.object.get(field.name) orelse .null;
+                        switch (try shape(arena, types, field.type, null, given)) {
+                            .value => |value| try out.put(arena, field.name, value),
+                            .invalid => |why| return .{ .invalid = why },
+                        }
+                    };
+                    for (selection orelse &.{}) |child| {
                         if (std.mem.eql(u8, child.name, "__typename")) {
                             try out.put(arena, child.responseKey(), .{ .string = name });
                             continue;
@@ -334,7 +379,41 @@ pub fn shape(
     }
 }
 
-pub const Refusal = struct { message: []const u8, extensions: Value };
+pub const Result = struct { id: []const u8, created_at: []const u8, output: ?Value, errors: ?Value };
+
+/// An asynchronous call as `selection` asks for it.
+pub fn result(
+    arena: Allocator,
+    types: *const Types,
+    action: *const Action,
+    selection: []const graphql_parser.Field,
+    stored: Result,
+) Allocator.Error!Judged {
+    var out: std.json.ObjectMap = .empty;
+    for (selection) |child| {
+        const value: Value = if (std.mem.eql(u8, child.name, "id"))
+            .{ .string = stored.id }
+        else if (std.mem.eql(u8, child.name, "created_at"))
+            .{ .string = stored.created_at }
+        else if (std.mem.eql(u8, child.name, "errors"))
+            stored.errors orelse .null
+        else if (std.mem.eql(u8, child.name, "__typename"))
+            .{ .string = action.declared.name }
+        else if (stored.output) |answered| switch (try shape(arena, types, action.output, child.selection_set, answered)) {
+            .value => |shaped| shaped,
+            .invalid => |why| return .{ .invalid = why },
+        } else .null;
+        try out.put(arena, child.responseKey(), value);
+    }
+    return .{ .value = .{ .object = out } };
+}
+
+pub const Refusal = struct {
+    message: []const u8,
+    extensions: Value,
+    /// The body's own `code`, which is all a stored error keeps.
+    code: []const u8,
+};
 
 /// A 4xx answer as v2 passes it on, or null where it is not one a handler means
 /// for the caller.
@@ -345,12 +424,13 @@ pub fn refusal(arena: Allocator, status: u16, body: []const u8) Allocator.Error!
     if (parsed != .object) return null;
     const message = parsed.object.get("message") orelse return null;
     if (message != .string) return null;
+    const given_code = parsed.object.get("code");
+    const code = if (given_code != null and given_code.? == .string) given_code.?.string else "unexpected";
     // The handler's own extensions are the whole of them.
     if (parsed.object.get("extensions")) |given| if (given == .object)
-        return .{ .message = message.string, .extensions = given };
+        return .{ .message = message.string, .extensions = given, .code = code };
     var extensions: std.json.ObjectMap = .empty;
     try extensions.put(arena, "path", .{ .string = "$" });
-    const code = parsed.object.get("code");
-    try extensions.put(arena, "code", if (code != null and code.? == .string) code.? else .{ .string = "unexpected" });
-    return .{ .message = message.string, .extensions = .{ .object = extensions } };
+    try extensions.put(arena, "code", .{ .string = code });
+    return .{ .message = message.string, .extensions = .{ .object = extensions }, .code = code };
 }

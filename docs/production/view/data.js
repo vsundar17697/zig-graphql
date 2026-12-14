@@ -2454,6 +2454,14 @@ const project = {
    "lesson": "Importing what v2 exports found an ignored-header list on every action, two headers pg-gql forwarded that v2 keeps back, saved operations that could not take a required input object, and a saved-operation path that never reached actions.",
    "link": "../../test/mutation/action_compare.py",
    "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Actions step 3: asynchronous actions, stored in `pggql_control.action_call` and delivered by any instance. Seven calls end as they do on v2 (id, submit and result types, handler payload, errors); a kill mid-delivery, two servers, a graceful stop, wrong owner and a missing store are tested",
+   "lesson": "v2 lets any permitted caller read any result and keeps the error code from the body's top level; `jsonb` reorders the keys of a stored error; the server had no SIGTERM handling, so every redeploy cut requests off.",
+   "link": "../../test/mutation/action_delivery_e2e.py",
+   "id": "G5.01"
   }
  ],
  "reference": [

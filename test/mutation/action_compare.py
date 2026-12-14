@@ -7,10 +7,13 @@ import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 for directory in ("test/replay", "test/query"):
@@ -84,6 +87,9 @@ ACTIONS = [
      "output": "Profile!", "roles": ["user", "reader"]},
     {"name": "sign_in", "operation": "mutation", "arguments": [{"name": "user", "type": "String!"}, {"name": "extra", "type": "Money"}],
      "output": "Tag!", "roles": ["guest"]},
+    {"name": "reserve", "operation": "mutation", "kind": "asynchronous", "arguments": [{"name": "order", "type": "OrderInput!"}],
+     "output": "OrderResult", "roles": ["user"], "forward_client_headers": True,
+     "headers": [{"name": "x-static", "value": "s"}]},
     {"name": "place_order", "operation": "mutation", "arguments": [{"name": "order", "type": "OrderInput!"}],
      "output": "OrderResult", "roles": ["user"], "forward_client_headers": True,
      "headers": [{"name": "x-static", "value": "s"}]},
@@ -174,6 +180,36 @@ SAVED_CASES = [
 ]
 
 
+# Asynchronous calls: submit, then read until the handler has answered.
+RESULT = 'query { reserve(id: "%s") { __typename id created_at errors output { id total status lines { sku qty } } } }'
+DEFERRED = [dict(name="later " + sku, query="LATER " + sku, headers=who("user"))
+            for sku in ("a", "refuse", "refuse_code", "refuse_bare", "broken", "missing", "wrong")]
+# What the result type looks like to a client.
+SHAPE = dict(name="shape", unordered=True, headers=who("user"), query='''{
+  result: __type(name: "reserve") { kind fields { name type { kind name ofType { kind name } } } }
+  absent: __type(name: "place_order") { kind }
+  q: __type(name: "query_root") { fields { name args { name type { kind ofType { name } } } type { kind name ofType { name } } } }
+  m: __type(name: "mutation_root") { fields { name type { kind name ofType { kind name } } } }
+}''')
+
+
+def deferred(send, url, sku, headers):
+    submitted = send(url, {"query": 'mutation { reserve(order: {sku: "%s", qty: 1}) }' % sku}, headers)
+    ident = submitted["body"]["data"]["reserve"]
+    uuid.UUID(ident)
+    deadline = time.time() + 30
+    while True:
+        answer = send(url, {"query": RESULT % ident}, headers)
+        found = answer["body"]["data"]["reserve"]
+        if found["output"] is not None or found["errors"] is not None:
+            break
+        assert time.time() < deadline, (sku, found)
+        time.sleep(0.2)
+    assert found.pop("id") == ident
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)", found.pop("created_at")), found
+    return answer
+
+
 def refused(body):
     return bool(body.get("errors")) and body.get("data") is None
 
@@ -199,7 +235,7 @@ def main():
              scalars=[{"name": t["name"]} for t in by_kind["scalar"]],
              enums=[{"name": t["name"], "values": [{"value": v} for v in t["values"]]} for t in by_kind["enum"]])
         for action in ACTIONS:
-            definition = {"kind": "synchronous", "type": action["operation"], "arguments": action["arguments"],
+            definition = {"kind": action.get("kind", "synchronous"), "type": action["operation"], "arguments": action["arguments"],
                           "output_type": action["output"],
                           # v2 runs in a container, pg-gql beside this script.
                           "handler": f"http://host.docker.internal:{handler_port}/hasura",
@@ -225,7 +261,9 @@ def main():
     def post(url, body, headers):
         start = len(CALLS)
         saved = body.get("query") if body.get("query") in dict(SAVED) else None
-        if saved:
+        if body.get("query", "").startswith("LATER "):
+            answer = deferred(original, url, body["query"].split()[1], headers)
+        elif saved:
             # The call a REST client makes: v2's path, then where it moved.
             base = url.removesuffix("/v1/graphql")
             answer = original(f"{base}/api/rest/{saved}", body["variables"], headers)
@@ -239,7 +277,7 @@ def main():
 
     replay.post = post
     try:
-        observed = replay.run_engines(CASES + REFUSED + STRICTER + [KEYED] + SAVED_CASES, None, SEED, configure, prepare)
+        observed = replay.run_engines(CASES + REFUSED + STRICTER + [KEYED] + SAVED_CASES + DEFERRED + [SHAPE], None, SEED, configure, prepare)
     finally:
         replay.post = original
         server.shutdown()
@@ -259,6 +297,20 @@ def main():
             failed.append(spec["name"])
             print(spec["name"], old, new, made["hasura"], made["zig"], sep="\n  ")
     assert not failed, failed
+    assert same(observed["shape"]["hasura"]["body"], observed["shape"]["zig"]["body"]), observed["shape"]
+    for spec in DEFERRED:
+        sku = spec["query"].split()[1]
+        old, new = (observed[spec["name"]][e]["body"]["data"]["reserve"] for e in ("hasura", "zig"))
+        made = {engine: [{k: v for k, v in c.items() if k != "engine"}
+                         for c in calls.get((spec["query"], "user", engine), [])] for engine in ("hasura", "zig")}
+        assert made["hasura"] == made["zig"] and len(made["zig"]) == 1, (sku, made)
+        if sku == "missing":
+            # The same failure, told in other words.
+            assert old["output"] is new["output"] is None and old["errors"]["code"] == new["errors"]["code"], (old, new)
+        elif sku == "wrong":
+            assert old["output"] and new["output"] is None and new["errors"], (old, new)
+        else:
+            assert same(old, new), (sku, old, new)
     for spec in SAVED_CASES:
         sent = {engine: [c["body"]["input"] for c in calls.get((spec["query"], spec["headers"]["x-hasura-role"], engine), [])]
                 for engine in ("hasura", "zig")}
@@ -277,7 +329,8 @@ def main():
     assert total >= 20, total
     assert not any(c["admin"] for c in CALLS)
     print(f"actions passed: {len(CASES)} requests answer as v2, {len(REFUSED)} refused by both, "
-          f"{len(STRICTER)} refused only by pg-gql, {total} calls alike")
+          f"{len(STRICTER)} refused only by pg-gql, "
+          f"{len(DEFERRED)} asynchronous, {total} calls alike")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 0018: Actions are declared HTTP operations
 
-Status: accepted for G5.01. Steps 1 and 2 implemented.
+Status: accepted for G5.01. Steps 1 to 3 implemented.
 
 ## Context
 
@@ -35,9 +35,12 @@ document mixing the two is refused rather than half applied.
 **Asynchronous.** The mutation stores the call and returns its ID. A worker
 delivers it, sending the ID as `Idempotency-Key`. The field of the same name in
 `query_root` returns `id`, `created_at`, `output` and `errors` to the same
-tenant, role and session variables that asked; others see no row. A delivery
-whose outcome is unknown after a restart is recorded as an error and not sent
-again, unless the action declares `idempotent`.
+role and session variables that asked, and to the operator; others see no row.
+v2 does not restrict this. A delivery whose outcome is unknown after a restart
+is recorded as an error and not sent again, unless the action declares
+`idempotent`. Calls are kept in the application's database, so any instance
+delivers them. Tenant deployments refuse asynchronous actions until G5.06
+carries the tenant through delivery.
 
 **Transforms.** A request or response template is JSON with `{{$path}}`
 substitutions over the payload, the session variables and `$base_url`. The

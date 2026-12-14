@@ -95,6 +95,12 @@ const create_control =
     \\  scope text NOT NULL, command text NOT NULL, key text NOT NULL, fingerprint text NOT NULL,
     \\  result text, expires_at timestamptz NOT NULL, PRIMARY KEY (scope, command, key));
     \\CREATE INDEX IF NOT EXISTS receipt_expiry ON pggql_control.receipt (expires_at);
+    \\CREATE TABLE IF NOT EXISTS pggql_control.action_call (
+    \\  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), action text NOT NULL, role text NOT NULL,
+    \\  session jsonb NOT NULL, payload text, headers jsonb, status text NOT NULL DEFAULT 'pending',
+    \\  claimed_until timestamptz, output json, errors json, created_at timestamptz NOT NULL DEFAULT now());
+    \\CREATE INDEX IF NOT EXISTS action_call_open ON pggql_control.action_call (action, created_at)
+    \\  WHERE status IN ('pending', 'sending');
     \\CREATE OR REPLACE FUNCTION pggql_control.refuse() RETURNS trigger LANGUAGE plpgsql AS
     \\  $$ BEGIN RAISE EXCEPTION 'the project lock is immutable'; END $$;
     \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project

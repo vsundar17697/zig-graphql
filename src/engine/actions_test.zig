@@ -99,6 +99,37 @@ test "an endpoint can call an action whose input requires fields" {
         try std.testing.expect(std.mem.indexOf(u8, described, part) != null);
 }
 
+test "an asynchronous action is a mutation and a query of its name" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var later = sound;
+    later.kind = .asynchronous;
+    const project = try compile(arena, custom, &.{later});
+    const writer = project.roles.get("writer").?.type_system;
+    const document = try graphql_parser.parse(arena, "{ act(id: \"00000000-0000-0000-0000-000000000000\") { id created_at errors output { id tags } } }");
+    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, &writer);
+    const field = (try graphql_schema.validateArguments(arena, coerced, &writer)).root_fields[0];
+
+    // Pending: no output yet, though its type is the declared one.
+    const pending = try actions.result(arena, &writer, project.actions.find("act").?, field.selection_set, .{ .id = "i", .created_at = "t", .output = null, .errors = null });
+    try std.testing.expectEqualStrings(
+        "{\"id\":\"i\",\"created_at\":\"t\",\"errors\":null,\"output\":null}",
+        try std.json.Stringify.valueAlloc(arena, pending.value, .{}),
+    );
+
+    var query = later;
+    query.operation = .query;
+    var repeated = sound;
+    repeated.idempotent = true;
+    var named = later;
+    named.name = "Out";
+    for ([_]actions.Declaration{ query, repeated }) |refused|
+        try std.testing.expectError(error.InvalidAction, compile(arena, custom, &.{refused}));
+    // Its result is a type of its own name.
+    try std.testing.expectError(error.SchemaCollision, compile(arena, custom, &.{named}));
+}
+
 test "a declaration that cannot work is refused" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

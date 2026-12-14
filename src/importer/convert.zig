@@ -340,8 +340,9 @@ const Converter = struct {
         var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse return;
         try object.finish();
         const kind = try definition.take("kind") orelse Value{ .string = "synchronous" };
-        const synchronous = kind == .string and std.mem.eql(u8, kind.string, "synchronous");
-        try definition.mark("kind", if (synchronous) .converted else .blocked, if (synchronous) "" else "asynchronous actions are not built yet");
+        const deferred = kind == .string and std.mem.eql(u8, kind.string, "asynchronous");
+        const known_kind = deferred or (kind == .string and std.mem.eql(u8, kind.string, "synchronous"));
+        try definition.mark("kind", if (known_kind) .converted else .blocked, if (known_kind) "" else "expected synchronous or asynchronous");
         const operation = try definition.take("type") orelse Value{ .string = "mutation" };
         const query = operation == .string and std.mem.eql(u8, operation.string, "query");
         const known = query or (operation == .string and std.mem.eql(u8, operation.string, "mutation"));
@@ -382,6 +383,7 @@ const Converter = struct {
         try self.actions.append(self.arena, .{
             .name = name,
             .operation = if (query) .query else .mutation,
+            .kind = if (deferred) .asynchronous else .synchronous,
             .arguments = arguments,
             .output = output,
             .url = url,

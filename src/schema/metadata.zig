@@ -120,6 +120,12 @@ pub const ActionType = struct {
 pub const Action = struct {
     name: []const u8,
     operation: enum { query, mutation },
+    /// Asynchronous: the mutation answers an ID, and the query field of the
+    /// same name answers what the handler then said.
+    kind: enum { synchronous, asynchronous } = .synchronous,
+    /// The handler acts once however often it is sent one `Idempotency-Key`, so
+    /// a delivery of unknown outcome may be sent again.
+    idempotent: bool = false,
     arguments: []const ActionType.Field = &.{},
     output: []const u8,
     url: []const u8,

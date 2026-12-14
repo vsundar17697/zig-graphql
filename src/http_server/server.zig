@@ -188,6 +188,7 @@ pub const Server = struct {
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
+    delivering: ?std.Thread = null,
     workers: []std.Thread = &.{},
     workers_started: usize = 0,
     accepting: ?std.Thread = null,
@@ -481,6 +482,8 @@ pub const Server = struct {
             std.log.info("management listener on {s}:{d}", .{ management_host, port });
         }
         if (self.jwks) |store| self.refreshing = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
+        // Waits for work: a revision activated later may be the first to need it.
+        self.delivering = try std.Thread.spawn(.{}, deliveryWorker, .{self});
         self.dispatching = try std.Thread.spawn(.{}, dispatchWorker, .{self});
         self.accepting = try std.Thread.spawn(.{}, acceptWorker, .{self});
         std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} held connections, pool size {d})", .{
@@ -523,6 +526,16 @@ pub const Server = struct {
         };
     }
 
+    /// An asynchronous action needs somewhere to keep its calls.
+    fn admitStore(self: *Server, io: std.Io) !void {
+        if (self.has_tenancy) return error.AsynchronousActionsNeedOneDatabase;
+        var lease = try self.pool.acquire(io);
+        defer lease.release(io);
+        if (try pg_gql.engine.action_store.ready(lease.conn)) return;
+        std.log.err("run `pg-gql setup`; the database role needs: GRANT SELECT, INSERT, UPDATE ON pggql_control.action_call", .{});
+        return error.ActionStoreUnavailable;
+    }
+
     fn admitted(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {
         const self: *Server = @ptrCast(@alignCast(context));
         var arena = std.heap.ArenaAllocator.init(self.allocator);
@@ -558,6 +571,7 @@ pub const Server = struct {
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null, config);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
+        if (generation.project.actions.anyAsynchronous()) try self.admitStore(io);
         // A cursor nobody can sign would be a page nobody can continue.
         if (generation.project.pages.len != 0 and
             std.mem.trim(u8, self.config.get("PG_GQL_CURSOR_KEYS") orelse "", ",").len == 0) return error.CursorKeyRequired;
@@ -718,6 +732,11 @@ pub const Server = struct {
         }
         if (self.dispatcher) |*dispatcher| dispatcher.deinit();
         self.dispatcher = null;
+        // Calls in flight get a grace to be recorded.
+        if (self.delivering) |thread| {
+            thread.join();
+            self.delivering = null;
+        }
         // After the last request, and before the services an exporter may use stop.
         if (self.refreshing) |thread| {
             thread.join();
@@ -774,8 +793,28 @@ pub fn run(app: Config) !void {
         _ = gpa.deinit();
     };
     const server = try Server.start(if (debug) gpa.allocator() else std.heap.smp_allocator, app) orelse return;
+    stopOnSignal(&server.stopping);
     server.wait();
     server.stop();
+}
+
+var signalled: ?*std.atomic.Value(bool) = null;
+
+fn requestStop(_: std.posix.SIG) callconv(.c) void {
+    if (signalled) |stopping| stopping.store(true, .release);
+}
+
+/// SIGTERM and SIGINT drain as `Server.stop` does; a second one ends the
+/// process as it would have without this.
+fn stopOnSignal(stopping: *std.atomic.Value(bool)) void {
+    signalled = stopping;
+    const action: std.posix.Sigaction = .{
+        .handler = .{ .handler = requestStop },
+        .mask = std.posix.sigemptyset(),
+        .flags = std.posix.SA.RESETHAND,
+    };
+    std.posix.sigaction(.TERM, &action, null);
+    std.posix.sigaction(.INT, &action, null);
 }
 
 fn acceptWorker(self: *Server) void {
@@ -818,6 +857,19 @@ fn dispatchWorker(self: *Server) void {
     var threaded: std.Io.Threaded = .init(self.allocator, .{});
     defer threaded.deinit();
     self.dispatcher.?.run(threaded.io(), &self.stopping);
+}
+
+fn deliveryWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    var worker: @import("action_delivery.zig").Worker = .{
+        .allocator = self.allocator,
+        .pool = &self.pool,
+        .revisions = &self.revisions,
+        .environment = self.config.environment,
+        .stopping = &self.stopping,
+    };
+    worker.run(threaded.io());
 }
 
 fn exportWorker(self: *Server) void {

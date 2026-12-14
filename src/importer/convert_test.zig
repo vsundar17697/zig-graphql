@@ -380,7 +380,7 @@ test "an action converts whole, or stops the import" {
 
     const Case = struct { []const u8, []const u8, []const u8 };
     for ([_]Case{
-        .{ "\"synchronous\"", "\"asynchronous\"", "definition.kind" },
+        .{ "\"synchronous\"", "\"later\"", "definition.kind" },
         .{ "https://auth.example/in", "{{AUTH_URL}}/in", "definition.handler" },
         .{ "https://auth.example/in", "http://auth.internal/in", "definition.handler" },
         .{ "\"output_type\":\"Session!\",", "\"output_type\":\"Session!\",\"request_transform\":{\"version\":2},", "request_transform" },
