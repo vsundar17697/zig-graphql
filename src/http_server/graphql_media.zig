@@ -3,14 +3,11 @@ const std = @import("std");
 pub const Media = enum {
     legacy,
     graphql,
-    /// A REST endpoint: the bare data, or a problem.
-    endpoint,
 
     pub fn contentType(self: Media) []const u8 {
         return switch (self) {
             .legacy => "application/json",
             .graphql => "application/graphql-response+json",
-            .endpoint => "application/json",
         };
     }
 };

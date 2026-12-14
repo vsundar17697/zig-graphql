@@ -4,7 +4,7 @@ import { digest, operationsOf, withRoute } from "../src/features/routes/routes.t
 import { refusal } from "../src/lib/management.ts"
 
 test("a route is added, or replaces the one of the same name", () => {
-  const metadata = JSON.stringify({ version: 1, endpoints: [{ name: "a", method: "GET", path: "/api/rest/a", query: "{ a }" }] })
+  const metadata = JSON.stringify({ version: 1, endpoints: [{ name: "a", method: "GET", path: "/api/v1/a", query: "{ a }" }] })
   const added = withRoute(metadata, { name: "b", path: "/api/v1/b", query: "{ b }" })
   assert.deepEqual(JSON.parse(added).endpoints.map((e: { name: string }) => e.name), ["a", "b"])
   const replaced = withRoute(added, { name: "a", path: "/api/v1/a", query: "{ a }" })

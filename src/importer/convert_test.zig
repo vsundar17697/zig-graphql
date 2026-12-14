@@ -344,3 +344,46 @@ test "an input validation webhook converts whole, or stops the import" {
         };
     }
 }
+
+test "saved REST calls move to /api/v1, or stop the import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Saved = struct { name: []const u8, url: []const u8, method: []const u8, query: []const u8 };
+    const convertRest = struct {
+        fn run(a: std.mem.Allocator, saved: []const Saved) !conversion.Report {
+            var queries: std.ArrayListUnmanaged(u8) = .empty;
+            var endpoints: std.ArrayListUnmanaged(u8) = .empty;
+            for (saved, 0..) |entry, index| {
+                const comma = if (index == 0) "" else ",";
+                try queries.print(a, "{s}{{\"name\":\"{s}\",\"query\":\"{s}\"}}", .{ comma, entry.name, entry.query });
+                try endpoints.print(a, "{s}{{\"name\":\"{s}\",\"url\":\"{s}\",\"methods\":[\"{s}\"],\"definition\":{{\"query\":{{\"collection_name\":\"c\",\"query_name\":\"{s}\"}}}}}}", .{ comma, entry.name, entry.url, entry.method, entry.name });
+            }
+            const text = try (Parts{}).text(a);
+            return convertText(a, try std.fmt.allocPrint(a, "{{\"query_collections\":[{{\"name\":\"c\",\"definition\":{{\"queries\":[{s}]}}}}],\"rest_endpoints\":[{s}],{s}", .{ queries.items, endpoints.items, text[1..] }));
+        }
+    }.run;
+
+    const moved = try convertRest(arena, &.{.{ .name = "drop", .url = "todo/:id", .method = "DELETE", .query = "mutation($id: Int!) { delete_todo_by_pk(id: $id) { id } }" }});
+    try std.testing.expect(moved.metadata != null);
+    try std.testing.expectEqualStrings("DELETE /api/rest/todo/:id", moved.routes[0].from);
+    try std.testing.expectEqualStrings("DELETE /api/v1/todo/{id}", moved.routes[0].to);
+    try std.testing.expectEqualStrings("delete_todo_by_pk", moved.routes[0].unwrap);
+
+    for ([_][]const Saved{
+        // Two answers cannot be one resource.
+        &.{.{ .name = "both", .url = "both", .method = "GET", .query = "{ todo { id } account { id } }" }},
+        // A list cannot travel in a URL.
+        &.{.{ .name = "some", .url = "some", .method = "POST", .query = "query($ids: [Int!]) { todo(where: {id: {_in: $ids}}) { id } }" }},
+        // Two reads by different methods become one GET.
+        &.{
+            .{ .name = "a", .url = "same", .method = "GET", .query = "{ todo { id } }" },
+            .{ .name = "b", .url = "same", .method = "POST", .query = "{ account { id } }" },
+        },
+        &.{.{ .name = "page", .url = "pages/todo", .method = "GET", .query = "{ todo { id } }" }},
+    }) |saved| {
+        const report = try convertRest(arena, saved);
+        try std.testing.expect(report.metadata == null);
+        try std.testing.expectEqual(@as(usize, 0), report.routes.len);
+    }
+}

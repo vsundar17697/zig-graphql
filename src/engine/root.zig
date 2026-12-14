@@ -66,15 +66,14 @@ fn distinct(arena: std.mem.Allocator, published: []const commands.Published, bou
         }
         for (bound) |endpoint| {
             if (std.mem.eql(u8, endpoint.name, own)) return error.DuplicateOperationId;
-            if (!endpoint.native) continue;
-            if (rest.method == .GET and endpoints.overlaps(path, endpoint.path)) return error.AmbiguousRoute;
+            if (rest.method == endpoint.method and endpoints.overlaps(path, endpoint.path)) return error.AmbiguousRoute;
             if (sameShape(path, endpoint.path) and !std.mem.eql(u8, path, endpoint.path)) return error.AmbiguousRoute;
         }
     }
-    for (bound) |endpoint| if (endpoint.native) {
+    for (bound) |endpoint| {
         if (std.mem.eql(u8, endpoint.name, "get_object") or (std.mem.startsWith(u8, endpoint.name, "list_") and std.mem.endsWith(u8, endpoint.name, "_page")))
             return error.DuplicateOperationId;
-    };
+    }
 }
 
 /// Parameters where the other has parameters, and the same text elsewhere.

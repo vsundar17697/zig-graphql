@@ -4,6 +4,7 @@ pub const yaml = @import("yaml.zig");
 pub const load = @import("load.zig");
 const conversion = @import("convert.zig");
 pub const convert = conversion.convert;
+pub const Route = conversion.Route;
 pub const Report = conversion.Report;
 pub const Entry = conversion.Entry;
 pub const Class = conversion.Class;

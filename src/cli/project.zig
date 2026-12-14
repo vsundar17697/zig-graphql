@@ -102,7 +102,7 @@ pub const Plan = struct {
 fn binding(compiled: *const Compiled, name: []const u8) ?Plan.Binding {
     for (compiled.project.endpoints) |endpoint| {
         if (std.mem.eql(u8, endpoint.name, name))
-            return .{ .method = @tagName(endpoint.method), .path = endpoint.path, .roles = endpoint.roles };
+            return .{ .method = @tagName(endpoint.method), .path = endpoint.declared, .roles = endpoint.roles };
     }
     return null;
 }

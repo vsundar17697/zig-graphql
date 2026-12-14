@@ -295,6 +295,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
 
     var first: ?schema.metadata.Metadata = null;
     var first_json: []const u8 = "";
+    var routes: []const conversion.Route = &.{};
     for (names.tenants, 0..) |tenant, index| {
         for (names.tenants[0..index]) |previous| {
             if (std.mem.eql(u8, previous.id, tenant.id) or
@@ -307,6 +308,8 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
         }
         const isolated = try isolate(&rewrite, metadata, tenant) orelse continue;
         const report = try conversion.convert(arena, .{ .metadata = isolated, .unread = bundle.unread }, catalog);
+        // Every tenant must declare the same, so one table of routes serves.
+        if (routes.len == 0) routes = report.routes;
         for (report.entries) |entry| try rewrite.entries.append(arena, .{
             .path = try std.fmt.allocPrint(arena, "tenant {s}: {s}", .{ tenant.id, entry.path }),
             .class = entry.class,
@@ -350,6 +353,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
     return .{
         .entries = rewrite.entries.items,
         .environment = environment.keys(),
+        .routes = if (rewrite.blocked) &.{} else routes,
         .metadata = if (rewrite.blocked) null else first_json,
         .contract = if (rewrite.blocked) null else digest,
     };

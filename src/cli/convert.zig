@@ -34,6 +34,8 @@ pub const Report = struct {
     problems: []const []const u8,
     clients: []const Patched,
     environment: []const []const u8,
+    /// What each REST client changes, beside its patched documents.
+    routes: []const importer.Route = &.{},
     entries: []const importer.Entry,
 };
 
@@ -102,7 +104,7 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
         try importer.tenants.convert(arena, input, request.catalog, names)
     else
         try importer.convert(arena, input, request.catalog);
-    var report: Report = .{ .ok = false, .problems = &.{}, .clients = &.{}, .environment = imported.environment, .entries = imported.entries };
+    var report: Report = .{ .ok = false, .problems = &.{}, .clients = &.{}, .environment = imported.environment, .routes = imported.routes, .entries = imported.entries };
     const metadata_json = imported.metadata orelse return report;
 
     // Read back as any project is: the importer's output gets no favours.

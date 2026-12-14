@@ -4,6 +4,7 @@
 //! project could grant more than the source did.
 
 const std = @import("std");
+const graphql_parser = @import("graphql_parser");
 const schema = @import("schema");
 const engine = @import("engine");
 const load = @import("load.zig");
@@ -22,6 +23,8 @@ pub const Report = struct {
     entries: []const Entry,
     /// Environment variables the source reads. The deployment supplies them.
     environment: []const []const u8,
+    /// What each REST client changes. Nothing is served at the old paths.
+    routes: []const Route = &.{},
     /// Native metadata JSON. Null when anything is blocked.
     metadata: ?[]const u8,
     /// With tenants, the digest they all serve.
@@ -32,6 +35,14 @@ pub const Report = struct {
         for (self.entries) |entry| count += @intFromBool(entry.class == .blocked);
         return count;
     }
+};
+
+/// One saved REST call and where it is now.
+pub const Route = struct {
+    from: []const u8,
+    to: []const u8,
+    /// The answer is the value v2 put under this key, no longer wrapped.
+    unwrap: []const u8,
 };
 
 /// An object being read. Keys nobody takes are blocked by `finish`.
@@ -132,6 +143,7 @@ const Converter = struct {
     inherited: std.ArrayListUnmanaged(schema.metadata.InheritedRole) = .empty,
     /// Roles some inherited role is composed of.
     parents: std.StringHashMapUnmanaged(void) = .empty,
+    routes: std.ArrayListUnmanaged(Route) = .empty,
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     has_allowlist: bool = false,
@@ -233,6 +245,68 @@ const Converter = struct {
         return null;
     }
 
+    /// v2 serves one operation under `/api/rest/` by any listed method. Under
+    /// `/api/v1/` a read is a GET and a write is never one.
+    fn restEndpoint(self: *Converter, path: []const u8, methods_path: []const u8, name: []const u8, url: []const u8, methods: []const Value, query: []const u8) Allocator.Error!void {
+        const parsed = graphql_parser.parse(self.arena, query) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return self.mark(path, .blocked, "its query does not parse");
+        };
+        if (parsed.operations.len != 1) return self.mark(path, .blocked, "its query must be one operation");
+        const operation = parsed.operations[0];
+        const writes = operation.operation_type == .mutation;
+        const unwrap = if (operation.selection_set.len == 1 and operation.selection_set[0] == .field)
+            operation.selection_set[0].field.alias orelse operation.selection_set[0].field.name
+        else
+            return self.mark(path, .blocked, "a route under /api/v1/ answers one root field; split the operation");
+
+        var old: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (methods) |method| {
+            if (method != .string) return self.mark(methods_path, .blocked, "expected text");
+            try old.append(self.arena, method.string);
+        }
+        // A read sent in a body moves to the query string, where a list or an
+        // object cannot go.
+        const reads_get = for (old.items) |method| {
+            if (std.mem.eql(u8, method, "GET")) break true;
+        } else false;
+        if (!writes and !reads_get) for (operation.variable_definitions) |variable| {
+            const bare = std.mem.trimEnd(u8, variable.type_name, "!");
+            if (std.mem.startsWith(u8, bare, "[") or std.mem.endsWith(u8, bare, "_exp") or oneOf(bare, &.{ "json", "jsonb" }))
+                return self.mark(methods_path, .blocked, "a read takes its variables from the URL, which cannot carry this one");
+        };
+
+        const trimmed = std.mem.trimStart(u8, url, "/");
+        var route: std.ArrayListUnmanaged(u8) = .empty;
+        try route.appendSlice(self.arena, engine.endpoints.prefix);
+        var segments = std.mem.splitScalar(u8, trimmed, '/');
+        var first = true;
+        while (segments.next()) |segment| {
+            if (!first) try route.append(self.arena, '/');
+            first = false;
+            if (std.mem.startsWith(u8, segment, ":")) {
+                try route.print(self.arena, "{{{s}}}", .{segment[1..]});
+            } else try route.appendSlice(self.arena, segment);
+        }
+
+        for (old.items, 0..) |method, index| {
+            const served = if (writes) method else "GET";
+            try self.routes.append(self.arena, .{
+                .from = try self.print("{s} /api/rest/{s}", .{ method, trimmed }),
+                .to = try self.print("{s} {s}", .{ served, route.items }),
+                .unwrap = unwrap,
+            });
+            // One GET replaces every method a read had.
+            if (!writes and index != 0) continue;
+            try self.endpoints.append(self.arena, .{ path, .{
+                .name = if (old.items.len == 1 or !writes) name else try self.print("{s}_{s}", .{ name, served }),
+                .method = served,
+                .path = route.items,
+                .query = query,
+            } });
+        }
+    }
+
     /// A query is stored for the endpoints that name it. Without an allow list
     /// a collection restricts nothing, so an unused one is dropped.
     fn introspection(self: *Converter, value: ?Value) Allocator.Error!void {
@@ -314,19 +388,7 @@ const Converter = struct {
             };
             query.used = true;
             if (methods.len == 0) try self.mark(try object.at("methods"), .blocked, "an endpoint needs a method");
-            const route = try std.mem.concat(self.arena, u8, &.{ engine.endpoints.prefix, std.mem.trimStart(u8, url, "/") });
-            for (methods) |method| {
-                if (method != .string) {
-                    try self.mark(try object.at("methods"), .blocked, "expected text");
-                    continue;
-                }
-                try self.endpoints.append(self.arena, .{ path, .{
-                    .name = if (methods.len == 1) name else try self.print("{s} {s}", .{ name, method.string }),
-                    .method = method.string,
-                    .path = route,
-                    .query = query.text,
-                } });
-            }
+            try self.restEndpoint(path, try object.at("methods"), name, url, methods, query.text);
         }
         for (try self.items(allowlist, "allowlist"), 0..) |item, index| {
             const entry = try self.allowEntry(item, try self.print("allowlist[{d}]", .{index})) orelse continue;
@@ -1636,6 +1698,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
     return .{
         .entries = converter.entries.items,
         .environment = converter.environment.keys(),
+        .routes = if (converter.blocked == 0) converter.routes.items else &.{},
         .metadata = if (converter.blocked == 0) metadata else null,
     };
 }

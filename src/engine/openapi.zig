@@ -287,31 +287,93 @@ fn variable(arena: Allocator, types: *const Types, written: []const u8) !?Value 
     return try scalar(arena, types, name);
 }
 
-fn read(arena: Allocator, types: *const Types, endpoint: *const engine.endpoints.Endpoint) !?Operation {
+/// What a JSON body may carry for a variable of type `kind`. Input types refer
+/// to themselves, so past a few levels an object is just an object.
+fn input(arena: Allocator, types: *const Types, kind: TypeRef, depth: usize) anyerror!Value {
+    switch (kind) {
+        .non_null => |inner| return input(arena, types, inner.*, depth),
+        .list => |inner| return object(arena, &.{
+            .{ "type", .{ .string = "array" } },
+            .{ "items", try input(arena, types, inner.*, depth) },
+        }),
+        .named => |name| {
+            const definition = types.get(name) orelse return scalar(arena, types, name);
+            if (definition != .input_object) return scalar(arena, types, name);
+            var properties: Object = .empty;
+            var keys = std.json.Array.init(arena);
+            if (depth < 2) for (definition.input_object.fields) |field| {
+                try properties.put(arena, field.name, try input(arena, types, field.type, depth + 1));
+                if (field.type == .non_null) try keys.append(.{ .string = field.name });
+            };
+            var out: Object = .empty;
+            try out.put(arena, "type", .{ .string = "object" });
+            if (properties.count() != 0) try out.put(arena, "properties", .{ .object = properties });
+            if (keys.items.len != 0) try out.put(arena, "required", .{ .array = keys });
+            return .{ .object = out };
+        },
+    }
+}
+
+/// A variable's type from how it is written, such as `[Int!]!`.
+fn declaredRef(arena: Allocator, name: []const u8) !TypeRef {
+    if (std.mem.endsWith(u8, name, "!")) {
+        const inner = try arena.create(TypeRef);
+        inner.* = try declaredRef(arena, name[0 .. name.len - 1]);
+        return .{ .non_null = inner };
+    }
+    if (name.len >= 2 and name[0] == '[' and name[name.len - 1] == ']') {
+        const inner = try arena.create(TypeRef);
+        inner.* = try declaredRef(arena, name[1 .. name.len - 1]);
+        return .{ .list = inner };
+    }
+    return .{ .named = name };
+}
+
+/// A route under `/api/v1/` bound to a stored operation.
+fn stored(arena: Allocator, types: *const Types, endpoint: *const engine.endpoints.Endpoint) !?Operation {
     const resolved = try engine.endpoints.operationOf(arena, types, endpoint) orelse return null;
-    const root = types.get(types.query_type_name) orelse return null;
+    const root = types.get((if (endpoint.mutation) types.mutation_type_name orelse return null else types.query_type_name)) orelse return null;
     const field = resolved.root_fields[0];
     const kind = for (root.object.fields) |candidate| {
         if (std.mem.eql(u8, candidate.name, field.name)) break candidate.type;
     } else return null;
 
     var parameters = std.json.Array.init(arena);
+    var properties: Object = .empty;
+    var needed = std.json.Array.init(arena);
     for (endpoint.document.operations[0].variable_definitions) |definition| {
-        const value = try variable(arena, types, definition.type_name) orelse continue;
         const marker = try std.fmt.allocPrint(arena, ":{s}", .{definition.name});
         var segments = std.mem.splitScalar(u8, endpoint.path, '/');
         const in_path = while (segments.next()) |segment| {
             if (std.mem.eql(u8, segment, marker)) break true;
         } else false;
         const mandatory = in_path or (std.mem.endsWith(u8, definition.type_name, "!") and definition.default_value == null);
-        try parameters.append(try parameter(arena, definition.name, if (in_path) "path" else "query", mandatory, value));
+        if (in_path or !endpoint.mutation) {
+            const value = try variable(arena, types, definition.type_name) orelse continue;
+            try parameters.append(try parameter(arena, definition.name, if (in_path) "path" else "query", mandatory, value));
+        } else {
+            try properties.put(arena, definition.name, try input(arena, types, try declaredRef(arena, definition.type_name), 0));
+            if (mandatory) try needed.append(.{ .string = definition.name });
+        }
     }
+    const body: ?Value = if (properties.count() == 0) null else try object(arena, &.{
+        .{ "required", .{ .bool = needed.items.len != 0 } },
+        .{ "content", try jsonContent(arena, try object(arena, &.{
+            .{ "type", .{ .string = "object" } },
+            .{ "properties", .{ .object = properties } },
+            .{ "required", .{ .array = needed } },
+            .{ "additionalProperties", .{ .bool = false } },
+        })) },
+    });
     // A missing row is a 404, so the answer itself is never null.
-    const success = try json(arena, "The resource", try required(arena, types, kind, field.selection_set));
+    const success = try json(arena, if (endpoint.mutation) "Done" else "The resource", try required(arena, types, kind, field.selection_set));
+    var answers = try responses(arena, 200, success, if (endpoint.mutation) &.{ "400", "401", "403", "404", "409" } else &.{ "400", "401", "403", "404" });
+    if (endpoint.mutation and std.mem.startsWith(u8, field.name, "insert_"))
+        try answers.object.put(arena, "204", try literal(arena, .{ .description = "The conflict clause wrote nothing" }));
     return .{
         .path = endpoint.declared,
-        .method = "get",
-        .value = try operation(arena, endpoint.name, parameters, null, try responses(arena, 200, success, &.{ "400", "401", "403", "404" }), endpoint.sunset),
+        .method = try std.ascii.allocLowerString(arena, @tagName(endpoint.method)),
+        .value = try operation(arena, endpoint.name, parameters, body, answers, endpoint.sunset),
     };
 }
 
@@ -388,9 +450,8 @@ pub fn document(arena: Allocator, project: *const engine.Project, role: ?[]const
         try operations.append(arena, try command(arena, types, published.command));
     }
     for (project.endpoints) |*endpoint| {
-        if (!endpoint.native) continue;
         if (role) |name| if (!endpoint.allows(name)) continue;
-        if (try read(arena, types, endpoint)) |found| try operations.append(arena, found);
+        if (try stored(arena, types, endpoint)) |found| try operations.append(arena, found);
     }
     for (project.pages) |table| {
         const root = try std.fmt.allocPrint(arena, "{s}" ++ engine.pages.suffix, .{table});

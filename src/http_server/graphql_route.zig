@@ -111,6 +111,8 @@ const Reply = struct {
     media: Media,
     gzip: bool = false,
     slot: ?*std.json.Value = null,
+    /// Answered as one `/api/v1/` resource.
+    resource: bool = false,
 };
 
 pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext, access: ?Access) !void {
@@ -710,8 +712,10 @@ fn allColumns(a: std.mem.Allocator, columns: *std.ArrayListUnmanaged(u8), types:
 fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, errors: std.json.Value) !void {
     const extensions = errors.array.items[0].object.get("extensions");
     const code = if (extensions) |found| found.object.get("code").?.string else "unavailable";
-    const status: std.http.Status = if (std.mem.eql(u8, code, "access-denied"))
+    const status: std.http.Status = if (std.mem.eql(u8, code, "access-denied") or std.mem.eql(u8, code, "permission-error"))
         .forbidden
+    else if (std.mem.eql(u8, code, "constraint-violation"))
+        .conflict
     else if (std.mem.eql(u8, code, "rate-limit-exceeded"))
         .too_many_requests
     else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed") or
@@ -974,8 +978,11 @@ fn handleMutationOperation(
         else
             try errMessage(a, "mutation failed", err);
         const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
-        if (invocation.rejection orelse databaseCode(err)) |code|
-            try setCode(a, &envelope.object.get("errors").?.array.items[0], code);
+        // A resource answer takes its status from the code, and a write that
+        // ran must never look like one to try again.
+        const code: ?[]const u8 = invocation.rejection orelse databaseCode(err) orelse
+            if (err == error.WriteCheckFailed) @as(?[]const u8, "permission-error") else if (reply.resource and err == error.CommitUnknown) @as(?[]const u8, "commit-unknown") else if (reply.resource) @as(?[]const u8, "unexpected") else null;
+        if (code) |found| try setCode(a, &envelope.object.get("errors").?.array.items[0], found);
         if (reply.media != .legacy) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
@@ -1096,7 +1103,6 @@ fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, 
         slot.* = envelope;
         return;
     }
-    if (reply.media == .endpoint) return respondEndpoint(reply.request, a, status, envelope);
     return write(reply, a, status, reply.media.contentType(), try std.json.Stringify.valueAlloc(a, envelope, .{}));
 }
 
@@ -1140,22 +1146,6 @@ test "compressed answers read back unchanged" {
     try std.testing.expectEqualSlices(u8, text, try decompress.reader.allocRemaining(a, .unlimited));
 }
 
-/// A REST endpoint answers with the data alone; any error is a problem.
-fn respondEndpoint(request: *std.http.Server.Request, a: std.mem.Allocator, status: std.http.Status, envelope: std.json.Value) !void {
-    if (envelope.object.get("errors")) |errors| {
-        const first = errors.array.items[0].object;
-        const code = if (first.get("extensions")) |extensions| extensions.object.get("code").?.string else first.get("message").?.string;
-        return rest_route.problem(request, if (status == .ok) .bad_request else status, code);
-    }
-    return routes.respond(request, try std.json.Stringify.valueAlloc(a, envelope.object.get("data").?, .{}), .{
-        .status = status,
-        .extra_headers = &.{
-            .{ .name = "content-type", .value = "application/json" },
-            .{ .name = "cache-control", .value = "no-store" },
-        },
-    });
-}
-
 /// A stored operation behind a method and path. Planned and authorized exactly
 /// as if the caller had sent it to `/v1/graphql`.
 pub fn handleEndpoint(
@@ -1191,7 +1181,11 @@ pub fn handleEndpoint(
     // Copied: header memory is invalid once the body has been read.
     const target = try a.dupe(u8, request.head.target);
     var body: ?std.json.ObjectMap = null;
-    if ((request.head.content_length orelse 0) != 0) {
+    // A page on another site can send a POST with no preflight, unless it has
+    // to be called JSON; `/v1/graphql` asks the same.
+    if (endpoint.method == .POST and endpoint.mutation and !hasJsonContentType(request))
+        return rest_route.problem(request, .unsupported_media_type, "unsupported_media_type");
+    if ((request.head.content_length orelse 0) != 0 or request.head.transfer_encoding != .none) {
         // Never dropped in silence.
         if (!request.head.method.requestHasBody()) return rest_route.problem(request, .bad_request, "invalid_body");
         if (!hasJsonContentType(request)) return rest_route.problem(request, .unsupported_media_type, "unsupported_media_type");
@@ -1215,18 +1209,23 @@ pub fn handleEndpoint(
     };
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |_|
         return rest_route.problem(request, .bad_request, "query_over_limit");
-    if (endpoint.native) {
-        // The value of the one field, not the GraphQL answer around it.
-        var envelope: std.json.Value = .null;
-        try handleQueryOperation(a, io, .{ .request = request, .media = .graphql, .slot = &envelope }, ctx, resolved.root_fields, session, deadline);
-        if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
-        const data = envelope.object.get("data").?.object.get(resolved.root_fields[0].responseKey()).?;
-        if (data == .null) return rest_route.problem(request, .not_found, "not_found");
-        return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
-    }
-    if (endpoint.mutation)
-        return handleMutationOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline, false);
-    return handleQueryOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline);
+    // The value of the one field, not the GraphQL answer around it.
+    var envelope: std.json.Value = .null;
+    const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope, .resource = true };
+    if (endpoint.mutation) {
+        // No receipt is kept, so no client may think one is.
+        if (routes.idempotency_key != null or routes.invalid_key)
+            return rest_route.problem(request, .bad_request, "idempotency_key_not_supported");
+        try handleMutationOperation(a, io, reply, ctx, resolved.root_fields, session, deadline, false);
+    } else try handleQueryOperation(a, io, reply, ctx, resolved.root_fields, session, deadline);
+    if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
+    const root = resolved.root_fields[0];
+    const data = envelope.object.get("data").?.object.get(root.responseKey()).?;
+    if (data != .null) return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+    // An insert its conflict clause skipped did nothing, and is not lost.
+    if (endpoint.mutation and std.mem.startsWith(u8, root.name, "insert_"))
+        return routes.respond(request, "", .{ .status = .no_content, .extra_headers = &.{.{ .name = "cache-control", .value = "no-store" }} });
+    return rest_route.problem(request, .not_found, "not_found");
 }
 
 fn respondCodedError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, code: []const u8, message: []const u8) !void {
@@ -1249,8 +1248,6 @@ fn respondHookError(reply: Reply, a: std.mem.Allocator, status: std.http.Status,
 fn respondPlanError(reply: Reply, a: std.mem.Allocator, err: anyerror) !void {
     const status = planStatus(reply.media, err);
     const message = try errMessage(a, "request rejected", err);
-    // A REST problem names the refusal itself.
-    if (reply.media == .endpoint) return respondRequestError(reply, a, status, message);
     const denied = planStatus(.graphql, err) == .forbidden;
     return respondCodedError(reply, a, status, if (denied) "access-denied" else "validation-failed", message);
 }

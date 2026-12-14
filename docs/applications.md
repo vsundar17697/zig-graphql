@@ -279,24 +279,46 @@ one, key by key.
 
 ## REST endpoints over stored operations
 
-Metadata may bind a method and path to one GraphQL operation:
+Metadata may bind a method and path under `/api/v1/` to one GraphQL operation
+with one root field:
 
 ```json
-"endpoints": [{"name": "todo", "method": "GET", "path": "/api/rest/todo/:id",
-  "query": "query($id: Int!) { todo_by_pk(id: $id) { id title } }"}]
+"endpoints": [
+  {"name": "todo", "method": "GET", "path": "/api/v1/todo/{id}",
+   "query": "query($id: Int!) { todo_by_pk(id: $id) { id title } }"},
+  {"name": "finish", "method": "PUT", "path": "/api/v1/todo/{id}/done",
+   "query": "mutation($id: Int!) { update_todo_by_pk(pk_columns: {id: $id}, _set: {done: true}) { id done } }"}]
 ```
 
 Path segments and query-string values fill the variables of the same name; a
 JSON body supplies the rest. A value may arrive once, and only for a declared
-variable. The answer is the operation's `data`; a failure is a
-`problem+json` document. The caller is authorized exactly as on `/v1/graphql`: a
-binding grants nothing.
+variable. The caller is authorized exactly as on `/v1/graphql`: a binding grants
+nothing.
 
-Activation refuses a binding outside `/api/rest/`, a `GET` that writes,
-templates that overlap, a variable the schema cannot accept, and an operation
+The answer is the root field's value, not wrapped in `data`. A null value is a
+404, except that an insert whose conflict clause wrote nothing answers 204. A
+failure is a `problem+json` document: a broken constraint is 409, a refused row
+or role 403.
+
+A query is always a `GET`, and a mutation never is. A `POST` write must send
+`content-type: application/json`, with or without a body, so a page on another
+site cannot send it unasked. A stored write keeps no receipt and refuses an
+`Idempotency-Key`: a write that must be safe to retry is an application command.
+
+Activation refuses a binding outside `/api/v1/`, a query that is not a `GET`, a
+`GET` that writes, more than one root field, templates that overlap or name one
+path's parameter two ways, a variable the schema cannot accept, and an operation
 no one may run. `pg-gql plan` lists changed routes with the roles that may call
 each. An endpoint calls generated operations; application commands have their
 own REST binding.
+
+### Moving from Hasura REST endpoints
+
+Nothing is served under `/api/rest/`. `pg-gql import` and `convert` move each
+saved endpoint to `/api/v1/`, turn a read sent by `POST` into a `GET`, and list
+every old call beside its new one in the report's `routes`, with the key each
+client must now unwrap. An endpoint with two root fields, or a read whose
+variables a URL cannot carry, blocks the import.
 
 ## Cursor pages
 
@@ -425,14 +447,8 @@ database set up by an earlier release gets the table from `pg-gql setup`.
 
 ## OpenAPI and tooling
 
-A stored read becomes an `/api/v1/` resource by giving its endpoint such a
-path. It answers with the value of its one root field, or 404 where that value
-is null. Path variables are written `{id}`:
-
-```json
-{"name": "item", "method": "GET", "path": "/api/v1/items/{id}",
- "query": "query($id: Int!) { item_by_pk(id: $id) { id name } }"}
-```
+Stored operations are described with their variables and the shape their one root
+field answers. An insert documents its 204.
 
 The document for typed commands, these routes, cursor pages and global IDs is
 on the management listener, never the public one. With `PG_GQL_ADMIN_SECRET`
@@ -464,11 +480,11 @@ removed, a type changed, or a new required input. It is judged on the
 administrator's view, so removing access from a role is never held back; review
 that with `openapi --role r --against old.json`, which exits 2 and lists them.
 
-To retire a stored read, set `"sunset": "YYYY-MM-DD"`. It is marked deprecated
+To retire a stored operation, set `"sunset": "YYYY-MM-DD"`. It is marked deprecated
 and may be removed after that date. A replacement takes a new path.
 `--allow-breaking` on `apply` or `route` overrides the check, and `revert`
-always does. Only `/api/v1/` exists; there is no `/api/v2/`. GraphQL and
-`/api/rest/` are not covered by this check. Typed commands have no sunset date.
+always does. Only `/api/v1/` exists; there is no `/api/v2/`. GraphQL is not
+covered by this check. Typed commands have no sunset date.
 
 ## Tenants
 

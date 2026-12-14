@@ -1341,7 +1341,7 @@ const project = {
     },
     {
      "id": "G4.05",
-     "state": "Planned",
+     "state": "Verified",
      "name": "REST migration · A10",
      "test": "Run converted clients on /api/v1 with the same grants and effects. Regenerate OpenAPI. Retire old paths.",
      "edge": "Route collision, encoded path, missing argument, wrong verb."
@@ -2366,6 +2366,22 @@ const project = {
    "lesson": "Keep invariants in constraints and checks.",
    "link": "../applications.md",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Saved REST endpoints move to `/api/v1/`: `import_e2e.py` sends 32 v2 calls through the report's route table to pg-gql and gets the unwrapped v2 values, refusals and final rows; old paths are 404; wrong verb 405, bad encoding or type 400, form-style POST 415, chunked body 411; admin and role OpenAPI list the new paths and inputs. Unit tests cover route collisions, two-root operations and list variables on a POST read. `/api/rest/` bindings are no longer accepted",
+   "lesson": "v2 serves one operation by any verb and answers a missing row with null, so the client patch is a route table plus one unwrap key.",
+   "link": "../../test/import/import_e2e.py",
+   "id": "G4.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "A stored REST route ignored a chunked body and ran the operation without it, and a body-less POST write needed no preflight. Both are refused now",
+   "lesson": "Refuse input you will not read; give writes a request a browser cannot forge.",
+   "link": "../applications.md",
+   "id": "G4.05"
   }
  ],
  "reference": [

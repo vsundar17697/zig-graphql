@@ -96,11 +96,11 @@ def main():
 
         # A new route shows its binding and who may call it.
         routed = dict(project("id", "title"), endpoints=[{
-            "name": "todo", "method": "GET", "path": "/api/rest/todo/:id",
+            "name": "todo", "method": "GET", "path": "/api/v1/todo/{id}",
             "query": "query($id: Int!) { todo_by_pk(id: $id) { title } }"}])
         route = cli("plan", first, write("routed.json", routed), catalog)["routes"]
         assert route == [{"name": "todo", "before": None,
-                          "after": {"method": "GET", "path": "/api/rest/todo/:id", "roles": ["user"]}}], route
+                          "after": {"method": "GET", "path": "/api/v1/todo/{id}", "roles": ["user"]}}], route
 
         # test: what each role may and may not do, without a database.
         session = {"x-hasura-user-id": 1}

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -60,6 +61,8 @@ QUERIES = [
      "{ insert_todo_one(object: {id: $id, title: $title}) { id user_id } }"},
     {"name": "finish", "query": "mutation finish($id: Int!) "
      "{ update_todo_by_pk(pk_columns: {id: $id}, _set: {done: true}) { id done } }"},
+    {"name": "unfinished", "query": "mutation unfinished($id: Int!) "
+     "{ update_todo_by_pk(pk_columns: {id: $id}, _set: {done: false}) { id done } }"},
     {"name": "unused", "query": "query unused { account { id } }"},
 ]
 
@@ -70,7 +73,8 @@ def rest(name, url, *methods):
 
 
 ENDPOINTS = [rest("one", "todo/:id", "GET"), rest("list", "todos", "GET", "POST"),
-             rest("add", "todo", "POST"), rest("finish", "todo/:id/done", "PUT", "PATCH")]
+             rest("add", "todo", "POST"), rest("finish", "todo/:id/done", "PUT", "PATCH"),
+             rest("unfinished", "todo/:id/undone", "POST")]
 
 # (method, path below /api/rest/, body). NEW is an id each user may create.
 CALLS = [
@@ -85,19 +89,58 @@ CALLS = [
     ("PUT", "todo/1/done", None),
     ("PATCH", "todo/2/done", None),
     ("GET", "todo/1", None),
+    ("POST", "todo/1/undone", None),
+    ("POST", "todo/999/undone", None),
+    ("GET", "todo/999", None),
+    ("PUT", "todo/999/done", None),
     ("GET", "missing", None),
 ]
 
 
-def call(base, method, path, body, headers):
+def send(base, method, target, body, headers):
+    """The status and the JSON answer, or None where there is none."""
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + "/api/rest/" + path, data=data, method=method,
-                                     headers=dict(headers, **({"content-type": "application/json"} if data else {})))
+    # A converted client calls every POST JSON, body or not.
+    declared = data or method == "POST"
+    request = urllib.request.Request(base + target, data=data, method=method,
+                                     headers=dict(headers, **({"content-type": "application/json"} if declared else {})))
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError:
-        return "refused"
+            text = response.read()
+            return response.status, json.loads(text) if text else None
+    except urllib.error.HTTPError as error:
+        return error.code, None
+
+
+def migrated(routes, method, path, body):
+    """The same call, patched as the import report says."""
+    target, _, query = ("/api/rest/" + path).partition("?")
+    for route in routes:
+        old_method, template = route["from"].split(" ", 1)
+        pattern = re.sub(r":(\w+)", r"(?P<\1>[^/]+)", template)
+        found = re.fullmatch(pattern, target)
+        if old_method != method or not found:
+            continue
+        new_method, new_template = route["to"].split(" ", 1)
+        new_target = re.sub(r"\{(\w+)\}", lambda name: found.group(name.group(1)), new_template)
+        if new_method == "GET" and body is not None:
+            query, body = urllib.parse.urlencode({k: json.dumps(v) if isinstance(v, bool) else v
+                                                  for k, v in body.items()}), None
+        return new_method, new_target + ("?" + query if query else ""), body, route["unwrap"]
+    return None
+
+
+def compare_call(hasura_url, zig_url, routes, method, path, body, headers):
+    """v2 wraps the value under the root field and answers a missing row with
+    null; the resource route answers the value itself or 404."""
+    status, old = send(hasura_url, method, "/api/rest/" + path, body, headers)
+    patched = migrated(routes, method, path, body)
+    if patched is None:
+        return "refused" if status >= 400 else ("unmapped", old), "refused"
+    new_method, target, new_body, unwrap = patched
+    new_status, new = send(zig_url, new_method, target, new_body, headers)
+    before = "refused" if status >= 400 or old[unwrap] is None else old[unwrap]
+    return before, "refused" if new_status >= 400 else new
 
 
 SOURCE = {"version": 3, "query_collections": [{"name": "app", "definition": {"queries": QUERIES}}],
@@ -405,13 +448,54 @@ def main():
                 run += 1
                 if answers[0] != answers[1]:
                     differences.append((user, f"{query} {variables}", answers))
+        routes = json.loads(imported.stdout)["routes"]
+        assert [(r["from"], r["to"]) for r in routes if r["from"].endswith("/todos")] == [
+            ("GET /api/rest/todos", "GET /api/v1/todos"), ("POST /api/rest/todos", "GET /api/v1/todos")], routes
+        # Nothing answers where v2 did.
+        operator = {"x-hasura-admin-secret": key}
+        for method, path in (("GET", "todo/1"), ("GET", "todos"), ("PUT", "todo/1/done")):
+            assert send(zig_url, method, "/api/rest/" + path, None, operator)[0] == 404, (method, path)
+        # A route answers its methods and says which; a path without its value is no route.
+        for method, target, status in (("DELETE", "/api/v1/todo/1", 405), ("GET", "/api/v1/todo/1/done", 405),
+                                       ("GET", "/api/v1/todo/", 404), ("PUT", "/api/v1/todo/%ff/done", 400),
+                                       ("PUT", "/api/v1/todo/one/done", 400)):
+            assert send(zig_url, method, target, None, operator)[0] == status, (method, target)
+        management = free_port()
+        serve("management pg-gql", dict(served, PG_GQL_MANAGEMENT_PORT=management), Path(directory) / "management.log")
+        # A form on another page cannot write: a POST must call itself JSON.
+        for content_type in (None, "text/plain", "application/x-www-form-urlencoded"):
+            bare = urllib.request.Request(zig_url + "/api/v1/todo/1/undone", method="POST", headers=operator)
+            if content_type:
+                bare.add_header("content-type", content_type)
+            else:
+                bare.add_unredirected_header("content-type", "")
+            try:
+                urllib.request.urlopen(bare, timeout=30)
+                raise AssertionError(content_type)
+            except urllib.error.HTTPError as error:
+                assert error.code == 415, (content_type, error.code)
+        # A body of unknown length is refused, never silently dropped.
+        chunked = urllib.request.Request(zig_url + "/api/v1/todo", method="POST", data=iter([b'{"id": 77}']),
+                                         headers=dict(operator, **{"content-type": "application/json"}))
+        try:
+            urllib.request.urlopen(chunked, timeout=30)
+            raise AssertionError("chunked body accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 411, error.code
+        documented = send("http://127.0.0.1:" + management, "GET", "/openapi?role=user", None, operator)[1]["paths"]
+        body_schema = documented["/api/v1/todo"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        assert sorted(body_schema["required"]) == ["id", "title"], body_schema
+        assert [p["name"] for p in documented["/api/v1/todos"]["get"]["parameters"]] == ["limit", "done"]
+        described = send("http://127.0.0.1:" + management, "GET", "/openapi", None, operator)[1]["paths"]
+        assert set(described["/api/v1/todo/{id}/done"]) == {"put", "patch"}, described.keys()
+        assert not [path for path in described if path.startswith("/api/rest")], described.keys()
         calls = 0
         for user in (1, 2):
             headers = {"x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": str(user)}
             for method, path, body in CALLS:
                 if body and body.get("id") == "NEW":
                     body = dict(body, id=20 + user)
-                answers = [call(url, method, path, body, headers) for url in (hasura_url, zig_url)]
+                answers = list(compare_call(hasura_url, zig_url, routes, method, path, body, headers))
                 calls += 1
                 if answers[0] != answers[1]:
                     differences.append((user, f"{method} {path} {body}", answers))

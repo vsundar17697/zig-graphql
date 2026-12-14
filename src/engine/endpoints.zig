@@ -13,9 +13,9 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 pub const Declaration = schema.metadata.Endpoint;
 
-pub const prefix = "/api/rest/";
-/// Stored reads that answer as resources and keep their shape within a version.
-pub const native_prefix = "/api/v1/";
+/// Stored operations answer as resources and keep their shape within a
+/// version. A write here has no receipt: a command does.
+pub const prefix = "/api/v1/";
 /// Segments beyond this match nothing.
 const max_segments = 16;
 
@@ -27,7 +27,7 @@ pub const Error = error{
     InvalidEndpointDocument,
     /// Two endpoints could answer one request.
     AmbiguousEndpoint,
-    /// A GET that writes, or an `/api/v1/` binding that is not a read.
+    /// A GET that writes, or a read that is not a GET.
     UnsafeEndpoint,
     InvalidEndpointSunset,
     /// The schema does not accept the operation.
@@ -45,8 +45,6 @@ pub const Endpoint = struct {
     mutation: bool,
     /// Roles whose schema serves it, in name order. The operator always may.
     roles: []const []const u8 = &.{},
-    /// Under `/api/v1/`: one stored read whose value is the whole answer.
-    native: bool = false,
     /// The path as declared, `{name}` and all.
     declared: []const u8 = "",
     sunset: []const u8 = "",
@@ -86,15 +84,15 @@ pub fn colons(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
     return out.items;
 }
 
-fn checkPath(path: []const u8, root: []const u8) Error!void {
-    if (!std.mem.startsWith(u8, path, root)) return error.InvalidEndpointPath;
-    var segments = std.mem.splitScalar(u8, path[root.len..], '/');
+fn checkPath(path: []const u8) Error!void {
+    if (!std.mem.startsWith(u8, path, prefix)) return error.InvalidEndpointPath;
+    var segments = std.mem.splitScalar(u8, path[prefix.len..], '/');
     var count: usize = 0;
     while (segments.next()) |segment| : (count += 1) {
         if (segment.len == 0 or std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.InvalidEndpointPath;
         if (segment[0] == ':') {
             if (!isName(segment[1..])) return error.InvalidEndpointPath;
-            var earlier = std.mem.splitScalar(u8, path[root.len..], '/');
+            var earlier = std.mem.splitScalar(u8, path[prefix.len..], '/');
             for (0..count) |_| {
                 if (std.mem.eql(u8, earlier.next().?, segment)) return error.InvalidEndpointPath;
             }
@@ -178,31 +176,28 @@ pub fn check(
     const method: std.http.Method = for ([_]std.http.Method{ .GET, .POST, .PUT, .PATCH, .DELETE }) |candidate| {
         if (std.mem.eql(u8, @tagName(candidate), declaration.method)) break candidate;
     } else return error.InvalidEndpointMethod;
-    const native = std.mem.startsWith(u8, declaration.path, native_prefix);
     const declared = try arena.dupe(u8, declaration.path);
-    const path = if (native) try colons(arena, declared) else declared;
-    // `:name` is how the engine reads it, not how `/api/v1/` is declared.
-    if (native and std.mem.indexOfScalar(u8, declared, ':') != null) return error.InvalidEndpointPath;
-    try checkPath(path, if (native) native_prefix else prefix);
-    if (native) for ([_][]const u8{ "/api/v1/pages/", "/api/v1/objects/" }) |own| {
+    // `:name` is how the engine reads a parameter, not how one is declared.
+    if (std.mem.indexOfScalar(u8, declared, ':') != null) return error.InvalidEndpointPath;
+    const path = try colons(arena, declared);
+    try checkPath(path);
+    for ([_][]const u8{ "/api/v1/pages/", "/api/v1/objects/" }) |own| {
         if (std.mem.startsWith(u8, path, own)) return error.InvalidEndpointPath;
-    };
-    if (declaration.sunset.len != 0 and (!native or !isDate(declaration.sunset))) return error.InvalidEndpointSunset;
+    }
+    if (declaration.sunset.len != 0 and !isDate(declaration.sunset)) return error.InvalidEndpointSunset;
 
     const query = try arena.dupe(u8, declaration.query);
     const document = graphql_parser.parse(arena, query) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEndpointDocument;
     if (document.operations.len != 1) return error.InvalidEndpointDocument;
     const mutation = document.operations[0].operation_type == .mutation;
-    if (mutation and method == .GET) return error.UnsafeEndpoint;
-    // Writes under `/api/v1/` are commands, with their keys and validators.
-    if (native and (mutation or method != .GET)) return error.UnsafeEndpoint;
+    // The method says which: only a read is a GET.
+    if (mutation == (method == .GET)) return error.UnsafeEndpoint;
 
     var endpoint: Endpoint = .{
         .name = try arena.dupe(u8, declaration.name),
         .method = method,
         .path = path,
-        .native = native,
         .declared = declared,
         .sunset = try arena.dupe(u8, declaration.sunset),
         .query = query,
@@ -210,7 +205,7 @@ pub fn check(
         .mutation = mutation,
     };
 
-    var segments = std.mem.splitScalar(u8, endpoint.path[@as(usize, if (native) native_prefix.len else prefix.len)..], '/');
+    var segments = std.mem.splitScalar(u8, endpoint.path[prefix.len..], '/');
     while (segments.next()) |segment| {
         if (segment[0] != ':') continue;
         const variable = for (document.operations[0].variable_definitions) |definition| {
@@ -238,7 +233,7 @@ pub fn check(
 
     const roots = (accepted orelse return error.InvalidEndpoint).root_fields;
     // The answer is that one value, so there is one.
-    if (native and roots.len != 1) return error.InvalidEndpointDocument;
+    if (roots.len != 1) return error.InvalidEndpointDocument;
     for (roots) |field| {
         // Introspection has its own route.
         if (std.mem.startsWith(u8, field.name, "__")) return error.InvalidEndpointDocument;
@@ -262,9 +257,26 @@ pub fn compile(
         for (out[0..index]) |earlier| {
             if (std.mem.eql(u8, earlier.name, endpoint.name)) return error.DuplicateEndpoint;
             if (earlier.method == endpoint.method and overlaps(earlier.path, endpoint.path)) return error.AmbiguousEndpoint;
+            // A path names its parameters one way, whatever its methods:
+            // OpenAPI cannot say both.
+            if (renames(earlier.path, endpoint.path)) return error.AmbiguousEndpoint;
         }
     }
     return out;
+}
+
+/// The same path with a parameter under another name.
+fn renames(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return false;
+    var left = std.mem.splitScalar(u8, a, '/');
+    var right = std.mem.splitScalar(u8, b, '/');
+    while (left.next()) |x| {
+        const y = right.next() orelse return false;
+        const parameter = std.mem.startsWith(u8, x, ":");
+        if (parameter != std.mem.startsWith(u8, y, ":")) return false;
+        if (!parameter and !std.mem.eql(u8, x, y)) return false;
+    }
+    return right.next() == null;
 }
 
 /// The path of a request target matches the endpoint's, parameters included.
@@ -366,12 +378,11 @@ pub fn variables(
 }
 
 test "paths match by segment and overlap is detected" {
-    try checkPath("/api/rest/todo/:id/notes", prefix);
-    try checkPath("/api/v1/todo/:id", native_prefix);
-    for ([_][]const u8{ "/api/v1/todo", "/api/rest/", "/api/rest/a//b", "/api/rest/a/..", "/api/rest/:id/:id", "/api/rest/a b", "/api/rest/:1" }) |path|
-        try std.testing.expectError(error.InvalidEndpointPath, checkPath(path, prefix));
-    try std.testing.expect(overlaps("/api/rest/todo/:id", "/api/rest/todo/open"));
-    try std.testing.expect(overlaps("/api/rest/:kind/1", "/api/rest/todo/:id"));
-    try std.testing.expect(!overlaps("/api/rest/todo/:id", "/api/rest/todo"));
-    try std.testing.expect(!overlaps("/api/rest/todo", "/api/rest/note"));
+    try checkPath("/api/v1/todo/:id/notes");
+    for ([_][]const u8{ "/api/rest/todo", "/api/v1/", "/api/v1/a//b", "/api/v1/a/..", "/api/v1/:id/:id", "/api/v1/a b", "/api/v1/:1" }) |path|
+        try std.testing.expectError(error.InvalidEndpointPath, checkPath(path));
+    try std.testing.expect(overlaps("/api/v1/todo/:id", "/api/v1/todo/open"));
+    try std.testing.expect(overlaps("/api/v1/:kind/1", "/api/v1/todo/:id"));
+    try std.testing.expect(!overlaps("/api/v1/todo/:id", "/api/v1/todo"));
+    try std.testing.expect(!overlaps("/api/v1/todo", "/api/v1/note"));
 }

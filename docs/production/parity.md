@@ -41,7 +41,7 @@ Use the [API reference](https://hasura.io/docs/2.0/api-reference/general-info/),
 | A7 · G3 | Tracked functions, computed fields, logical models, native queries, arguments, session injection, volatility, validation webhooks, constraints and defaults | Partial (G3.07): tracked functions, computed fields, logical models and native queries match locally except the differences in applications.md; they import from v2 metadata with logical model permissions; input validation webhooks match v2's calls and answers and import when https or loopback with a stated URL | UW Flow search against original migrations. Check function role grants, named arguments, output shape, invalid SQL and rejection before effect |
 | A8 · Excluded | Live queries, subscriptions and data streams | Outside scope | G4 reports affected clients. No runtime implementation or certification required |
 | A9 · G4 | Relay client migration | Absent | Replace node and connection dependencies. Verify object refetch, stable IDs, cursor paging and denied rows without a Relay adapter |
-| A10 · G4 | Convert saved REST endpoints to standard routes and OpenAPI 3.1.1 | Absent | Validate input binding, role decisions, generated clients and DB effects. Require retired paths to be absent |
+| A10 · G4 | Convert saved REST endpoints to standard routes and OpenAPI 3.1.1 | Verified locally (G4.05); `jsonb` or list variables on a read sent only by POST block the import | Validate input binding, role decisions, generated clients and DB effects. Require retired paths to be absent |
 
 ### Identity, policy and production controls
 

@@ -98,8 +98,8 @@ PLAIN, SHELVES, UNLISTED = "{ item { id } }", "query S { shelf { id } }", "{ ite
 LISTED = {"version": 1, "tables": ["shelf", "item"], "roles": ROLES,
           "allowlist": [{"query": PLAIN}, {"query": SHELVES, "roles": ["open"]}],
           "persisted": [PLAIN, UNLISTED],
-          "endpoints": [{"name": "listed", "method": "GET", "path": "/api/rest/listed", "query": PLAIN},
-                        {"name": "unlisted", "method": "GET", "path": "/api/rest/unlisted", "query": UNLISTED}]}
+          "endpoints": [{"name": "listed", "method": "GET", "path": "/api/v1/listed", "query": PLAIN},
+                        {"name": "unlisted", "method": "GET", "path": "/api/v1/unlisted", "query": UNLISTED}]}
 
 
 def send(url, headers, body=None):
@@ -209,8 +209,8 @@ def controls():
             assert "query is not allowed" in json.dumps(by_hash(UNLISTED))
             assert "PersistedQueryNotFound" in json.dumps(by_hash("{ item { name } }"))
             headers = {"x-hasura-admin-secret": secret, "x-hasura-role": "open"}
-            assert send(url + "/api/rest/listed", headers)[0] == 200
-            status, body = send(url + "/api/rest/unlisted", headers)
+            assert send(url + "/api/v1/listed", headers)[0] == 200
+            status, body = send(url + "/api/v1/unlisted", headers)
             assert status == 400 and "query_not_allowed" in json.dumps(body), (status, body)
             print("allow lists passed")
 

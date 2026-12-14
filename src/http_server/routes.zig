@@ -135,7 +135,7 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
         // A bound REST path says exactly what it takes.
         const own: ?[]const u8 = if (ctx.commands.bound(.OPTIONS, path) != null)
             ctx.commands.allow(path, &buffer)
-        else if (pageTable(ctx, path) != null or objectId(path) != null or nativeRead(ctx, path) != null) "GET, HEAD, OPTIONS" else null;
+        else if (pageTable(ctx, path) != null or objectId(path) != null) "GET, HEAD, OPTIONS" else nativeMethods(ctx, path, &buffer);
         try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
@@ -192,8 +192,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     const graphql = std.mem.eql(u8, path, "/v1/graphql");
     const bound = ctx.commands.bound(method, path);
     const endpoint = engine.endpoints.find(ctx.endpoints, method, path) orelse
-        // A native read answers HEAD as it answers GET.
-        if (method == .HEAD) nativeRead(ctx, path) else null;
+        // A stored read answers HEAD as it answers GET.
+        if (method == .HEAD) storedRead(ctx, path) else null;
     // A browser asks first, and a wrong method is answered as one.
     const other_method: ?std.http.Method = if (endpoint == null) for (ctx.endpoints) |*candidate| {
         if (engine.endpoints.matches(candidate, path)) break candidate.method;
@@ -227,7 +227,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             return rest_route.notAllowed(request, ctx.commands.allow(path, &buffer));
         }
     }
-    if (bound == null) if (other_method) |allowed| return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", @tagName(allowed));
+    var allowed_buffer: [64]u8 = undefined;
+    if (bound == null) if (other_method) |allowed| return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", nativeMethods(ctx, path, &allowed_buffer) orelse @tagName(allowed));
     if (!rest and graphql and method != .GET and method != .POST)
         return methodNotAllowed(request, "{\"errors\":[{\"message\":\"unsupported GraphQL HTTP method\"}]}", "GET, POST, OPTIONS");
     // With a hook, whoever shows no admin secret is whoever the hook says.
@@ -342,9 +343,26 @@ const Target = struct {
     object: ?[]const u8 = null,
 };
 
-fn nativeRead(ctx: *const ServerContext, path: []const u8) ?*const engine.endpoints.Endpoint {
-    const found = engine.endpoints.find(ctx.endpoints, .GET, path) orelse return null;
-    return if (found.native) found else null;
+fn storedRead(ctx: *const ServerContext, path: []const u8) ?*const engine.endpoints.Endpoint {
+    return engine.endpoints.find(ctx.endpoints, .GET, path);
+}
+
+/// What `Allow` says of an `/api/v1/` path that stored operations answer.
+fn nativeMethods(ctx: *const ServerContext, path: []const u8, buffer: []u8) ?[]const u8 {
+    var found: std.EnumSet(std.http.Method) = .empty;
+    for (ctx.endpoints) |*candidate| {
+        if (engine.endpoints.matches(candidate, path)) found.insert(candidate.method);
+    }
+    if (found.count() == 0) return null;
+    if (found.contains(.GET)) found.insert(.HEAD);
+    found.insert(.OPTIONS);
+    var out: std.Io.Writer = .fixed(buffer);
+    for ([_]std.http.Method{ .GET, .HEAD, .POST, .PUT, .PATCH, .DELETE, .OPTIONS }) |method| {
+        if (!found.contains(method)) continue;
+        if (out.buffered().len != 0) out.writeAll(", ") catch return null;
+        out.writeAll(@tagName(method)) catch return null;
+    }
+    return out.buffered();
 }
 
 /// The ID in `/api/v1/objects/<globalId>`.

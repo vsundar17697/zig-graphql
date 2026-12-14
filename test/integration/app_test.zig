@@ -722,9 +722,9 @@ test "endpoints: a stored operation behind a path is planned and authorized for 
         \\{"version":1,"tables":["endpoint_probe"],"roles":[{"name":"owner","select":[
         \\ {"collection":"endpoint_probe","columns":["id","name"],"predicate":{"owner":{"_eq":{"session":"x-hasura-user-id"}}}}]}],
         \\ "endpoints":[
-        \\ {"name":"one","method":"GET","path":"/api/rest/probe/:id","query":"query($id: Int!) { endpoint_probe_by_pk(id: $id) { id name } }"},
-        \\ {"name":"search","method":"POST","path":"/api/rest/probe","query":"query($name: String) { endpoint_probe(where: {name: {_eq: $name}}) { id } }"},
-        \\ {"name":"rename","method":"PATCH","path":"/api/rest/probe/:id","query":"mutation($id: Int!, $name: String!) { update_endpoint_probe(where: {id: {_eq: $id}}, _set: {name: $name}) { affected_rows } }"}]}
+        \\ {"name":"one","method":"GET","path":"/api/v1/probe/{id}","query":"query($id: Int!) { endpoint_probe_by_pk(id: $id) { id name } }"},
+        \\ {"name":"search","method":"GET","path":"/api/v1/probe","query":"query($name: String) { endpoint_probe(where: {name: {_eq: $name}}) { id } }"},
+        \\ {"name":"rename","method":"PATCH","path":"/api/v1/probe/{id}","query":"mutation($id: Int!, $name: String!) { update_endpoint_probe(where: {id: {_eq: $id}}, _set: {name: $name}) { affected_rows } }"}]}
     });
     var env = try environment(a, "0");
     _ = env.swapRemove("PG_GQL_TRACKED_TABLES");
@@ -737,13 +737,14 @@ test "endpoints: a stored operation behind a path is planned and authorized for 
     const operator = "x-hasura-admin-secret: app-secret\r\n";
 
     // The row filter of the role applies, not the path.
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", owner, ""), "{\"endpoint_probe_by_pk\":{\"id\":1,\"name\":\"mine\"}}");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/2", owner, ""), "{\"endpoint_probe_by_pk\":null}");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/2", operator, ""), "theirs");
-    try expectContains(try exchange(a, io, port, "POST", "/api/rest/probe", owner, "{\"name\":\"theirs\"}"), "{\"endpoint_probe\":[]}");
-    // A filter value left out or null never widens the answer.
-    for ([_][]const u8{ "{}", "{\"name\":null}" }) |body|
-        try expectContains(try exchange(a, io, port, "POST", "/api/rest/probe", owner, body), "400 Bad Request");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/1", owner, ""), "{\"id\":1,\"name\":\"mine\"}");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/2", owner, ""), "404 Not Found");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/2", operator, ""), "theirs");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe?name=theirs", owner, ""), "\r\n\r\n[]");
+    // A filter value left out never widens the answer.
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe", owner, ""), "400 Bad Request");
+    // Nothing answers where stored operations used to be.
+    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", operator, ""), "404 Not Found");
     for ([_][]const u8{
         "{\"query\":\"query($n: String) { endpoint_probe(where: {name: {_eq: $n}}) { id } }\"}",
         "{\"query\":\"query($n: String) { endpoint_probe(where: {_or: [{name: {_eq: $n}}]}) { id } }\"}",
@@ -756,20 +757,20 @@ test "endpoints: a stored operation behind a path is planned and authorized for 
     try expectContains(try exchange(a, io, port, "POST", "/v1/graphql", owner, "{\"query\":\"query($w: endpoint_probe_bool_exp) { endpoint_probe(where: $w) { id } }\"}"), "{\"data\":{\"endpoint_probe\":[{\"id\":1}]}}");
 
     // Identity first, then the endpoint's callers, then the values.
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", "", ""), "401 Unauthorized");
-    try expectContains(try exchange(a, io, port, "PATCH", "/api/rest/probe/1", owner, "{\"name\":\"x\"}"), "403 Forbidden");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/one", owner, ""), "invalid_parameters");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1?owner=2", owner, ""), "invalid_parameters");
-    try expectContains(try exchange(a, io, port, "DELETE", "/api/rest/probe/1", operator, ""), "405 Method Not Allowed");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/absent", operator, ""), "404 Not Found");
-    try expectContains(try send(a, io, running.management_listener.?.socket.address.getPort(), "GET", "/api/rest/probe/1", ""), "404 Not Found");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/1", "", ""), "401 Unauthorized");
+    try expectContains(try exchange(a, io, port, "PATCH", "/api/v1/probe/1", owner, "{\"name\":\"x\"}"), "403 Forbidden");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/one", owner, ""), "invalid_parameters");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/1?owner=2", owner, ""), "invalid_parameters");
+    try expectContains(try exchange(a, io, port, "DELETE", "/api/v1/probe/1", operator, ""), "405 Method Not Allowed");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/absent", operator, ""), "404 Not Found");
+    try expectContains(try send(a, io, running.management_listener.?.socket.address.getPort(), "GET", "/api/v1/probe/1", ""), "404 Not Found");
 
-    try expectContains(try exchange(a, io, port, "PATCH", "/api/rest/probe/1", operator, "{\"name\":\"renamed\"}"), "{\"update_endpoint_probe\":{\"affected_rows\":1}}");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", owner, ""), "renamed");
+    try expectContains(try exchange(a, io, port, "PATCH", "/api/v1/probe/1", operator, "{\"name\":\"renamed\"}"), "{\"affected_rows\":1}");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/1", owner, ""), "renamed");
     // A constraint failure is a problem, and writes nothing.
     try sql(allocator, "ALTER TABLE endpoint_probe ADD CHECK (name <> 'bad')");
-    const refused = try exchange(a, io, port, "PATCH", "/api/rest/probe/1", operator, "{\"name\":\"bad\"}");
-    try expectContains(refused, "400 Bad Request");
+    const refused = try exchange(a, io, port, "PATCH", "/api/v1/probe/1", operator, "{\"name\":\"bad\"}");
+    try expectContains(refused, "409 Conflict");
     try expectContains(refused, "application/problem+json");
-    try expectContains(try exchange(a, io, port, "GET", "/api/rest/probe/1", owner, ""), "renamed");
+    try expectContains(try exchange(a, io, port, "GET", "/api/v1/probe/1", owner, ""), "renamed");
 }

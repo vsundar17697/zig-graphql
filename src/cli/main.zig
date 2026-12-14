@@ -318,6 +318,7 @@ const Cli = struct {
             .blocked = report.blocked(),
             .environment = report.environment,
             .contract = report.contract,
+            .routes = report.routes,
             .entries = report.entries,
         });
 
