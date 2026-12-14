@@ -1,6 +1,7 @@
 """G1.09/G1.10: the example application, built from public packages, against a
 disposable database. Run by scripts/app-test.sh."""
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import shutil
@@ -93,8 +94,9 @@ def code(response):
     return response["errors"][0].get("extensions", {}).get("code")
 
 
-def rest(port, method, path, body=None, role="member", user=7, content_type="application/json", key=None):
-    head = {"x-hasura-admin-secret": SECRET, "x-hasura-role": role, "x-hasura-user-id": str(user)}
+def rest(port, method, path, body=None, role="member", user=7, content_type="application/json", key=None,
+         headers=None):
+    head = {"x-hasura-admin-secret": SECRET, "x-hasura-role": role, "x-hasura-user-id": str(user), **(headers or {})}
     # Every POST carries a key; `key=False` leaves it out.
     if method == "POST" and key is not False:
         head["Idempotency-Key"] = str(uuid.uuid4()) if key is None else key
@@ -665,6 +667,24 @@ def check_replicas(binary, log):
     taken back or given again reaches both."""
     database = f"{DATABASE}_replicas"
     processes = []
+    exported = {"first": set(), "second": set()}
+
+    class Collector(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            for resource in body["resourceSpans"]:
+                for scoped in resource["scopeSpans"]:
+                    exported[self.path.split("/")[1]].update(span["traceId"] for span in scoped["spans"])
+            self.send_response(200)
+            self.send_header("content-length", "0")
+            self.end_headers()
+
+    collector = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+    collector.daemon_threads = True
+    threading.Thread(target=collector.serve_forever, daemon=True).start()
     try:
         deploy(database)
         psql(database, "-c", "INSERT INTO seat VALUES (1, 5), (2, 5)")
@@ -676,7 +696,8 @@ def check_replicas(binary, log):
                 listener.bind(("127.0.0.1", 0))
                 management = listener.getsockname()[1]
             process, port = serve(binary, log, PG_GQL_DB_NAME=database, PG_GQL_METADATA_FILE=metadata,
-                                  PG_GQL_MANAGEMENT_PORT=str(management), PG_GQL_SYNC_SECONDS="1")
+                                  PG_GQL_MANAGEMENT_PORT=str(management), PG_GQL_SYNC_SECONDS="1",
+                                  PG_GQL_OTLP_ENDPOINT=f"http://127.0.0.1:{collector.server_port}/{name}/v1/traces")
             processes.append(process)
             replicas.append((port, management))
         (a, manage_a), (b, manage_b) = replicas
@@ -716,6 +737,14 @@ def check_replicas(binary, log):
             sender.join(timeout=30)
         assert len(answers) == 2 and answers[0] == answers[1] and answers[0][0] == 201 and made() == "2", answers
 
+        # One caller's trace, followed through a retry answered elsewhere.
+        trace = uuid.uuid4().hex
+        traced = {"traceparent": f"00-{trace}-{'1' * 16}-01"}
+        for port in (a, b):
+            status, answered, _ = rest(port, "POST", path, body, key="across-2", headers=traced)
+            assert status == 201 and answered.get("x-request-id") == trace and made() == "2", answered
+        replay.wait(lambda: all(trace in seen for seen in exported.values()), "both replicas' spans")
+
         # One revision, one description of it.
         status_a, status_b = both()
         assert status_a["openapi"] == status_b["openapi"] and status_a["revision"] == status_b["revision"]
@@ -739,6 +768,7 @@ def check_replicas(binary, log):
         for process in processes:
             process.terminate()
             process.wait(timeout=10)
+        collector.shutdown()
         psql("pggql", "-c", f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
 
 
