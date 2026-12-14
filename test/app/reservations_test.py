@@ -2,9 +2,11 @@
 disposable database. Run by scripts/app-test.sh."""
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -17,6 +19,9 @@ from bind import bind  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "examples/reservations"
+# A server keeps revisions beside its metadata file, so it gets a copy.
+SCRATCH = Path(tempfile.mkdtemp())
+METADATA = shutil.copy(APP / "project/metadata.json", SCRATCH)
 SECRET = "app-test-admin"
 HOST = os.environ.get("PGGQL_TEST_HOST", "127.0.0.1")
 PORT = os.environ.get("PGGQL_TEST_PORT", "55432")
@@ -42,7 +47,7 @@ def serve(binary, log, **extra):
     env = {key: value for key, value in os.environ.items() if not key.startswith("PG_GQL_")}
     env.update(PG_GQL_DB_HOST=HOST, PG_GQL_DB_PORT=PORT, PG_GQL_DB_USER="pggql",
                PG_GQL_DB_PASSWORD="pggql", PG_GQL_DB_NAME=DATABASE, PG_GQL_ADMIN_SECRET=SECRET,
-               PG_GQL_METADATA_FILE=str(APP / "project/metadata.json"),
+               PG_GQL_METADATA_FILE=METADATA,
                PG_GQL_LISTEN_PORT=str(port), **extra)
     process = subprocess.Popen([binary], env=env, stdout=log, stderr=log)
     deadline = time.monotonic() + 10
@@ -356,7 +361,7 @@ def check_receipt_grant(binary):
         env = {key: value for key, value in os.environ.items() if not key.startswith("PG_GQL_")}
         env.update(PG_GQL_DB_HOST=HOST, PG_GQL_DB_PORT=PORT, PG_GQL_DB_USER=role, PG_GQL_DB_PASSWORD="pggql",
                    PG_GQL_DB_NAME=DATABASE, PG_GQL_ADMIN_SECRET=SECRET,
-                   PG_GQL_METADATA_FILE=str(APP / "project/metadata.json"), PG_GQL_LISTEN_PORT="0")
+                   PG_GQL_METADATA_FILE=METADATA, PG_GQL_LISTEN_PORT="0")
         done = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=20)
         assert done.returncode != 0 and "ReceiptsUnavailable" in done.stderr, done.stderr[-2000:]
     finally:
@@ -387,6 +392,7 @@ def main():
                     process.wait(timeout=5)
     finally:
         psql("pggql", "-c", f"DROP DATABASE {DATABASE} WITH (FORCE)")
+        shutil.rmtree(SCRATCH)
     print("app-test: ok")
 
 
