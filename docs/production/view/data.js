@@ -2634,7 +2634,7 @@ const project = {
   {
    "date": "2026-12-14",
    "kind": "Verified",
-   "finding": "G6.10: at 1e8ff8d a rollout stopped at one tenant resumes under load, a promoted standby holds each tenant's ledger and writes and no other's, a server at an old epoch writes nothing, receipts survive a lost primary and the step rolls back ([0030](../decisions/0030-failover-and-idle-connections.md))",
+   "finding": "G6.10: at a3f557b a rollout stopped at one tenant resumes under load, a promoted standby holds each tenant's ledger and writes and no other's, a server at an old epoch writes nothing and calls no handler, receipts survive a lost primary and the step rolls back ([0030](../decisions/0030-failover-and-idle-connections.md))",
    "lesson": "Only events had asked the database for the placement epoch, so a stale server could still write. An old primary that setup cannot reach needs the infrastructure to stop it; no loss needs synchronous replication; partition is a paused container",
    "link": "../../test/cli/recovery_e2e.py",
    "id": "G6.10"
