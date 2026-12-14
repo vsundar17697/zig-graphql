@@ -1246,7 +1246,7 @@ const project = {
     },
     {
      "id": "G3.13",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Native console · C3",
      "test": "Explorer, data grid, SQL and policy edit produce the CLI digest. Test keyboard and narrow screens.",
      "edge": "Composite paging, large integers, blank vs null, role switch."
@@ -2237,6 +2237,14 @@ const project = {
    "finding": "Console (part): unit tests for exact numbers, null/blank/default, whole-key paging and grant editing; in the built-in browser against a disposable database: bigint keys past 2^53 kept, composite delete and page boundary, role switch showing no earlier columns, keyboard open/close, 375px width, and a permission edit whose revision the CLI reproduced after revert. The data browser had stopped working against the v2-shaped count and delete; fixed. Browsers reach `/revision` only with `PG_GQL_CONSOLE_ORIGIN` on a loopback listener. Missing: the SQL editor. Browser steps were driven by hand, not in CI",
    "lesson": "Never run DDL from the server; a SQL editor needs a local migration runner",
    "link": "../../console/test/values.test.ts",
+   "id": "G3.13"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Verified",
+   "finding": "G3.13: at e208982 all 57 suites, the clean checkout and the console tests pass; the SQL page writes and applies a migration through a loopback runner whose ledger checksum is the CLI's, a refused script leaves no file, and in the built-in browser it was applied by keyboard at 375px ([0031](../decisions/0031-console-sql-runs-where-the-migrations-are.md))",
+   "lesson": "The server keeps no role that can change the schema. No query results in SQL: reading is the Data page's. Browser steps were driven by hand, not in CI",
+   "link": "../../test/cli/sql_e2e.py",
    "id": "G3.13"
   },
   {

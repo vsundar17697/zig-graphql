@@ -91,7 +91,7 @@ Ship REST and GraphQL on one PostgreSQL engine.
 | G3.10 | Verified | API controls · B3 | Enforce role allowlists, introspection policy, query cost, rate and batch limits. | Alias expansion, override precedence, stale operation hash. |
 | G3.11 | Verified | Telemetry · B4 | Trace auth through SQL and response. Expose protected Prometheus metrics, OpenTelemetry, query tags and audit. | High cardinality, partial data, slow collector, dropped samples. |
 | G3.12 | Verified | Migrations and seeds · C2 | Install fresh, adopt populated DB, upgrade and restore. Verify checksums and operations. | Nontransactional DDL, long locks, old binary, partial seed. |
-| G3.13 | Partial | Native console · C3 | Explorer, data grid, SQL and policy edit produce the CLI digest. Test keyboard and narrow screens. | Composite paging, large integers, blank vs null, role switch. |
+| G3.13 | Verified | Native console · C3 | Explorer, data grid, SQL and policy edit produce the CLI digest. Test keyboard and narrow screens. | Composite paging, large integers, blank vs null, role switch. |
 | G3.14 | Partial | Release rehearsal | Pass scoped replay, restore, overload and 24-hour soak. Record resource limits and incident owner. | Slow client, burst traffic, schema drift, DB outage. |
 | G3.15 | Verified | App deployment | Race for one seat. One booking and intent. Roll back both on sibling failure. Promote the same app binary to staging. | Old binary, new handler, schema mismatch, replayed request. |
 | G3.16 | Verified | Native REST | Exercise versioned resources and commands with a generated client. Verify method, status, Location, content negotiation, CORS and problem details. | HEAD, OPTIONS, omitted field, 405, 415, hidden row, invalid JSON. |
