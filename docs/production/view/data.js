@@ -1454,7 +1454,7 @@ const project = {
     },
     {
      "id": "G6.04",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Source routing · B5",
      "test": "Verify read replicas, primary consistency, connection templates, dynamic secrets and pool budgets.",
      "edge": "Replica lag, promotion, rotated CA, rolling restart."
@@ -1489,14 +1489,14 @@ const project = {
     },
     {
      "id": "G6.09",
-     "state": "Planned",
+     "state": "Verified",
      "name": "REST across replicas",
      "test": "Replay a command on another replica. One durable effect. Revoke grants during rollout. Verify versioned docs, quotas, tracing and rollback.",
      "edge": "Stale cache, replica lag, incompatible handler, late retry."
     },
     {
      "id": "G6.10",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Migration recovery",
      "test": "Resume a partial rollout under load. Verify ledger and isolation on failover. Fence stale writers. Reconcile receipts and prove rollback. Bound pools across idle tenants.",
      "edge": "Network partition, lost commit, failed migration, old primary, stale directory."
@@ -2614,6 +2614,30 @@ const project = {
    "lesson": "Not Verified: the identity provider is the test's own. No real provider or directory bridge has been used, since their images need permission to download",
    "link": "../../test/operations/operators_e2e.py",
    "id": "G6.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.04: at 1e8ff8d all 56 suites and the clean checkout pass; queries route by role and session to the primary or a standby with its own pool, primary consistency skips cached answers, and lag, a standby restart under load, promotion and a rotated password and CA hold ([0026](../decisions/0026-queries-read-a-replica-that-keeps-up.md))",
+   "lesson": "The failover fence had refused every standby, and nothing but the standby tests would say so. Routes are declared, not templated over headers or operation names, and mutations never move",
+   "link": "../../test/operations/replica_e2e.py",
+   "id": "G6.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.09: at 1e8ff8d a command replayed on another replica has one effect, narrowed grants and their rollback reach both with one description, one caller's trace is exported by both, and a shared budget limits them ([0022](../decisions/0022-rest-over-typed-commands.md))",
+   "lesson": "Quotas and lag are shown by the limits and replica tests, not in the example app",
+   "link": "../../test/app/reservations_test.py",
+   "id": "G6.09"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.10: at 1e8ff8d a rollout stopped at one tenant resumes under load, a promoted standby holds each tenant's ledger and writes and no other's, a server at an old epoch writes nothing, receipts survive a lost primary and the step rolls back ([0030](../decisions/0030-failover-and-idle-connections.md))",
+   "lesson": "Only events had asked the database for the placement epoch, so a stale server could still write. An old primary that setup cannot reach needs the infrastructure to stop it; no loss needs synchronous replication; partition is a paused container",
+   "link": "../../test/cli/recovery_e2e.py",
+   "id": "G6.10"
   },
   {
    "date": "2026-12-14",
