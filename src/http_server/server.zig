@@ -400,6 +400,7 @@ pub const Server = struct {
             .routes = app.routes,
             .tenancy = if (tenancy != null) &self.tenancy else null,
             .graphql = app.graphql,
+            .environment = app.environment,
             .jwt = jwt,
             .auth_hook = hook,
             .cors_origins = cors_origins,
@@ -571,6 +572,17 @@ pub const Server = struct {
         if (self.has_tenancy) if (self.tenancy.contract) |expected| {
             if (!std.mem.eql(u8, expected, &generation.manifest.contract)) return error.IncompatibleTenant;
         };
+        // A hook that would be asked without its secret is not served.
+        var roles = generation.project.roles.valueIterator();
+        while (roles.next()) |role| {
+            var grants = role.grants.valueIterator();
+            while (grants.next()) |grant| for ([_]?pg_gql.schema.metadata.Validation{ grant.insert_validation, grant.update_validation, grant.delete_validation }) |declared| {
+                for ((declared orelse continue).headers) |header| {
+                    const name = header.value_from_env orelse continue;
+                    if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
+                }
+            };
+        }
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
             if (role.claim_names.count() != 0 or role.takes_session) return error.AnonymousRoleRequiresSessionClaims;

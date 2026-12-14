@@ -308,3 +308,39 @@ test "a logical model permission converts, or blocks what a grant cannot say" {
         try std.testing.expect(found);
     }
 }
+
+test "an input validation webhook converts whole, or stops the import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const good = "{\"type\":\"http\",\"definition\":{\"url\":\"https://check.example/v\",\"timeout\":3,\"forward_client_headers\":true," ++
+        "\"headers\":[{\"name\":\"x-key\",\"value_from_env\":\"CHECK_KEY\"}]}}";
+    const delete = "{{\"filter\":{{\"user_id\":{{\"_eq\":\"X-Hasura-User-Id\"}}}},\"validate_input\":{s}}}";
+
+    const report = try convertText(arena, try (Parts{ .delete = try std.fmt.allocPrint(arena, delete, .{good}) }).text(arena));
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    const hook = metadata.roles[0].select[1].delete_validation.?;
+    try std.testing.expectEqual(@as(u32, 3), hook.timeout_seconds);
+    try std.testing.expect(hook.forward_client_headers);
+    try std.testing.expectEqualStrings("CHECK_KEY", hook.headers[0].value_from_env.?);
+    var listed = false;
+    for (report.environment) |name| listed = listed or std.mem.eql(u8, name, "CHECK_KEY");
+    try std.testing.expect(listed);
+
+    for ([_][]const u8{
+        "{\"type\":\"http\",\"definition\":{\"url\":\"http://check.internal/v\"}}",
+        "{\"type\":\"http\",\"definition\":{\"url\":\"{{CHECK_URL}}/v\"}}",
+        "{\"type\":\"http\",\"definition\":{\"url\":\"https://a\",\"timeout\":0}}",
+        "{\"type\":\"http\",\"definition\":{\"url\":\"https://a\",\"retries\":1}}",
+        "{\"type\":\"sql\",\"definition\":{\"url\":\"https://a\"}}",
+        "{\"type\":\"http\",\"definition\":{\"url\":\"https://a\",\"headers\":[{\"name\":\"k\",\"value_from_env\":\"PG_GQL_ADMIN_SECRET\"}]}}",
+    }) |bad| {
+        const refused = try convertText(arena, try (Parts{ .delete = try std.fmt.allocPrint(arena, delete, .{bad}) }).text(arena));
+        expectBlocked(refused, "validate_input") catch |err| {
+            std.debug.print("case {s}\n", .{bad});
+            return err;
+        };
+    }
+}

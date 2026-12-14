@@ -25,6 +25,7 @@ pub const Selection = ast.Selection;
 pub const FragmentDefinition = ast.FragmentDefinition;
 pub const VariableDefinition = ast.VariableDefinition;
 pub const parse = parser.parse;
+pub const toJson = to_ir.toJsonValue;
 pub const lower = to_ir.lower;
 pub const lowerAll = to_ir.lowerAll;
 pub const RootQuery = to_ir.RootQuery;

@@ -7,6 +7,7 @@ const schema = @import("schema");
 const sql_gen = @import("sql_gen");
 const executor = @import("executor");
 const graphql_parser = @import("graphql_parser");
+pub const validation = @import("validation.zig");
 const graphql_schema = @import("graphql_schema");
 
 pub const roles = @import("roles.zig");
@@ -173,7 +174,7 @@ pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, fiel
 }
 
 /// The caller's `x-hasura-*` variables; an administrator's name only the role.
-fn sessionVariables(arena: std.mem.Allocator, session: ?Session) !std.json.Value {
+pub fn sessionVariables(arena: std.mem.Allocator, session: ?Session) !std.json.Value {
     if (session) |bound| return bound.claims.document(arena, bound.role.name);
     var admin: std.json.ObjectMap = .empty;
     try admin.put(arena, "x-hasura-role", .{ .string = "admin" });
@@ -477,7 +478,12 @@ fn surfaceRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, types
 }
 
 fn surfaceWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.MutationRequest {
-    return planMutationDocument(arena, model, types, text, session);
+    const request = try planMutationDocument(arena, model, types, text, session);
+    // A command runs inside its transaction, where no hook is asked.
+    if (session) |bound| for (request.operations) |operation| {
+        if (validation.guards(model, &bound.role.grants, operation.name)) return error.ValidatedWriteInCommand;
+    };
+    return request;
 }
 
 /// What a command needs to call generated CRUD, for `Invocation.bind`.

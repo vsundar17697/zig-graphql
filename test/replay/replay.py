@@ -148,7 +148,8 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
         env_flags = dict(FLAGS, HASURA_GRAPHQL_ADMIN_SECRET=key,
                          HASURA_GRAPHQL_DATABASE_URL=f"postgres://{login}:{key}@fixture:5432/hge",
                          HASURA_GRAPHQL_METADATA_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")
-        hge = start("-p", "127.0.0.1::8080",
+        # So v2 can reach a hook beside this script, on Linux as on Docker Desktop.
+        hge = start("-p", "127.0.0.1::8080", "--add-host", "host.docker.internal:host-gateway",
                     *[item for k, v in env_flags.items() for item in ("-e", f"{k}={v}")], HASURA)
         hasura_url = "http://127.0.0.1:" + port(hge, 8080)
         wait(lambda: http_ok(hasura_url + "/healthz"), "Hasura startup")

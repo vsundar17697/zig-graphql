@@ -52,6 +52,8 @@ pub const ServerContext = struct {
     cursor_seconds: u32 = 24 * 60 * 60,
     /// Set for a loopback-bound management listener.
     open_metrics: bool = false,
+    /// Where `value_from_env` is read; null reads the process environment.
+    environment: ?*const std.StringArrayHashMapUnmanaged([]const u8) = null,
 };
 
 const Session = engine.Session;
@@ -842,6 +844,57 @@ fn executeDataField(
     return .{ .ok = result.value.array.items[0] };
 }
 
+/// One hook's verdict on one write. It sees the caller's input and session, and
+/// the headers its definition names.
+fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Session, call: engine.validation.Call, deadline: i64) !engine.validation.Verdict {
+    const remaining = deadline - pg_gql.pg_wire.monotonicMs();
+    if (remaining <= 0) return .{ .failed = false };
+
+    var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    try headers.append(a, .{ .name = "content-type", .value = "application/json" });
+    for (call.hook.headers) |header| {
+        const value = header.value orelse environmentValue(a, ctx, header.value_from_env.?) orelse return .{ .failed = false };
+        try headers.append(a, .{ .name = header.name, .value = value });
+    }
+    if (call.hook.forward_client_headers) {
+        var sent = std.http.HeaderIterator.init(routes.client_head);
+        client: while (sent.next()) |header| {
+            if (!@import("auth_hook.zig").forwarded(header.name)) continue;
+            for ([_][]const u8{ "x-hasura-admin-secret", "origin", "referer", "accept-language", "cache-control" }) |kept_back| {
+                if (std.ascii.eqlIgnoreCase(header.name, kept_back)) continue :client;
+            }
+            // The definition's own header wins.
+            for (headers.items) |set| if (std.ascii.eqlIgnoreCase(set.name, header.name)) continue :client;
+            try headers.append(a, header);
+        }
+    }
+
+    var data: std.json.ObjectMap = .empty;
+    try data.put(a, "input", call.input);
+    const payload = try std.json.Stringify.valueAlloc(a, .{
+        .version = 1,
+        .role = session.role.name,
+        .session_variables = try engine.sessionVariables(a, session),
+        .data = std.json.Value{ .object = data },
+    }, .{});
+    const answer = @import("outbound.zig").fetch(io, a, .{
+        .url = call.hook.url,
+        .headers = headers.items,
+        .payload = payload,
+        .deadline_seconds = @min(call.hook.timeout_seconds, @divFloor(remaining + 999, 1000)),
+    }) catch |err| {
+        std.log.warn("input validation webhook failed: {t}", .{err});
+        return .{ .failed = false };
+    };
+    return engine.validation.verdict(a, @backingInt(answer.status), answer.body);
+}
+
+fn environmentValue(a: std.mem.Allocator, ctx: *const ServerContext, name: []const u8) ?[]const u8 {
+    if (ctx.environment) |map| return map.get(name);
+    const terminated = a.dupeSentinel(u8, name, 0) catch return null;
+    return std.mem.span(std.c.getenv(terminated) orelse return null);
+}
+
 fn handleMutationOperation(
     a: std.mem.Allocator,
     io: std.Io,
@@ -869,6 +922,24 @@ fn handleMutationOperation(
             return respondPlanError(reply, a, err);
         };
     }
+
+    // Every write is authorized above and none has started: ask each hook now,
+    // while no database connection is held.
+    if (!read_only) if (session) |scoped| {
+        for (root_fields) |field| {
+            if (ctx.commands.field(field.name) != null) continue;
+            for (try engine.validation.calls(a, ctx.schema_model, &scoped.role.grants, field)) |call| {
+                const status: std.http.Status, const code: []const u8, const message: []const u8 = switch (try ask(a, io, ctx, scoped, call, deadline)) {
+                    .allowed => continue,
+                    .refused => |words| .{ .unprocessable_entity, "validation-failed", words },
+                    .invalid => .{ .bad_gateway, "unexpected", "received invalid response from input validation webhook" },
+                    // It answered with neither verdict, or not at all.
+                    .failed => |answered| .{ .bad_gateway, "unexpected", if (answered) "internal error when validating input data" else "http exception when validating input data" },
+                };
+                return respondHookError(reply, a, status, code, message);
+            }
+        }
+    };
 
     const mutation_request = pg_gql.ndc_ir.MutationRequest{
         .operations = operations,
@@ -1162,6 +1233,17 @@ fn respondCodedError(reply: Reply, a: std.mem.Allocator, status: std.http.Status
     const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
     try setCode(a, &envelope.object.get("errors").?.array.items[0], code);
     return respondEnvelope(reply, a, status, envelope);
+}
+
+/// As v2 words a hook's refusal: about the request, at path `$`.
+fn respondHookError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, code: []const u8, message: []const u8) !void {
+    const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
+    const item = &envelope.object.get("errors").?.array.items[0];
+    var extensions: std.json.ObjectMap = .empty;
+    try extensions.put(a, "path", .{ .string = "$" });
+    try extensions.put(a, "code", .{ .string = code });
+    try item.object.put(a, "extensions", .{ .object = extensions });
+    return respondEnvelope(reply, a, if (reply.media == .legacy) .ok else status, envelope);
 }
 
 fn respondPlanError(reply: Reply, a: std.mem.Allocator, err: anyerror) !void {

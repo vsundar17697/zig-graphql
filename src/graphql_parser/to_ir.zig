@@ -48,7 +48,7 @@ fn expectBool(value: ast.Value) Error!bool {
     };
 }
 
-fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Value {
+pub fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Value {
     return switch (value) {
         .int => |i| .{ .integer = i },
         .float => |f| .{ .float = f },

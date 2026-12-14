@@ -1128,6 +1128,64 @@ const Converter = struct {
         return value.bool;
     }
 
+    /// `validate_input`, or null once absent or blocked. A hook is never
+    /// dropped: what cannot be asked the same way stops the import.
+    fn inputValidation(self: *Converter, permission: *Fields) Allocator.Error!?schema.metadata.Validation {
+        const value = try permission.take("validate_input") orelse return null;
+        const path = try permission.at("validate_input");
+        if (value == .null) {
+            try self.mark(path, .ignored, "empty");
+            return null;
+        }
+        const found = self.validationFrom(value) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            try self.mark(path, .blocked, switch (err) {
+                error.TemplatedUrl => "the URL is an environment template; state it",
+                error.InsecureUrl => "the webhook must be https or loopback",
+                error.ReservedName => "a header reads a PG variable",
+                else => "expected an http webhook with a URL, headers, a timeout of 1 to 60 seconds and forward_client_headers",
+            });
+            return null;
+        };
+        for (found.headers) |header| {
+            if (header.value_from_env) |name| try self.environment.put(self.arena, name, {});
+        }
+        try self.mark(path, .converted, "");
+        return found;
+    }
+
+    fn validationFrom(self: *Converter, value: Value) !schema.metadata.Validation {
+        const Declared = struct {
+            type: []const u8,
+            definition: struct {
+                url: []const u8,
+                headers: []const schema.metadata.Validation.Header = &.{},
+                timeout: u32 = 10,
+                forward_client_headers: bool = false,
+            },
+        };
+        const declared = (std.json.parseFromValueLeaky(Declared, self.arena, value, .{}) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Unsupported,
+        });
+        if (!std.mem.eql(u8, declared.type, "http")) return error.Unsupported;
+        const url = declared.definition.url;
+        if (std.mem.indexOf(u8, url, "{{") != null) return error.TemplatedUrl;
+        if (!engine.validation.secureUrl(url)) return error.InsecureUrl;
+        const hook: schema.metadata.Validation = .{
+            .url = url,
+            .headers = declared.definition.headers,
+            .timeout_seconds = declared.definition.timeout,
+            .forward_client_headers = declared.definition.forward_client_headers,
+        };
+        for (hook.headers) |header| if (header.value_from_env) |name| {
+            if (std.mem.startsWith(u8, name, "PG")) return error.ReservedName;
+        };
+        // The engine's own rules, on a grant that has every write.
+        engine.validation.check(.{ .collection = "", .columns = &.{}, .insert_columns = &.{}, .insert_validation = hook }) catch return error.Unsupported;
+        return hook;
+    }
+
     fn queryRoots(self: *Converter, object: *Fields) Allocator.Error!?[]const schema.metadata.QueryRoot {
         const value = try object.take("query_root_fields") orelse return null;
         if (value == .null) return null;
@@ -1233,6 +1291,7 @@ const Converter = struct {
             const check_value = try object.take("check") orelse .null;
             const check = if (check_value == .null) Value{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
             const insert_backend = try self.backend(&object);
+            grant.insert_validation = try self.inputValidation(&object);
             try object.finish();
             if (columns != null and set != null and check != null) {
                 grant.insert_backend_only = insert_backend;
@@ -1258,6 +1317,7 @@ const Converter = struct {
             const check_value = try object.take("check") orelse .null;
             const check: ?Value = if (check_value == .null) .{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
             const update_backend = try self.backend(&object);
+            grant.update_validation = try self.inputValidation(&object);
             try object.finish();
             updating = condition;
             updated = if (check_value == .null) null else check;
@@ -1295,6 +1355,7 @@ const Converter = struct {
             var object = try self.fields(permission.body, permission.path) orelse return null;
             const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
             const delete_backend = try self.backend(&object);
+            grant.delete_validation = try self.inputValidation(&object);
             try object.finish();
             if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the delete needs a filter");
             if (condition) |rows| {

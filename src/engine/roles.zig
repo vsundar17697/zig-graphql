@@ -1,4 +1,5 @@
 const std = @import("std");
+const validation = @import("validation.zig");
 const schema = @import("schema");
 const ndc_ir = @import("ndc_ir");
 const executor = @import("executor");
@@ -54,6 +55,7 @@ fn frontend(arena: std.mem.Allocator, declaration: Declaration) std.mem.Allocato
             grant.insert_predicate = null;
             grant.insert_presets = .{};
             grant.insert_session_presets = .{};
+            grant.insert_validation = null;
         }
         if (grant.update_backend_only) {
             grant.update_columns = null;
@@ -62,10 +64,12 @@ fn frontend(arena: std.mem.Allocator, declaration: Declaration) std.mem.Allocato
             grant.update_predicate = null;
             grant.update_presets = .{};
             grant.update_session_presets = .{};
+            grant.update_validation = null;
         }
         if (grant.delete_backend_only) {
             grant.allow_delete = false;
             grant.delete_filter = null;
+            grant.delete_validation = null;
         }
         // A grant left with nothing to read or write is no grant.
         if (grant.columns.len == 0 and grant.reads == null and grant.insert_columns == null and
@@ -116,6 +120,7 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
         if (declared_grant.insert_scope != null and declared_grant.insert_columns == null) return error.InvalidGrant;
         if (declared_grant.update_filter != null and declared_grant.update_columns == null) return error.InvalidGrant;
         if (declared_grant.delete_filter != null and !declared_grant.allow_delete) return error.InvalidGrant;
+        try validation.check(declared_grant);
         const entry = try grants.getOrPut(arena, grant.collection);
         if (entry.found_existing) return error.DuplicateGrant;
         entry.value_ptr.* = declared_grant;

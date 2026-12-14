@@ -605,6 +605,31 @@ A grant's `insert_predicate` and `update_predicate`, in the same form as
 `predicate`, must also hold for every row written. A write that breaks one
 changes nothing.
 
+### Input validation
+
+A grant's `insert_validation`, `update_validation` and `delete_validation` name
+a webhook that is asked before the write, as v2's `validate_input`:
+
+```json
+{"url": "https://checks.internal/item", "timeout_seconds": 5,
+ "headers": [{"name": "x-key", "value_from_env": "CHECK_KEY"}],
+ "forward_client_headers": false}
+```
+
+It receives `{"version": 1, "role", "session_variables", "data": {"input": [...]}}`
+with the caller's own input, without presets. Rows inserted through a
+relationship are also sent to their table's hook. `200` allows the write; `400`
+with `{"message": ...}` refuses it with those words; anything else fails the
+request. Hooks are asked in order, before the transaction and without holding a
+database connection, so a hook cannot rely on the rows being unchanged by the
+time of the write: keep invariants in the database. An upsert asks the insert
+hook only, as v2 does.
+
+The URL must be `https` or loopback. A missing `value_from_env` stops the load,
+and names starting `PG` are refused. The admin secret is never forwarded.
+Administrators without a role are not checked. A native command cannot write
+through a grant that has a hook.
+
 ## Telemetry
 
 Every request has a trace id: the caller's `traceparent`, or a new one. The

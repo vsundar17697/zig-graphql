@@ -30,6 +30,18 @@ pub const Limits = struct {
 
 pub const QueryRoot = enum { select, select_by_pk, select_aggregate };
 
+/// A webhook asked about a write's input before anything is written, as v2's
+/// `validate_input`. See `engine.validation`.
+pub const Validation = struct {
+    url: []const u8,
+    timeout_seconds: u32 = 10,
+    headers: []const Header = &.{},
+    forward_client_headers: bool = false,
+
+    /// One of `value` and `value_from_env`.
+    pub const Header = struct { name: []const u8, value: ?[]const u8 = null, value_from_env: ?[]const u8 = null };
+};
+
 pub const SelectGrant = struct {
     /// Set only by composing roles: reads see what any of these grants show,
     /// and the other fields describe writes alone.
@@ -61,6 +73,9 @@ pub const SelectGrant = struct {
     insert_backend_only: bool = false,
     update_backend_only: bool = false,
     delete_backend_only: bool = false,
+    insert_validation: ?Validation = null,
+    update_validation: ?Validation = null,
+    delete_validation: ?Validation = null,
     /// The query root fields the role may use; null is all of them. Rows stay
     /// reachable through relationships either way.
     query_root_fields: ?[]const QueryRoot = null,

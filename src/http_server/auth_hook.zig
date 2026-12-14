@@ -10,7 +10,7 @@ pub const Session = struct { role: []const u8, claims: std.json.ObjectMap };
 pub const Error = std.mem.Allocator.Error || error{ Unauthorized, Unavailable };
 
 /// Headers that describe this connection or body, not the caller.
-fn forwarded(name: []const u8) bool {
+pub fn forwarded(name: []const u8) bool {
     for ([_][]const u8{ "host", "connection", "keep-alive", "upgrade", "te", "trailer", "transfer-encoding", "expect", "accept", "accept-encoding", "user-agent" }) |skipped| {
         if (std.ascii.eqlIgnoreCase(name, skipped)) return false;
     }

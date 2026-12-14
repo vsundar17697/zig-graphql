@@ -2350,6 +2350,22 @@ const project = {
    "lesson": "A native grant already names the returned model, so only the conversion was missing.",
    "link": "../../test/import/database_logic_e2e.py",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Input validation webhooks: `validation_compare.py` sends 25 requests to v2 and pg-gql and both make the same 27 calls (insert, nested, upsert, update, update_many, delete, by primary key, two roots, forwarded and static headers) and give the same answers and rows, including refusal, 500, non-JSON and timeout; unit tests cover composed roles, refusal inside a command, unsafe addresses, reserved variables and the importer. Differences: the URL must be https or loopback and stated, not templated. Not run on Linux",
+   "lesson": "v2's payload is the contract; recording the real engine's calls settled it without guessing.",
+   "link": "../../test/mutation/validation_compare.py",
+   "id": "G3.07"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "A hook asked before the transaction cannot keep an invariant under concurrent writes, and v2 asks only the insert hook on an upsert. Both are documented, not changed",
+   "lesson": "Keep invariants in constraints and checks.",
+   "link": "../applications.md",
+   "id": "G3.07"
   }
  ],
  "reference": [

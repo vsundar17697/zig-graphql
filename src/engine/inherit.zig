@@ -113,14 +113,14 @@ fn stated(arena: std.mem.Allocator, grant: Grant, operation: Operation) Error![]
         .insert => text(arena, .{
             rows,                         try sorted(arena, grant.insert_columns.?), grant.allow_explicit_owner,
             grant.insert_check,           grant.insert_predicate,                    grant.insert_presets,
-            grant.insert_session_presets, grant.insert_backend_only,
+            grant.insert_session_presets, grant.insert_backend_only,                 grant.insert_validation,
         }),
         .update => text(arena, .{
             rows,                      try sorted(arena, grant.update_columns.?), grant.update_check,
             grant.update_predicate,    grant.update_presets,                      grant.update_session_presets,
-            grant.update_backend_only,
+            grant.update_backend_only, grant.update_validation,
         }),
-        .delete => text(arena, .{ rows, grant.delete_backend_only }),
+        .delete => text(arena, .{ rows, grant.delete_backend_only, grant.delete_validation }),
     };
 }
 
@@ -211,6 +211,7 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
         out.insert_presets = from.insert_presets;
         out.insert_session_presets = from.insert_session_presets;
         out.insert_backend_only = from.insert_backend_only;
+        out.insert_validation = from.insert_validation;
     }
     if (sources.get(.update)) |from| {
         out.update_columns = from.update_columns;
@@ -220,11 +221,13 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
         out.update_presets = from.update_presets;
         out.update_session_presets = from.update_session_presets;
         out.update_backend_only = from.update_backend_only;
+        out.update_validation = from.update_validation;
     }
     if (sources.get(.delete)) |from| {
         out.allow_delete = true;
         out.delete_filter = from.delete_filter;
         out.delete_backend_only = from.delete_backend_only;
+        out.delete_validation = from.delete_validation;
     }
 }
 

@@ -630,6 +630,9 @@ pub threadlocal var observed: Observed = .{};
 /// Too long, repeated or unprintable is `invalid_key`.
 pub threadlocal var idempotency_key: ?[]const u8 = null;
 pub threadlocal var invalid_key = false;
+/// The request's head, copied while it is readable: a body overwrites it.
+pub threadlocal var client_head: []const u8 = "";
+threadlocal var head_buffer: [16 * 1024]u8 = undefined;
 threadlocal var key_buffer: [255]u8 = undefined;
 
 pub fn beginRequest(io: std.Io, head: []const u8) void {
@@ -637,6 +640,9 @@ pub fn beginRequest(io: std.Io, head: []const u8) void {
     observed = .{};
     idempotency_key = null;
     invalid_key = false;
+    const length = @min(head.len, head_buffer.len);
+    @memcpy(head_buffer[0..length], head[0..length]);
+    client_head = head_buffer[0..length];
     var keys = std.http.HeaderIterator.init(head);
     while (keys.next()) |header| {
         if (!std.ascii.eqlIgnoreCase(header.name, "idempotency-key")) continue;
