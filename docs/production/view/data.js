@@ -1408,14 +1408,14 @@ const project = {
     },
     {
      "id": "G5.05",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Delivery and replay · C6",
      "test": "Lease by token. Preserve event ID across retries. Test redelivery, manual invocation and retention.",
      "edge": "Crash after send, stale ACK, exhausted retries, uncertain effects."
     },
     {
      "id": "G5.06",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Tenant effects",
      "test": "Keep tenant and origin through event retries, remote joins and Actions. Reauthorize delivery after failover.",
      "edge": "Deleted tenant, reused key, stale worker, changed endpoint."
@@ -2558,6 +2558,22 @@ const project = {
    "lesson": "A project with triggers needs its database to start. Whoever may alter a captured table can run code as the trigger owner. Linux untested",
    "link": "../../test/event/capture_e2e.py",
    "id": "G5.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G5.05: all 47 suites and the clean checkout pass at 50b5d2a. Webhook calls and outcomes match v2; crashes, lost leases, timeouts, redelivery, manual invocation and pruning are exercised ([0022](../decisions/0022-events-are-delivered-at-least-once.md))",
+   "lesson": "The clean checkout found that a database set up by the capture-only release kept the old event table; setup now adds the columns. A database kept between runs tests upgrades",
+   "link": "../../test/event/delivery_e2e.py",
+   "id": "G5.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G5.06: effects keep their tenant; failover, disabled, removed and reused tenants and a moved endpoint are exercised ([0023](../decisions/0023-effects-keep-their-tenant.md)). G5 exit: joins, events, a partial failure and duplicate-safe recovery in one application",
+   "lesson": "A server cannot fence itself by its own manifest: the database records placements. A write on an unreachable old primary is failover's to fence. Linux untested",
+   "link": "../../test/event/tenant_effects_e2e.py",
+   "id": "G5.06"
   }
  ],
  "reference": [
