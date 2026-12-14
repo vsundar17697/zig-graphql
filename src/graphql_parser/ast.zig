@@ -115,6 +115,8 @@ pub const Operation = struct {
     operation_type: OperationType = .query,
     name: ?[]const u8 = null,
     variable_definitions: []const VariableDefinition = &.{},
+    /// The arguments of `@cached`, where a query has it.
+    cached: ?[]const Argument = null,
     selection_set: []const Selection,
 };
 

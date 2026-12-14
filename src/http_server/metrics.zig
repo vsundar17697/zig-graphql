@@ -65,6 +65,9 @@ pub const Metrics = struct {
     database_errors: [classes.len]Counter = @splat(.init(0)),
     spans_dropped: Counter = .init(0),
     limiter_outages: Counter = .init(0),
+    cache_hits: Counter = .init(0),
+    cache_misses: Counter = .init(0),
+    auth_cache_hits: Counter = .init(0),
 
     /// Counts one finished request.
     pub fn observe(self: *Metrics, event: *const telemetry.Event) void {
@@ -108,6 +111,8 @@ pub const Metrics = struct {
         try writer.writeAll("# TYPE pg_gql_db_errors_total counter\n");
         for (classes, &self.database_errors) |class, *count|
             try writer.print("pg_gql_db_errors_total{{sqlstate_class=\"{s}\"}} {d}\n", .{ class, count.load(.monotonic) });
+        try writer.print("# TYPE pg_gql_cache_hits_total counter\npg_gql_cache_hits_total {d}\n# TYPE pg_gql_cache_misses_total counter\npg_gql_cache_misses_total {d}\n", .{ self.cache_hits.load(.monotonic), self.cache_misses.load(.monotonic) });
+        try writer.print("# TYPE pg_gql_auth_cache_hits_total counter\npg_gql_auth_cache_hits_total {d}\n", .{self.auth_cache_hits.load(.monotonic)});
         try writer.print("# TYPE pg_gql_rate_limit_outages_total counter\npg_gql_rate_limit_outages_total {d}\n", .{self.limiter_outages.load(.monotonic)});
         try writer.print("# TYPE pg_gql_trace_spans_dropped_total counter\npg_gql_trace_spans_dropped_total {d}\n", .{self.spans_dropped.load(.monotonic)});
     }

@@ -282,6 +282,26 @@ or admitted with `"limits": {"outage": "admit"}`. The server's database role
 needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, which `pg-gql setup`
 creates ([0024](decisions/0024-one-budget-in-the-database.md)).
 
+## Cached answers
+
+A query may ask for its answer to be kept, as in v2:
+
+```graphql
+query @cached(ttl: 120) { todo { id title } }
+```
+
+The same document, variables, role, session variables and tenant are answered
+from this replica's memory for up to `ttl` seconds (1 to 300, default 60).
+`refresh: true` reads afresh. Writes do not invalidate it; a new revision drops
+it. Queries that reach a remote schema, answers with errors and REST endpoints
+are not cached.
+
+An authentication hook's answer is reused for the `max-age` of its
+`Cache-Control`, at most an hour
+([0025](decisions/0025-cached-answers.md)). Metrics count
+`pg_gql_cache_hits_total`, `pg_gql_cache_misses_total` and
+`pg_gql_auth_cache_hits_total`.
+
 ## REST endpoints over stored operations
 
 Metadata may bind a method and path under `/api/v1/` to one GraphQL operation

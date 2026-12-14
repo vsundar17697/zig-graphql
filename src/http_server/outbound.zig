@@ -6,6 +6,8 @@ pub const Answer = struct {
     body: []const u8,
     /// `Retry-After` in seconds; its date form is not read.
     retry_after: ?u32 = null,
+    /// Seconds `Cache-Control` lets the answer be used again.
+    max_age: ?u32 = null,
 };
 
 pub const Request = struct {
@@ -28,6 +30,25 @@ pub fn secure(url: []const u8) bool {
     return false;
 }
 
+/// The `max-age` of a `Cache-Control` value that does not forbid reuse.
+fn reusable(value: []const u8) ?u32 {
+    var found: ?u32 = null;
+    var directives = std.mem.splitScalar(u8, value, ',');
+    while (directives.next()) |raw| {
+        const directive = std.mem.trim(u8, raw, " \t");
+        if (std.ascii.eqlIgnoreCase(directive, "no-store") or std.ascii.eqlIgnoreCase(directive, "no-cache")) return null;
+        if (std.ascii.startsWithIgnoreCase(directive, "max-age="))
+            found = std.fmt.parseInt(u32, directive["max-age=".len..], 10) catch return null;
+    }
+    return found;
+}
+
+test "only a max-age nothing forbids lets an answer be reused" {
+    try std.testing.expectEqual(30, reusable("private, max-age=30"));
+    for ([_][]const u8{ "", "public", "max-age=30, no-store", "No-Cache, max-age=30", "max-age=soon" }) |value|
+        try std.testing.expectEqual(null, reusable(value));
+}
+
 fn call(io: std.Io, arena: std.mem.Allocator, request: Request) anyerror!Answer {
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
@@ -47,11 +68,13 @@ fn call(io: std.Io, arena: std.mem.Allocator, request: Request) anyerror!Answer 
     } else try sent.sendBodiless();
     var response = try sent.receiveHead(&.{});
     var retry_after: ?u32 = null;
+    var max_age: ?u32 = null;
     // Read before the body, which reuses the head's memory.
     var headers = response.head.iterateHeaders();
     while (headers.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "retry-after"))
             retry_after = std.fmt.parseInt(u32, std.mem.trim(u8, header.value, " \t"), 10) catch null;
+        if (std.ascii.eqlIgnoreCase(header.name, "cache-control")) max_age = reusable(header.value);
     }
     const status = response.head.status;
     const window: []u8 = switch (response.head.content_encoding) {
@@ -68,7 +91,7 @@ fn call(io: std.Io, arena: std.mem.Allocator, request: Request) anyerror!Answer 
         error.ReadFailed => return response.bodyErr().?,
         else => |e| return e,
     };
-    return .{ .status = status, .body = body.buffered(), .retry_after = retry_after };
+    return .{ .status = status, .body = body.buffered(), .retry_after = retry_after, .max_age = max_age };
 }
 
 /// The answer, borrowed from `arena`, or an error once the deadline passes.

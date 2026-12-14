@@ -2,10 +2,19 @@
 //! to the hook, and it names the caller's role and session variables.
 const std = @import("std");
 const outbound = @import("outbound.zig");
+const Cache = @import("pg_gql").engine.cache.Cache;
+
+/// However long the hook says, an answer is asked for again within this.
+const max_age_seconds = 3600;
 
 pub const Config = struct { url: []const u8, post: bool = false };
 
-pub const Session = struct { role: []const u8, claims: std.json.ObjectMap };
+pub const Session = struct {
+    role: []const u8,
+    claims: std.json.ObjectMap,
+    /// The hook was not asked this time.
+    kept: bool = false,
+};
 
 pub const Error = std.mem.Allocator.Error || error{ Unauthorized, Unavailable };
 
@@ -17,7 +26,27 @@ pub fn forwarded(name: []const u8) bool {
     return !std.ascii.startsWithIgnoreCase(name, "content-") and !std.ascii.startsWithIgnoreCase(name, "proxy-");
 }
 
-pub fn authenticate(io: std.Io, arena: std.mem.Allocator, config: Config, headers: []const std.http.Header) Error!Session {
+/// Every header the hook would see, but the ones that only trace a request: an
+/// answer is another request's only if the hook could not tell them apart.
+fn keyed(arena: std.mem.Allocator, headers: []const std.http.Header) Error![32]u8 {
+    var lines: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (headers) |header| {
+        const name = try std.ascii.allocLowerString(arena, header.name);
+        for ([_][]const u8{ "traceparent", "tracestate", "x-request-id" }) |skipped| {
+            if (std.mem.eql(u8, name, skipped)) break;
+        } else try lines.append(arena, try std.fmt.allocPrint(arena, "{d}:{s}{d}:{s}", .{ name.len, name, header.value.len, header.value }));
+    }
+    std.mem.sort([]const u8, lines.items, {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less);
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    for (lines.items) |line| hash.update(line);
+    return hash.finalResult();
+}
+
+pub fn authenticate(io: std.Io, arena: std.mem.Allocator, config: Config, headers: []const std.http.Header, cache: ?*Cache, now_ms: i64) Error!Session {
     var kept: std.ArrayListUnmanaged(std.http.Header) = .empty;
     var map: std.json.ObjectMap = .empty;
     for (headers) |header| {
@@ -25,6 +54,12 @@ pub fn authenticate(io: std.Io, arena: std.mem.Allocator, config: Config, header
         try kept.append(arena, header);
         try map.put(arena, try std.ascii.allocLowerString(arena, header.name), .{ .string = header.value });
     }
+    const key = try keyed(arena, kept.items);
+    if (cache) |answers| if (try answers.get(io, arena, key, now_ms)) |body| {
+        var found = try session(arena, body);
+        found.kept = true;
+        return found;
+    };
     var request: outbound.Request = .{ .url = config.url };
     if (config.post) {
         var body: std.json.ObjectMap = .empty;
@@ -42,7 +77,11 @@ pub fn authenticate(io: std.Io, arena: std.mem.Allocator, config: Config, header
         std.log.warn("authentication hook answered {d}", .{@backingInt(answer.status)});
         return error.Unavailable;
     }
-    return session(arena, answer.body);
+    const found = try session(arena, answer.body);
+    // Kept only as long as the hook says; a refusal is asked about again.
+    if (cache) |answers| if (answer.max_age) |seconds| if (seconds != 0)
+        answers.put(io, key, answer.body, now_ms + @as(i64, @min(seconds, max_age_seconds)) * std.time.ms_per_s);
+    return found;
 }
 
 /// The hook's answer: an object of `X-Hasura-*` strings. It cannot make an

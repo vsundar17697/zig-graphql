@@ -93,11 +93,20 @@ pub const Parser = struct {
             else
                 &.{};
 
-            if (self.current.type == .at) return Error.InvalidDirectiveLocation;
+            // `@cached` is v2's, and only a query has it.
+            var cached: ?[]const ast.Argument = null;
+            while (self.current.type == .at) {
+                try self.advance();
+                if (!std.mem.eql(u8, (try self.expect(.name)).text, "cached")) return Error.InvalidDirectiveLocation;
+                if (operation_type != .query) return Error.InvalidDirectiveLocation;
+                if (cached != null) return Error.DuplicateDirective;
+                cached = if (self.current.type == .paren_l) try self.parseArguments() else &.{};
+            }
 
             try operations.append(self.allocator, .{
                 .operation_type = operation_type,
                 .name = name,
+                .cached = cached,
                 .variable_definitions = variable_definitions,
                 .selection_set = try self.parseSelectionSet(),
             });

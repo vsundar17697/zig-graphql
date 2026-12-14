@@ -469,11 +469,12 @@ fn handleHook(
     var sent: std.ArrayListUnmanaged(std.http.Header) = .empty;
     var headers = request.iterateHeaders();
     while (headers.next()) |header| try sent.append(a, .{ .name = try a.dupe(u8, header.name), .value = try a.dupe(u8, header.value) });
-    const session = auth_hook.authenticate(io, a, hook, sent.items) catch |err| switch (err) {
+    const session = auth_hook.authenticate(io, a, hook, sent.items, ctx.hook_cache, pg_gql.pg_wire.monotonicMs()) catch |err| switch (err) {
         error.Unauthorized => return respondJson(request, "{\"errors\":[{\"message\":\"authentication refused\"}]}", .unauthorized),
         error.Unavailable => return respondJson(request, "{\"errors\":[{\"message\":\"authentication unavailable\"}]}", .service_unavailable),
         error.OutOfMemory => return err,
     };
+    if (session.kept) _ = ctx.metrics.auth_cache_hits.fetchAdd(1, .monotonic);
     const role = ctx.roles.getPtr(session.role) orelse
         return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
     return serve(allocator, io, request, ctx, named, .{ .role = role, .signed_claims = session.claims });

@@ -185,6 +185,9 @@ pub const Server = struct {
     events: telemetry.Buffer = undefined,
     collector: ?@import("otlp.zig").Collector = null,
     exporting: ?std.Thread = null,
+    /// Bounds each revision's cached results.
+    cache_bytes: usize = 16 * 1024 * 1024,
+    hook_cache: pg_gql.engine.cache.Cache = undefined,
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
@@ -392,7 +395,9 @@ pub const Server = struct {
             return false;
         }
 
+        self.hook_cache = .{ .gpa = allocator };
         self.context = .{
+            .hook_cache = &self.hook_cache,
             .metrics = &self.metrics,
             .pool = &self.pool,
             // Each request binds the revision it pinned.
@@ -595,6 +600,7 @@ pub const Server = struct {
         errdefer generation.destroy();
         const arena = generation.arena.allocator();
         generation.metadata = if (metadata) |text| try arena.dupe(u8, text) else null;
+        generation.results.max_bytes = self.cache_bytes;
         const config = try self.configured(arena, generation.metadata);
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null, config);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
@@ -750,6 +756,7 @@ pub const Server = struct {
         self.drain();
         self.stopServices();
         self.revisions.deinit();
+        self.hook_cache.deinit();
         self.pool.deinit();
         self.threaded.deinit();
         self.arena.deinit();
@@ -1125,6 +1132,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     pinned.actions = generation.project.actions;
     pinned.remotes = generation.project.remotes;
     pinned.subscriptions = generation.project.subscriptions;
+    pinned.results = &generation.results;
     pinned.joins = generation.project.joins;
     pinned.entities = generation.project.entities;
     pinned.endpoints = generation.project.endpoints;

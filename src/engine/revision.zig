@@ -16,15 +16,18 @@ pub const Generation = struct {
     anonymous: ?*const engine.Role = null,
     /// The metadata it was compiled from; null when tables are tracked by name.
     metadata: ?[]const u8 = null,
+    /// Query results, which live and die with the revision that shaped them.
+    results: engine.cache.Cache,
     pins: usize = 0,
 
     pub fn create(gpa: std.mem.Allocator) !*Generation {
         const self = try gpa.create(Generation);
-        self.* = .{ .gpa = gpa, .arena = .init(gpa) };
+        self.* = .{ .gpa = gpa, .arena = .init(gpa), .results = .{ .gpa = gpa } };
         return self;
     }
 
     pub fn destroy(self: *Generation) void {
+        self.results.deinit();
         self.arena.deinit();
         self.gpa.destroy(self);
     }

@@ -32,6 +32,9 @@ pub const ServerContext = struct {
     commands: engine.Commands = .{},
     actions: engine.actions.Actions = .{},
     remotes: engine.remotes.Remotes = .{},
+    /// The pinned revision's query results, and what the hook said lately.
+    results: ?*engine.cache.Cache = null,
+    hook_cache: ?*engine.cache.Cache = null,
     /// Event triggers, whose backlog the metrics report.
     subscriptions: []const engine.events.Published = &.{},
     joins: engine.joins.Joins = .empty,
@@ -114,6 +117,7 @@ pub fn requestTimeout(ctx: *const ServerContext, access: ?Access) i64 {
 /// Requests in one batch.
 pub const max_batch = 10;
 const rate = @import("rate.zig");
+const cache = @import("cache.zig");
 
 /// Where an operation's answer goes: the response, or its place in a batch.
 const Reply = struct {
@@ -125,6 +129,8 @@ const Reply = struct {
     resource: bool = false,
     /// Remote join fields to answer before the response goes.
     joined: ?*const Joined = null,
+    /// Where a `@cached` query's answer is to be kept.
+    keep: ?cache.Keep = null,
 };
 
 const Joined = struct {
@@ -389,7 +395,30 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         if (operations != resolved.root_fields.len) return respondRequestError(reply, a, planStatus(media, error.Mixed), "registered queries cannot be combined with other root fields");
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, true);
     }
-    return handleQueryOperation(a, work.io, reply, ctx, resolved.root_fields, resolved.unset_variables, session, work.deadline);
+    var answering = reply;
+    // Another service's answer is not this revision's to keep.
+    for (resolved.root_fields) |field| {
+        if (ctx.remotes.find(.query, field.name) != null) break;
+    } else if (ctx.results) |results| {
+        const wanted = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch unreachable;
+        if (wanted.cached) |arguments| {
+            const options = cache.options(arguments) orelse
+                return respondCodedError(reply, a, refused, "validation-failed", "@cached takes a ttl of 1 to 300 seconds and a boolean refresh");
+            const key = try cache.key(a, &document, operation_name, variables, session);
+            const now = pg_gql.pg_wire.monotonicMs();
+            if (!options.refresh) if (try results.get(work.io, a, key, now)) |kept| {
+                _ = ctx.metrics.cache_hits.fetchAdd(1, .monotonic);
+                if (reply.slot) |slot| {
+                    slot.* = try std.json.parseFromSliceLeaky(std.json.Value, a, kept, .{ .parse_numbers = false });
+                    return;
+                }
+                return write(reply, a, .ok, reply.media.contentType(), kept);
+            };
+            _ = ctx.metrics.cache_misses.fetchAdd(1, .monotonic);
+            answering.keep = .{ .io = work.io, .results = results, .key = key, .expires_ms = now + options.ttl_ms };
+        }
+    }
+    return handleQueryOperation(a, work.io, answering, ctx, resolved.root_fields, resolved.unset_variables, session, work.deadline);
 }
 
 fn refusalMessage(refusal: engine.controls.Controls.Refusal) []const u8 {
@@ -1421,11 +1450,16 @@ fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, 
             pg_gql.pg_wire.trace.id(), @backingInt(status), errors.array.items.len,
         });
     }
+    // Only a whole answer is kept, and only the database's.
+    const keep = if (status == .ok and reply.joined == null and envelope.object.get("errors") == null) reply.keep else null;
     if (reply.slot) |slot| {
         slot.* = envelope;
+        if (keep) |kept| kept.results.put(kept.io, kept.key, try std.json.Stringify.valueAlloc(a, envelope, .{}), kept.expires_ms);
         return;
     }
-    return write(reply, a, status, reply.media.contentType(), try std.json.Stringify.valueAlloc(a, envelope, .{}));
+    const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
+    if (keep) |kept| kept.results.put(kept.io, kept.key, text, kept.expires_ms);
+    return write(reply, a, status, reply.media.contentType(), text);
 }
 
 /// Answers below this are not worth compressing.
