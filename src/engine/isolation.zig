@@ -107,6 +107,10 @@ const create_control =
     \\  op text NOT NULL, old jsonb, new jsonb, session jsonb, created_at timestamptz NOT NULL DEFAULT now(),
     \\  status text NOT NULL DEFAULT 'pending', tries integer NOT NULL DEFAULT 0, lost integer NOT NULL DEFAULT 0,
     \\  due_at timestamptz NOT NULL DEFAULT now(), lease uuid, claimed_until timestamptz);
+    \\ALTER TABLE pggql_control.event
+    \\  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'pending', ADD COLUMN IF NOT EXISTS tries integer NOT NULL DEFAULT 0,
+    \\  ADD COLUMN IF NOT EXISTS lost integer NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS due_at timestamptz NOT NULL DEFAULT now(),
+    \\  ADD COLUMN IF NOT EXISTS lease uuid, ADD COLUMN IF NOT EXISTS claimed_until timestamptz;
     \\CREATE INDEX IF NOT EXISTS event_open ON pggql_control.event (trigger_name, due_at, sequence)
     \\  WHERE status IN ('pending', 'sending');
     \\CREATE TABLE IF NOT EXISTS pggql_control.event_invocation (

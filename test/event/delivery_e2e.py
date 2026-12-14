@@ -88,6 +88,14 @@ def main():
         psql("CREATE DATABASE app", "pggql")
         psql("CREATE TABLE todo (id serial PRIMARY KEY, title text NOT NULL);"
              f"CREATE ROLE runtime LOGIN PASSWORD '{password}'")
+        # As the release that only captured left it: setup brings it up to date.
+        psql("""CREATE SCHEMA pggql_control;
+            CREATE TABLE pggql_control.event (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(), sequence bigint GENERATED ALWAYS AS IDENTITY,
+              scope text NOT NULL, trigger_name text NOT NULL, table_schema text NOT NULL, table_name text NOT NULL,
+              op text NOT NULL, old jsonb, new jsonb, session jsonb, created_at timestamptz NOT NULL DEFAULT now());
+            INSERT INTO pggql_control.event (scope, trigger_name, table_schema, table_name, op, new)
+              VALUES ('public', 'quick', 'public', 'todo', 'INSERT', '{"id": 0}')""")
         bind("app", "127.0.0.1", db_port, "pggql", password)
         targets = directory / "targets.json"
         targets.write_text(json.dumps({"main": {"host": "127.0.0.1", "port": int(db_port), "user": "pggql", "database": "app"}}))
@@ -189,8 +197,10 @@ def main():
         ANSWERS["/late"] = (200, b"ok")
         held = ANSWERS["/held"] = threading.Event()
         ANSWERS["/slow"] = (200, b"ok")
-        psql("UPDATE pggql_control.event SET status = 'delivered'")
         process, operator = serving(environment)
+        # What was captured before the upgrade is sent after it.
+        replay.wait(lambda: sent("/quick") and sent("/quick")[0][1]["event"]["data"]["new"] == {"id": 0}, "the older event")
+        clear()
         insert()
         replay.wait(lambda: sent("/held"), "the held send")
         stop(process)
