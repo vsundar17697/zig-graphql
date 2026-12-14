@@ -199,6 +199,8 @@ pub const Collection = struct {
     /// No column can be written: nothing may insert, update or delete.
     read_only: bool = false,
     computed: []const ComputedField = &.{},
+    /// The query root fields a role's view of this collection publishes.
+    roots: struct { select: bool = true, by_pk: bool = true, aggregate: bool = true } = .{},
     /// A logical model: rows only a native query produces, with no table.
     logical: bool = false,
     /// Set while generating one statement: which of its masks narrows reads of

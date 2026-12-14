@@ -387,6 +387,12 @@ as an insert and each row it updates as an update; an update with no check of
 its own answers to the insert's. Where the two differ, the table cannot be
 partitioned.
 
+A write marked `insert_backend_only`, `update_backend_only` or
+`delete_backend_only` is offered only to a request that presents the admin
+secret, names the role and sends `x-hasura-use-backend-only-permissions: true`.
+`query_root_fields` limits the role's query roots to those listed among
+`select`, `select_by_pk` and `select_aggregate`; relationships are unaffected.
+
 ### Written-row checks
 
 A grant's `insert_predicate` and `update_predicate`, in the same form as

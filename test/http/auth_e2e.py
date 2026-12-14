@@ -35,6 +35,8 @@ METADATA = {"version": 1, "tables": ["item"], "roles": [
                                  "predicate": {"owner": {"_eq": {"session": "x-hasura-user-id"}}}}]},
     {"name": "guest", "select": [{"collection": "item", "columns": ["id"],
                                   "predicate": {"owner": {"_eq": "open"}}}]},
+    {"name": "worker", "select": [{"collection": "item", "columns": ["id"], "predicate": {},
+                                   "insert_columns": ["id", "owner"], "insert_backend_only": True}]},
 ]}
 ISSUER, AUDIENCE = "https://issuer.test", "pg-gql-test"
 QUERY = "{ item(order_by: {id: asc}) { id } }"
@@ -271,6 +273,18 @@ def main():
             assert post(headers)[0] in (401, 403), headers
         assert post(bearer(rsa.token(), **{"x-hasura-role": "admin"}))[0] == 403
         assert post(bearer(rsa.token(), **{"x-hasura-role": "guest"}))[0] == 403
+
+        # Backend-only writes take the admin secret; a token cannot ask for them.
+        write = {"query": "mutation { insert_item(objects: []) { affected_rows } }"}
+        asked = {"x-hasura-use-backend-only-permissions": "true"}
+        claims = {"x-hasura-default-role": "worker", "x-hasura-allowed-roles": ["worker"]}
+        for headers in ({"x-hasura-admin-secret": current, "x-hasura-role": "worker"},
+                        bearer(rsa.token(**{"https://hasura.io/jwt/claims": claims}), **asked),
+                        {"x-hasura-role": "worker", **asked}):
+            status, body = request(graphql, headers, write)
+            assert "data" not in body, (headers.keys(), status, body)
+        status, body = request(graphql, {"x-hasura-admin-secret": current, "x-hasura-role": "worker", **asked}, write)
+        assert status == 200 and body["data"]["insert_item"]["affected_rows"] == 0, (status, body)
 
         # The provider rotates: the new key works and the old one stops.
         publish(later, ec)

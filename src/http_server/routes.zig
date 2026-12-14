@@ -130,7 +130,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             .status = .no_content,
             .extra_headers = &.{
                 .{ .name = "access-control-allow-methods", .value = if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
-                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role" },
+                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
             },
         });
     }
@@ -206,7 +206,10 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (credentials.role) |name| {
         if (!std.mem.eql(u8, name, "admin")) {
             if (api and ctx.admin_secret != null) {
-                if (ctx.roles.getPtr(name)) |role| return serve(allocator, io, request, ctx, named_target, .{ .role = role });
+                if (ctx.roles.getPtr(name)) |found| {
+                    const role = if (asksForBackend(request)) found.backend orelse found else found;
+                    return serve(allocator, io, request, ctx, named_target, .{ .role = role });
+                }
             }
             if (rest) return rest_route.problem(request, .forbidden, "forbidden");
             return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
@@ -247,6 +250,18 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (api) return serve(allocator, io, request, ctx, named_target, null);
 
     return respondJson(request, "{\"error\":\"not found\"}", .not_found);
+}
+
+/// v2's request for a role's backend-only writes. Honoured only beside the
+/// admin secret.
+fn asksForBackend(request: *const std.http.Server.Request) bool {
+    var headers = request.iterateHeaders();
+    var asked = false;
+    while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "x-hasura-use-backend-only-permissions"))
+            asked = std.ascii.eqlIgnoreCase(header.value, "true");
+    }
+    return asked;
 }
 
 fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {

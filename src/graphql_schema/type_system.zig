@@ -1060,18 +1060,19 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     var query_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
     for (collection_names) |collection_name| {
         if (schema_model.collections.get(collection_name).?.logical or !readable(writes, collection_name)) continue;
-        try query_fields.append(allocator, .{
+        const roots = schema_model.collections.get(collection_name).?.roots;
+        if (roots.select) try query_fields.append(allocator, .{
             .name = collection_name,
             .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(collection_name)))),
             .arguments = try collectionArguments(allocator, &ts, collection_name),
         });
-        if (aggregatesAllowed(scoped, collection_name)) try query_fields.append(allocator, .{
+        if (roots.aggregate and aggregatesAllowed(scoped, collection_name)) try query_fields.append(allocator, .{
             .name = try concatName(allocator, "{s}_aggregate", .{collection_name}),
             .type = try nonNull(allocator, named(try concatName(allocator, "{s}_aggregate", .{collection_name}))),
             .arguments = try collectionArguments(allocator, &ts, collection_name),
         });
         const by_pk = try concatName(allocator, "{s}" ++ schema.by_pk_suffix, .{collection_name});
-        if (schema.primaryKeyCollection(schema_model, by_pk)) |_| {
+        if (roots.by_pk and schema.primaryKeyCollection(schema_model, by_pk) != null) {
             const collection = schema_model.collections.get(collection_name).?;
             const object = schema_model.object_types.get(collection.object_type).?;
             const args = try allocator.alloc(FieldArgument, collection.primary_key.len);
@@ -1090,7 +1091,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     }
     try appendFunctions(allocator, &query_fields, &ts, schema_model, false, scoped);
     // A query type may not be empty. v2 publishes the same placeholder.
-    if (query_fields.items.len == 0 and writes.count() > 0)
+    if (query_fields.items.len == 0 and scoped != null)
         try query_fields.append(allocator, .{ .name = "no_queries_available", .type = try nonNull(allocator, named("String")) });
     try ts.register(allocator, ts.query_type_name, .{ .object = .{ .name = ts.query_type_name, .fields = try query_fields.toOwnedSlice(allocator) } });
 

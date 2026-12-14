@@ -11,6 +11,8 @@ pub const InheritedRole = struct {
     roles: []const []const u8,
 };
 
+pub const QueryRoot = enum { select, select_by_pk, select_aggregate };
+
 pub const SelectGrant = struct {
     /// Set only by composing roles: reads see what any of these grants show,
     /// and the other fields describe writes alone.
@@ -37,6 +39,14 @@ pub const SelectGrant = struct {
     insert_scope: ?std.json.Value = null,
     update_filter: ?std.json.Value = null,
     delete_filter: ?std.json.Value = null,
+    /// The write is offered only to a trusted backend: an administrator
+    /// acting as the role who asks for it, as v2's `backend_only`.
+    insert_backend_only: bool = false,
+    update_backend_only: bool = false,
+    delete_backend_only: bool = false,
+    /// The query root fields the role may use; null is all of them. Rows stay
+    /// reachable through relationships either way.
+    query_root_fields: ?[]const QueryRoot = null,
     insert_presets: std.json.ArrayHashMap(std.json.Value) = .{},
     insert_session_presets: std.json.ArrayHashMap([]const u8) = .{},
     update_check: FixedRowFilter = .{},

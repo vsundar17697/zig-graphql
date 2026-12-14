@@ -116,7 +116,6 @@ test "anything the native grant cannot express exactly blocks the whole import" 
     const arena = arena_state.allocator();
     const cases = [_]struct { Parts, []const u8 }{
         .{ .{ .insert = "{\"columns\":\"*\",\"check\":{}}" }, "insert_permissions[0].permission.columns" },
-        .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{},\"set\":{\"user_id\":\"x-hasura-user-id\"},\"backend_only\":true}" }, "backend_only" },
         .{ .{ .update = "{\"columns\":[\"title\"],\"check\":null}" }, "update_permissions[0].permission.filter" },
         .{ .{ .delete = "{}" }, "delete_permissions[0].permission.filter" },
         .{ .{ .select = "{\"title\":{\"_like\":\"a%\"}}" }, "filter.title._like" },
@@ -170,6 +169,19 @@ test "a write that reaches other rows than the reads gets a scope of its own" {
     }
 }
 
+test "backend-only writes and query root fields convert" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var text = try (Parts{ .delete = "{\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}},\"backend_only\":true}" }).text(arena);
+    text = try std.mem.replaceOwned(u8, arena, text, "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_by_pk\"]");
+    const report = try convertText(arena, text);
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    const todo = metadata.roles[0].select[1];
+    try std.testing.expect(todo.delete_backend_only and !todo.insert_backend_only);
+    try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{.select_by_pk}, todo.query_root_fields.?);
+}
+
 test "unsupported features, unknown keys and partial projects are blocked by path" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -184,7 +196,7 @@ test "unsupported features, unknown keys and partial projects are blocked by pat
         .{ "\"kind\":\"postgres\"", "\"kind\":\"postgres\",\"customization\":{\"root_fields\":{\"namespace\":\"x\"}}", "customization" },
         .{ "\"version\":3", "\"version\":2", "version" },
         .{ "\"limit\":50", "\"limit\":50,\"allow_aggregations\":true", "permission.limit" },
-        .{ "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_by_pk\"]", "query_root_fields" },
+        .{ "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_stream\"]", "query_root_fields" },
         .{ "\"object_relationships\"", "\"event_triggers\":[{\"name\":\"e\"}],\"object_relationships\"", "event_triggers" },
         .{ "\"name\":\"account\"},", "\"name\":\"ghost\"},", "tables[0]" },
         .{ "\"foreign_key_constraint_on\":\"user_id\"", "\"foreign_key_constraint_on\":\"title\"", "object_relationships[0]" },

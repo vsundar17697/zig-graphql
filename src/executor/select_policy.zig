@@ -125,6 +125,15 @@ pub fn applyRole(
     return authorized;
 }
 
+/// Every query root any of the grants offers.
+pub fn rootUnion(arena: std.mem.Allocator, grants: []const Grant) std.mem.Allocator.Error!?[]const schema.metadata.QueryRoot {
+    var found = std.enums.EnumArray(schema.metadata.QueryRoot, bool).initFill(false);
+    for (grants) |grant| for (grant.query_root_fields orelse return null) |root| found.set(root, true);
+    var out: std.ArrayListUnmanaged(schema.metadata.QueryRoot) = .empty;
+    for (std.enums.values(schema.metadata.QueryRoot)) |root| if (found.get(root)) try out.append(arena, root);
+    return out.items;
+}
+
 /// What a grant lets its role read. A composed grant reads through its parents,
 /// which its own scope (that of its writes) does not describe.
 pub fn readView(arena: std.mem.Allocator, grant: Grant) std.mem.Allocator.Error!Grant {
@@ -139,6 +148,7 @@ pub fn readView(arena: std.mem.Allocator, grant: Grant) std.mem.Allocator.Error!
         // The largest limit any parent states, as in v2.
         if (parent.limit) |limit| out.limit = @max(out.limit orelse 0, limit);
     }
+    out.query_root_fields = try rootUnion(arena, parents);
     out.columns = columns.keys();
     out.relationships = relationships.keys();
     return out;

@@ -6,6 +6,7 @@
 //! when every parent that has it states it alike, as in v2.
 const std = @import("std");
 const schema = @import("schema");
+const rootUnion = @import("executor").select_policy.rootUnion;
 const Grant = schema.metadata.SelectGrant;
 const Declaration = schema.metadata.Role;
 const Inherited = schema.metadata.InheritedRole;
@@ -112,13 +113,14 @@ fn stated(arena: std.mem.Allocator, grant: Grant, operation: Operation) Error![]
         .insert => text(arena, .{
             rows,                         try sorted(arena, grant.insert_columns.?), grant.allow_explicit_owner,
             grant.insert_check,           grant.insert_predicate,                    grant.insert_presets,
-            grant.insert_session_presets,
+            grant.insert_session_presets, grant.insert_backend_only,
         }),
         .update => text(arena, .{
-            rows,                   try sorted(arena, grant.update_columns.?), grant.update_check,
-            grant.update_predicate, grant.update_presets,                      grant.update_session_presets,
+            rows,                      try sorted(arena, grant.update_columns.?), grant.update_check,
+            grant.update_predicate,    grant.update_presets,                      grant.update_session_presets,
+            grant.update_backend_only,
         }),
-        .delete => rows,
+        .delete => text(arena, .{ rows, grant.delete_backend_only }),
     };
 }
 
@@ -175,6 +177,7 @@ fn merge(arena: std.mem.Allocator, parents: []const Grant) Error!?Grant {
             out.relationships = added.relationships;
             out.allow_aggregates = added.allow_aggregates;
             out.limit = added.limit;
+            out.query_root_fields = added.query_root_fields;
         }
         try copyWrites(&out, sources);
         return if (readers.items.len == 0 and !writes(out)) null else out;
@@ -207,6 +210,7 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
         out.insert_predicate = from.insert_predicate;
         out.insert_presets = from.insert_presets;
         out.insert_session_presets = from.insert_session_presets;
+        out.insert_backend_only = from.insert_backend_only;
     }
     if (sources.get(.update)) |from| {
         out.update_columns = from.update_columns;
@@ -215,10 +219,12 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
         out.update_predicate = from.update_predicate;
         out.update_presets = from.update_presets;
         out.update_session_presets = from.update_session_presets;
+        out.update_backend_only = from.update_backend_only;
     }
     if (sources.get(.delete)) |from| {
         out.allow_delete = true;
         out.delete_filter = from.delete_filter;
+        out.delete_backend_only = from.delete_backend_only;
     }
 }
 
@@ -236,6 +242,7 @@ pub fn addUp(arena: std.mem.Allocator, grants: []const Grant) std.mem.Allocator.
     }
     out.columns = columns.keys();
     out.relationships = relationships.keys();
+    out.query_root_fields = try rootUnion(arena, grants);
     return out;
 }
 

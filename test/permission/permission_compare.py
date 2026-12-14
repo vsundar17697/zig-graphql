@@ -136,6 +136,20 @@ def configure(_, admin):
     call("pg_create_delete_permission", table="note", role="remover", permission={"filter": OWN})
     admin({"type": "add_inherited_role", "args": {"role_name": "split", "role_set": ["adder", "remover"]}})
     admin({"type": "add_inherited_role", "args": {"role_name": "torn", "role_set": ["author", "fixer"]}})
+    # Writes only a trusted backend may ask for.
+    select("note", "service", columns=["id", "team_id", "body"], filter={})
+    call("pg_create_insert_permission", table="note", role="service", permission={
+        "columns": ["team_id", "body"], "check": {}, "backend_only": True})
+    call("pg_create_update_permission", table="note", role="service", permission={
+        "columns": ["body"], "filter": {}, "check": None})
+    call("pg_create_delete_permission", table="note", role="service", permission={"filter": {}, "backend_only": True})
+    # Rows it may reach, through root fields it mostly may not use.
+    select("doc", "keyed", columns=["id", "title", "team_id"], filter={}, allow_aggregations=True,
+           query_root_fields=["select_by_pk"])
+    select("team", "keyed", columns=["id", "name"], filter={}, query_root_fields=[])
+    call("pg_create_select_permission", table="note", role="keyed", permission={
+        "columns": ["id", "body"], "filter": {}, "allow_aggregations": True,
+        "query_root_fields": ["select_aggregate"]})
 
 
 def prepare(admin, environment):
@@ -252,6 +266,26 @@ for name, query, role in (
         ("torn update", 'mutation { update_note(where: {body: {_eq: "mine"}}, _set: {body: "torn"}) { affected_rows } }', "torn"),
         ("torn insert", 'mutation { insert_note(objects: [{team_id: 1, body: "torn"}]) { affected_rows } }', "torn")):
     case(name, query, role, "u1")
+BACKEND = 'mutation { insert_note(objects: [{team_id: 1, body: "%s"}]) { affected_rows } }'
+for name, query, asked in (
+        ("backend insert unasked", BACKEND % "b0", None), ("backend insert declined", BACKEND % "b1", "false"),
+        ("backend insert", BACKEND % "b2", "true"),
+        ("backend upsert", 'mutation { insert_note(objects: [{team_id: 1, body: "b2"}], on_conflict: {constraint: '
+                           'note_team_id_body_key, update_columns: [body]}) { affected_rows } }', "true"),
+        ("frontend update", 'mutation { update_note(where: {body: {_eq: "b2"}}, _set: {body: "b3"}) { affected_rows } }', None),
+        ("backend delete unasked", 'mutation { delete_note(where: {body: {_eq: "b3"}}) { affected_rows } }', None),
+        ("backend delete", 'mutation { delete_note(where: {body: {_eq: "b3"}}) { affected_rows } }', "true")):
+    case(name, query, "service", "u1")
+    if asked:
+        CASES[-1]["headers"]["x-hasura-use-backend-only-permissions"] = asked
+for name, query in (
+        ("by key only", '{ doc_by_pk(id: 1) { id title team { name } } }'),
+        ("list withheld", '{ doc { id } }'),
+        ("aggregate withheld", '{ doc_aggregate { aggregate { count } } }'),
+        ("aggregate only", '{ note_aggregate { aggregate { count } } }'),
+        ("aggregate not list", '{ note { id } }'),
+        ("no roots", '{ team { id } }')):
+    case(name, query, "keyed")
 case("docs after", "{ doc(order_by: {id: asc}) { id team_id title score } }")
 case("notes", "{ note(order_by: {id: asc}) { team_id body author } }")
 case("audit", "{ audit(order_by: {id: asc}) { who what } }")
@@ -303,11 +337,16 @@ def restricted_cases():
 SCHEMA = {"writer": ("mutation_root", "query_root", "note_mutation_response", "note_insert_input", "note_set_input"),
           "both": ("query_root", "mutation_root", "doc", "team", "doc_bool_exp", "doc_order_by", "doc_select_column",
                    "doc_max_fields", "doc_sum_fields"),
-          "composed": ("query_root", "mutation_root", "doc", "note_mutation_response", "note_insert_input")}
+          "composed": ("query_root", "mutation_root", "doc", "note_mutation_response", "note_insert_input"),
+          "service": ("query_root", "mutation_root"), "service backend": ("query_root", "mutation_root"),
+          "keyed": ("query_root", "doc", "team")}
 
 
 def schema_differences():
-    cases = [dict(name=role, query=surface_compare.QUERY, headers={"x-hasura-role": role}) for role in SCHEMA]
+    cases = [dict(name=role, query=surface_compare.QUERY, headers={"x-hasura-role": role.split()[0]}) for role in SCHEMA]
+    for case_ in cases:
+        if case_["name"].endswith(" backend"):
+            case_["headers"]["x-hasura-use-backend-only-permissions"] = "true"
     failed = []
     for role, result in replay.run_engines(cases, None, SEED, configure, prepare).items():
         types = {engine: {t["name"]: t for t in result[engine]["body"]["data"]["__schema"]["types"]}

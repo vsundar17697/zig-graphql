@@ -991,10 +991,32 @@ const Converter = struct {
         return out.items;
     }
 
-    fn backend(self: *Converter, object: *Fields) Allocator.Error!void {
-        const value = try object.take("backend_only") orelse return;
-        const off = value == .bool and !value.bool;
-        try self.mark(try object.at("backend_only"), if (off) .ignored else .blocked, if (off) "the default" else "backend-only permissions are not supported");
+    /// Whether the permission is for a trusted backend alone.
+    fn backend(self: *Converter, object: *Fields) Allocator.Error!bool {
+        const value = try object.take("backend_only") orelse return false;
+        if (value != .bool) {
+            try self.mark(try object.at("backend_only"), .blocked, "expected true or false");
+            return false;
+        }
+        try self.mark(try object.at("backend_only"), if (value.bool) .converted else .ignored, if (value.bool) "" else "the default");
+        return value.bool;
+    }
+
+    fn queryRoots(self: *Converter, object: *Fields) Allocator.Error!?[]const schema.metadata.QueryRoot {
+        const value = try object.take("query_root_fields") orelse return null;
+        if (value == .null) return null;
+        var out: std.ArrayListUnmanaged(schema.metadata.QueryRoot) = .empty;
+        if (value == .array) {
+            for (value.array.items) |item| {
+                const root = if (item == .string) std.meta.stringToEnum(schema.metadata.QueryRoot, item.string) else null;
+                try out.append(self.arena, root orelse break);
+            } else {
+                try object.mark("query_root_fields", .converted, "");
+                return out.items;
+            }
+        }
+        try object.mark("query_root_fields", .blocked, "expected root field names");
+        return null;
     }
 
     fn selectGrant(self: *Converter, index: usize, role: []const u8, permission: Permission, reads: *Reads) Allocator.Error!?struct { grant: Grant, filter: Value } {
@@ -1035,7 +1057,7 @@ const Converter = struct {
             }
         }
         grant.columns = granted.items;
-        try object.unused("query_root_fields", "restricting root fields is not supported; ignoring it would widen access");
+        grant.query_root_fields = try self.queryRoots(&object);
         try object.ignore("subscription_root_fields", "subscriptions are not provided");
         try object.finish();
 
@@ -1084,9 +1106,10 @@ const Converter = struct {
             const set = try self.presets(&object, index);
             const check_value = try object.take("check") orelse .null;
             const check = if (check_value == .null) Value{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
-            try self.backend(&object);
+            const insert_backend = try self.backend(&object);
             try object.finish();
             if (columns != null and set != null and check != null) {
+                grant.insert_backend_only = insert_backend;
                 grant.insert_columns = try self.without(columns.?, set.?.all);
                 grant.insert_presets = set.?.fixed;
                 grant.insert_session_presets = set.?.session;
@@ -1108,12 +1131,13 @@ const Converter = struct {
             const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
             const check_value = try object.take("check") orelse .null;
             const check: ?Value = if (check_value == .null) .{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
-            try self.backend(&object);
+            const update_backend = try self.backend(&object);
             try object.finish();
             updating = condition;
             updated = if (check_value == .null) null else check;
             if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the update needs a filter");
             if (condition != null and columns != null and set != null and check != null) {
+                grant.update_backend_only = update_backend;
                 grant.update_columns = try self.without(columns.?, set.?.all);
                 grant.update_presets = set.?.fixed;
                 grant.update_session_presets = set.?.session;
@@ -1144,11 +1168,12 @@ const Converter = struct {
         if (granted.delete) |permission| {
             var object = try self.fields(permission.body, permission.path) orelse return null;
             const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
-            try self.backend(&object);
+            const delete_backend = try self.backend(&object);
             try object.finish();
             if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the delete needs a filter");
             if (condition) |rows| {
                 grant.allow_delete = true;
+                grant.delete_backend_only = delete_backend;
                 deleting = rows;
                 if (!equal(rows, scope)) grant.delete_filter = rows;
             }

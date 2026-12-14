@@ -578,12 +578,15 @@ pub fn lowerRootField(allocator: std.mem.Allocator, root: ast.Field, schema_mode
     if (schema_model.collections.get(root.name)) |collection| if (collection.logical) return Error.UnknownCollection;
     if (schema_model.functionRoot(root.name)) |found| return lowerFunctionField(allocator, root, found, schema_model);
     if (schema.primaryKeyCollection(schema_model, root.name)) |name| {
+        if (schema_model.collections.get(name)) |found| if (!found.roots.by_pk) return Error.UnknownCollection;
         return lowerPrimaryKeyField(allocator, root, name, schema_model);
     }
     if (std.mem.endsWith(u8, root.name, aggregate_suffix)) {
         const collection = root.name[0 .. root.name.len - aggregate_suffix.len];
+        if (schema_model.collections.get(collection)) |found| if (!found.roots.aggregate) return Error.UnknownCollection;
         return lowerAggregateField(allocator, root, collection, schema_model);
     }
+    if (schema_model.collections.get(root.name)) |found| if (!found.roots.select) return Error.UnknownCollection;
     return lowerField(allocator, root, root.name, schema_model);
 }
 

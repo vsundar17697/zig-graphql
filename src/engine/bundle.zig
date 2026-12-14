@@ -192,8 +192,11 @@ fn readingGrants(arena: Allocator, grant: Grant) ![]const Grant {
 /// These appear only where a grant states them, so other digests keep.
 fn grantText(arena: Allocator, grant: Grant) ![]const u8 {
     var value = try std.json.parseFromSliceLeaky(Value, arena, try canonical(arena, grant), .{});
-    inline for (.{ "reads", "insert_scope", "update_filter", "delete_filter" }) |name| {
+    inline for (.{ "reads", "insert_scope", "update_filter", "delete_filter", "query_root_fields" }) |name| {
         if (@field(grant, name) == null) _ = value.object.orderedRemove(name);
+    }
+    inline for (.{ "insert_backend_only", "update_backend_only", "delete_backend_only" }) |name| {
+        if (!@field(grant, name)) _ = value.object.orderedRemove(name);
     }
     return canonical(arena, value);
 }
@@ -217,7 +220,9 @@ fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const
         }
     }
     std.mem.sort([]const u8, grants.items, {}, lessString);
-    return digest(try canonical(arena, .{ .grants = grants.items, .joins = try sorted(arena, used.keys()) }));
+    const own = digest(try canonical(arena, .{ .grants = grants.items, .joins = try sorted(arena, used.keys()) }));
+    const backend = role.backend orelse return own;
+    return digest(try canonical(arena, .{ own, try policyDigest(arena, model, backend) }));
 }
 
 fn operationDigest(arena: Allocator, command: *const commands.Command) !Digest {

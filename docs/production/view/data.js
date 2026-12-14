@@ -1218,7 +1218,7 @@ const project = {
     },
     {
      "id": "G3.09",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Role permissions · B2",
      "test": "Independent grants, presets, inherited roles and row checks match across two tenants with least-privilege DB access.",
      "edge": "Write-only role, masked columns, nested exists, RLS, upsert conflicts."
@@ -2194,9 +2194,17 @@ const project = {
   {
    "date": "2026-12-13",
    "kind": "Evidence",
-   "finding": "Role permissions: `permission_compare.py` imports v2 metadata and matches it for write-only and inherited roles with cell masking, `_exists`, upserts and `hasura.user`, also as a least-privileged login with row-level security. Open: update, delete and insert filters independent of the select filter are still refused by import",
-   "lesson": "Every read of a masked table renders from a narrowed source",
+   "finding": "Role permissions: `permission_compare.py` matches v2 on 90 cases and 6 role schemas: independent select, insert, update and delete scopes, upserts, per-operation inherited writes, cell masking, write-only and backend-only writes, query root fields, nested `_exists`, two teams' callers, a least-privileged login with RLS. A unit test keeps write scopes inside each tenant schema. Deliberate stricter cases for inherited roles are in importing.md. macOS ARM64, CI not run",
+   "lesson": "Compare what v2 does before documenting a difference; three assumed ones were gaps",
    "link": "../../test/permission/permission_compare.py",
+   "id": "G3.09"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Finding",
+   "finding": "Inherited roles with one read scope took the first parent's writes even when parents disagreed. Fixed: each write is kept only when the parents that have it state it alike",
+   "lesson": "Merge permissions field by field, never by copying a parent",
+   "link": "../../src/engine/inherit.zig",
    "id": "G3.09"
   }
  ],

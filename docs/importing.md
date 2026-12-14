@@ -114,6 +114,9 @@ JSON numbers. So do the sum of a `bigint` column and the statistics of a
 Where this engine is stricter than v2, or answers what v2 cannot:
 
 - An object relationship is nullable for a role, whose row filter may hide it.
+- An inherited role whose parents read different rows returns from a write only
+  the columns its writing parents show, and offers no computed field that needs
+  the whole row.
 - Ordering by a related aggregate needs `allow_aggregates` on the target.
 - `update_many` answers one entry per update, also for one that sets nothing.
   v2 answers none when all set nothing and fails when only some do.

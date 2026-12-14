@@ -87,7 +87,7 @@ Ship REST and GraphQL on one PostgreSQL engine.
 | G3.06 | Partial | Scalar registry · A6 | Round-trip numeric, bigint, UUID, JSONB, arrays, enum, network, range, time and extension types. | DST, overflow, JS precision, null elements, missing PostGIS. |
 | G3.07 | Partial | Database logic · A7 | Run UW Flow search, tracked functions, computed fields, native queries and logical models with grants. | Volatile functions, named arguments, validation timeout, changed output type. |
 | G3.08 | Verified | Authentication · B1 | Verify JWT/JWK, webhook, anonymous and rotating admin identities across supported transports. | Unknown key, wrong audience, expired token, conflicting headers. |
-| G3.09 | Partial | Role permissions · B2 | Independent grants, presets, inherited roles and row checks match across two tenants with least-privilege DB access. | Write-only role, masked columns, nested exists, RLS, upsert conflicts. |
+| G3.09 | Verified | Role permissions · B2 | Independent grants, presets, inherited roles and row checks match across two tenants with least-privilege DB access. | Write-only role, masked columns, nested exists, RLS, upsert conflicts. |
 | G3.10 | Planned | API controls · B3 | Enforce role allowlists, introspection policy, query cost, rate and batch limits. | Alias expansion, override precedence, stale operation hash. |
 | G3.11 | Planned | Telemetry · B4 | Trace auth through SQL and response. Expose protected Prometheus metrics, OpenTelemetry, query tags and audit. | High cardinality, partial data, slow collector, dropped samples. |
 | G3.12 | Planned | Migrations and seeds · C2 | Install fresh, adopt populated DB, upgrade and restore. Verify checksums and operations. | Nontransactional DDL, long locks, old binary, partial seed. |
