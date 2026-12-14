@@ -153,6 +153,38 @@ fn transformed(a: std.mem.Allocator, template: []const u8, url: []const u8, answ
     });
 }
 
+/// What joins an answer to the tables its action relates it to.
+pub const Tables = struct { pool: *pg_gql.pg_wire.Pool, model: *const pg_gql.schema.SchemaModel };
+
+/// Fills the relationship fields `selection` asks for in `shaped`, the answer
+/// as the caller reads it, where `raw` is what the handler sent.
+pub fn join(
+    a: std.mem.Allocator,
+    io: std.Io,
+    tables: Tables,
+    session: ?engine.Session,
+    declared: *const engine.actions.Action,
+    selection: []const pg_gql.graphql_parser.Field,
+    raw: std.json.Value,
+    shaped: *std.json.Value,
+    deadline: i64,
+) !void {
+    if (!engine.action_relations.selected(declared.relationships, selection)) return;
+    const caller: ?engine.action_relations.Caller = if (session) |bound| .{ .role = bound.role, .claims = bound.claims } else null;
+    const planned = try engine.action_relations.plan(a, tables.model, caller, declared.relationships, selection, raw, shaped);
+    if (planned.len == 0) return;
+    var lease = try tables.pool.acquire(io);
+    defer lease.release(io);
+    lease.conn.deadline_ms = deadline;
+    for (planned) |joined| {
+        const row_set = try pg_gql.executor.runOverRows(a, lease.conn, joined.query, joined.model, joined.rows);
+        const rows = try pg_gql.graphql_schema.returnedRows(a, joined.model, engine.action_relations.answered, joined.selection, row_set);
+        if (rows != .array or rows.array.items.len != joined.into.len) return error.UnexpectedResultShape;
+        for (rows.array.items, joined.into) |row, into|
+            into.object.getPtr(joined.key).?.* = row.object.get(joined.key) orelse .null;
+    }
+}
+
 /// Runs one synchronous action field for `session`, the operator where null.
 pub fn action(
     a: std.mem.Allocator,
@@ -163,6 +195,7 @@ pub fn action(
     field: pg_gql.graphql_parser.Field,
     types: *const pg_gql.graphql_schema.TypeSystem,
     request_query: []const u8,
+    tables: Tables,
     deadline: i64,
 ) !Outcome {
     const definition = &declared.declared;
@@ -177,7 +210,15 @@ pub fn action(
         .refused => |refused| return .{ .refused = refused },
         .failed => return .failed,
         .answered => |answered| switch (try engine.actions.shape(a, types, declared.output, field.selection_set, answered)) {
-            .value => |value| return .{ .value = value },
+            .value => |value| {
+                var out = value;
+                join(a, io, tables, session, declared, field.selection_set, answered, &out, deadline) catch |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    std.log.warn("action {s} answer not joined trace={s}: {t}", .{ definition.name, trace, err });
+                    return .failed;
+                };
+                return .{ .value = out };
+            },
             .invalid => |why| {
                 std.log.warn("action {s} answered with the wrong shape trace={s}: {s}", .{ definition.name, trace, why });
                 return .failed;

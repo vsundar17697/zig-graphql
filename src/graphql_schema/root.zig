@@ -19,6 +19,7 @@ pub const InputField = type_system.InputField;
 pub const InputObjectTypeDef = type_system.InputObjectTypeDef;
 pub const EnumTypeDef = type_system.EnumTypeDef;
 pub const FieldArgument = type_system.FieldArgument;
+pub const collectionArguments = type_system.collectionArguments;
 pub const buildTypeSystem = type_system.build;
 pub const buildReadOnlyTypeSystem = type_system.buildReadOnly;
 pub const buildScopedTypeSystem = type_system.buildScoped;

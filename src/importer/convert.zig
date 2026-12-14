@@ -155,6 +155,7 @@ fn sameNames(value: Value, names: []const []const u8) bool {
 
 const Converter = struct {
     action_types: std.ArrayListUnmanaged(schema.metadata.ActionType) = .empty,
+    links: std.ArrayListUnmanaged(Link) = .empty,
     actions: std.ArrayListUnmanaged(schema.metadata.Action) = .empty,
     arena: Allocator,
     catalog: schema.IntrospectionRows,
@@ -284,7 +285,7 @@ const Converter = struct {
         switch (kind) {
             .scalar => {},
             .input, .object => {
-                if (kind == .object) try object.unused("relationships", "relationships from an action's output are not built yet");
+                if (kind == .object) try self.pendingLinks(&object);
                 declared.fields = try self.typedNames(&object, "fields");
             },
             .@"enum" => {
@@ -303,6 +304,90 @@ const Converter = struct {
         }
         try object.finish();
         try self.action_types.append(self.arena, declared);
+    }
+
+    /// An output type's relationship, held until the tables are known.
+    const Link = struct {
+        path: []const u8,
+        /// In `action_types`.
+        type_index: usize,
+        name: []const u8,
+        kind: @import("ndc_ir").RelationshipType,
+        schema_name: []const u8,
+        table: []const u8,
+        mapping: std.json.ObjectMap,
+    };
+
+    fn pendingLinks(self: *Converter, object: *Fields) Allocator.Error!void {
+        const list = try object.at("relationships");
+        for (try self.items(try object.take("relationships"), list), 0..) |item, index| {
+            const path = try self.print("{s}[{d}]", .{ list, index });
+            var entry = try self.fields(item, path) orelse continue;
+            const name = try entry.take("name") orelse .null;
+            const kind = try entry.take("type") orelse .null;
+            const remote = try entry.take("remote_table") orelse .null;
+            const mapping = try entry.take("field_mapping") orelse .null;
+            // There is one source, and another is refused where it is declared.
+            try entry.ignore("source", "one database per server");
+            try entry.ignore("comment", "descriptions are not published");
+            try entry.finish();
+            const named = if (remote == .string)
+                @as(@TypeOf(tableName(remote)), .{ .schema = "public", .name = remote.string })
+            else
+                tableName(remote);
+            const read = if (kind == .string) std.meta.stringToEnum(@import("ndc_ir").RelationshipType, kind.string) else null;
+            if (name != .string or read == null or named == null or mapping != .object or mapping.object.count() == 0) {
+                try self.mark(path, .blocked, "expected a name, a type, a table and a field mapping");
+                continue;
+            }
+            try self.links.append(self.arena, .{
+                .path = path,
+                .type_index = self.action_types.items.len,
+                .name = name.string,
+                .kind = read.?,
+                .schema_name = named.?.schema,
+                .table = named.?.name,
+                .mapping = mapping.object,
+            });
+        }
+    }
+
+    fn resolveLinks(self: *Converter) Allocator.Error!void {
+        for (self.links.items) |link| {
+            const declared = &self.action_types.items[link.type_index];
+            const index = self.find(link.schema_name, link.table) orelse {
+                try self.mark(link.path, .blocked, "the table is not tracked");
+                continue;
+            };
+            // v2 joins only what an action answers itself.
+            const held = for (self.action_types.items) |other| {
+                for (other.fields) |field| {
+                    if (std.mem.eql(u8, std.mem.trim(u8, field.type, "[]!"), declared.name)) break;
+                } else continue;
+                break true;
+            } else false;
+            if (held) {
+                try self.mark(link.path, .blocked, "a type another type holds cannot have relationships");
+                continue;
+            }
+            var pairs: std.ArrayListUnmanaged(schema.metadata.Metadata.ColumnPair) = .empty;
+            const sound = for (link.mapping.keys(), link.mapping.values()) |from, to| {
+                if (to != .string or !self.hasColumn(&self.tables.items[index], to.string)) break false;
+                for (declared.fields) |field| {
+                    if (std.mem.eql(u8, field.name, from)) break;
+                } else break false;
+                try pairs.append(self.arena, .{ .source = from, .target = self.apiColumn(index, to.string) });
+            } else true;
+            if (!sound) {
+                try self.mark(link.path, .blocked, "the mapping names a field or a column that is not there");
+                continue;
+            }
+            const joined = try self.arena.alloc(schema.metadata.ActionType.Relationship, declared.relationships.len + 1);
+            @memcpy(joined[0..declared.relationships.len], declared.relationships);
+            joined[declared.relationships.len] = .{ .name = link.name, .kind = link.kind, .target = self.tables.items[index].collection, .columns = pairs.items };
+            declared.relationships = joined;
+            try self.mark(link.path, .converted, "");
+        }
     }
 
     /// A list of `{name, type}`, as fields and arguments are written.
@@ -1723,6 +1808,7 @@ const Converter = struct {
         for (bundle.unread) |file| try self.mark(file, .blocked, "the file is not part of the metadata");
         try self.document(bundle.metadata);
         for (0..self.tables.items.len) |index| try self.relationships(index);
+        try self.resolveLinks();
         for (0..self.tables.items.len) |index| try self.computedFields(index);
         try self.databaseLogic();
         for (0..self.tables.items.len) |index| try self.permissions(index);

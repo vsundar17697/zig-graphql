@@ -49,6 +49,7 @@ pub const Project = struct {
 };
 
 pub const actions = @import("actions.zig");
+pub const action_relations = @import("action_relations.zig");
 pub const transform = @import("transform.zig");
 pub const action_store = @import("action_store.zig");
 pub const endpoints = @import("endpoints.zig");
@@ -155,7 +156,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     try pages.publish(arena, &model, &types, &compiled, paged);
     try identity.publish(arena, &types, &compiled, identified);
     const published: actions.Actions = if (metadata) |config|
-        try actions.publish(arena, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
+        try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions)
     else
         .{};
     return .{

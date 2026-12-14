@@ -742,7 +742,7 @@ A saved endpoint under `/api/v1/` may call an action. A handler's refusal is a
 `pg-gql import` and `convert` read v2's actions and custom types. Stored results
 in `hdb_catalog.hdb_action_log` are not copied. A
 role that only calls actions is kept, with no table. These stop the conversion:
-a transform beyond substitution, a relationship from an output type, an
+a transform beyond substitution, a relationship on a type nested in another, an
 environment template as the handler URL, a custom list of ignored headers, and
 actions across tenants.
 
@@ -802,7 +802,28 @@ substitution is left out. An added header whose value has a line break fails the
 call. As in v2, `response_transform` also rewrites a refusal, so a template that
 fits only the answer hides the handler's message.
 
-Not yet: relationships from an action's output, and OpenAPI import.
+### Relationships from an answer
+
+An `object` type that an action answers itself, alone or in lists, may lead to
+tables:
+
+```json
+{"name": "Placed", "kind": "object",
+ "fields": [{"name": "buyer_id", "type": "Int"}],
+ "relationships": [{"name": "buyer", "kind": "object", "target": "person",
+                    "columns": [{"source": "buyer_id", "target": "id"}]}]}
+```
+
+`source` is a field of the type and `target` a column of the collection. An
+`array` relationship takes the arguments a table's does, and has
+`<name>_aggregate` where the role may aggregate. A role has the field only where
+it may read the table, and its row filter and limit apply to each answer. It
+need not be able to read the joining column, nor select the field that holds the
+key. A null or absent key gives `null`, or an empty list; v2 answers `null` for
+the list, against its own type. Each selected relationship field is one query
+after the handler answers, outside the action's call.
+
+Not yet: OpenAPI import.
 
 ## Telemetry
 

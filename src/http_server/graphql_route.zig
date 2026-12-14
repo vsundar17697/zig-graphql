@@ -933,10 +933,11 @@ fn runActions(
             continue;
         };
         routes.observed.operation = declared.declared.name;
+        const tables: handler_call.Tables = .{ .pool = ctx.pool, .model = ctx.schema_model };
         const outcome: handler_call.Outcome = if (!declared.asynchronous())
-            try handler_call.action(a, io, ctx.environment, session, declared, field, types, request_query, deadline)
+            try handler_call.action(a, io, ctx.environment, session, declared, field, types, request_query, tables, deadline)
         else
-            storedAction(a, io, ctx, session, declared, field, types, writes) catch |err| blk: {
+            storedAction(a, io, ctx, session, declared, field, types, writes, tables, deadline) catch |err| blk: {
                 if (err == error.OutOfMemory) return err;
                 std.log.warn("action {s} not stored or read trace={s}: {t}", .{ declared.declared.name, pg_gql.pg_wire.trace.id(), err });
                 break :blk .failed;
@@ -960,9 +961,11 @@ fn storedAction(
     field: pg_gql.graphql_parser.Field,
     types: *const pg_gql.graphql_schema.TypeSystem,
     writes: bool,
+    tables: handler_call.Tables,
+    deadline: i64,
 ) !handler_call.Outcome {
     if (writes) return .{ .value = .{ .string = try action_delivery.submit(a, io, ctx.pool, session, declared, field) } };
-    return switch (try action_delivery.read(a, io, ctx.pool, session, declared, field, types)) {
+    return switch (try action_delivery.read(a, io, ctx.pool, session, declared, field, types, tables, deadline)) {
         .value => |value| .{ .value = value },
         .invalid => |why| blk: {
             std.log.warn("action {s} holds an answer of another shape: {s}", .{ declared.declared.name, why });

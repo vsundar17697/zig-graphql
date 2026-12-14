@@ -2470,6 +2470,14 @@ const project = {
    "lesson": "v2 silently drops a query written in a URL template and runs the response transform on refusals too; it puts values into a URL unencoded, which pg-gql does not copy.",
    "link": "../../test/mutation/transform_compare.py",
    "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Actions step 5: object, array and aggregate relationships from an action's output to tables, synchronous and asynchronous. 28 imported requests answer as v2 2.50.3 across four callers, 26 are refused by both, and a renamed table and columns are followed",
+   "lesson": "The rows a `returning` reads were already a general row source, so the join needed no new SQL. v2 returns null in a non-null list for a null key, and a pending asynchronous output as an object of nulls.",
+   "link": "../../test/mutation/relation_compare.py",
+   "id": "G5.01"
   }
  ],
  "reference": [

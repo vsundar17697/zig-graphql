@@ -378,6 +378,15 @@ test "an action converts whole, or stops the import" {
     } else return error.NoGuest;
     try std.testing.expectEqual(@as(usize, 0), guest.select.len);
 
+    const related = try std.mem.replaceOwned(u8, arena, source, "\"description\":\"d\",",
+        \\"relationships":[{"name":"mine","type":"array","source":"default","remote_table":{"schema":"public","name":"todo"},"field_mapping":{"token":"title"}}],
+    );
+    const joined = try convertText(arena, related);
+    for (joined.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    const relationship = (try schema.metadata.parse(arena, joined.metadata.?)).action_types[0].relationships[0];
+    try std.testing.expectEqualStrings("todo", relationship.target);
+    try std.testing.expectEqualStrings("title", relationship.columns[0].target);
+
     const Case = struct { []const u8, []const u8, []const u8 };
     for ([_]Case{
         .{ "\"synchronous\"", "\"later\"", "definition.kind" },
@@ -388,7 +397,9 @@ test "an action converts whole, or stops the import" {
         .{ "\"output_type\":\"Session!\",", "\"output_type\":\"Session!\",\"response_transform\":{\"version\":1,\"body\":{\"action\":\"transform\",\"template\":\"{}\"}},", "response_transform" },
         .{ "\"output_type\":\"Session!\",", "\"output_type\":\"Session!\",\"timeout\":9000,", "definition.timeout" },
         .{ "AUTH_KEY", "PGPASSWORD", "definition.headers" },
-        .{ "\"description\":\"d\",", "\"relationships\":[{\"name\":\"r\"}],", "relationships" },
+        .{ "\"description\":\"d\",", "\"relationships\":[{\"name\":\"r\"}],", "relationships[0]" },
+        .{ "\"description\":\"d\",", "\"relationships\":[{\"name\":\"r\",\"type\":\"object\",\"remote_table\":\"ghost\",\"field_mapping\":{\"token\":\"id\"}}],", "relationships[0]" },
+        .{ "\"description\":\"d\",", "\"relationships\":[{\"name\":\"r\",\"type\":\"object\",\"remote_table\":\"todo\",\"field_mapping\":{\"token\":\"ghost\"}}],", "relationships[0]" },
         .{ "\"output_type\":\"Session!\"", "\"output_type\":\"Missing!\"", "sources[0]" },
     }) |case| {
         const text = try std.mem.replaceOwned(u8, arena, source, case[0], case[1]);

@@ -31,6 +31,8 @@ pub const Error = Allocator.Error || error{
 pub const Action = struct {
     declared: Declaration,
     output: TypeRef,
+    /// Of the object it answers.
+    relationships: []const TypeDeclaration.Relationship = &.{},
 
     pub fn mutation(self: *const Action) bool {
         return self.declared.operation == .mutation;
@@ -103,6 +105,8 @@ const Publication = struct {
     arena: Allocator,
     admin: *const Types,
     declared: []const TypeDeclaration,
+    /// What the schema being added to may read; null for the operator's.
+    grants: ?*const std.StringHashMapUnmanaged(schema.metadata.SelectGrant) = null,
 
     fn declaration(self: Publication, name: []const u8) ?*const TypeDeclaration {
         for (self.declared) |*found| if (std.mem.eql(u8, found.name, name)) return found;
@@ -134,10 +138,11 @@ const Publication = struct {
                     for (fields) |field| try self.need(types, namedOf(field.type), .input);
                 },
                 .object => {
-                    const fields = try arena.alloc(graphql_schema.ObjectField, found.fields.len);
-                    for (found.fields, fields) |field, *out| out.* = .{ .name = field.name, .type = try typeRef(arena, field.type) };
-                    try types.types.put(arena, name, .{ .object = .{ .name = name, .fields = fields } });
-                    for (fields) |field| try self.need(types, namedOf(field.type), .output);
+                    var fields: std.ArrayListUnmanaged(graphql_schema.ObjectField) = .empty;
+                    for (found.fields) |field| try fields.append(arena, .{ .name = field.name, .type = try typeRef(arena, field.type) });
+                    for (found.relationships) |relationship| try self.join(types, &fields, relationship);
+                    try types.types.put(arena, name, .{ .object = .{ .name = name, .fields = fields.items } });
+                    for (found.fields) |field| try self.need(types, namedOf(try typeRef(arena, field.type)), .output);
                 },
             }
             return;
@@ -149,6 +154,67 @@ const Publication = struct {
         };
         if (existing != .scalar and existing != .enum_) return error.InvalidActionType;
         try types.types.put(arena, name, existing);
+    }
+
+    /// The fields a relationship adds, where the schema can read its table.
+    fn join(self: Publication, types: *const Types, fields: *std.ArrayListUnmanaged(graphql_schema.ObjectField), relationship: TypeDeclaration.Relationship) Error!void {
+        const arena = self.arena;
+        if (self.grants) |grants| {
+            const grant = grants.get(relationship.target) orelse return;
+            if (grant.columns.len == 0 and grant.reads == null) return;
+        }
+        const target = types.get(relationship.target) orelse return;
+        if (target != .object) return;
+        const row: TypeRef = .{ .named = relationship.target };
+        if (relationship.kind == .object)
+            return fields.append(arena, .{ .name = relationship.name, .type = row, .joined = true });
+        const rows = try typeRef(arena, try std.fmt.allocPrint(arena, "[{s}!]!", .{relationship.target}));
+        const arguments = graphql_schema.collectionArguments(arena, types, relationship.target) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.SchemaCollision;
+        try fields.append(arena, .{ .name = relationship.name, .type = rows, .arguments = arguments, .joined = true });
+        const summary = try std.fmt.allocPrint(arena, "{s}_aggregate", .{relationship.target});
+        if (types.get(summary) == null) return;
+        try fields.append(arena, .{
+            .name = try std.fmt.allocPrint(arena, "{s}_aggregate", .{relationship.name}),
+            .type = try typeRef(arena, try std.fmt.allocPrint(arena, "{s}!", .{summary})),
+            .arguments = arguments,
+            .joined = true,
+        });
+    }
+
+    /// Every relationship joins declared scalar fields to columns of a table,
+    /// on a type nothing else holds.
+    fn checkRelationships(self: Publication, model: *const schema.SchemaModel) Error!void {
+        for (self.declared) |found| {
+            for (found.fields) |field| {
+                const held = self.declaration(namedOf(try typeRef(self.arena, field.type))) orelse continue;
+                if (held.relationships.len != 0) return error.InvalidActionType;
+            }
+            if (found.relationships.len == 0) continue;
+            if (found.kind != .object) return error.InvalidActionType;
+            var names: std.StringHashMapUnmanaged(void) = .empty;
+            for (found.fields) |field| try names.put(self.arena, field.name, {});
+            for (found.relationships) |relationship| {
+                if (!isName(relationship.name) or relationship.columns.len == 0) return error.InvalidActionType;
+                if ((try names.getOrPut(self.arena, relationship.name)).found_existing) return error.InvalidActionType;
+                if (relationship.kind == .array and (try names.getOrPut(self.arena, try std.fmt.allocPrint(self.arena, "{s}_aggregate", .{relationship.name}))).found_existing)
+                    return error.InvalidActionType;
+                const target = model.collections.get(relationship.target) orelse return error.InvalidActionType;
+                const columns = model.object_types.get(target.object_type) orelse return error.InvalidActionType;
+                for (relationship.columns, 0..) |pair, index| {
+                    for (relationship.columns[0..index]) |earlier|
+                        if (std.mem.eql(u8, earlier.target, pair.target)) return error.InvalidActionType;
+                    const to = columns.fields.get(pair.target) orelse return error.InvalidActionType;
+                    if (to.array or to.computed) return error.InvalidActionType;
+                    const from = for (found.fields) |field| {
+                        if (std.mem.eql(u8, field.name, pair.source)) break try typeRef(self.arena, field.type);
+                    } else return error.InvalidActionType;
+                    const value = if (from == .non_null) from.non_null.* else from;
+                    if (value != .named) return error.InvalidActionType;
+                    if (self.declaration(value.named)) |held| if (held.kind == .object) return error.InvalidActionType;
+                }
+            }
+        }
     }
 
     fn checkTypes(self: Publication) Error!void {
@@ -234,14 +300,16 @@ fn check(declared: Declaration) Error!void {
 /// role it names. An inherited role may call what any of its parents may.
 pub fn publish(
     arena: Allocator,
+    model: *const schema.SchemaModel,
     types: *Types,
     registry: *roles_mod.Registry,
     inherited: []const schema.metadata.InheritedRole,
     declared_types: []const TypeDeclaration,
     declarations: []const Declaration,
 ) Error!Actions {
-    const publication: Publication = .{ .arena = arena, .admin = types, .declared = declared_types };
+    var publication: Publication = .{ .arena = arena, .admin = types, .declared = declared_types };
     try publication.checkTypes();
+    try publication.checkRelationships(model);
     const items = try arena.alloc(Action, declarations.len);
     for (declarations, items) |declared, *action| {
         try check(declared);
@@ -262,6 +330,8 @@ pub fn publish(
         if (declared.kind == .asynchronous and (types.types.contains(declared.name) or publication.declaration(declared.name) != null))
             return error.SchemaCollision;
         action.* = .{ .declared = declared, .output = try typeRef(arena, declared.output) };
+        if (publication.declaration(namedOf(action.output))) |answered| action.relationships = answered.relationships;
+        publication.grants = null;
         try publication.add(types, action);
         for (declared.roles) |name| if (!registry.contains(name)) return error.UnknownRole;
 
@@ -279,6 +349,7 @@ pub fn publish(
             const role = entry.value_ptr;
             for ([_]?*roles_mod.Role{ role, if (role.backend) |backend| @constCast(backend) else null }) |target| {
                 const granted = target orelse continue;
+                publication.grants = &granted.grants;
                 try publication.add(&granted.type_system, action);
                 // The handler is told who calls, as v2 tells it.
                 granted.takes_session = true;
@@ -355,12 +426,14 @@ pub fn shape(
                     if (answer != .object) return .{ .invalid = "expected an object" };
                     // Every declared field must hold, asked for or not.
                     for (object.fields) |field| {
+                        if (field.joined) continue;
                         const given = answer.object.get(field.name) orelse .null;
                         if (given == .null and field.type == .non_null)
                             return .{ .invalid = "a value that may not be null is null or missing" };
                     }
                     var out: std.json.ObjectMap = .empty;
                     if (selection == null) for (object.fields) |field| {
+                        if (field.joined) continue;
                         const given = answer.object.get(field.name) orelse .null;
                         switch (try shape(arena, types, field.type, null, given)) {
                             .value => |value| try out.put(arena, field.name, value),
@@ -375,6 +448,11 @@ pub fn shape(
                         const field = for (object.fields) |candidate| {
                             if (std.mem.eql(u8, candidate.name, child.name)) break candidate;
                         } else return .{ .invalid = "unknown field" };
+                        // Its place in the answer; the join fills it.
+                        if (field.joined) {
+                            try out.put(arena, child.responseKey(), .null);
+                            continue;
+                        }
                         const given = answer.object.get(field.name) orelse .null;
                         switch (try shape(arena, types, field.type, child.selection_set, given)) {
                             .value => |value| try out.put(arena, child.responseKey(), value),

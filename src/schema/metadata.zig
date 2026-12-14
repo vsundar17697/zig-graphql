@@ -112,8 +112,19 @@ pub const ActionType = struct {
     fields: []const Field = &.{},
     /// Of an enum.
     values: []const []const u8 = &.{},
+    /// Of an object an action answers: tables its values lead to.
+    relationships: []const ActionType.Relationship = &.{},
 
     pub const Field = struct { name: []const u8, type: []const u8 };
+
+    pub const Relationship = struct {
+        name: []const u8,
+        kind: ndc_ir.RelationshipType,
+        /// A collection.
+        target: []const u8,
+        /// From a field of this type to a column of `target`.
+        columns: []const Metadata.ColumnPair,
+    };
 };
 
 /// v2's request transform, as far as substitution goes. See `engine.transform`.

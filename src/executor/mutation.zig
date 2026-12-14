@@ -157,6 +157,24 @@ fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation
     return reads;
 }
 
+/// What `query` reads over `rows`, JSON rows of its collection: the row set a
+/// `returning` selection gets of the rows a write made.
+pub fn runOverRows(
+    a: std.mem.Allocator,
+    connection: anytype,
+    query: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    rows: []const u8,
+) Error!std.json.Value {
+    const rendered = try sql_gen.generate(a, query, schema_model);
+    const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+    for (rendered.params, params) |value, *param|
+        param.* = if (value == .written_rows) .{ .text = rows } else try toQueryParam(a, value);
+    var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_result_bytes), params);
+    defer result.deinit();
+    return ndc_ir.numbers.parse(a, try resultText(&result));
+}
+
 /// Renders every operation before the transaction opens, so a request with one
 /// invalid operation never touches the database.
 fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_result_bytes: usize, procedures: []const Procedure) Error![]const Statement {

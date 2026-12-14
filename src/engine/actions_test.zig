@@ -207,3 +207,54 @@ test "only a handler's own words reach the caller" {
     for ([_]struct { u16, []const u8 }{ .{ 500, "{\"message\":\"trace\"}" }, .{ 400, "trace" }, .{ 400, "{\"error\":1}" }, .{ 302, "{}" } }) |answer|
         try std.testing.expect(try actions.refusal(arena, answer[0], answer[1]) == null);
 }
+
+test "an output relationship joins declared fields to a table the role reads" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Join = Type.Relationship;
+    const Field = Type.Field;
+    const fields: []const Field = &.{ .{ .name = "todo_id", .type = "Int" }, .{ .name = "all", .type = "[Int!]" } };
+    const made = struct {
+        fn types(a: std.mem.Allocator, of: []const Field, joins: []const Join) ![]const Type {
+            const out = try a.dupe(Type, custom);
+            out[1] = .{ .name = "Out", .kind = .object, .fields = of, .relationships = try a.dupe(Join, joins) };
+            return out;
+        }
+    }.types;
+    const sound_join: Join = .{ .name = "todos", .kind = .array, .target = "todo", .columns = &.{.{ .source = "todo_id", .target = "id" }} };
+
+    const project = try compile(arena, try made(arena, fields, &.{sound_join}), &.{sound});
+    const out = project.roles.get("writer").?.type_system.get("Out").?.object.fields;
+    try std.testing.expectEqualStrings("todos", out[2].name);
+    try std.testing.expect(out[2].joined and out[2].arguments.len != 0);
+    // What the handler sends need not hold it.
+    const document = try graphql_parser.parse(arena, "mutation { act(in: {a: 1}) { todos { id } } }");
+    const types = &project.types;
+    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, types);
+    const field = (try graphql_schema.validateArguments(arena, coerced, types)).root_fields[0];
+    const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"todo_id\":1}", .{});
+    const shaped = try actions.shape(arena, types, project.actions.find("act").?.output, field.selection_set, answer);
+    try std.testing.expectEqualStrings("{\"todos\":null}", try std.json.Stringify.valueAlloc(arena, shaped.value, .{}));
+
+    var bad = sound_join;
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "nothing", "todo_id", "id" },
+        .{ "todo", "absent", "id" },
+        .{ "todo", "all", "id" },
+        .{ "todo", "todo_id", "absent" },
+    }) |case| {
+        bad.target = case[0];
+        bad.columns = &.{.{ .source = case[1], .target = case[2] }};
+        try std.testing.expectError(error.InvalidActionType, compile(arena, try made(arena, fields, &.{bad}), &.{sound}));
+    }
+    var named = sound_join;
+    named.name = "todo_id";
+    try std.testing.expectError(error.InvalidActionType, compile(arena, try made(arena, fields, &.{named}), &.{sound}));
+    // Only what an action answers itself is joined.
+    const holder = try std.mem.concat(arena, Type, &.{
+        try made(arena, fields, &.{sound_join}),
+        &.{.{ .name = "Holder", .kind = .object, .fields = &.{.{ .name = "out", .type = "Out" }} }},
+    });
+    try std.testing.expectError(error.InvalidActionType, compile(arena, holder, &.{sound}));
+}

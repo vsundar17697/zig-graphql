@@ -24,6 +24,8 @@ pub const ObjectField = struct {
     name: []const u8,
     type: TypeRef,
     arguments: []const FieldArgument = &.{},
+    /// Read from a table rather than given with the object.
+    joined: bool = false,
 };
 
 pub const ObjectTypeDef = struct {
@@ -576,7 +578,7 @@ fn selectColumnList(allocator: std.mem.Allocator, ts: *const TypeSystem, collect
 }
 
 /// Shared arguments for root collections, aggregate roots, and array relationships.
-fn collectionArguments(allocator: std.mem.Allocator, ts: *const TypeSystem, collection_name: []const u8) Error![]const FieldArgument {
+pub fn collectionArguments(allocator: std.mem.Allocator, ts: *const TypeSystem, collection_name: []const u8) Error![]const FieldArgument {
     const distinct_on = try selectColumnList(allocator, ts, collection_name);
     const args = try allocator.alloc(FieldArgument, if (distinct_on != null) 5 else 4);
     args[0] = .{ .name = "where", .type = named(try concatName(allocator, "{s}_bool_exp", .{collection_name})) };

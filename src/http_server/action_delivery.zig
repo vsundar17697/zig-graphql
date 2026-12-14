@@ -71,6 +71,8 @@ pub fn read(
     declared: *const engine.actions.Action,
     field: pg_gql.graphql_parser.Field,
     types: *const pg_gql.graphql_schema.TypeSystem,
+    tables: handler_call.Tables,
+    deadline: i64,
 ) !engine.actions.Judged {
     const id = field.arguments[0].value.string;
     const found = blk: {
@@ -79,12 +81,23 @@ pub fn read(
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
         break :blk try store.find(a, lease.conn, declared.declared.name, id, try owner(a, session)) orelse return .{ .value = .null };
     };
-    return engine.actions.result(a, types, declared, field.selection_set, .{
+    const output = if (found.output) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null;
+    var judged = try engine.actions.result(a, types, declared, field.selection_set, .{
         .id = found.id,
         .created_at = found.created_at,
-        .output = if (found.output) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null,
+        .output = output,
         .errors = if (found.errors) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null,
     });
+    const answered = output orelse return judged;
+    switch (judged) {
+        .invalid => {},
+        .value => |*shaped| for (field.selection_set) |child| {
+            if (!std.mem.eql(u8, child.name, "output")) continue;
+            const into = shaped.object.getPtr(child.responseKey()).?;
+            try handler_call.join(a, io, tables, session, declared, child.selection_set, answered, into, deadline);
+        },
+    }
+    return judged;
 }
 
 pub const Worker = struct {

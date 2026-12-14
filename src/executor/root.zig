@@ -18,6 +18,7 @@ pub const introspectRowsWithScope = @import("introspect.zig").introspectRowsWith
 pub const reportUnsupported = introspect_mod.reportUnsupported;
 pub const introspectTrackedLive = introspect_mod.introspectTrackedLive;
 pub const runMutation = mutation_mod.runMutation;
+pub const runOverRows = mutation_mod.runOverRows;
 pub const MutationError = mutation_mod.Error;
 pub const runMutationWith = mutation_mod.runMutationWith;
 pub const runReadOnlyWith = mutation_mod.runReadOnlyWith;
