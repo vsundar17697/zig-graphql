@@ -101,6 +101,10 @@ const create_control =
     \\  claimed_until timestamptz, output json, errors json, created_at timestamptz NOT NULL DEFAULT now());
     \\CREATE INDEX IF NOT EXISTS action_call_open ON pggql_control.action_call (action, created_at)
     \\  WHERE status IN ('pending', 'sending');
+    \\CREATE TABLE IF NOT EXISTS pggql_control.event (
+    \\  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), sequence bigint GENERATED ALWAYS AS IDENTITY,
+    \\  scope text NOT NULL, trigger_name text NOT NULL, table_schema text NOT NULL, table_name text NOT NULL,
+    \\  op text NOT NULL, old jsonb, new jsonb, session jsonb, created_at timestamptz NOT NULL DEFAULT now());
     \\CREATE OR REPLACE FUNCTION pggql_control.refuse() RETURNS trigger LANGUAGE plpgsql AS
     \\  $$ BEGIN RAISE EXCEPTION 'the project lock is immutable'; END $$;
     \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project

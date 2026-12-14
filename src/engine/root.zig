@@ -42,6 +42,8 @@ pub const Project = struct {
     actions: actions.Actions = .{},
     remotes: remotes.Remotes = .{},
     joins: joins.Joins = .empty,
+    /// What a serving database must have installed.
+    events: []const events.Trigger = &.{},
     entities: federation.Entities = .empty,
 
     /// Publishes application commands. Call once, before serving.
@@ -115,6 +117,7 @@ pub fn planPage(arena: std.mem.Allocator, model: *const schema.SchemaModel, type
 pub const tenancy = @import("tenancy.zig");
 pub const remotes = @import("remotes.zig");
 pub const joins = @import("joins.zig");
+pub const events = @import("events.zig");
 pub const federation = @import("federation.zig");
 pub const isolation = @import("isolation.zig");
 pub const bundle = @import("bundle.zig");
@@ -159,6 +162,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     }
     var compiled = try compileRoles(arena, &model, declared);
     if (metadata) |config| try controls.apply(arena, &compiled, config);
+    const captured = try events.plan(arena, &model, if (metadata) |config| config.event_triggers else &.{});
     const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
     try pages.publish(arena, &model, &types, &compiled, paged);
     try identity.publish(arena, &types, &compiled, identified);
@@ -174,6 +178,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .actions = published,
         .remotes = composed,
         .joins = joined,
+        .events = captured,
         .entities = entities,
         .pages = paged,
         .model = model,

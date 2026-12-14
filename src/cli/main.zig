@@ -72,6 +72,7 @@ const usage =
     \\       pg-gql openapi <url> [--role r] [--against <document>]
     \\       pg-gql openapi-actions <document> <base-url> <out.json> [--operations a,b]
     \\       pg-gql remote-schema <metadata> <name> [--out schema.graphql]
+    \\       pg-gql event-triggers <metadata> <catalog> <migrations dir> <version_name> [--previous <metadata>]
     \\       pg-gql request <url> <path> [--role r] [--session json]
 ;
 
@@ -144,6 +145,13 @@ const Cli = struct {
         return if (differences.len == 0) 0 else 2;
     }
 
+    /// A new file of the directory; a migration already written is never changed.
+    fn create(self: Cli, directory: []const u8, name: []const u8, data: []const u8) !void {
+        var folder = try std.Io.Dir.cwd().openDir(self.io, directory, .{});
+        defer folder.close(self.io);
+        try folder.writeFile(self.io, .{ .sub_path = name, .data = data, .flags = .{ .exclusive = true } });
+    }
+
     fn run(self: Cli, command: []const u8, args: []const []const u8, options: std.StringHashMapUnmanaged([]const u8)) !u8 {
         const eql = std.mem.eql;
         if (eql(u8, command, "remote-schema") and args.len == 2) return self.remoteSchema(args[0], args[1], options.get("out"));
@@ -173,6 +181,16 @@ const Cli = struct {
             const report = try project.tenants(self.arena, try self.read(args[0]), try self.catalog(args[1]), manifest);
             try self.print(report);
             return if (report.compatible) 0 else 2;
+        }
+        if (eql(u8, command, "event-triggers") and args.len == 4) {
+            const rows = try self.catalog(args[1]);
+            const wanted = (try self.compile(args[0], rows)).project.events;
+            const before = if (options.get("previous")) |path| (try self.compile(path, rows)).project.events else &.{};
+            if (wanted.len == 0 and before.len == 0) return error.NoEventTriggers;
+            try self.create(args[2], try std.fmt.allocPrint(self.arena, "{s}.sql", .{args[3]}), try pg_gql.engine.events.script(self.arena, wanted, before));
+            try self.create(args[2], try std.fmt.allocPrint(self.arena, "{s}.down.sql", .{args[3]}), try pg_gql.engine.events.script(self.arena, before, wanted));
+            try self.print(.{ .triggers = wanted.len, .replaces = before.len });
+            return 0;
         }
         const password = self.environment.get("PGPASSWORD") orelse "";
         if (eql(u8, command, "setup") and args.len == 2) {
@@ -466,7 +484,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls", "--previous" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

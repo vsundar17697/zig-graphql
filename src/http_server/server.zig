@@ -563,6 +563,11 @@ pub const Server = struct {
 
     /// The caller owns the result until it publishes it.
     pub fn compile(self: *Server, io: std.Io, metadata: ?[]const u8) !*pg_gql.engine.revision.Generation {
+        return self.compiled(io, metadata, true);
+    }
+
+    /// `exact` as `engine.events.verify` takes it.
+    pub fn compiled(self: *Server, io: std.Io, metadata: ?[]const u8, exact: bool) !*pg_gql.engine.revision.Generation {
         const generation = try pg_gql.engine.revision.Generation.create(self.allocator);
         errdefer generation.destroy();
         const arena = generation.arena.allocator();
@@ -572,6 +577,12 @@ pub const Server = struct {
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
         if (generation.project.actions.anyAsynchronous()) try self.admitStore(io);
+        // An event nothing captures is lost, and nothing would say so.
+        if (generation.project.events.len != 0) {
+            var lease = try self.pool.acquire(io);
+            defer lease.release(io);
+            try pg_gql.engine.events.verify(arena, lease.conn, generation.project.events, exact);
+        }
         // A cursor nobody can sign would be a page nobody can continue.
         if (generation.project.pages.len != 0 and
             std.mem.trim(u8, self.config.get("PG_GQL_CURSOR_KEYS") orelse "", ",").len == 0) return error.CursorKeyRequired;

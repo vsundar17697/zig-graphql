@@ -33,7 +33,7 @@ fn sameContracts(a: pg_gql.engine.bundle.Manifest, b: pg_gql.engine.bundle.Manif
 
 /// Recompiles the active metadata against the database as it is now.
 fn drift(server: *Server, io: std.Io, active: *Generation) Drift {
-    const candidate = server.compile(io, active.metadata) catch return .breaking;
+    const candidate = server.compiled(io, active.metadata, false) catch return .breaking;
     defer candidate.destroy();
     if (std.mem.eql(u8, &candidate.manifest.catalog, &active.manifest.catalog)) return .none;
     return if (sameContracts(candidate.manifest, active.manifest)) .additive else .breaking;

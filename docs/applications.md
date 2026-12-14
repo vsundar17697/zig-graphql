@@ -849,6 +849,37 @@ parameters, and properties that are not GraphQL names. The command exits 2 when
 an operation it was asked for made no action. References outside the document
 are not followed.
 
+## Database events
+
+```json
+"event_triggers": [{"name": "order_changed", "table": "orders",
+  "insert": {}, "update": {"columns": ["status"]}, "delete": {"payload": ["id"]}}]
+```
+
+Each listed operation records an event in `pggql_control.event`, in the
+transaction that wrote the row: through this server, another program or `psql`.
+A rolled back write records nothing, and neither does `TRUNCATE`.
+
+An update fires when a listed column's value changes, or with no list when
+anything in the row does. `payload` names the columns kept of the row; without
+it the whole row is kept, under database column names.
+
+The triggers are a migration. Generate it, review it and apply it like any
+other, after `pg-gql setup`:
+
+```bash
+zig-out/bin/pg-gql event-triggers project/metadata.json catalog.json migrations 0002_events
+zig-out/bin/pg-gql migrate tenancy.json targets.json migrations
+```
+
+When the declarations change, name the metadata they replace with
+`--previous`, so that the undo script restores it. The server does not start a
+project whose triggers are missing, disabled, edited or left over, and reports a
+lost one as `breaking` drift while it runs.
+
+Nothing delivers the events yet, and nothing removes them: watch the table's
+size.
+
 ## Remote schemas
 
 `remote_schemas` puts another GraphQL service's root fields beside the tables:

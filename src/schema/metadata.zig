@@ -215,6 +215,23 @@ pub const RemoteRelationship = struct {
     max_keys: u32 = 1000,
 };
 
+/// Changes to a table to be kept and delivered. See `engine.events`.
+pub const EventTrigger = struct {
+    name: []const u8,
+    /// The collection.
+    table: []const u8,
+    insert: ?Operation = null,
+    update: ?Operation = null,
+    delete: ?Operation = null,
+
+    pub const Operation = struct {
+        /// Of an update: fire only when one of these changes. Absent is any.
+        columns: ?[]const []const u8 = null,
+        /// What the event keeps of the row. Absent is all of it.
+        payload: ?[]const []const u8 = null,
+    };
+};
+
 /// A REST binding of one stored operation. See `engine.endpoints`.
 pub const Endpoint = struct {
     name: []const u8,
@@ -264,6 +281,7 @@ pub const Metadata = struct {
     remote_schemas: []const RemoteSchema = &.{},
     /// Fields of remote schemas on tables.
     remote_relationships: []const RemoteRelationship = &.{},
+    event_triggers: []const EventTrigger = &.{},
     /// GraphQL documents clients may name by hash. See `engine.persisted`.
     persisted: []const []const u8 = &.{},
 
