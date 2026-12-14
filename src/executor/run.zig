@@ -196,6 +196,24 @@ pub fn run(
     return .{ .arena = heap_arena, .value = .{ .array = response_array } };
 }
 
+pub const Explained = struct { sql: []const u8, plan: []const u8 };
+
+/// The statement a query becomes and how Postgres would run it, without
+/// running it. Both are allocated in `arena`.
+pub fn explain(
+    arena: std.mem.Allocator,
+    connection: *pg_wire.Connection,
+    query: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+) Error!Explained {
+    const rendered = try sql_gen.generate(arena, query, schema_model);
+    const params = try arena.alloc(pg_wire.QueryParam, rendered.params.len);
+    for (rendered.params, params) |value, *param| param.* = try toQueryParam(arena, value);
+    var found = try connection.query(try std.mem.concat(arena, u8, &.{ "EXPLAIN (FORMAT JSON) ", rendered.sql }), params);
+    defer found.deinit();
+    return .{ .sql = rendered.sql, .plan = try arena.dupe(u8, found.rows[0].columns[0].?) };
+}
+
 /// Renders `query` to SQL exactly once, prepares it server-side once (the
 /// unnamed prepared statement, parsed a single time), then executes it once
 /// per entry in `variable_sets`, resolving each `variable_ref` against that

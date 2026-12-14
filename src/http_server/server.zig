@@ -568,7 +568,7 @@ pub const Server = struct {
         return true;
     }
 
-    fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, config: ?pg_gql.schema.metadata.Metadata) !pg_gql.schema.IntrospectionRows {
+    pub fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, config: ?pg_gql.schema.metadata.Metadata) !pg_gql.schema.IntrospectionRows {
         if (self.snapshot_path.len != 0) {
             const json = try std.Io.Dir.cwd().readFileAlloc(io, self.snapshot_path, arena, .limited(pg_gql.schema.snapshot.max_bytes));
             return pg_gql.schema.snapshot.parse(arena, json);
@@ -650,7 +650,7 @@ pub const Server = struct {
     }
 
     /// The stored metadata stays logical; this tenant's tables are bound here.
-    fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8) !?pg_gql.schema.metadata.Metadata {
+    pub fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8) !?pg_gql.schema.metadata.Metadata {
         const config = if (metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
         if (!self.has_tenancy or self.tenancy.schema.len == 0) return config;
         return try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
@@ -1189,7 +1189,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
         std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations") or
         std.mem.eql(u8, target, "/openapi") or std.mem.startsWith(u8, target, "/openapi?") or
-        std.mem.eql(u8, target, "/audit") or std.mem.eql(u8, target, "/events") or std.mem.startsWith(u8, target, "/events/") or std.mem.startsWith(u8, target, "/events?")))
+        std.mem.eql(u8, target, "/audit") or std.mem.eql(u8, target, "/explain") or std.mem.eql(u8, target, "/inconsistencies") or std.mem.eql(u8, target, "/events") or std.mem.startsWith(u8, target, "/events/") or std.mem.startsWith(u8, target, "/events?")))
     {
         // A browser manages revisions only from the console an operator named.
         if (self.console_origin.len != 0) {

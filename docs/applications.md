@@ -282,6 +282,28 @@ or admitted with `"limits": {"outage": "admit"}`. The server's database role
 needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, which `pg-gql setup`
 creates ([0024](decisions/0024-one-budget-in-the-database.md)).
 
+## Managing what is served
+
+The metadata is one document. There are no per-object calls and no partial bulk:
+it applies whole or not at all
+([0028](decisions/0028-one-replacement-and-native-controls.md)).
+
+| For | Use |
+|---|---|
+| export the metadata | `pg-gql export <url> [revision]` |
+| replace it, or any bulk of changes | `pg-gql apply <url> <file> --expect <revision>` |
+| reload after the database changed | `pg-gql reload <url> --expect <revision>` |
+| what the database no longer has | `pg-gql inconsistencies <url>` |
+| the SQL and plan of a query for a caller | `pg-gql explain <url> <request.json>` |
+| saved operations | `pg-gql ops <app>`, `pg-gql call`, `GET /operations` |
+| schema changes and data scripts | `pg-gql migrate`, `seed`, `baseline`, `rollback` |
+
+An explain request is `{"query": ..., "variables": {...}, "session":
+{"x-hasura-role": "user", "x-hasura-user-id": "u1"}}`; without `session` it is
+the administrator's view. Nothing runs, and it needs the admin secret. A call to
+`/v1/metadata`, `/v1/query`, `/v2/query` or another v2 management path is
+answered 404 with what does the same here.
+
 ## Operator access
 
 The admin secret does everything. Give others only what they need on the
@@ -290,7 +312,7 @@ management listener:
 | Scope | Allows |
 |---|---|
 | `metrics` | `GET /metrics` |
-| `read` | `GET /revision`, `/operations`, `/openapi`, `/events`, `/audit`, `/schema`, `/capabilities` |
+| `read` | `GET /revision`, `/inconsistencies`, `/operations`, `/openapi`, `/events`, `/audit`, `/schema`, `/capabilities` |
 | `operate` | redelivering, invoking and pruning events |
 | `deploy` | `POST /revision` |
 

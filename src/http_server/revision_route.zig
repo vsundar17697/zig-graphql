@@ -40,6 +40,51 @@ fn drift(server: *Server, io: std.Io, active: *Generation) Drift {
     return if (sameContracts(candidate.manifest, active.manifest)) .additive else .breaking;
 }
 
+const Missing = struct { type: enum { table, column }, name: []const u8 };
+
+/// What the active metadata names that the database no longer has, and why it
+/// would not compile now.
+fn inconsistencies(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
+    if (request.head.method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
+    const active = server.revisions.pin(io);
+    defer server.revisions.unpin(io, active);
+    var arena = std.heap.ArenaAllocator.init(server.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const found: ?anyerror = if (server.compiled(io, active.metadata, false)) |candidate| none: {
+        candidate.destroy();
+        break :none null;
+    } else |err| err;
+    const rows = try server.catalog(io, a, true, try server.configured(a, active.metadata));
+    var missing: std.ArrayListUnmanaged(Missing) = .empty;
+    const model = &active.project.model;
+    var collections = model.collections.iterator();
+    while (collections.next()) |entry| {
+        const collection = entry.value_ptr.*;
+        if (collection.logical) continue;
+        const table = try std.fmt.allocPrint(a, "{s}.{s}", .{ collection.db_schema, collection.db_table });
+        for (rows.tables) |row| {
+            if (std.mem.eql(u8, row.schema_name, collection.db_schema) and std.mem.eql(u8, row.table_name, collection.db_table)) break;
+        } else {
+            try missing.append(a, .{ .type = .table, .name = table });
+            continue;
+        }
+        const object = model.object_types.get(collection.object_type) orelse continue;
+        for (object.fields.keys()) |field| {
+            const column = collection.dbColumn(field);
+            for (rows.columns) |row| {
+                if (std.mem.eql(u8, row.schema_name, collection.db_schema) and
+                    std.mem.eql(u8, row.table_name, collection.db_table) and std.mem.eql(u8, row.column_name, column)) break;
+            } else try missing.append(a, .{ .type = .column, .name = try std.fmt.allocPrint(a, "{s}.{s}", .{ table, column }) });
+        }
+    }
+    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, .{
+        .consistent = found == null and missing.items.len == 0,
+        .@"error" = if (found) |err| @as(?[]const u8, @errorName(err)) else null,
+        .missing = missing.items,
+    }, .{}), .ok);
+}
+
 fn reply(request: *std.http.Server.Request, status: std.http.Status, value: anytype) !void {
     var buffer: [512]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
@@ -148,6 +193,11 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         defer lease.release(io);
         return routes.respondJson(request, try operators.latest(a, lease.conn, scope, 200), .ok);
     }
+    if (std.mem.eql(u8, request.head.target, "/explain")) {
+        // Reading what a role is held to is the administrator's alone.
+        if (!std.mem.eql(u8, actor, "admin")) return routes.respondJson(request, "{\"error\":\"not permitted\"}", .forbidden);
+        return @import("explain_route.zig").handle(server, io, request);
+    }
     if (method == .GET) return dispatch(server, io, request);
     // Recorded before it is done, and not done where it cannot be recorded.
     const entry = record(server, io, a, scope, actor, @tagName(method), request.head.target) catch |err| {
@@ -187,6 +237,7 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
     const method = request.head.method;
     if (std.mem.startsWith(u8, request.head.target, "/events")) return @import("event_route.zig").handle(server, io, request);
     if (std.mem.eql(u8, request.head.target, "/operations")) return operations(server, io, request);
+    if (std.mem.eql(u8, request.head.target, "/inconsistencies")) return inconsistencies(server, io, request);
     if (std.mem.startsWith(u8, request.head.target, "/openapi")) return openapi(server, io, request);
     if (request.head.target.len > "/revision".len) {
         if (method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
@@ -226,13 +277,21 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
         return reply(request, .expectation_failed, .{ .@"error" = "ExpectationFailed" });
     const body = reader.readAlloc(arena.allocator(), @intCast(length)) catch
         return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
-    const Body = struct { expected: []const u8, metadata: std.json.Value, allow_breaking: bool = false };
+    const Body = struct { expected: []const u8, metadata: ?std.json.Value = null, allow_breaking: bool = false };
     const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch |err| {
         // A declaration that says one thing twice is refused as it is elsewhere.
         if (err == error.DuplicateField) return reply(request, .bad_request, .{ .@"error" = @errorName(err) });
         return routes.respondJson(request, "{\"error\":\"expected {\\\"expected\\\":revision,\\\"metadata\\\":{}}\"}", .bad_request);
     };
-    const metadata = try std.json.Stringify.valueAlloc(arena.allocator(), parsed.metadata, .{ .whitespace = .indent_1 });
+    // Naming none reloads what is active against the database as it is now.
+    const metadata = if (parsed.metadata) |given|
+        try std.json.Stringify.valueAlloc(arena.allocator(), given, .{ .whitespace = .indent_1 })
+    else reload: {
+        const active = server.revisions.pin(io);
+        defer server.revisions.unpin(io, active);
+        break :reload try arena.allocator().dupe(u8, active.metadata orelse
+            return reply(request, .conflict, .{ .@"error" = "NotFileBacked" }));
+    };
 
     var broken: []const []const u8 = &.{};
     const revision = server.activateReviewed(io, parsed.expected, metadata, parsed.allow_breaking, arena.allocator(), &broken) catch |err| switch (err) {

@@ -16,6 +16,21 @@ pub const Route = graphql_route.Route;
 pub const RouteContext = graphql_route.RouteContext;
 
 /// Paths the engine answers, or keeps for the APIs it will.
+const Legacy = struct { path: []const u8, answer: []const u8 };
+
+fn legacyCall(comptime path: []const u8, comptime use: []const u8) Legacy {
+    return .{ .path = path, .answer = "{\"error\":\"not supported\",\"use\":\"" ++ use ++ "\"}" };
+}
+
+const legacy_calls = [_]Legacy{
+    legacyCall("/v1/metadata", "GET /revision/<id> exports the metadata and POST /revision replaces it whole, on the management listener"),
+    legacyCall("/v1/query", "schema changes are migrations (pg-gql migrate); data goes through /v1/graphql"),
+    legacyCall("/v2/query", "schema changes are migrations (pg-gql migrate); data goes through /v1/graphql"),
+    legacyCall("/v1/graphql/explain", "POST /explain on the management listener"),
+    legacyCall("/v1/version", "GET /capabilities on the management listener"),
+    legacyCall("/v1alpha1/config", "GET /capabilities on the management listener"),
+};
+
 const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision", "/operations", "/openapi" };
 const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1", "/api/rest" };
 
@@ -206,6 +221,10 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (ctx.surface == .management) observed.route = .management;
     if (ctx.surface == .public and api) observed.route = if (rest) .rest else .graphql;
     if (bound) |published| observed.operation = published.command.name;
+    // A script written for v2 is told what does that here.
+    for (legacy_calls) |call| {
+        if (std.mem.eql(u8, path, call.path)) return respondJson(request, call.answer, .not_found);
+    }
     // Connector and telemetry routes exist only on the management listener,
     // and application traffic only on the public one.
     if ((ctx.surface == .public) != api) {

@@ -66,6 +66,9 @@ const usage =
     \\       pg-gql ops <app>
     \\       pg-gql call <app> <operation> [--args json] [--role r] [--session json]
     \\       pg-gql status|export <url> [revision]
+    \\       pg-gql inconsistencies <url>
+    \\       pg-gql explain <url> <request.json>
+    \\       pg-gql reload <url> --expect <revision> [--allow-breaking]
     \\       pg-gql apply <url> <metadata> --expect <revision> [--allow-breaking]
     \\       pg-gql revert <url> <revision> --expect <revision>
     \\       pg-gql route <url> <route.json> --expect <revision>
@@ -284,7 +287,16 @@ const Cli = struct {
             const revision = if (args.len == 2) args[1] else try server.current();
             return self.answer(try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", revision }), null));
         }
+        if (eql(u8, command, "inconsistencies") and args.len == 1)
+            return self.answer(try (try self.remote(args[0])).send("/inconsistencies", null));
+        if (eql(u8, command, "explain") and args.len == 2)
+            return self.answer(try (try self.remote(args[0])).send("/explain", try self.read(args[1])));
         const expected = options.get("expect");
+        if (eql(u8, command, "reload") and args.len == 1 and expected != null) {
+            const server = try self.remote(args[0]);
+            const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected.?, .allow_breaking = options.contains("allow-breaking") }, .{});
+            return self.answer(try server.send("/revision", payload));
+        }
         if (eql(u8, command, "apply") and args.len == 2 and expected != null)
             return self.answer(try (try self.remote(args[0])).publish(expected.?, try self.read(args[1]), options.contains("allow-breaking")));
         if (eql(u8, command, "revert") and args.len == 2 and expected != null) {
