@@ -201,7 +201,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     if (method == .GET) return dispatch(server, io, request);
     // Recorded before it is done, and not done where it cannot be recorded.
     const entry = record(server, io, a, scope, actor, @tagName(method), request.head.target) catch |err| {
-        std.log.err("management change refused: it cannot be recorded ({t}). The database role needs: " ++
+        std.log.err("management change refused: it cannot be recorded ({t}). Run `pg-gql setup`; the database role needs: " ++
             "GRANT SELECT, INSERT, UPDATE ON pggql_control.admin_audit", .{err});
         return routes.respondJson(request, "{\"error\":\"the change cannot be recorded\"}", .service_unavailable);
     };
