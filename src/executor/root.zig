@@ -23,6 +23,7 @@ pub const runOverRows = mutation_mod.runOverRows;
 pub const MutationError = mutation_mod.Error;
 pub const runMutationWith = mutation_mod.runMutationWith;
 pub const runReadOnlyWith = mutation_mod.runReadOnlyWith;
+pub const placed = mutation_mod.placed;
 pub const monotonicMs = @import("pg_wire").monotonicMs;
 pub const writeInTransaction = mutation_mod.writeInTransaction;
 pub const runInTransaction = run_mod.runInTransaction;

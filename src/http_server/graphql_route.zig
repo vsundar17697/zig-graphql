@@ -351,6 +351,8 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             if ((try engine.joins.rewrite(a, inputs, &ctx.joins, resolved.unset_variables, root, resolved.root_fields)).uses.len != 0)
                 return respondCodedError(reply, a, refused, "validation-failed", "a remote join is not answered beneath an action");
         }
+        if (resolved.operation_type == .mutation) stillPlaced(work.io, ctx, work.deadline) catch |err|
+            return respondCodedError(reply, a, refused, "unexpected", try std.fmt.allocPrint(a, "mutation failed: {t}", .{err}));
         return switch (try runActions(a, work.io, ctx, resolved, query_text, session, work.deadline)) {
             .none => unreachable,
             .mixed => respondCodedError(reply, a, refused, "validation-failed", "an operation with an action can select only actions"),
@@ -379,6 +381,8 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         if (routes.idempotency_key != null or routes.invalid_key)
             return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover remote schemas");
         routes.observed.write = true;
+        stillPlaced(work.io, ctx, work.deadline) catch |err|
+            return respondCodedError(reply, a, refused, "unexpected", try std.fmt.allocPrint(a, "mutation failed: {t}", .{err}));
         const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
         const answered = remote_forward.run(a, work.io, ctx.environment, &ctx.remotes, .mutation, resolved.root_fields, resolved.unset_variables, types, session, work.deadline) catch |err| switch (err) {
             error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
@@ -1260,6 +1264,17 @@ fn runActions(
         }
     }
     return .{ .data = data };
+}
+
+fn stillPlaced(io: std.Io, ctx: *const ServerContext, deadline: i64) !void {
+    if (ctx.schema_model.fence == null) return;
+    var lease = try ctx.pool.acquire(io);
+    defer lease.release(io);
+    lease.conn.deadline_ms = deadline;
+    pg_gql.executor.placed(lease.conn, ctx.schema_model) catch |err| {
+        lease.markBrokenUnless(err);
+        return err;
+    };
 }
 
 /// The mutation of an asynchronous action stores a call; its query reads one.

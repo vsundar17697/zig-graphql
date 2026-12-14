@@ -31,4 +31,5 @@ needs synchronous replication; with asynchronous replication a promotion can
 lose commits and their receipts together, and a retry then runs again.
 
 The placement check covers writes through the server, not reads, and not the C
-ABI, which has no epoch.
+ABI, which has no epoch. An action handler or remote mutation is checked before
+the call, so a move during the call does not recall it.

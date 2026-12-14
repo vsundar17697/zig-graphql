@@ -442,6 +442,15 @@ fn checkPlacement(connection: anytype, schema_model: *const schema.SchemaModel) 
     if (result.rows.len != 1 or !std.mem.eql(u8, result.rows[0].columns[0] orelse "f", "t")) return error.StalePlacement;
 }
 
+/// Asked before a mutation that leaves the database, to a handler or a remote
+/// service. A call cannot be held to the transaction, so this refuses a server
+/// already behind and no more.
+pub fn placed(connection: anytype, schema_model: *const schema.SchemaModel) Error!void {
+    try connection.begin();
+    defer rollbackQuietly(connection);
+    try checkPlacement(connection, schema_model);
+}
+
 /// A failed rollback keeps the original error; the connection is then not
 /// idle and the pool discards it.
 fn rollbackQuietly(connection: anytype) void {

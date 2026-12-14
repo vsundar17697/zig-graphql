@@ -231,6 +231,14 @@ def main():
         operator(f"/events/{waiting}/redeliver", {}, status=404)
         operator("/events/invoke", {"trigger": "added", "payload": 1}, status=409)
         assert operator("/events/prune", {"older_than_seconds": 0, "status": ["pending", "delivered"]}) == {"removed": 0}
+        # Nor does it call a handler.
+        before = len(sent("/handler"))
+        try:
+            ask("north", "mutation { touch { ok } }")
+            raise AssertionError("a stale instance called the handler")
+        except AssertionError as error:
+            assert "StalePlacement" in str(error), error
+        assert len(sent("/handler")) == before
         cli("setup", manifest("", north, south), targets, fails="StalePlacement")
         stop()
         ask, operator, stop = serve(manifest("north", moved, south))
