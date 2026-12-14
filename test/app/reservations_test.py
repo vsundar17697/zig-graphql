@@ -656,6 +656,88 @@ def check_promotion(binary, stock, changed, log):
             psql("pggql", "-c", f"DROP DATABASE {database} WITH (FORCE)")
 
 
+def check_replicas(binary, log):
+    """G6.09: one command has one effect whichever replica hears it, and access
+    taken back or given again reaches both."""
+    database = f"{DATABASE}_replicas"
+    processes = []
+    try:
+        deploy(database)
+        psql(database, "-c", "INSERT INTO seat VALUES (1, 5), (2, 5)")
+        replicas = []
+        for name in ("first", "second"):
+            metadata = os.path.join(SCRATCH, f"replica-{name}.json")
+            shutil.copy(APP / "project/metadata.json", metadata)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                management = listener.getsockname()[1]
+            process, port = serve(binary, log, PG_GQL_DB_NAME=database, PG_GQL_METADATA_FILE=metadata,
+                                  PG_GQL_MANAGEMENT_PORT=str(management), PG_GQL_SYNC_SECONDS="1")
+            processes.append(process)
+            replicas.append((port, management))
+        (a, manage_a), (b, manage_b) = replicas
+
+        def manage(port, path, body=None):
+            request = Request(f"http://127.0.0.1:{port}{path}", None if body is None else json.dumps(body).encode(),
+                              {"x-hasura-admin-secret": SECRET, "content-type": "application/json"})
+            with urlopen(request, timeout=20) as response:
+                return json.load(response)
+
+        def both():
+            return [manage(port, "/revision") for port in (manage_a, manage_b)]
+
+        def follow(revision):
+            deadline = time.monotonic() + 20
+            while [status["revision"] for status in both()] != [revision, revision]:
+                assert time.monotonic() < deadline, both()
+                time.sleep(0.2)
+
+        def availability(port):
+            return graphql(port, "{ seat(order_by: {seat_id: asc}) { available } }", role="viewer")
+
+        def made():
+            return psql(database, "-c", "SELECT count(*) FROM reservation")
+
+        path, body = "/api/v1/reservations", {"seat_id": 1, "quantity": 1}
+        first = rest(a, "POST", path, body, key="across-1")[::2]
+        assert first[0] == 201 and rest(b, "POST", path, body, key="across-1")[::2] == first and made() == "1", first
+        assert rest(b, "POST", path, {"seat_id": 2, "quantity": 1}, key="across-1")[0] == 409
+        # Sent to both at once, as a client that gave up on one does.
+        answers = []
+        senders = [threading.Thread(target=lambda port=port: answers.append(rest(port, "POST", path, body, key="across-2")[::2]))
+                   for port in (a, b)]
+        for sender in senders:
+            sender.start()
+        for sender in senders:
+            sender.join(timeout=30)
+        assert len(answers) == 2 and answers[0] == answers[1] and answers[0][0] == 201 and made() == "2", answers
+
+        # One revision, one description of it.
+        status_a, status_b = both()
+        assert status_a["openapi"] == status_b["openapi"] and status_a["revision"] == status_b["revision"]
+        original = json.loads(open(os.path.join(SCRATCH, "replica-first.json")).read())
+        narrowed = json.loads(json.dumps(original))
+        narrowed["roles"][1]["select"][0]["columns"] = ["seat_id"]
+        applied = manage(manage_a, "/revision", {"expected": status_a["revision"], "metadata": narrowed, "allow_breaking": True})
+        follow(applied["revision"])
+        assert availability(b).get("errors") and availability(a).get("errors"), availability(b)
+        described = [status["openapi"] for status in both()]
+        assert described[0] == described[1]
+        # A late retry under the newer revision still finds the first commit.
+        assert rest(b, "POST", path, body, key="across-1")[::2] == first and made() == "2"
+
+        # Rolled back from the other replica, both serve the earlier revision.
+        manage(manage_b, "/revision", {"expected": applied["revision"], "metadata": original, "allow_breaking": True})
+        follow(status_a["revision"])
+        assert availability(a)["data"]["seat"] == [{"available": 3}, {"available": 5}], availability(a)
+        assert [status["openapi"] for status in both()] == [status_a["openapi"]] * 2
+    finally:
+        for process in processes:
+            process.terminate()
+            process.wait(timeout=10)
+        psql("pggql", "-c", f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
+
+
 def check_receipt_grant(binary):
     """A role that cannot keep receipts does not serve commands."""
     role = f"pggql_bare_{os.getpid()}"
@@ -701,6 +783,7 @@ def main():
                     native.terminate()
                     native.wait(timeout=5)
                 check_promotion(binary, stock, changed, log)
+                check_replicas(binary, log)
                 sql("INSERT INTO seat VALUES (4, 1)")
                 assert "errors" not in graphql(single_port, f"mutation {{ {reserve(4)} }}")
             finally:
