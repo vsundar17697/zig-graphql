@@ -78,6 +78,14 @@ pub fn setup(arena: Allocator, manifest_json: []const u8, databases_json: []cons
     var outcomes: std.ArrayListUnmanaged(Outcome) = .empty;
     for (project.connections.keys(), project.connections.values()) |target, connection| {
         try outcomes.append(arena, .{ .target = target, .schema = "", .locked = try isolation.lock(arena, connection, project.record(target)) });
+        // Shared rows keep tenants apart by row, which is not served yet.
+        if (project.manifest.isolation.? == .shared) continue;
+        var placements: std.ArrayListUnmanaged(isolation.Placement) = .empty;
+        for (project.manifest.tenants) |tenant| {
+            if (!std.mem.eql(u8, tenant.target, target)) continue;
+            try placements.append(arena, .{ .scope = tenant.schema, .tenant = tenant.id, .epoch = tenant.epoch, .ready = tenant.state == .ready });
+        }
+        try isolation.place(arena, connection, placements.items);
     }
     return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes.items };
 }

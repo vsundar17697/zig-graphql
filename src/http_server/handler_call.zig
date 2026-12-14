@@ -11,11 +11,19 @@ const Declared = pg_gql.schema.metadata.Validation.Header;
 /// A larger answer from a handler is a failed call.
 const max_answer = 4 * 1024 * 1024;
 
-/// Where `value_from_env` reads; null reads the process environment.
-pub const Environment = ?*const std.StringArrayHashMapUnmanaged([]const u8);
+/// What a deployment adds to its calls.
+pub const Environment = struct {
+    /// Where `value_from_env` reads; null reads the process environment.
+    variables: ?*const std.StringArrayHashMapUnmanaged([]const u8) = null,
+    /// The tenant this process serves, which every call names. Empty without.
+    tenant: []const u8 = "",
+};
+
+/// Set by the server alone on a call it makes for a tenant.
+pub const tenant_header = "x-pggql-tenant";
 
 fn environmentValue(a: std.mem.Allocator, environment: Environment, name: []const u8) ?[]const u8 {
-    if (environment) |map| return map.get(name);
+    if (environment.variables) |map| return map.get(name);
     const terminated = a.dupeSentinel(u8, name, 0) catch return null;
     return std.mem.span(std.c.getenv(terminated) orelse return null);
 }
@@ -39,11 +47,17 @@ pub fn clientHeaders(a: std.mem.Allocator) ![]const std.http.Header {
 pub fn headers(a: std.mem.Allocator, environment: Environment, declared: []const Declared, from_client: []const std.http.Header) !?[]const std.http.Header {
     var out: std.ArrayListUnmanaged(std.http.Header) = .empty;
     try out.append(a, .{ .name = "content-type", .value = "application/json" });
+    if (environment.tenant.len != 0) try out.append(a, .{ .name = tenant_header, .value = environment.tenant });
     for (declared) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, tenant_header)) continue;
         const value = header.value orelse environmentValue(a, environment, header.value_from_env.?) orelse return null;
         try out.append(a, .{ .name = header.name, .value = value });
     }
     client: for (from_client) |header| {
+        // A caller may not name a tenant, nor, where there are tenants, say
+        // anything about itself that a receiver would take for this server's word.
+        if (std.ascii.eqlIgnoreCase(header.name, tenant_header)) continue;
+        if (environment.tenant.len != 0 and std.ascii.startsWithIgnoreCase(header.name, "x-hasura-")) continue;
         for (out.items) |set| if (std.ascii.eqlIgnoreCase(set.name, header.name)) continue :client;
         try out.append(a, header);
     }

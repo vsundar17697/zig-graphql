@@ -59,8 +59,8 @@ pub const ServerContext = struct {
     cursor_seconds: u32 = 24 * 60 * 60,
     /// Set for a loopback-bound management listener.
     open_metrics: bool = false,
-    /// Where `value_from_env` is read; null reads the process environment.
-    environment: ?*const std.StringArrayHashMapUnmanaged([]const u8) = null,
+    /// What calls to other services are made with.
+    environment: @import("handler_call.zig").Environment = .{},
 };
 
 const Session = engine.Session;

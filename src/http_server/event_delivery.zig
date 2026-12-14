@@ -35,6 +35,8 @@ pub const Worker = struct {
     pool: *pg_gql.pg_wire.Pool,
     revisions: *engine.revision.Active,
     environment: handler_call.Environment,
+    /// The placement the served tenant was given here.
+    epoch: u64 = 0,
     stopping: *const std.atomic.Value(bool),
     in_flight: std.atomic.Value(u32) = .init(0),
     failures: u32 = 0,
@@ -107,11 +109,12 @@ pub const Worker = struct {
             var lease = try self.pool.acquire(io);
             defer lease.release(io);
             lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
-            if (sweep) try store.recover(a, lease.conn, source);
+            const holder: store.Served = .{ .schemas = "[]", .tenant = self.environment.tenant, .epoch = self.epoch };
+            if (sweep) try store.recover(a, lease.conn, source, holder);
             const mine = try self.counter(declared.name);
             const room = @min(max_in_flight - self.in_flight.load(.acquire), max_per_trigger -| mine.load(.acquire));
             if (room == 0) continue;
-            const claimed = try store.claim(a, lease.conn, source, declared.timeout_seconds + lease_margin, room);
+            const claimed = try store.claim(a, lease.conn, source, holder, declared.timeout_seconds + lease_margin, room);
             taken += claimed.len;
             for (claimed) |event| {
                 const job = Job.create(self.allocator, subscription.*, event, mine) catch |err| {
@@ -176,6 +179,7 @@ pub const Worker = struct {
             .http_status = if (answer) |value| @backingInt(value.status) else null,
             .response = if (answer) |value| try kept(a, value.body) else why,
             .status = .@"error",
+            .url = declared.url.?,
         };
         const attempts = job.event.tries + 1;
         if (answer != null and record.http_status.? >= 200 and record.http_status.? < 300) {

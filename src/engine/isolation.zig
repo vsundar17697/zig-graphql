@@ -106,18 +106,42 @@ const create_control =
     \\  scope text NOT NULL, trigger_name text NOT NULL, table_schema text NOT NULL, table_name text NOT NULL,
     \\  op text NOT NULL, old jsonb, new jsonb, session jsonb, created_at timestamptz NOT NULL DEFAULT now(),
     \\  status text NOT NULL DEFAULT 'pending', tries integer NOT NULL DEFAULT 0, lost integer NOT NULL DEFAULT 0,
-    \\  due_at timestamptz NOT NULL DEFAULT now(), lease uuid, claimed_until timestamptz);
+    \\  due_at timestamptz NOT NULL DEFAULT now(), lease uuid, claimed_until timestamptz, tenant text);
     \\ALTER TABLE pggql_control.event
     \\  ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'pending', ADD COLUMN IF NOT EXISTS tries integer NOT NULL DEFAULT 0,
     \\  ADD COLUMN IF NOT EXISTS lost integer NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS due_at timestamptz NOT NULL DEFAULT now(),
-    \\  ADD COLUMN IF NOT EXISTS lease uuid, ADD COLUMN IF NOT EXISTS claimed_until timestamptz;
+    \\  ADD COLUMN IF NOT EXISTS lease uuid, ADD COLUMN IF NOT EXISTS claimed_until timestamptz,
+    \\  ADD COLUMN IF NOT EXISTS tenant text;
     \\CREATE INDEX IF NOT EXISTS event_open ON pggql_control.event (trigger_name, due_at, sequence)
     \\  WHERE status IN ('pending', 'sending');
     \\CREATE TABLE IF NOT EXISTS pggql_control.event_invocation (
     \\  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     \\  event_id uuid NOT NULL REFERENCES pggql_control.event ON DELETE CASCADE,
-    \\  at timestamptz NOT NULL DEFAULT now(), http_status integer, response text);
+    \\  at timestamptz NOT NULL DEFAULT now(), http_status integer, response text, url text);
+    \\ALTER TABLE pggql_control.event_invocation ADD COLUMN IF NOT EXISTS url text;
     \\CREATE INDEX IF NOT EXISTS event_invocation_of ON pggql_control.event_invocation (event_id, id);
+    \\CREATE TABLE IF NOT EXISTS pggql_control.placement (
+    \\  scope text PRIMARY KEY, tenant text NOT NULL, epoch bigint NOT NULL, state text NOT NULL);
+    \\CREATE OR REPLACE FUNCTION pggql_control.serves(text, text, bigint) RETURNS boolean
+    \\  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
+    \\  $$ SELECT EXISTS (SELECT 1 FROM pggql_control.placement p
+    \\    WHERE p.scope IN ($1, '') AND p.tenant = $2 AND p.epoch = $3 AND p.state = 'ready') $$;
+    \\CREATE OR REPLACE FUNCTION pggql_control.stamp() RETURNS trigger
+    \\  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
+    \\  $$ BEGIN
+    \\    NEW.tenant := (SELECT p.tenant FROM pggql_control.placement p WHERE p.scope IN (NEW.scope, '') LIMIT 1);
+    \\    RETURN NEW;
+    \\  END $$;
+    \\CREATE OR REPLACE TRIGGER stamp BEFORE INSERT ON pggql_control.event
+    \\  FOR EACH ROW EXECUTE FUNCTION pggql_control.stamp();
+    \\ALTER TABLE pggql_control.event ENABLE ROW LEVEL SECURITY;
+    \\DROP POLICY IF EXISTS scoped ON pggql_control.event;
+    \\CREATE POLICY scoped ON pggql_control.event
+    \\  USING (pg_catalog.has_schema_privilege(pg_catalog.to_regnamespace(pg_catalog.quote_ident(scope))::oid, 'USAGE'));
+    \\ALTER TABLE pggql_control.event_invocation ENABLE ROW LEVEL SECURITY;
+    \\DROP POLICY IF EXISTS scoped ON pggql_control.event_invocation;
+    \\CREATE POLICY scoped ON pggql_control.event_invocation
+    \\  USING (EXISTS (SELECT 1 FROM pggql_control.event e WHERE e.id = event_id));
     \\CREATE OR REPLACE FUNCTION pggql_control.refuse() RETURNS trigger LANGUAGE plpgsql AS
     \\  $$ BEGIN RAISE EXCEPTION 'the project lock is immutable'; END $$;
     \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project
@@ -144,6 +168,45 @@ pub fn lock(arena: std.mem.Allocator, connection: *Connection, wanted: Record) !
     try run(connection, "INSERT INTO " ++ control_schema ++ ".project (id, isolation, target) VALUES ($1, $2, $3)", &.{ text(wanted.project), text(@tagName(wanted.model)), text(wanted.target) });
     try connection.commit();
     return true;
+}
+
+/// Where setup says one tenant of a database is, and since when.
+pub const Placement = struct {
+    /// The tenant's schema; empty where the database is the tenant's own.
+    scope: []const u8,
+    tenant: []const u8,
+    epoch: u64,
+    ready: bool,
+};
+
+/// Records every tenant of this database. A tenant no longer listed is removed,
+/// and what it still had to send is never sent; an epoch never goes back.
+pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []const Placement) !void {
+    try exclude(connection);
+    defer release(connection);
+    try connection.begin();
+    errdefer connection.rollback() catch {};
+    var listed: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (placements) |placement| {
+        try listed.append(arena, placement.scope);
+        var written = try connection.query("INSERT INTO pggql_control.placement AS p (scope, tenant, epoch, state) " ++
+            "VALUES ($1, $2, $3::bigint, $4) ON CONFLICT (scope) DO UPDATE SET tenant = excluded.tenant, epoch = excluded.epoch, " ++
+            "state = excluded.state WHERE p.tenant <> excluded.tenant OR p.epoch <= excluded.epoch RETURNING 1", &.{
+            text(placement.scope),                                          text(placement.tenant),
+            text(try std.fmt.allocPrint(arena, "{d}", .{placement.epoch})), text(if (placement.ready) "ready" else "disabled"),
+        });
+        defer written.deinit();
+        if (written.rows.len == 0) return error.StalePlacement;
+    }
+    try run(connection, "UPDATE pggql_control.placement SET state = 'removed' WHERE state <> 'removed' AND scope NOT IN " ++
+        "(SELECT pg_catalog.jsonb_array_elements_text($1::jsonb))", &.{
+        text(try std.json.Stringify.valueAlloc(arena, listed.items, .{})),
+    });
+    try run(connection, "WITH gone AS (UPDATE pggql_control.event e SET status = 'error', lease = NULL, claimed_until = NULL " ++
+        "WHERE e.status IN ('pending', 'sending') AND e.tenant IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pggql_control.placement p " ++
+        "WHERE p.scope IN (e.scope, '') AND p.tenant = e.tenant AND p.state <> 'removed') RETURNING e.id) " ++
+        "INSERT INTO pggql_control.event_invocation (event_id, response) SELECT id, 'the tenant was removed' FROM gone", &.{});
+    try connection.commit();
 }
 
 /// Whether the connected role may keep the receipts that typed commands need.

@@ -402,7 +402,7 @@ pub const Server = struct {
             .routes = app.routes,
             .tenancy = if (tenancy != null) &self.tenancy else null,
             .graphql = app.graphql,
-            .environment = app.environment,
+            .environment = .{ .variables = app.environment, .tenant = if (self.has_tenancy) self.tenancy.tenant else "" },
             .jwt = jwt,
             .auth_hook = hook,
             .cors_origins = cors_origins,
@@ -906,7 +906,7 @@ fn deliveryWorker(self: *Server) void {
         .allocator = self.allocator,
         .pool = &self.pool,
         .revisions = &self.revisions,
-        .environment = self.config.environment,
+        .environment = self.context.environment,
         .stopping = &self.stopping,
     };
     worker.run(threaded.io());
@@ -919,7 +919,8 @@ fn eventWorker(self: *Server) void {
         .allocator = self.allocator,
         .pool = &self.pool,
         .revisions = &self.revisions,
-        .environment = self.config.environment,
+        .environment = self.context.environment,
+        .epoch = if (self.has_tenancy) self.tenancy.epoch else 0,
         .stopping = &self.stopping,
     };
     worker.run(threaded.io());

@@ -66,7 +66,11 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     for (subscriptions) |subscription| {
         if (subscription.schema.len != 0) try declared_schemas.append(a, subscription.schema);
     }
-    const schemas = try std.json.Stringify.valueAlloc(a, declared_schemas.items, .{});
+    const holder: store.Served = .{
+        .schemas = try std.json.Stringify.valueAlloc(a, declared_schemas.items, .{}),
+        .tenant = if (server.has_tenancy) server.tenancy.tenant else "",
+        .epoch = if (server.has_tenancy) server.tenancy.epoch else 0,
+    };
 
     const target = request.head.target;
     const query = std.mem.indexOfScalar(u8, target, '?');
@@ -134,24 +138,25 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     defer lease.release(io);
     lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
     switch (action) {
-        .list => return routes.respondJson(request, try store.list(a, lease.conn, schemas, filter), .ok),
+        .list => return routes.respondJson(request, try store.list(a, lease.conn, holder, filter), .ok),
         .find => |id| {
-            const found = try store.find(a, lease.conn, schemas, id) orelse return failed(a, request, .not_found, "no such event");
+            const found = try store.find(a, lease.conn, holder, id) orelse return failed(a, request, .not_found, "no such event");
             return routes.respondJson(request, found, .ok);
         },
         .redeliver => |id| {
-            if (try store.redeliver(a, lease.conn, schemas, id)) return reply(a, request, .ok, .{ .redelivering = true });
-            if (try store.find(a, lease.conn, schemas, id) == null) return failed(a, request, .not_found, "no such event");
+            if (try store.redeliver(a, lease.conn, holder, id)) return reply(a, request, .ok, .{ .redelivering = true });
+            if (try store.find(a, lease.conn, holder, id) == null) return failed(a, request, .not_found, "no such event");
             return failed(a, request, .conflict, "the event is being sent");
         },
         .invoke => |invocation| {
             const payload = try std.json.Stringify.valueAlloc(a, invocation.payload, .{});
-            const id = try store.invoke(a, lease.conn, source.?, payload) orelse return failed(a, request, .conflict, "the trigger's table is gone");
+            const id = try store.invoke(a, lease.conn, source.?, holder, payload) orelse
+                return failed(a, request, .conflict, "the trigger's table is gone, or the tenant is not placed here");
             return reply(a, request, .ok, .{ .event_id = id });
         },
         .prune => |pruning| {
             const statuses = try std.json.Stringify.valueAlloc(a, pruning.status, .{});
-            const removed = try store.prune(a, lease.conn, schemas, .{
+            const removed = try store.prune(a, lease.conn, holder, .{
                 .older_than_seconds = pruning.older_than_seconds,
                 .statuses = statuses,
                 .trigger = pruning.trigger,

@@ -907,6 +907,11 @@ On the management listener, with the admin secret:
 | `POST /events/invoke` `{"trigger": ..., "payload": ...}` | Sends a payload of your own, for a `manual` trigger |
 | `POST /events/prune` `{"older_than_seconds": 604800}` | Removes old delivered and failed events; `"status": ["pending"]` drops a backlog |
 
+With tenants, run `pg-gql setup` after any change of tenants or epochs: an
+instance sends only the events of the tenant the database places with it, and
+every call it makes names that tenant in `x-pggql-tenant`
+([0023](decisions/0023-effects-keep-their-tenant.md)).
+
 Nothing removes events by itself. Call `prune` from your scheduler, and watch
 the backlog: a trigger with no `url` only grows.
 
