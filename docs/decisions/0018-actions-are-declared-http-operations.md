@@ -1,6 +1,6 @@
 # 0018: Actions are declared HTTP operations
 
-Status: accepted for G5.01. Steps 1 to 5 implemented.
+Status: accepted for G5.01. All six steps implemented.
 
 ## Context
 
@@ -49,6 +49,10 @@ functions. A template URL keeps the declared host: it starts with `$base_url`,
 and substitutions are percent-encoded, where v2 puts them in as they are. v2
 drops a query written in a URL template, so the importer does too and a native
 declaration may not have one.
+
+**OpenAPI.** A command writes declarations to be reviewed and committed, rather
+than the server reading a document at start: the contract an application serves
+then changes only when its metadata does, and no role or credential is inferred.
 
 **Output relationships.** The handler's rows are read as rows of the joined
 table through the path a mutation's `returning` takes, so one planner applies

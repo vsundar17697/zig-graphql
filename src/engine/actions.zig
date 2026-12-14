@@ -200,6 +200,8 @@ const Publication = struct {
                 if (relationship.kind == .array and (try names.getOrPut(self.arena, try std.fmt.allocPrint(self.arena, "{s}_aggregate", .{relationship.name}))).found_existing)
                     return error.InvalidActionType;
                 const target = model.collections.get(relationship.target) orelse return error.InvalidActionType;
+                // The rows are read as the table's own type.
+                if (target.logical) return error.InvalidActionType;
                 const columns = model.object_types.get(target.object_type) orelse return error.InvalidActionType;
                 for (relationship.columns, 0..) |pair, index| {
                     for (relationship.columns[0..index]) |earlier|

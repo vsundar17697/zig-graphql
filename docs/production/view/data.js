@@ -2478,6 +2478,14 @@ const project = {
    "lesson": "The rows a `returning` reads were already a general row source, so the join needed no new SQL. v2 returns null in a non-null list for a null key, and a pending asynchronous output as an object of nulls.",
    "link": "../../test/mutation/relation_compare.py",
    "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Actions step 6: `openapi-actions` writes declarations and types for an OpenAPI 3 document; its output serves with only a role and a credential added, and the service receives what the document describes. Review of G5.01 then refused logical-model join targets and path values that would collapse or climb a URL",
+   "lesson": "A required property that is no GraphQL name, or a body that is not JSON, cannot be said and is skipped by name.",
+   "link": "../../test/cli/openapi_actions_e2e.py",
+   "id": "G5.01"
   }
  ],
  "reference": [

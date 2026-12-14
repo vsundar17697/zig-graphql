@@ -69,6 +69,7 @@ const usage =
     \\       pg-gql revert <url> <revision> --expect <revision>
     \\       pg-gql route <url> <route.json> --expect <revision>
     \\       pg-gql openapi <url> [--role r] [--against <document>]
+    \\       pg-gql openapi-actions <document> <base-url> <out.json> [--operations a,b]
     \\       pg-gql request <url> <path> [--role r] [--session json]
 ;
 
@@ -106,8 +107,23 @@ const Cli = struct {
         return if (response.status == .ok) 0 else 2;
     }
 
+    /// Writes `action_types` and `actions` for the document's operations, to be
+    /// put into metadata. Exits 2 where an operation asked for made none.
+    fn openapiActions(self: Cli, source: []const u8, base_url: []const u8, target: []const u8, named: ?[]const u8) !u8 {
+        var wanted: std.ArrayListUnmanaged([]const u8) = .empty;
+        var names = std.mem.tokenizeScalar(u8, named orelse "", ',');
+        while (names.next()) |name| try wanted.append(self.arena, name);
+        const result = try importer.openapi.actions(self.arena, try self.read(source), base_url, wanted.items);
+        const written = try std.json.Stringify.valueAlloc(self.arena, .{ .action_types = result.action_types, .actions = result.actions }, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
+        try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = target, .data = written });
+        try self.print(.{ .actions = result.actions.len, .types = result.action_types.len, .notes = result.notes, .skipped = result.skipped, .missing = result.missing });
+        const short = result.actions.len == 0 or result.missing.len != 0 or (wanted.items.len != 0 and result.skipped.len != 0);
+        return if (short) 2 else 0;
+    }
+
     fn run(self: Cli, command: []const u8, args: []const []const u8, options: std.StringHashMapUnmanaged([]const u8)) !u8 {
         const eql = std.mem.eql;
+        if (eql(u8, command, "openapi-actions") and args.len == 3) return self.openapiActions(args[0], args[1], args[2], options.get("operations"));
         if (eql(u8, command, "import") and args.len == 3) return self.import(args[0], args[1], args[2], options.get("names"));
         if (eql(u8, command, "convert") and args.len == 3) {
             const chosen = options.get("isolation") orelse return error.MissingIsolation;
@@ -347,7 +363,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

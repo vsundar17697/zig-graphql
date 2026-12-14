@@ -1,6 +1,7 @@
 //! v2's request and response transforms, as far as substitution goes: a
-//! template is JSON, or plain text, with `{{$path}}` in it. Kriti's
-//! conditionals, loops, functions and optional paths are refused.
+//! template is JSON, or plain text, with `{{$path}}` in it. `?.` reads a step
+//! that may be absent as null. Kriti's conditionals, loops and functions are
+//! refused.
 //!
 //! A lone expression is its JSON value. Inside a string, a string is put in as
 //! it is and anything else as JSON, as Kriti does.
@@ -22,7 +23,11 @@ pub const Path = struct {
     root: enum { body, session_variables, base_url },
     steps: []const Step = &.{},
 
-    pub const Step = union(enum) { field: []const u8, index: usize };
+    pub const Step = struct {
+        to: union(enum) { field: []const u8, index: usize },
+        /// Written `?.` or `?[`: absent, the path is null.
+        optional: bool = false,
+    };
 };
 
 /// Text with substitutions in it.
@@ -86,20 +91,24 @@ const Parser = struct {
         };
         var steps: std.ArrayListUnmanaged(Path.Step) = .empty;
         while (true) {
+            const optional = self.eat("?");
             if (self.eat(".")) {
-                try steps.append(self.arena, .{ .field = try self.name() });
+                try steps.append(self.arena, .{ .to = .{ .field = try self.name() }, .optional = optional });
             } else if (self.eat("[")) {
                 if (self.eat("'")) {
                     const end = std.mem.indexOfScalarPos(u8, self.source, self.at, '\'') orelse return error.UnsupportedTemplate;
-                    try steps.append(self.arena, .{ .field = self.source[self.at..end] });
+                    try steps.append(self.arena, .{ .to = .{ .field = self.source[self.at..end] }, .optional = optional });
                     self.at = end + 1;
                 } else {
                     const start = self.at;
                     while (self.at < self.source.len and std.ascii.isDigit(self.source[self.at])) self.at += 1;
                     const index = std.fmt.parseInt(usize, self.source[start..self.at], 10) catch return error.UnsupportedTemplate;
-                    try steps.append(self.arena, .{ .index = index });
+                    try steps.append(self.arena, .{ .to = .{ .index = index }, .optional = optional });
                 }
                 if (!self.eat("]")) return error.UnsupportedTemplate;
+            } else if (optional) {
+                // `??` and a lone `?` are not read.
+                return error.UnsupportedTemplate;
             } else break;
         }
         self.space();
@@ -221,16 +230,13 @@ pub fn resolve(path: Path, variables: Variables) Error!Value {
         .session_variables => variables.session_variables,
         .base_url => .{ .string = variables.base_url },
     };
-    for (path.steps) |step| switch (step) {
-        .field => |key| {
-            if (at != .object) return error.MissingValue;
-            at = at.object.get(key) orelse return error.MissingValue;
-        },
-        .index => |index| {
-            if (at != .array or index >= at.array.items.len) return error.MissingValue;
-            at = at.array.items[index];
-        },
-    };
+    for (path.steps) |step| {
+        const found: ?Value = switch (step.to) {
+            .field => |key| if (at == .object) at.object.get(key) else null,
+            .index => |index| if (at == .array and index < at.array.items.len) at.array.items[index] else null,
+        };
+        at = found orelse return if (step.optional) .null else error.MissingValue;
+    }
     return at;
 }
 
@@ -366,11 +372,19 @@ pub fn apply(arena: Allocator, declared: Transform, url: []const u8, headers: []
             // A value stays the segment or the parameter it was written into.
             .ref => |path| if (path.root == .base_url) try target.appendSlice(arena, url) else {
                 const text = try asText(arena, try resolve(path, variables));
-                if (std.mem.eql(u8, text, ".") or std.mem.eql(u8, text, "..")) return error.UnsupportedTemplate;
+                // An empty one would join two segments into another path.
+                if (text.len == 0) return error.UnsupportedTemplate;
                 try encode(arena, &target, text);
             },
         };
     } else try target.appendSlice(arena, url);
+    // Nor may what was put in, with what stands beside it, climb the path.
+    if (declared.url != null) {
+        var segments = std.mem.splitScalar(u8, target.items[url.len..], '/');
+        while (segments.next()) |segment| {
+            if (std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.UnsupportedTemplate;
+        }
+    }
     if (declared.query_params) |params| {
         if (std.mem.indexOfScalar(u8, target.items, '?')) |at| target.shrinkRetainingCapacity(at);
         try pairs(arena, &target, params, variables, '?');
@@ -412,6 +426,10 @@ test "a value cannot move a call to another path or host" {
     try std.testing.expectEqualStrings("https://h.example/b/u/a%2F..%2Fx%3Fy%3D1%20%23", made.url);
     try std.testing.expect(made.body == null);
     try std.testing.expectError(error.UnsupportedTemplate, apply(arena, declared, "https://h.example", &.{}, "{\"input\":{\"id\":\"..\"}}"));
+    for ([_][]const u8{ "{\"input\":{\"id\":\"\"}}", "{\"input\":{\"id\":\".\"}}" }) |payload|
+        try std.testing.expectError(error.UnsupportedTemplate, apply(arena, declared, "https://h.example", &.{}, payload));
+    const beside: Transform = .{ .url = "{{$base_url}}/.{{$body.input.id}}", .method = "GET", .remove_body = true };
+    try std.testing.expectError(error.UnsupportedTemplate, apply(arena, beside, "https://h.example", &.{}, "{\"input\":{\"id\":\".\"}}"));
     const header: Transform = .{ .add_headers = .{ .map = try .init(arena, &.{"x-a"}, &.{"{{$body.input.id}}"}) } };
     try std.testing.expectError(error.UnsupportedTemplate, apply(arena, header, "https://h.example", &.{}, "{\"input\":{\"id\":\"a\\r\\nx: y\"}}"));
     for ([_]Transform{
@@ -444,8 +462,10 @@ test "substitution reads as Kriti does" {
         try std.json.Stringify.valueAlloc(arena, rendered, .{}),
     );
     try std.testing.expectError(error.MissingValue, render(arena, try parseJson(arena, "{{$body.input.absent}}"), variables));
+    try std.testing.expect(try render(arena, try parseJson(arena, "{{$body.input?.absent?.more}}"), variables) == .null);
+    try std.testing.expect(try render(arena, try parseJson(arena, "{{$body.input.o?['k']?[5]}}"), variables) == .null);
     for ([_][]const u8{
-        "{{if true}} 1 {{end}}",          "{{$body.input?.s}}",     "{{$body.input.s ?? \"x\"}}",
+        "{{if true}} 1 {{end}}",          "{{$body.input?}}",       "{{$body.input.s ?? \"x\"}}",
         "{\"a\": {{range $i := $body}}}", "{{upper($body.input)}}", "{{$query_params}}",
         "{\"a\": 1,}",                    "\"unterminated",         "{{$base_url.x}}",
         "[1] tail",

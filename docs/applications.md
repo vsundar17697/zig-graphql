@@ -787,16 +787,17 @@ They are v2's transforms, as far as substitution goes:
 "response_transform": "{\"id\": {{$body.data.id}}}"
 ```
 
-A template reads `$body`, which is the payload above, `$session_variables` and
+`?.` reads a step that may be absent as null. A template reads `$body`, which is the payload above, `$session_variables` and
 `$base_url`, the action's `url`. A lone `{{…}}` is its JSON value; inside a
 string, a string is put in as it is and anything else as JSON. A path the data
-does not have fails the call. Conditionals, loops, functions and `?.` are not
-read, and `form` (fields) or `remove_body` may stand in place of `body`. GET and
+does not have, and no `?.` marks, fails the call. Conditionals, loops and
+functions are not read, and `form` (fields) or `remove_body` may stand in place of `body`. GET and
 DELETE need `remove_body`.
 
 A `url` starts with `{{$base_url}}` followed by a path, and each value put into
 it is percent-encoded, so an argument cannot change the host or the path's
-shape. It holds no query: declared `query_params` are the whole query, and
+shape; an empty value, or one that would make a `.` or `..` segment, fails the
+call. It holds no query: declared `query_params` are the whole query, and
 without them the action URL's own stays. A parameter that is one null
 substitution is left out. An added header whose value has a line break fails the
 call. As in v2, `response_transform` also rewrites a refusal, so a template that
@@ -814,7 +815,8 @@ tables:
                     "columns": [{"source": "buyer_id", "target": "id"}]}]}
 ```
 
-`source` is a field of the type and `target` a column of the collection. An
+`source` is a field of the type and `target` a column of the collection, which
+is a table or view. An
 `array` relationship takes the arguments a table's does, and has
 `<name>_aggregate` where the role may aggregate. A role has the field only where
 it may read the table, and its row filter and limit apply to each answer. It
@@ -823,7 +825,29 @@ key. A null or absent key gives `null`, or an empty list; v2 answers `null` for
 the list, against its own type. Each selected relationship field is one query
 after the handler answers, outside the action's call.
 
-Not yet: OpenAPI import.
+### From an OpenAPI document
+
+```sh
+pg-gql openapi-actions service.yaml https://service.internal/v1 actions.json
+```
+
+writes `action_types` and `actions` for the operations of an OpenAPI 3 document,
+JSON or YAML, or for those in `--operations a,b`. Merge the two lists into the
+metadata. No role is granted and no credential written: add `roles`, and
+`headers` with `value_from_env` where the service asks for one.
+
+A `GET` is a query and everything else a mutation, named for its
+`operationId`. Path, query and required header parameters become arguments, a
+JSON request body the argument `body`, and the JSON of the first 200, 201, 202
+or 2XX response the output. `int64` is the scalar `Int64`, and a schema GraphQL
+cannot say (a union, a map) the scalar `JSON`. The answer is checked against the
+types, so a required property the service leaves out fails the call.
+
+The report lists what was left out: operations with no JSON response or a
+required body that is not JSON, cookie parameters, optional headers, list
+parameters, and properties that are not GraphQL names. The command exits 2 when
+an operation it was asked for made no action. References outside the document
+are not followed.
 
 ## Telemetry
 
