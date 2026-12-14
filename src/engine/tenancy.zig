@@ -57,6 +57,8 @@ pub const Tenancy = struct {
     schema: []const u8 = "",
     /// When set, the only client contract this deployment may serve.
     contract: ?[]const u8 = null,
+    /// When set, the migration this tenant must have run before it is served.
+    release: ?[]const u8 = null,
 };
 
 /// A plain lowercase identifier that is not the server's own.
@@ -173,6 +175,8 @@ pub const Manifest = struct {
     members: []const Member = &.{},
     /// The `contract` digest every tenant must serve.
     contract: ?[]const u8 = null,
+    /// The newest migration of the release being served.
+    release: ?[]const u8 = null,
 
     pub const Tenant = struct {
         id: []const u8,
@@ -207,6 +211,7 @@ pub const Manifest = struct {
             .directory = .{ .context = manifest, .resolveFn = resolve },
             .schema = served.schema,
             .contract = manifest.contract,
+            .release = manifest.release,
         };
     }
 

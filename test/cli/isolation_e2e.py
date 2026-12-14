@@ -140,6 +140,33 @@ def main():
         assert sorted(sum((t["applied"] for _, r in answers for t in r["targets"]), [])) == ["0002_step.sql"] * 2, answers
         assert psql("SELECT count(*) FROM pggql_control.ledger", "shop") == "4"
 
+        # A tenant added mid-rollout starts from the first step. What the schemas
+        # share runs once in the database, and every tenant records it.
+        create("grown")
+        grown = targets("grown.json", db="grown")
+        east = {"id": "east", "target": "db", "schema": "east"}
+        shared = "-- pg-gql: once\nCREATE TABLE public.currency (code text PRIMARY KEY);\nINSERT INTO public.currency VALUES ('EUR');\n"
+        uses = "CREATE TABLE price (id int PRIMARY KEY, currency text REFERENCES public.currency);\n"
+        steps = release("shared_steps", FIRST, shared, uses)
+        pair_of = manifest("two.json", "schema", [north, south])
+        cli("setup", pair_of, grown)
+        cli("migrate", pair_of, grown, steps)
+        assert psql("SELECT count(*) FROM public.currency", "grown") == "1"
+        trio = manifest("three.json", "schema", [north, south, east])
+        report = cli("migrate", trio, grown, steps)
+        assert {t["schema"]: len(t["applied"]) for t in report["targets"]} == {"north": 0, "south": 0, "east": 3}, report
+        assert psql("SELECT count(*) FROM public.currency", "grown") == "1" and tables("grown", "east") == "orders,price"
+        assert psql("SELECT count(*) FROM pggql_control.ledger WHERE name = '0002_step.sql'", "grown") == "3"
+        # A shared step is checked like any other, and undone by its last holder.
+        changed = release("shared_changed", FIRST, shared.replace("EUR", "USD"), uses)
+        cli("migrate", manifest("west.json", "schema", [dict(east, id="west", schema="west")]), grown, changed, error="ChecksumMismatch")
+        assert tables("grown", "west") in ("", "orders") and psql("SELECT count(*) FROM public.currency", "grown") == "1"
+        for index, down in enumerate(("DROP TABLE orders;", "DROP TABLE public.currency;", "DROP TABLE price;"), 1):
+            write(f"shared_steps/{index:04}_step.down.sql", down)
+        cli("rollback", trio, grown, steps, "0001_step.sql")
+        assert psql("SELECT to_regclass('public.currency') IS NULL", "grown") == "t"
+        assert tables("grown", "east") == tables("grown", "north") == "orders"
+
         # A release this database cannot be reconciled with changes nothing.
         third = "CREATE TABLE extra (id integer);\n"
         cli("migrate", chosen, one, first, error="OlderRelease")
@@ -215,6 +242,13 @@ def main():
                 assert started, log.read_text()
 
         placed = dict(PG_GQL_METADATA_FILE=str(logical))
+        # A tenant is served only once it has run the release it is asked for.
+        def released(name, step):
+            value = json.loads(manifest(name, "schema", [north, south], serves="north").read_text())
+            return write(name, dict(value, release=step))
+
+        serve("shop", released("current.json", "0002_step.sql"), **placed)
+        serve("shop", released("ahead.json", "0009_step.sql"), refusal="TenantBehind", **placed)
         served = manifest("served.json", "schema", [north, south], serves="north")
         serve("shop", served, **placed)
         # No environment setting can change or drop the model.

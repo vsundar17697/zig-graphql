@@ -482,6 +482,9 @@ pub const Server = struct {
         defer lease.release(io);
         const found = try pg_gql.engine.isolation.read(arena, lease.conn);
         try pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null);
+        if (self.has_tenancy) if (self.tenancy.release) |wanted| {
+            if (!try pg_gql.engine.isolation.caughtUp(lease.conn, self.tenancy.schema, wanted)) return error.TenantBehind;
+        };
         // A typed command cannot answer a retry without somewhere to record it.
         for (self.config.modules) |module| for (module.commands) |command| {
             if (command.kind != .command) continue;
@@ -501,6 +504,12 @@ pub const Server = struct {
         pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null) catch |err| {
             std.log.warn("database refused: {t}", .{err});
             return false;
+        };
+        if (self.has_tenancy) if (self.tenancy.release) |wanted| {
+            if (!(pg_gql.engine.isolation.caughtUp(connection, self.tenancy.schema, wanted) catch false)) {
+                std.log.warn("database refused: TenantBehind", .{});
+                return false;
+            }
         };
         return true;
     }

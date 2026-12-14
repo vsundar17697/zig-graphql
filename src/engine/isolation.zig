@@ -100,7 +100,7 @@ const create_control =
     \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project
     \\  FOR EACH STATEMENT EXECUTE FUNCTION pggql_control.refuse();
     \\GRANT USAGE ON SCHEMA pggql_control TO PUBLIC;
-    \\GRANT SELECT ON pggql_control.project TO PUBLIC;
+    \\GRANT SELECT ON pggql_control.project, pggql_control.ledger TO PUBLIC;
 ;
 
 /// Binds the database to `wanted`, once. True if this call did it. A database
@@ -139,6 +139,13 @@ pub const Migration = struct {
     sql: []const u8,
     /// Undoes `sql`, from the file beside it.
     down: ?[]const u8 = null,
+
+    /// A step for what every tenant schema of a database shares: it runs once
+    /// there, and each tenant still records it.
+    fn once(self: Migration) bool {
+        const first = self.sql[0 .. std.mem.indexOfScalar(u8, self.sql, '\n') orelse self.sql.len];
+        return std.mem.eql(u8, std.mem.trimEnd(u8, first, " \r"), "-- pg-gql: once");
+    }
 
     fn digest(self: Migration) [64]u8 {
         var hash: [32]u8 = undefined;
@@ -226,10 +233,29 @@ pub fn revert(arena: std.mem.Allocator, connection: *Connection, scope: []const 
     defer release(connection);
     try connection.begin();
     errdefer connection.rollback() catch {};
-    try enter(arena, connection, scope);
-    try execute(connection, migration.name, down);
+    // A shared step is undone by whoever holds it last.
+    const shared = migration.once() and try ledgered(connection, "scope <> $1 AND name = $2", &.{ text(scope), text(migration.name) }) != null;
+    if (!shared) {
+        try enter(arena, connection, if (migration.once()) "" else scope);
+        try execute(connection, migration.name, down);
+    }
     try run(connection, "DELETE FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name = $2", &.{ text(scope), text(migration.name) });
     try connection.commit();
+}
+
+/// The checksum of a ledger entry matching `filter`, if there is one.
+fn ledgered(connection: *Connection, comptime filter: []const u8, params: []const pg_wire.QueryParam) !?[64]u8 {
+    var found = try connection.query("SELECT sha256 FROM " ++ control_schema ++ ".ledger WHERE " ++ filter ++ " LIMIT 1", params);
+    defer found.deinit();
+    if (found.rows.len == 0) return null;
+    const sha256 = found.rows[0].columns[0].?;
+    if (sha256.len != 64) return error.ChecksumMismatch;
+    return sha256[0..64].*;
+}
+
+/// Whether `scope` has run the step a release ends with.
+pub fn caughtUp(connection: *Connection, scope: []const u8, name: []const u8) !bool {
+    return try ledgered(connection, "scope = $1 AND name = $2", &.{ text(scope), text(name) }) != null;
 }
 
 /// Applies one migration to one scope, with its ledger entry, in one
@@ -249,8 +275,14 @@ pub fn apply(arena: std.mem.Allocator, connection: *Connection, scope: []const u
         try connection.commit();
         return false;
     }
-    try enter(arena, connection, scope);
-    try execute(connection, migration.name, migration.sql);
+    // What another tenant already ran here must be the same step.
+    const elsewhere = if (migration.once()) try ledgered(connection, "name = $1", &.{text(migration.name)}) else null;
+    if (elsewhere) |found| {
+        if (!std.mem.eql(u8, &found, &sha256)) return error.ChecksumMismatch;
+    } else {
+        try enter(arena, connection, if (migration.once()) "" else scope);
+        try execute(connection, migration.name, migration.sql);
+    }
     try run(connection, "INSERT INTO " ++ control_schema ++ ".ledger (scope, name, sha256) VALUES ($1, $2, $3)", &.{ text(scope), text(migration.name), text(&sha256) });
     try connection.commit();
     return true;

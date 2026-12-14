@@ -430,6 +430,15 @@ there with its checksum. It changes nothing unless every target agrees with the
 lock and the files. Each file runs in one transaction; one that commits for
 itself is reported and needs inspection. PostgreSQL 14 or later.
 
+In a `schema` project each file runs once per tenant. One that changes what the
+schemas share starts with the line `-- pg-gql: once`: it runs once in each
+database, without the tenant's `search_path`, so it names schemas itself, and
+every tenant records it. Its down file runs when the last tenant rolls it back.
+
+To keep a new or lagging tenant out until it has caught up, set `"release"` in
+the tenant manifest to the newest migration the code needs. The server refuses a
+tenant whose history lacks it (`TenantBehind`).
+
 A migration waits 5 seconds for a lock and then fails whole, rather than holding
 every later query behind it; a script may `SET LOCAL lock_timeout` itself. DDL
 that PostgreSQL refuses inside a transaction, such as `CREATE INDEX

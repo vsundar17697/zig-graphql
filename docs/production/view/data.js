@@ -1316,7 +1316,7 @@ const project = {
     },
     {
      "id": "G3.23",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Migration scope",
      "test": "With two tenants, apply each DDL step to two databases, two schemas or one shared target. Rerun adds zero effects. Gate new tenants on catch-up.",
      "edge": "Shared prerequisite, new tenant mid-rollout, duplicate runner, failed second target."
@@ -2270,6 +2270,14 @@ const project = {
    "lesson": "Let the handler compare under its own row lock; the framework refuses a write that did not.",
    "link": "../../test/app/reservations_test.py",
    "id": "G3.17"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Migration scope: two databases, two schemas and one shared target; reruns add nothing; two runners apply each step once; a failed second tenant resumes; a `once` step runs once per database, including for a tenant added mid-rollout, refuses an edited copy and is undone by its last holder; `release` in the manifest refuses a tenant that has not caught up",
+   "lesson": "Record shared steps in every tenant's history so no second ordering rule is needed.",
+   "link": "../../test/cli/isolation_e2e.py",
+   "id": "G3.23"
   }
  ],
  "reference": [
