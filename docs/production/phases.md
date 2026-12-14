@@ -115,7 +115,7 @@ Prove transactional clients work after one-time conversion.
 | G4.04 | Verified | Relay migration · A9 | Migrate clients to global IDs and cursor pages. Verify refetch and paging without Relay routes. | Legacy URL, Node refetch, connection fragments, unknown client. |
 | G4.05 | Verified | REST migration · A10 | Run converted clients on /api/v1 with the same grants and effects. Regenerate OpenAPI. Retire old paths. | Route collision, encoded path, missing argument, wrong verb. |
 | G4.06 | Planned | Client certification | Verify Todo ownership, CRUD and paging plus UW Flow search, reviews and upgrades with migrated clients. | Hidden fields, conditional upsert, stale schema. |
-| G4.08 | Planned | One-time cutover | Rehearse migrated clients and service together. Fence the old writer. Restore without source dependencies. Prove no compatibility switches or legacy routes. | Late client, source drift, stale persisted hash, event in flight, write before rollback. |
+| G4.08 | Partial | One-time cutover | Rehearse migrated clients and service together. Fence the old writer. Restore without source dependencies. Prove no compatibility switches or legacy routes. | Late client, source drift, stale persisted hash, event in flight, write before rollback. |
 | G4.09 | Verified | Scope check | Report excluded clients and sources by path. Block cutover until each dependency is retired or served independently. | Mixed query collection, hidden warehouse join, missing client, unsupported subscription. |
 
 Exit — Both pilots pass. Prove all excluded dependencies are accounted for. Verify one active writer.

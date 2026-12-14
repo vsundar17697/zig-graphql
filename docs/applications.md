@@ -320,6 +320,27 @@ every old call beside its new one in the report's `routes`, with the key each
 client must now unwrap. An endpoint with two root fields, or a read whose
 variables a URL cannot carry, blocks the import.
 
+### Cutting over
+
+There is one switch and no mode that serves both. Rehearse it on a copy first
+(`test/cli/cutover_e2e.py` does, on a fixture):
+
+1. Give v2 a database login of its own, if it does not have one.
+2. Export metadata, `convert`, and keep the report's `semantic_hash`.
+3. Just before the switch, export and convert again. A different hash means the
+   source changed: review it and rehearse again.
+4. Move the clients' calls as the report's `routes` and patched documents say.
+5. Fence v2: `ALTER ROLE <login> NOLOGIN`, then `pg_terminate_backend` for its
+   sessions. Stopping the process alone leaves a restart able to write.
+6. `pg-gql setup` the database from `project/tenancy.json`, then start the
+   server with `project/metadata.json`.
+
+A client left behind gets 404 on the old paths and `PersistedQueryNotFound` for
+a cached hash. A source with event triggers does not convert, so there is no
+event to carry across. To go back, stop the new server before `ALTER ROLE
+<login> LOGIN`: never let both write. A dump made with
+`--exclude-schema=hdb_catalog` restores and serves with nothing of v2.
+
 ### What stops a conversion
 
 `convert` writes nothing until every dependency is retired or served another way,

@@ -1355,7 +1355,7 @@ const project = {
     },
     {
      "id": "G4.08",
-     "state": "Planned",
+     "state": "Partial",
      "name": "One-time cutover",
      "test": "Rehearse migrated clients and service together. Fence the old writer. Restore without source dependencies. Prove no compatibility switches or legacy routes.",
      "edge": "Late client, source drift, stale persisted hash, event in flight, write before rollback."
@@ -2414,6 +2414,14 @@ const project = {
    "lesson": "A listed subscription and an empty client directory passed silently before.",
    "link": "../applications.md",
    "id": "G4.09"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Cutover rehearsal on a fixture: v2 (own login) and pg-gql share a database; conversion, source drift seen as another hash, event trigger refused, old login fenced so v2 writes fail and rows hold still, migrated calls and documents served with v2 rows, old paths 404 and a stale hash refused, then dump without `hdb_catalog` restored elsewhere and served with v2 removed. Not yet with certified clients (G4.06)",
+   "lesson": "The fence is the database login, not the v2 process.",
+   "link": "../../test/cli/cutover_e2e.py",
+   "id": "G4.08"
   }
  ],
  "reference": [
