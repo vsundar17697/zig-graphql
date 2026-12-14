@@ -2422,6 +2422,14 @@ const project = {
    "lesson": "The fence is the database login, not the v2 process.",
    "link": "../../test/cli/cutover_e2e.py",
    "id": "G4.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "At b280a26: 31 suites, with the Relay and cutover checks, and `verify-clean.sh` pass",
+   "lesson": "Fixture evidence: certified clients are still G4.06.",
+   "link": "../../test/cli/cutover_e2e.py",
+   "id": "G4.08"
   }
  ],
  "reference": [
