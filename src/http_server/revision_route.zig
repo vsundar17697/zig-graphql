@@ -158,7 +158,9 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     var arena = std.heap.ArenaAllocator.init(server.allocator);
     defer arena.deinit();
     var read_buffer: [4096]u8 = undefined;
-    const body = request.readerExpectNone(&read_buffer).readAlloc(arena.allocator(), @intCast(length)) catch
+    const reader = request.readerExpectContinue(&read_buffer) catch
+        return reply(request, .expectation_failed, .{ .@"error" = "ExpectationFailed" });
+    const body = reader.readAlloc(arena.allocator(), @intCast(length)) catch
         return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
     const Body = struct { expected: []const u8, metadata: std.json.Value, allow_breaking: bool = false };
     const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch |err| {

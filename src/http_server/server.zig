@@ -3,7 +3,8 @@
 //!
 //! A `Server` owns everything it needs, so one process can run several. Its
 //! schema is built once at start and shared read-only across requests; a fixed
-//! worker pool and bounded accept queue limit what is handled at once. See
+//! worker pool limits what is handled at once, and `dispatcher.zig` holds the
+//! connections that are not being served. See
 //! docs/decisions/0015-connection-pool.md.
 
 const std = @import("std");
@@ -14,7 +15,8 @@ const DeadlineReader = @import("deadline_reader.zig");
 const DeadlineWriter = @import("deadline_writer.zig");
 const telemetry = @import("telemetry.zig");
 
-const ConnectionQueue = std.Io.Queue(std.Io.net.Stream);
+const Dispatcher = @import("dispatcher.zig");
+const ConnectionQueue = Dispatcher.Queue;
 /// How often a blocked listener or idle connection looks for a stop request.
 const stop_check_ms = 50;
 
@@ -178,6 +180,8 @@ pub const Server = struct {
     listener: ?std.Io.net.Server = null,
     management_listener: ?std.Io.net.Server = null,
     queue: ConnectionQueue = undefined,
+    dispatcher: ?Dispatcher = null,
+    dispatching: ?std.Thread = null,
     events: telemetry.Buffer = undefined,
     collector: ?@import("otlp.zig").Collector = null,
     exporting: ?std.Thread = null,
@@ -418,7 +422,7 @@ pub const Server = struct {
         self.management_context.open_metrics = management_loopback;
 
         const worker_count = try app.positive(u16, "PG_GQL_HTTP_WORKERS", 16);
-        const queue_capacity = try app.positive(u16, "PG_GQL_HTTP_QUEUE_CAPACITY", 32);
+        const queue_capacity = try app.positive(u16, "PG_GQL_HTTP_QUEUE_CAPACITY", 512);
         self.timeouts = .{
             .idle_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS", 10)) * 1000,
             .read_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_READ_TIMEOUT_SECONDS", 10)) * 1000,
@@ -438,7 +442,15 @@ pub const Server = struct {
         errdefer self.drain();
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try @import("listener.zig").listen(address);
-        self.queue = .init(try a.alloc(std.Io.net.Stream, queue_capacity));
+        self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
+        self.dispatcher = try Dispatcher.init(
+            self.allocator,
+            &self.queue,
+            connectionLimit(@as(usize, worker_count) + queue_capacity, @as(usize, pool_size) + 64, worker_count),
+            self.timeouts.idle_ms,
+            self.timeouts.read_ms,
+            .{ .open = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
+        );
         var observed_by = app.observer;
         if (app.get("PG_GQL_OTLP_ENDPOINT")) |url| {
             // Spans name operations and errors: not for the open network.
@@ -468,8 +480,9 @@ pub const Server = struct {
             std.log.info("management listener on {s}:{d}", .{ management_host, port });
         }
         if (self.jwks) |store| self.refreshing = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
+        self.dispatching = try std.Thread.spawn(.{}, dispatchWorker, .{self});
         self.accepting = try std.Thread.spawn(.{}, acceptWorker, .{self});
-        std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} pending connections, pool size {d})", .{
+        std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} held connections, pool size {d})", .{
             bind_host, listen_port, worker_count, queue_capacity, pool_size,
         });
         return true;
@@ -673,6 +686,9 @@ pub const Server = struct {
         const io = self.threaded.io();
         self.stopping.store(true, .release);
         self.wait();
+        // Gives workers what has bytes waiting and closes the idle.
+        if (self.dispatching) |thread| thread.join();
+        self.dispatching = null;
         if (self.managing) |thread| thread.join();
         self.managing = null;
         if (self.listener) |*listener| listener.deinit(io);
@@ -684,6 +700,8 @@ pub const Server = struct {
             for (self.workers[0..self.workers_started]) |thread| thread.join();
             self.workers = &.{};
         }
+        if (self.dispatcher) |*dispatcher| dispatcher.deinit();
+        self.dispatcher = null;
         // After the last request, and before the services an exporter may use stop.
         if (self.refreshing) |thread| {
             thread.join();
@@ -758,18 +776,32 @@ fn acceptWorker(self: *Server) void {
         if (!ready) return;
         const stream = listener.accept(io) catch |err| {
             std.log.err("accept failed: {t}", .{err});
+            // Out of descriptors, the listener stays readable.
+            _ = std.c.poll(undefined, 0, 50);
             continue;
         };
         _ = self.metrics.connections.fetchAdd(1, .monotonic);
-        const queued = self.queue.put(io, &.{stream}, 0) catch {
-            stream.close(io);
-            return;
-        };
-        if (queued == 0) {
+        if (!self.dispatcher.?.admit(io, stream)) {
             _ = self.metrics.rejected.fetchAdd(1, .monotonic);
             stream.close(io);
         }
     }
+}
+
+/// No more connections than leave `reserved` descriptors for the database,
+/// the logs and the other listener.
+fn connectionLimit(wanted: usize, reserved: usize, workers: usize) usize {
+    const allowed = std.posix.getrlimit(.NOFILE) catch return wanted;
+    const room: usize = @intCast(@min(allowed.cur, std.math.maxInt(u32)));
+    const limit = @min(wanted, @max(room -| reserved, workers + 1));
+    if (limit < wanted) std.log.warn("holding at most {d} connections, not {d}: the open file limit is {d}", .{ limit, wanted, room });
+    return limit;
+}
+
+fn dispatchWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    self.dispatcher.?.run(threaded.io(), &self.stopping);
 }
 
 fn exportWorker(self: *Server) void {
@@ -832,14 +864,12 @@ fn connectionWorker(self: *Server) void {
     const io = threaded.io();
 
     while (true) {
-        const stream = self.queue.getOneUncancelable(io) catch return;
-        defer stream.close(io);
-        _ = self.metrics.active.fetchAdd(1, .monotonic);
-        defer _ = self.metrics.active.fetchSub(1, .monotonic);
-
-        handleConnection(self, io, stream, &self.context, self.timeouts.max_requests) catch |err| {
+        var conn = self.queue.getOneUncancelable(io) catch return;
+        const keep = handleConnection(self, io, &conn, &self.context, self.timeouts.max_requests) catch |err| failed: {
             if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
+            break :failed false;
         };
+        if (keep) self.dispatcher.?.park(io, conn) else self.dispatcher.?.close(io, conn);
     }
 }
 
@@ -863,38 +893,41 @@ fn managementWorker(self: *Server) void {
         defer stream.close(io);
         _ = self.metrics.active.fetchAdd(1, .monotonic);
         defer _ = self.metrics.active.fetchSub(1, .monotonic);
-        handleConnection(self, io, stream, &self.management_context, 1) catch |err| {
+        @import("socket_deadline.zig").setNonblocking(stream.socket.handle) catch continue;
+        // Nothing sent within the idle deadline; the next caller is waiting.
+        const sent = self.awaitReadable(stream.socket.handle, self.timeouts.idle_ms) catch false;
+        if (!sent) continue;
+        var conn: Dispatcher.Conn = .{ .stream = stream };
+        _ = handleConnection(self, io, &conn, &self.management_context, 1) catch |err| {
             if (err != error.HttpConnectionClosing) std.log.err("management request failed: {t}", .{err});
         };
     }
 }
 
+/// Answers what has arrived on `conn`. True where the connection stays open and
+/// goes back to wait for the next request.
 fn handleConnection(
     self: *Server,
     io: std.Io,
-    stream: std.Io.net.Stream,
+    conn: *Dispatcher.Conn,
     ctx: *const routes.ServerContext,
     max_requests: u16,
-) !void {
-    try @import("socket_deadline.zig").setNonblocking(stream.socket.handle);
+) !bool {
     var read_buf: [16 * 1024]u8 = undefined;
     var write_buf: [16 * 1024]u8 = undefined;
-    var stream_reader = DeadlineReader.init(io, stream, &read_buf);
-    var stream_writer = DeadlineWriter.init(io, stream.socket.handle, &write_buf, self.timeouts.write_ms);
+    var stream_reader = DeadlineReader.init(io, conn.stream, &read_buf);
+    var stream_writer = DeadlineWriter.init(io, conn.stream.socket.handle, &write_buf, self.timeouts.write_ms);
 
     var http_server = std.http.Server.init(&stream_reader.interface, &stream_writer.interface);
-    for (0..max_requests) |index| {
-        if (stream_reader.interface.buffered().len == 0) {
-            // A stop ends an idle connection; one with bytes waiting is served.
-            if (!try self.awaitReadable(stream.socket.handle, self.timeouts.idle_ms)) return;
-        }
-
-        stream_reader.begin(self.timeouts.read_ms);
+    while (conn.served < max_requests) {
+        // Head and body share the deadline, less what arriving has taken.
+        stream_reader.begin(@max(self.timeouts.read_ms - conn.spent_ms, 100));
+        conn.spent_ms = 0;
         stream_writer.begin();
         var request = http_server.receiveHead() catch |err| {
             if (DeadlineReader.timedOut(&stream_reader.interface)) {
                 _ = ctx.metrics.read_timeouts.fetchAdd(1, .monotonic);
-                return;
+                return false;
             }
             return err;
         };
@@ -902,21 +935,26 @@ fn handleConnection(
         routes.beginRequest(io, request.head_buffer);
         const method = request.head.method;
         defer record(self, io, method);
-        if (index + 1 == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
+        conn.served += 1;
+        if (conn.served == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
-            return routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
+            try routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
+            return false;
         }
         serveRequest(self, io, &request, ctx) catch |err| {
             if (stream_writer.timed_out) {
                 _ = ctx.metrics.write_timeouts.fetchAdd(1, .monotonic);
-                return;
+                return false;
             }
             return err;
         };
         if (DeadlineReader.timedOut(&stream_reader.interface)) _ = ctx.metrics.read_timeouts.fetchAdd(1, .monotonic);
-        if (!request.head.keep_alive or http_server.reader.state != .ready) return;
+        if (!request.head.keep_alive or http_server.reader.state != .ready) return false;
+        // Pipelined requests are already here; anything else is waited for elsewhere.
+        if (stream_reader.interface.buffered().len == 0) return true;
     }
+    return false;
 }
 
 /// One request sees one revision, from routing to the last byte.
@@ -959,6 +997,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
 // this codebase (see e.g. graphql_parser/root.zig).
 test {
     std.testing.refAllDecls(@This());
+    _ = Dispatcher;
     _ = routes;
     _ = startup_policy;
 }

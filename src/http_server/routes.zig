@@ -63,7 +63,10 @@ fn handleRoute(allocator: std.mem.Allocator, request: *std.http.Server.Request, 
         const length = request.head.content_length orelse
             return respondJson(request, "{\"error\":\"Content-Length required\"}", .length_required);
         if (length > body_buffer.len) return respondJson(request, "{\"error\":\"request body too large\"}", .payload_too_large);
-        const reader = request.readerExpectNone(&body_buffer);
+        // `readerExpectNone` aborts the process for a client that sends
+        // `Expect`, as curl does by itself for a larger body.
+        const reader = request.readerExpectContinue(&body_buffer) catch
+            return respondJson(request, "{\"error\":\"expectation failed\"}", .expectation_failed);
         body = reader.take(@intCast(length)) catch
             return respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
     }
@@ -491,7 +494,7 @@ pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request
     const content_length = request.head.content_length orelse return error.LengthRequired;
     var body_buf: [64 * 1024]u8 = undefined;
     if (content_length > body_buf.len) return error.TooLarge;
-    const body_reader = request.readerExpectNone(&body_buf);
+    const body_reader = request.readerExpectContinue(&body_buf) catch return error.ReadFailed;
     const body_text = body_reader.take(@intCast(content_length)) catch {
         if (@import("deadline_reader.zig").timedOut(request.server.reader.in)) return error.ReadTimedOut;
         return error.ReadFailed;

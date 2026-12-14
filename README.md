@@ -183,17 +183,19 @@ GraphQL also accepts configured scoped roles through the authentication
 options below. An explicitly empty secret is a startup error. Keep the default
 loopback listener when deploying behind a TLS terminator on the same host.
 
-The HTTP server uses a fixed worker pool. `PG_GQL_HTTP_WORKERS` defaults
-to 16, and `PG_GQL_HTTP_QUEUE_CAPACITY` defaults to 32 waiting connections.
-Connections accepted when the queue is full are closed. A worker waits
-`PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` (default 10) for the first request byte.
+The HTTP server uses a fixed worker pool, `PG_GQL_HTTP_WORKERS` (default 16).
+A worker is given a connection only once a request has arrived on it, so idle
+keep-alive clients and slow senders do not hold one. Besides those being served
+it holds `PG_GQL_HTTP_QUEUE_CAPACITY` more (default 512), fewer where the open
+file limit (`ulimit -n`) is lower, and closes connections beyond that. An idle
+connection is closed after `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` (default 10).
 `PG_GQL_HTTP_READ_TIMEOUT_SECONDS` (default 10) then bounds the time to read
 the request headers and body together. The server closes incomplete headers
-on timeout and sends HTTP 408 when a recognized request body stalls. HTTP
-keep-alive reuses connections for up to
-`PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION` requests (default 32). The idle
-and read deadlines apply to each request. Early responses close connections
-with unread request bodies.
+on timeout and sends HTTP 408 when a recognized request body stalls. A body
+over 16 KiB, or one sent after `Expect: 100-continue`, is read by a worker.
+HTTP keep-alive reuses connections for up to
+`PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION` requests (default 32). Early
+responses close connections with unread request bodies.
 
 `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` (default 10) bounds socket writes
 once the server starts sending a response. An expired response write
