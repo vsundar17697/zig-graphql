@@ -141,7 +141,7 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
             .extra_headers = &.{
                 .{ .name = "allow", .value = own orelse "GET, POST, OPTIONS" },
                 .{ .name = "access-control-allow-methods", .value = own orelse if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
-                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, if-match, if-none-match, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
+                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, x-pg-gql-consistency, if-match, if-none-match, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
             },
         });
         return true;
@@ -320,6 +320,19 @@ fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Se
     var rendered: std.Io.Writer.Allocating = .init(a);
     try rendered.writer.writeAll(try ctx.metrics.render(a, try ctx.pool.stats(io)));
     try backlogMetrics(a, io, ctx, &rendered.writer);
+    if (ctx.replica) |replica| {
+        const stats = try replica.pool.stats(io);
+        try rendered.writer.print(
+            \\# TYPE pg_gql_replica_usable gauge
+            \\pg_gql_replica_usable {d}
+            \\# TYPE pg_gql_db_replica_pool_capacity gauge
+            \\pg_gql_db_replica_pool_capacity {d}
+            \\pg_gql_db_replica_pool_idle {d}
+            \\pg_gql_db_replica_pool_reserved {d}
+            \\pg_gql_db_replica_pool_waiting {d}
+            \\
+        , .{ @intFromBool(replica.usable.load(.monotonic)), stats.capacity, stats.idle, stats.reserved, stats.waiting });
+    }
     return respond(request, rendered.written(), .{ .extra_headers = &.{
         .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
         .{ .name = "cache-control", .value = "no-store" },
@@ -693,6 +706,8 @@ pub threadlocal var observed: Observed = .{};
 /// Too long, repeated or unprintable is `invalid_key`.
 pub threadlocal var idempotency_key: ?[]const u8 = null;
 pub threadlocal var invalid_key = false;
+/// `x-pg-gql-consistency: primary`: this request reads nothing from a replica.
+pub threadlocal var primary_reads = false;
 /// The request's head, copied while it is readable: a body overwrites it.
 pub threadlocal var client_head: []const u8 = "";
 threadlocal var head_buffer: [16 * 1024]u8 = undefined;
@@ -703,6 +718,12 @@ pub fn beginRequest(io: std.Io, head: []const u8) void {
     observed = .{};
     idempotency_key = null;
     invalid_key = false;
+    primary_reads = false;
+    var asked = std.http.HeaderIterator.init(head);
+    while (asked.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "x-pg-gql-consistency") and std.ascii.eqlIgnoreCase(header.value, "primary"))
+            primary_reads = true;
+    }
     const length = @min(head.len, head_buffer.len);
     @memcpy(head_buffer[0..length], head[0..length]);
     client_head = head_buffer[0..length];

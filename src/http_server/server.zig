@@ -73,11 +73,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",              "ADMIN_SECRETS",                    "AUTH_HOOK",           "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",  "CONTRACT",                   "CURSOR_KEYS",    "CURSOR_TTL_SECONDS", "CORS_ORIGINS",       "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                   "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",  "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",        "DEV_MODE",           "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE",
-        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",    "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",   "JWT_HS256_KEY",      "JWT_ISSUER",         "JWT_JWKS_FILE",              "JWT_JWKS_REFRESH_SECONDS",
-        "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT", "MAX_RESULT_BYTES",           "MAX_ROWS",       "METADATA_FILE",      "OTLP_ENDPOINT",      "TRACE_SAMPLE",               "POOL_SIZE",
-        "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE", "TENANCY_PATH",               "TRACKED_TABLES", "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",   "ADMIN_SECRETS",     "AUTH_HOOK",          "AUTH_HOOK_MODE",   "CONSOLE_ORIGIN",           "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",  "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",        "DB_PASSFILE",       "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
+        "DB_USER",        "DEV_MODE",          "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
+        "JWT_AUDIENCE",   "JWT_HS256_KEY",     "JWT_ISSUER",         "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",            "MAX_RESULT_BYTES",
+        "MAX_ROWS",       "METADATA_FILE",     "OTLP_ENDPOINT",      "TRACE_SAMPLE",     "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",            "TENANCY_PATH",
+        "TRACKED_TABLES", "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -188,6 +189,8 @@ pub const Server = struct {
     /// Bounds each revision's cached results.
     cache_bytes: usize = 16 * 1024 * 1024,
     hook_cache: pg_gql.engine.cache.Cache = undefined,
+    replica: ?@import("replica.zig").Replica = null,
+    watching: ?std.Thread = null,
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
@@ -334,6 +337,7 @@ pub const Server = struct {
             .port = db_port,
             .user = db_user,
             .password = db_password,
+            .passfile = app.get("PG_GQL_DB_PASSFILE"),
             .database = db_name,
             .connect_timeout_s = db_connect_timeout,
             .ssl_mode = ssl_mode,
@@ -447,7 +451,24 @@ pub const Server = struct {
             self.services_started += 1;
         }
 
+        errdefer if (self.replica) |*replica| replica.pool.deinit();
         errdefer self.drain();
+        if (app.get("PG_GQL_REPLICA_HOST")) |replica_host| {
+            // The primary's database and credentials, on another host.
+            var replica_options = db_options;
+            replica_options.host = replica_host;
+            if (app.get("PG_GQL_REPLICA_PORT")) |value| replica_options.port = try std.fmt.parseInt(u16, value, 10);
+            replica_options.ssl_mode = try startup_policy.databaseSslMode(replica_host, null, requested_ssl_mode, ssl_root_cert);
+            const max_lag = try app.positive(u32, "PG_GQL_REPLICA_MAX_LAG_MS", 5_000);
+            const limit = @import("replica.zig").max_lag_limit_ms;
+            if (max_lag < 250 or max_lag > limit) return error.InvalidReplicaLag;
+            self.replica = .{ .pool = .init(allocator, replica_options, try app.positive(u16, "PG_GQL_REPLICA_POOL_SIZE", @intCast(pool_size))), .max_lag_ms = max_lag };
+            self.replica.?.pool.acquire_timeout_ms = self.pool.acquire_timeout_ms;
+            self.replica.?.pool.check = .{ .context = self, .run = admitted };
+            self.context.replica = &self.replica.?;
+            self.management_context.replica = &self.replica.?;
+            self.watching = try std.Thread.spawn(.{}, watchReplica, .{self});
+        }
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try @import("listener.zig").listen(address);
         self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
@@ -758,6 +779,7 @@ pub const Server = struct {
         self.revisions.deinit();
         self.hook_cache.deinit();
         self.pool.deinit();
+        if (self.replica) |*replica| replica.pool.deinit();
         self.threaded.deinit();
         self.arena.deinit();
         self.allocator.destroy(self);
@@ -780,6 +802,8 @@ pub const Server = struct {
         self.dispatching = null;
         if (self.managing) |thread| thread.join();
         self.managing = null;
+        if (self.watching) |thread| thread.join();
+        self.watching = null;
         if (self.listener) |*listener| listener.deinit(io);
         self.listener = null;
         if (self.management_listener) |*listener| listener.deinit(io);
@@ -947,6 +971,12 @@ fn eventWorker(self: *Server) void {
         .stopping = &self.stopping,
     };
     worker.run(threaded.io());
+}
+
+fn watchReplica(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    self.replica.?.watch(threaded.io(), &self.pool, &self.stopping);
 }
 
 fn exportWorker(self: *Server) void {

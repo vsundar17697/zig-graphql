@@ -282,6 +282,20 @@ or admitted with `"limits": {"outage": "admit"}`. The server's database role
 needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, which `pg-gql setup`
 creates ([0024](decisions/0024-one-budget-in-the-database.md)).
 
+## Read replicas and rotated secrets
+
+With `PG_GQL_REPLICA_HOST` (and `PG_GQL_REPLICA_PORT`), queries read a streaming
+replica while it has everything written `PG_GQL_REPLICA_MAX_LAG_MS` (5000) ago;
+otherwise, and for writes, the primary. Send `x-pg-gql-consistency: primary`
+where a request must see the latest writes. `PG_GQL_REPLICA_POOL_SIZE` bounds
+its connections apart from the primary's, and `pg_gql_replica_usable` and
+`pg_gql_replica_reads_total` report its use.
+
+`PG_GQL_DB_PASSFILE`, used instead of `PG_GQL_DB_PASSWORD`, is a libpq password
+file read for each new connection, as is `PG_GQL_DB_SSLROOTCERT`, so both rotate
+without a restart
+([0026](decisions/0026-queries-read-a-replica-that-keeps-up.md)).
+
 ## Cached answers
 
 A query may ask for its answer to be kept, as in v2:

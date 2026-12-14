@@ -33,6 +33,8 @@ pub const ServerContext = struct {
     actions: engine.actions.Actions = .{},
     remotes: engine.remotes.Remotes = .{},
     /// The pinned revision's query results, and what the hook said lately.
+    /// Where queries read, while it keeps up.
+    replica: ?*@import("replica.zig").Replica = null,
     results: ?*engine.cache.Cache = null,
     hook_cache: ?*engine.cache.Cache = null,
     /// Event triggers, whose backlog the metrics report.
@@ -535,6 +537,18 @@ fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
     return std.mem.startsWith(u8, field.name, "__");
 }
 
+/// A connection for a query: the replica's while it may be read, or the
+/// primary's.
+fn reading(io: std.Io, ctx: *const ServerContext) !pg_gql.pg_wire.Pool.Lease {
+    if (ctx.replica) |replica| if (!routes.primary_reads and replica.usable.load(.monotonic)) {
+        if (replica.pool.acquire(io)) |lease| {
+            _ = ctx.metrics.replica_reads.fetchAdd(1, .monotonic);
+            return lease;
+        } else |err| if (err == error.Canceled) return err;
+    };
+    return ctx.pool.acquire(io);
+}
+
 fn handleQueryOperation(
     a: std.mem.Allocator,
     io: std.Io,
@@ -624,7 +638,7 @@ fn handleQueryOperation(
     var lease: ?pg_gql.pg_wire.Pool.Lease = if (data_fields.items.len == 0 and page_fields.items.len == 0 and object_fields.items.len == 0 and lookups == 0)
         null
     else
-        ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
+        reading(io, ctx) catch |err| return respondConnectionError(reply, a, err);
     defer if (lease) |*connection| connection.release(io);
     if (lease) |*connection| {
         connection.conn.deadline_ms = deadline;

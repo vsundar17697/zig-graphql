@@ -93,6 +93,9 @@ pub const Connection = struct {
         port: u16,
         user: []const u8,
         password: []const u8 = "",
+        /// libpq's password file, read for each new connection while
+        /// `password` is empty: a rotated secret needs no restart.
+        passfile: ?[]const u8 = null,
         database: []const u8,
         /// Fail `connect` after this many seconds rather than blocking
         /// indefinitely on an unresponsive host (libpq `connect_timeout`).
@@ -170,6 +173,10 @@ pub const Connection = struct {
         if (options.statement_timeout_ms) |ms| {
             try keywords.append(a, "options");
             try values.append(a, (try std.fmt.allocPrintSentinel(a, "-c statement_timeout={d}", .{ms}, 0)).ptr);
+        }
+        if (options.passfile) |path| {
+            try keywords.append(a, "passfile");
+            try values.append(a, (try a.dupeSentinel(u8, path, 0)).ptr);
         }
         try keywords.append(a, "sslmode");
         try values.append(a, options.ssl_mode.keyword().ptr);
