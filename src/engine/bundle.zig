@@ -3,6 +3,7 @@
 //! Nothing from the environment enters it: no connection, secret or OID.
 
 const std = @import("std");
+const openapi = @import("openapi.zig");
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const commands = @import("commands.zig");
@@ -338,6 +339,13 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
         std.mem.sort([]const u8, signatures.items, {}, lessString);
         out.catalog = digest(try canonical(arena, .{ .base = out.catalog, .functions = signatures.items }));
         out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .catalog = out.catalog }));
+    }
+    // A revision pins what its clients are told, so that the same revision
+    // never describes `/api/v1/` two ways. Only where there is something there.
+    const described = try openapi.document(arena, project, null);
+    if (described.object.get("paths").?.object.count() != 0) {
+        const pinned = digest(try std.json.Stringify.valueAlloc(arena, described, .{ .whitespace = .indent_1 }));
+        out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .openapi = pinned }));
     }
     if (project.documents.count() != 0) {
         const documents = try sorted(arena, project.documents.keys());

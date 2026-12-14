@@ -452,8 +452,9 @@ pg-gql request http://127.0.0.1:8080 /api/v1/items/1 --role user --session '{"x-
 
 `route` adds or replaces one endpoint in the expected revision. The console's
 Routes tab does the same. `GET /openapi[?role=r]` gives the same bytes to both,
-`status` names the SHA-256 of the administrator's document, and a role's
-document holds only what that role may see and call.
+`status` names the SHA-256 of the administrator's document, which is part of
+the revision ID, and a role's document holds only what that role may see and
+call.
 
 ### Changes within a version
 
