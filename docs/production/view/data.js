@@ -1433,7 +1433,7 @@ const project = {
    "tasks": [
     {
      "id": "G6.01",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Distributed limits · B3",
      "test": "Both replicas enforce one budget and a declared limiter outage policy.",
      "edge": "Clock skew, rolling upgrade, Redis partition."
@@ -1447,7 +1447,7 @@ const project = {
     },
     {
      "id": "G6.03",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Caching · B5",
      "test": "Separate templates, results and webhook caches. Prove revocation and expiry across replicas.",
      "edge": "Shared query across roles, stale generation, cache loss."
@@ -2574,6 +2574,30 @@ const project = {
    "lesson": "A server cannot fence itself by its own manifest: the database records placements. A write on an unreachable old primary is failover's to fence. Linux untested",
    "link": "../../test/event/tenant_effects_e2e.py",
    "id": "G5.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.01: all 50 suites and the clean checkout pass at c469191. Two replicas spend one budget; a held or missing count follows the declared outage policy ([0024](../decisions/0024-one-budget-in-the-database.md))",
+   "lesson": "Shared state the replicas already have beats a second service. A statement cut off while waiting may still count",
+   "link": "../../test/operations/limits_e2e.py",
+   "id": "G6.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6.02: backlog, lag, sampling and a dashboard with alert rules; every metric they read is served",
+   "lesson": "The rules have not been evaluated by Prometheus: its image is not on this host and fetching it needs permission",
+   "link": "../../test/operations/monitoring_e2e.py",
+   "id": "G6.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G6.03: at c469191, `@cached` results and hook answers are kept per caller, revision and replica, and expire ([0025](../decisions/0025-cached-answers.md))",
+   "lesson": "A cache per revision needs no invalidation. Writes do not invalidate: TTL is the bound. No plan or template cache",
+   "link": "../../test/operations/cache_e2e.py",
+   "id": "G6.03"
   }
  ],
  "reference": [
