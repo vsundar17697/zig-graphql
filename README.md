@@ -195,7 +195,9 @@ on timeout and sends HTTP 408 when a recognized request body stalls. A body
 over 16 KiB, or one sent after `Expect: 100-continue`, is read by a worker.
 HTTP keep-alive reuses connections for up to
 `PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION` requests (default 32). Early
-responses close connections with unread request bodies.
+responses close connections with unread request bodies. A client that pools
+connections should retire idle ones sooner than the server does, so that no
+request is sent on a connection the server is closing.
 
 `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` (default 10) bounds socket writes
 once the server starts sending a response. An expired response write
