@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -83,8 +84,11 @@ def code(response):
     return response["errors"][0].get("extensions", {}).get("code")
 
 
-def rest(port, method, path, body=None, role="member", user=7, content_type="application/json"):
+def rest(port, method, path, body=None, role="member", user=7, content_type="application/json", key=None):
     head = {"x-hasura-admin-secret": SECRET, "x-hasura-role": role, "x-hasura-user-id": str(user)}
+    # Every POST carries a key; `key=False` leaves it out.
+    if method == "POST" and key is not False:
+        head["Idempotency-Key"] = str(uuid.uuid4()) if key is None else key
     data = None
     if body is not None:
         head["Content-Type"] = content_type
@@ -218,6 +222,147 @@ def check(port, stock_port):
     assert graphql(stock_port, "{ seat { seat_id } }")["data"]["seat"]
 
 
+def lock_waiters():
+    return int(sql("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"))
+
+
+def hold_seat(seat):
+    """Returns a release function. Until then writes to the seat wait."""
+    holder = subprocess.Popen(
+        ["psql", "-X", "-h", HOST, "-p", PORT, "-U", "pggql", "-d", DATABASE],
+        env={**os.environ, "PGPASSWORD": "pggql"}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+    holder.stdin.write(f"BEGIN; SELECT * FROM seat WHERE seat_id = {seat} FOR UPDATE;\n")
+    holder.stdin.flush()
+    wait_for(lambda: int(sql("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                             " AND state = 'idle in transaction'")) == 1)
+    return lambda: holder.communicate("COMMIT;\n", timeout=10)
+
+
+def wait_for(condition):
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def check_retries(port, binary):
+    """G3.18: one key is one effect, over either transport."""
+    sql("INSERT INTO seat VALUES (20, 5), (21, 5), (22, 5), (23, 0)")
+    path = "/api/v1/reservations"
+    body = {"seat_id": 20, "quantity": 1}
+    held = lambda: int(sql("SELECT count(*) FROM reservation WHERE seat_id = 20"))
+    keyed = lambda key: {"Idempotency-Key": key}
+    mutation = f"mutation {{ {reserve(20)} }}"
+
+    # REST and GraphQL race for one key: the second waits for the first's commit.
+    release = hold_seat(20)
+    results = {}
+    threads = [threading.Thread(target=lambda: results.update(rest=rest(port, "POST", path, body, key="race-1"))),
+               threading.Thread(target=lambda: results.update(graphql=graphql(port, mutation, headers=keyed("race-1"))))]
+    for thread in threads:
+        thread.start()
+    wait_for(lambda: lock_waiters() == 2)
+    release()
+    for thread in threads:
+        thread.join()
+    status, _, answer = results["rest"]
+    assert status == 201, results
+    reservation = answer["reservation_id"]
+    assert results["graphql"]["data"]["r"]["reservation_id"] == reservation, results
+    assert held() == 1
+
+    # A replay answers as the first did, and may select other fields.
+    assert rest(port, "POST", path, body, key="race-1")[::2] == (201, {"reservation_id": reservation})
+    assert graphql(port, mutation, headers=keyed("race-1"))["data"]["r"] == {
+        "reservation_id": reservation, "__typename": "reserveSeat_result"}
+    assert held() == 1
+
+    # Another input under the same key is refused on both.
+    status, _, answer = rest(port, "POST", path, {"seat_id": 20, "quantity": 2}, key="race-1")
+    assert status == 409 and answer["code"] == "idempotency_key_reused", (status, answer)
+    assert code(graphql(port, f"mutation {{ {reserve(21)} }}", headers=keyed("race-1"))) == "idempotency_key_reused"
+
+    # Grants are checked again before a replay, and keys are per user.
+    status, _, answer = rest(port, "POST", path, body, role="viewer", key="race-1")
+    assert status == 403 and "reservation_id" not in answer, (status, answer)
+    other = rest(port, "POST", path, body, user=8, key="race-1")
+    assert other[0] == 201 and other[2]["reservation_id"] != reservation, other
+    assert held() == 2
+
+    # The caller goes away before the answer; asking again finds the one commit.
+    release = hold_seat(20)
+    payload = json.dumps(body).encode()
+    with socket.create_connection(("127.0.0.1", port)) as lost:
+        lost.sendall((f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                      f"x-hasura-admin-secret: {SECRET}\r\nx-hasura-role: member\r\nx-hasura-user-id: 7\r\n"
+                      f"Idempotency-Key: lost-1\r\nContent-Length: {len(payload)}\r\n\r\n").encode() + payload)
+        wait_for(lambda: lock_waiters() == 1)
+    release()
+    wait_for(lambda: held() == 3)
+    status, _, answer = rest(port, "POST", path, body, key="lost-1")
+    assert status == 201 and held() == 3, (status, answer)
+
+    # A duplicate that outlasts its deadline is told to try again, and can.
+    with open(os.devnull, "w") as log:
+        hasty, hasty_port = serve(binary, log, PG_GQL_REQUEST_TIMEOUT_MS="1000")
+    try:
+        release = hold_seat(20)
+        first = threading.Thread(target=lambda: results.update(first=rest(port, "POST", path, body, key="slow-1")))
+        first.start()
+        wait_for(lambda: lock_waiters() == 1)
+        status, _, answer = rest(hasty_port, "POST", path, body, key="slow-1")
+        assert status == 503 and answer["code"] == "deadline_exceeded", (status, answer)
+        release()
+        first.join()
+        assert results["first"][0] == 201 and held() == 4, results
+        assert rest(hasty_port, "POST", path, body, key="slow-1")[2] == results["first"][2] and held() == 4
+    finally:
+        hasty.terminate()
+        hasty.wait(timeout=5)
+
+    # A refused command leaves no receipt, so the same key can succeed later.
+    full = {"seat_id": 23, "quantity": 1}
+    assert rest(port, "POST", path, full, key="later-1")[0] == 409
+    sql("UPDATE seat SET available = 1 WHERE seat_id = 23")
+    assert rest(port, "POST", path, full, key="later-1")[0] == 201
+
+    # Past retention the command runs again, and only its own rules protect it.
+    once = {"seat_id": 23, "quantity": 1}
+    sql("UPDATE pggql_control.receipt SET expires_at = now() - interval '1 second' WHERE key = 'later-1'")
+    status, _, answer = rest(port, "POST", path, once, key="later-1")
+    assert status == 409 and answer["code"] == "seat_taken", (status, answer)
+    sql("UPDATE seat SET available = 1 WHERE seat_id = 23")
+    assert rest(port, "POST", path, once, key="later-1")[0] == 201
+    assert int(sql("SELECT count(*) FROM reservation WHERE seat_id = 23")) == 2
+    assert sql("SELECT expires_at > now() FROM pggql_control.receipt WHERE key = 'later-1'") == "t"
+
+    # A key is required, well formed, and covers one command.
+    assert rest(port, "POST", path, body, key=False)[2]["code"] == "idempotency_key_required"
+    for bad in ("", "two words", "k" * 256):
+        status, _, answer = rest(port, "POST", path, body, key=bad)
+        assert status == 400 and answer["code"] == "invalid_idempotency_key", (bad, status, answer)
+    for document in (f"mutation {{ {reserve(21, alias='a')} {reserve(22, alias='b')} }}",
+                     "mutation { update_seat(where: {}, _set: {available: 99}) { affected_rows } }"):
+        assert graphql(port, document, role=None, user=None, headers=keyed("wide-1")).get("errors"), document
+    assert held() == 4 and int(sql("SELECT sum(available) FROM seat WHERE seat_id IN (21, 22)")) == 10
+
+
+def check_receipt_grant(binary):
+    """A role that cannot keep receipts does not serve commands."""
+    role = f"pggql_bare_{os.getpid()}"
+    sql(f"CREATE ROLE {role} LOGIN PASSWORD 'pggql'; GRANT USAGE ON SCHEMA public TO {role};"
+        f" GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}")
+    try:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("PG_GQL_")}
+        env.update(PG_GQL_DB_HOST=HOST, PG_GQL_DB_PORT=PORT, PG_GQL_DB_USER=role, PG_GQL_DB_PASSWORD="pggql",
+                   PG_GQL_DB_NAME=DATABASE, PG_GQL_ADMIN_SECRET=SECRET,
+                   PG_GQL_METADATA_FILE=str(APP / "project/metadata.json"), PG_GQL_LISTEN_PORT="0")
+        done = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=20)
+        assert done.returncode != 0 and "ReceiptsUnavailable" in done.stderr, done.stderr[-2000:]
+    finally:
+        sql(f"DROP OWNED BY {role}; DROP ROLE {role}")
+
+
 def main():
     binary, stock = sys.argv[1], sys.argv[2]
     psql("pggql", "-c", f"CREATE DATABASE {DATABASE}")
@@ -232,6 +377,8 @@ def main():
             try:
                 check(port, stock_port)
                 check_rest(port, stock_port)
+                check_retries(port, binary)
+                check_receipt_grant(binary)
                 sql("INSERT INTO seat VALUES (4, 1)")
                 assert "errors" not in graphql(single_port, f"mutation {{ {reserve(4)} }}")
             finally:

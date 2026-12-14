@@ -45,6 +45,8 @@ pub const ServerContext = struct {
     dev_mode: bool = false,
     /// From arrival to the last database answer.
     request_timeout_ms: i64 = 30 * std.time.ms_per_s,
+    /// How long a command's idempotency receipt is kept.
+    receipt_seconds: u32 = 24 * 60 * 60,
     /// Set for a loopback-bound management listener.
     open_metrics: bool = false,
 };
@@ -172,6 +174,7 @@ fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void
         return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{max_batch}));
     if (work.session) |scoped| if (scoped.role.controls.limits.batch) |limit| if (entries.len > limit)
         return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{limit}));
+    if (routes.idempotency_key != null) return respondRequestError(reply, a, .bad_request, "an Idempotency-Key covers one request");
     // All shapes first: a malformed batch runs nothing.
     for (entries) |entry| if (entry != .object)
         return respondRequestError(reply, a, .bad_request, "every batch entry must be a JSON object");
@@ -557,6 +560,14 @@ fn handleMutationOperation(
     };
 
     var invocation: engine.Invocation = .{};
+    if (!read_only) {
+        if (routes.invalid_key) return respondRequestError(reply, a, .bad_request, "invalid Idempotency-Key");
+        if (routes.idempotency_key) |key| {
+            if (root_fields.len != 1 or ctx.commands.field(root_fields[0].name) == null)
+                return respondRequestError(reply, a, .bad_request, "an Idempotency-Key covers one command");
+            invocation.idempotency = .{ .key = key, .seconds = ctx.receipt_seconds };
+        }
+    }
     const procedures = try invocation.bind(a, &ctx.commands, operations, session, engine.surface(ctx.schema_model, ctx.type_system));
 
     var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);

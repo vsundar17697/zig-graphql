@@ -1281,7 +1281,7 @@ const project = {
     },
     {
      "id": "G3.18",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Command retries",
      "test": "Race REST and GraphQL with one key. Commit one effect and receipt. Reauthorize on replay. Reject changed input.",
      "edge": "Lost commit response, concurrent retry, expired receipt, revoked grant."
@@ -2238,6 +2238,14 @@ const project = {
    "lesson": "Never run DDL from the server; a SQL editor needs a local migration runner",
    "link": "../../console/test/values.test.ts",
    "id": "G3.13"
+  },
+  {
+   "date": "2026-12-13",
+   "kind": "Evidence",
+   "finding": "Retries: on the example app, REST and GraphQL racing one key commit one booking and receipt and return the same id; replays, changed input, a viewer's replay, another user's key, a dropped connection, a duplicate past its deadline, a refused command, an expired receipt, a missing or malformed key and a role without the receipt grant all behave as `applications.md` says. `POST` now requires the key. Retention default is one day. Restart and failover reconciliation stay with G6.10",
+   "lesson": "Write the receipt in the effect's own transaction and let PostgreSQL's unique key arbitrate.",
+   "link": "../../test/app/reservations_test.py",
+   "id": "G3.18"
   }
  ],
  "reference": [

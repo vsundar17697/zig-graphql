@@ -89,7 +89,13 @@ pub fn handle(
     if (session) |scoped| if (!scoped.role.controls.admit(pg_gql.pg_wire.monotonicMs()))
         return problem(request, .too_many_requests, "rate_limit_exceeded");
 
-    if (command.kind == .command) routes.observed.write = true;
+    if (command.kind == .command) {
+        routes.observed.write = true;
+        // A lost response must be safe to ask about again.
+        if (routes.invalid_key) return problem(request, .bad_request, "invalid_idempotency_key");
+        if (request.head.method == .POST and routes.idempotency_key == null)
+            return problem(request, .bad_request, "idempotency_key_required");
+    }
     const status = command.rest.?.status;
     const arguments = if (request.head.method == .GET)
         queryArguments(a, command, request.head.target) catch |err| switch (err) {
@@ -117,6 +123,9 @@ pub fn handle(
     lease.conn.deadline_ms = deadline;
 
     var invocation: engine.Invocation = .{};
+    if (command.kind == .command) if (routes.idempotency_key) |key| {
+        invocation.idempotency = .{ .key = key, .seconds = ctx.receipt_seconds };
+    };
     var result = engine.run(a, lease.conn, &ctx.commands, &invocation, published, operation, session, engine.surface(ctx.schema_model, ctx.type_system)) catch |err| {
         lease.markBrokenUnless(err);
         if (invocation.rejection) |code| return problem(request, .conflict, code);

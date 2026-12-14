@@ -130,7 +130,7 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
             .status = .no_content,
             .extra_headers = &.{
                 .{ .name = "access-control-allow-methods", .value = if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
-                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
+                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
             },
         });
         return true;
@@ -576,9 +576,27 @@ pub const Observed = struct {
 };
 pub threadlocal var observed: Observed = .{};
 
+/// The request's `Idempotency-Key`, copied while its headers are readable.
+/// Too long, repeated or unprintable is `invalid_key`.
+pub threadlocal var idempotency_key: ?[]const u8 = null;
+pub threadlocal var invalid_key = false;
+threadlocal var key_buffer: [255]u8 = undefined;
+
 pub fn beginRequest(io: std.Io, head: []const u8) void {
     cors_origin = null;
     observed = .{};
+    idempotency_key = null;
+    invalid_key = false;
+    var keys = std.http.HeaderIterator.init(head);
+    while (keys.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "idempotency-key")) continue;
+        if (idempotency_key != null or !engine.Idempotency.valid(header.value)) {
+            invalid_key = true;
+            continue;
+        }
+        @memcpy(key_buffer[0..header.value.len], header.value);
+        idempotency_key = key_buffer[0..header.value.len];
+    }
     var headers = std.http.HeaderIterator.init(head);
     const inherited = while (headers.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "traceparent")) {

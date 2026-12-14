@@ -416,9 +416,105 @@ pub fn run(
     };
 }
 
+/// A caller's promise that two requests with one `key` are one request.
+pub const Idempotency = struct {
+    key: []const u8,
+    /// How long the receipt is kept.
+    seconds: u32 = 24 * 60 * 60,
+
+    /// A key is 1 to 255 visible ASCII characters.
+    pub fn valid(key: []const u8) bool {
+        if (key.len == 0 or key.len > 255) return false;
+        for (key) |byte| if (byte < 0x21 or byte > 0x7e) return false;
+        return true;
+    }
+};
+
+/// Whose key it is: the tenant and the user. A session without a user id is
+/// told apart by everything it claims, so no caller reads another's result.
+fn receiptScope(arena: std.mem.Allocator, session: ?Session) ![]const u8 {
+    const scoped = session orelse return std.json.Stringify.valueAlloc(arena, .{ null, null }, .{});
+    const tenant: ?[]const u8 = if (scoped.tenant) |pinned| pinned.id else null;
+    const principal = scoped.claims.scalarValue("String", "x-hasura-user-id") catch
+        try scoped.claims.document(arena, scoped.role.name);
+    return std.json.Stringify.valueAlloc(arena, .{ tenant, principal }, .{});
+}
+
+/// The typed input and the contract it was given under.
+fn fingerprint(arena: std.mem.Allocator, command: *const Command, arguments: *const ndc_ir.ArgumentMap) ![]const u8 {
+    var text: std.Io.Writer.Allocating = .init(arena);
+    for (command.arguments) |argument| {
+        std.json.Stringify.value(.{ argument.name, argument.type, arguments.get(argument.name) }, .{}, &text.writer) catch return error.OutOfMemory;
+    }
+    for (command.result) |field| {
+        std.json.Stringify.value(.{ field.name, field.type }, .{}, &text.writer) catch return error.OutOfMemory;
+    }
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text.written(), &digest, .{});
+    return arena.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
+}
+
+const Claim = union(enum) {
+    /// The command has to run, and its result be recorded.
+    run: [4]executor.QueryParam,
+    /// It already committed, with this result.
+    done: []const u8,
+    reused,
+};
+
+/// Takes the key inside the command's transaction. A concurrent holder is
+/// waited for: PostgreSQL blocks the insert until it commits or rolls back.
+fn takeReceipt(arena: std.mem.Allocator, transaction: *executor.Transaction, idempotency: Idempotency, command: *const Command, session: ?Session, arguments: *const ndc_ir.ArgumentMap) !Claim {
+    const scope: executor.QueryParam = .{ .text = try receiptScope(arena, session) };
+    const name: executor.QueryParam = .{ .text = command.name };
+    const key: executor.QueryParam = .{ .text = idempotency.key };
+    const print = try fingerprint(arena, command, arguments);
+    const at = "scope = $1 AND command = $2 AND key = $3";
+
+    var expired = try transaction.query("DELETE FROM pggql_control.receipt WHERE " ++ at ++ " AND expires_at <= now()", &.{ scope, name, key });
+    expired.deinit();
+    var taken = try transaction.query(
+        \\INSERT INTO pggql_control.receipt (scope, command, key, fingerprint, expires_at)
+        \\VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5)) ON CONFLICT (scope, command, key) DO NOTHING RETURNING 1
+    , &.{ scope, name, key, .{ .text = print }, .{ .text = try std.fmt.allocPrint(arena, "{d}", .{idempotency.seconds}) } });
+    defer taken.deinit();
+    if (taken.rows.len != 0) {
+        // A few stale receipts go with each new one, so none needs a sweeper.
+        var swept = try transaction.query(
+            \\DELETE FROM pggql_control.receipt WHERE ctid IN (SELECT ctid FROM pggql_control.receipt
+            \\  WHERE expires_at <= now() LIMIT 20 FOR UPDATE SKIP LOCKED)
+        , &.{});
+        swept.deinit();
+        return .{ .run = .{ scope, name, key, .{ .null_ = {} } } };
+    }
+    var held = try transaction.query("SELECT fingerprint, result FROM pggql_control.receipt WHERE " ++ at, &.{ scope, name, key });
+    defer held.deinit();
+    if (held.rows.len == 0) return error.ReceiptLost;
+    if (!std.mem.eql(u8, held.rows[0].columns[0].?, print)) return .reused;
+    return .{ .done = try arena.dupe(u8, held.rows[0].columns[1] orelse return error.ReceiptLost) };
+}
+
+/// The declared result fields a call asked for.
+fn select(arena: std.mem.Allocator, command: *const Command, operation: *const ndc_ir.MutationOperation, output: std.json.ObjectMap) !std.json.Value {
+    var selected: std.json.ObjectMap = .empty;
+    var fields = operation.fields.?.iterator();
+    while (fields.next()) |entry| {
+        const name = entry.value_ptr.column.column;
+        const declared = for (command.result) |field| {
+            if (std.mem.eql(u8, field.name, name)) break field;
+        } else return error.CommandFailed;
+        const value = output.get(name) orelse return error.CommandFailed;
+        if (!matches(declared.type, value)) return error.CommandFailed;
+        try selected.put(arena, entry.key_ptr.*, value);
+    }
+    return .{ .object = selected };
+}
+
 /// One request's commands. `rejection` holds the code of a refused call.
 pub const Invocation = struct {
     rejection: ?[]const u8 = null,
+    /// Set for a request that carries a key. It covers one command.
+    idempotency: ?Idempotency = null,
 
     const Binding = struct {
         invocation: *Invocation,
@@ -467,6 +563,29 @@ pub const Invocation = struct {
             .tenant = if (binding.session) |session| if (session.tenant) |pinned| pinned.id else null else null,
             .state = command.state,
         };
+        var receipt: ?[4]executor.QueryParam = null;
+        if (binding.invocation.idempotency) |idempotency| {
+            const claimed = takeReceipt(arena, transaction, idempotency, command, binding.session, &operation.arguments) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return transaction.failed orelse error.CommandFailed,
+            };
+            switch (claimed) {
+                .run => |at| receipt = at,
+                .reused => {
+                    binding.invocation.rejection = "idempotency_key_reused";
+                    return error.CommandRejected;
+                },
+                // Authorized again above; the handler does not run again.
+                .done => |text| {
+                    const output = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.CommandFailed;
+                    if (output != .object) return error.CommandFailed;
+                    return select(arena, command, operation, output.object) catch |err| switch (err) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        else => error.CommandFailed,
+                    };
+                },
+            }
+        }
         const outcome = command.run(&context);
         // A handler cannot swallow a database failure or its own rejection.
         if (transaction.failed) |err| return err;
@@ -482,18 +601,20 @@ pub const Invocation = struct {
             },
         };
 
-        var selected: std.json.ObjectMap = .empty;
-        var fields = operation.fields.?.iterator();
-        while (fields.next()) |entry| {
-            const name = entry.value_ptr.column.column;
-            const declared = for (command.result) |field| {
-                if (std.mem.eql(u8, field.name, name)) break field;
-            } else return error.CommandFailed;
-            const value = context.output.get(name) orelse return error.CommandFailed;
-            if (!matches(declared.type, value)) return error.CommandFailed;
-            try selected.put(arena, entry.key_ptr.*, value);
+        if (receipt) |*at| {
+            // The whole result: a replay may select other fields.
+            for (command.result) |field| {
+                const value = context.output.get(field.name) orelse return error.CommandFailed;
+                if (!matches(field.type, value)) return error.CommandFailed;
+            }
+            at[3] = .{ .text = try std.json.Stringify.valueAlloc(arena, std.json.Value{ .object = context.output }, .{}) };
+            var kept = try transaction.query("UPDATE pggql_control.receipt SET result = $4 WHERE scope = $1 AND command = $2 AND key = $3", at);
+            kept.deinit();
         }
-        return .{ .object = selected };
+        return select(arena, command, operation, context.output) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.CommandFailed,
+        };
     }
 };
 

@@ -91,6 +91,10 @@ const create_control =
     \\  id text NOT NULL, isolation text NOT NULL, target text NOT NULL);
     \\CREATE TABLE IF NOT EXISTS pggql_control.ledger (
     \\  scope text NOT NULL, name text NOT NULL, sha256 text NOT NULL, PRIMARY KEY (scope, name));
+    \\CREATE TABLE IF NOT EXISTS pggql_control.receipt (
+    \\  scope text NOT NULL, command text NOT NULL, key text NOT NULL, fingerprint text NOT NULL,
+    \\  result text, expires_at timestamptz NOT NULL, PRIMARY KEY (scope, command, key));
+    \\CREATE INDEX IF NOT EXISTS receipt_expiry ON pggql_control.receipt (expires_at);
     \\CREATE OR REPLACE FUNCTION pggql_control.refuse() RETURNS trigger LANGUAGE plpgsql AS
     \\  $$ BEGIN RAISE EXCEPTION 'the project lock is immutable'; END $$;
     \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project
@@ -108,6 +112,8 @@ pub fn lock(arena: std.mem.Allocator, connection: *Connection, wanted: Record) !
     errdefer connection.rollback() catch {};
     if (try read(arena, connection)) |found| {
         try compare(found, wanted);
+        // Tables a later release added.
+        try connection.script(create_control);
         try connection.commit();
         return false;
     }
@@ -115,6 +121,17 @@ pub fn lock(arena: std.mem.Allocator, connection: *Connection, wanted: Record) !
     try run(connection, "INSERT INTO " ++ control_schema ++ ".project (id, isolation, target) VALUES ($1, $2, $3)", &.{ text(wanted.project), text(@tagName(wanted.model)), text(wanted.target) });
     try connection.commit();
     return true;
+}
+
+/// Whether the connected role may keep the receipts that typed commands need.
+pub fn receiptsReady(connection: *Connection) !bool {
+    var found = try connection.query(
+        \\SELECT CASE WHEN to_regclass('pggql_control.receipt') IS NULL THEN false ELSE
+        \\  has_table_privilege('pggql_control.receipt', 'SELECT') AND has_table_privilege('pggql_control.receipt', 'INSERT')
+        \\  AND has_table_privilege('pggql_control.receipt', 'UPDATE') AND has_table_privilege('pggql_control.receipt', 'DELETE') END
+    , &.{});
+    defer found.deinit();
+    return std.mem.eql(u8, found.rows[0].columns[0].?, "t");
 }
 
 pub const Migration = struct {

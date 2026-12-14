@@ -17,6 +17,7 @@ pub const Module = commands.Module;
 pub const Context = commands.Context;
 pub const Commands = commands.Commands;
 pub const Invocation = commands.Invocation;
+pub const Idempotency = commands.Idempotency;
 pub const planCommand = commands.plan;
 pub const planCall = commands.planCall;
 pub const run = commands.run;

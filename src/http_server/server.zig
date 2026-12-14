@@ -59,12 +59,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",               "ADMIN_SECRETS",      "AUTH_HOOK",          "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",                   "CORS_ORIGINS",             "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                    "DB_PASSWORD",        "DB_PORT",            "DB_SSLMODE",                "DB_SSLROOTCERT",                   "DB_STATEMENT_TIMEOUT_MS",  "DB_USER",                    "DEV_MODE",
-        "EXPORT_ENUM_TABLES",         "EXPORT_FUNCTIONS",   "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
-        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",       "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "LISTEN_HOST",
-        "LISTEN_PORT",                "MANAGEMENT_HOST",    "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",          "MAX_ROWS",                         "METADATA_FILE",            "OTLP_ENDPOINT",              "POOL_SIZE",
-        "POOL_WAIT_MS",               "REQUEST_TIMEOUT_MS", "SCHEMA_FILE",        "TELEMETRY_QUEUE",           "TENANCY_PATH",                     "TRACKED_TABLES",           "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",               "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",                   "CORS_ORIGINS",             "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                    "DB_PASSWORD",         "DB_PORT",            "DB_SSLMODE",                "DB_SSLROOTCERT",                   "DB_STATEMENT_TIMEOUT_MS",  "DB_USER",                    "DEV_MODE",
+        "EXPORT_ENUM_TABLES",         "EXPORT_FUNCTIONS",    "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
+        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",        "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "LISTEN_HOST",
+        "LISTEN_PORT",                "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",          "MAX_ROWS",                         "METADATA_FILE",            "OTLP_ENDPOINT",              "POOL_SIZE",
+        "POOL_WAIT_MS",               "RECEIPT_TTL_SECONDS", "REQUEST_TIMEOUT_MS", "SCHEMA_FILE",               "TELEMETRY_QUEUE",                  "TENANCY_PATH",             "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -392,6 +392,7 @@ pub const Server = struct {
             // A batch answers no more than one request may, plus its last entry.
             .batch_response_limit = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
             .dev_mode = dev_mode,
+            .receipt_seconds = try app.positive(u32, "PG_GQL_RECEIPT_TTL_SECONDS", 24 * 60 * 60),
         };
         // A read-only directory still serves; it just cannot restore this one.
         if (export_path.len == 0) self.remember(io, generation) catch |err| std.log.warn("revision not kept: {t}", .{err});
@@ -481,6 +482,15 @@ pub const Server = struct {
         defer lease.release(io);
         const found = try pg_gql.engine.isolation.read(arena, lease.conn);
         try pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null);
+        // A typed command cannot answer a retry without somewhere to record it.
+        for (self.config.modules) |module| for (module.commands) |command| {
+            if (command.kind != .command) continue;
+            if (!try pg_gql.engine.isolation.receiptsReady(lease.conn)) {
+                std.log.err("the database role needs: GRANT SELECT, INSERT, UPDATE, DELETE ON pggql_control.receipt", .{});
+                return error.ReceiptsUnavailable;
+            }
+            return;
+        };
     }
 
     fn admitted(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {

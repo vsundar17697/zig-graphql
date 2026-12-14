@@ -304,7 +304,7 @@ Set `Command.rest` to bind the same operation to `POST` or `GET` under
 `/api/v1/`. Authorization, transaction, limits and `x-request-id` are those of
 the GraphQL field. A success returns the result object with `Rest.status`.
 Errors are `application/problem+json` with a `code`: 400, 401, 403, 409 for
-`reject`, 415, 422, 500 and 503. A wrong method is 405. From Zig,
+`reject` or a reused key, 415, 422, 500 and 503. A wrong method is 405. From Zig,
 `engine.call` runs it with a session and an argument map.
 
 `kind = .query` publishes a GraphQL query field and runs in a read-only
@@ -313,8 +313,25 @@ cannot mix registered queries with collections. `graphql = false` on a command,
 or on `server.Config`, leaves REST only. A command bound to neither fails
 startup.
 
-There is no `Idempotency-Key`, OpenAPI export or `Location` header yet, so a
-client must not retry a `POST` whose outcome it does not know.
+A command `POST` needs an `Idempotency-Key`: 1 to 255 visible ASCII
+characters, new for each intent. A GraphQL mutation with one command may send
+the same header. The receipt commits with the effect, under the tenant, the user
+and the command, so:
+
+- repeating the request on either transport returns the first result, after the
+  caller is authorized again;
+- a duplicate that arrives while the first runs waits for it, or answers 503
+  `deadline_exceeded`;
+- the key with other arguments answers 409 `idempotency_key_reused`;
+- a refused or failed command leaves no receipt.
+
+So after a lost response or `commit_unknown`, send the same request with the
+same key. Receipts are kept for `PG_GQL_RECEIPT_TTL_SECONDS` (one day); after
+that the command runs again. The database role needs
+`GRANT SELECT, INSERT, UPDATE, DELETE ON pggql_control.receipt`, or the server
+does not start. Receipts hold command results: grant that to no other role.
+
+There is no OpenAPI export or `Location` header yet.
 
 ## Tenants
 
