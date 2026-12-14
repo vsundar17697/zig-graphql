@@ -8,6 +8,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const admin_auth = @import("admin_auth.zig");
+const operators = @import("operators.zig");
 const Server = @import("server.zig").Server;
 
 const Generation = pg_gql.engine.revision.Generation;
@@ -117,11 +118,73 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     }
     // Without a secret there is no one to authorize, so there is no route.
     const secret = server.context.admin_secret orelse return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
+    const refused = "{\"error\":\"admin authentication required\"}";
     // No browser reaches this but the named console, whose origin was checked.
-    if ((browser and server.console_origin.len == 0) or credentials.authorization != null or !credentials.authenticate(secret) or
-        (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
-        return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
+    if (browser and server.console_origin.len == 0) return routes.respondJson(request, refused, .unauthorized);
+    var who = std.heap.ArenaAllocator.init(server.allocator);
+    defer who.deinit();
+    const a = who.allocator();
+    const events = std.mem.startsWith(u8, request.head.target, "/events");
+    var actor: []const u8 = "admin";
+    if (credentials.authorization) |authorization| {
+        const configured = server.context.operators orelse return routes.respondJson(request, refused, .unauthorized);
+        if (credentials.secret != null or credentials.role != null or credentials.duplicate)
+            return routes.respondJson(request, refused, .unauthorized);
+        const found = try operators.identify(io, a, configured.*, authorization, std.Io.Clock.real.now(io).toSeconds()) orelse
+            return routes.respondJson(request, "{\"error\":\"unknown operator\"}", .unauthorized);
+        const needed: operators.Scope = if (method == .GET) .read else if (events) .operate else .deploy;
+        if (!found.scopes.contains(needed)) {
+            std.log.warn("operator refused actor={s} needs={t}", .{ found.name, needed });
+            return routes.respondJson(request, "{\"error\":\"not permitted\"}", .forbidden);
+        }
+        actor = found.name;
+    } else if (!credentials.authenticate(secret) or (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
+        return routes.respondJson(request, refused, .unauthorized);
 
+    const scope = if (server.has_tenancy) server.tenancy.schema else "";
+    if (std.mem.eql(u8, request.head.target, "/audit")) {
+        if (method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
+        var lease = try server.pool.acquire(io);
+        defer lease.release(io);
+        return routes.respondJson(request, try operators.latest(a, lease.conn, scope, 200), .ok);
+    }
+    if (method == .GET) return dispatch(server, io, request);
+    // Recorded before it is done, and not done where it cannot be recorded.
+    const entry = record(server, io, a, scope, actor, @tagName(method), request.head.target) catch |err| {
+        std.log.err("management change refused: it cannot be recorded ({t}). The database role needs: " ++
+            "GRANT SELECT, INSERT, UPDATE ON pggql_control.admin_audit", .{err});
+        return routes.respondJson(request, "{\"error\":\"the change cannot be recorded\"}", .service_unavailable);
+    };
+    // The status is what was answered, whatever the handler returns.
+    defer {
+        conclude(server, io, entry, routes.observed.status);
+    }
+    return dispatch(server, io, request);
+}
+
+fn record(server: *Server, io: std.Io, a: std.mem.Allocator, scope: []const u8, actor: []const u8, method: []const u8, path: []const u8) ![]const u8 {
+    var lease = try server.pool.acquire(io);
+    defer lease.release(io);
+    lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 2000;
+    return operators.begin(a, lease.conn, scope, if (server.has_tenancy) server.tenancy.tenant else "", actor, method, path) catch |err| {
+        lease.markBrokenUnless(err);
+        return err;
+    };
+}
+
+/// A change made and not marked so stays in the record as unfinished.
+fn conclude(server: *Server, io: std.Io, entry: []const u8, status: u16) void {
+    var lease = server.pool.acquire(io) catch return;
+    defer lease.release(io);
+    lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 2000;
+    operators.finish(lease.conn, entry, status) catch |err| {
+        lease.markBrokenUnless(err);
+        std.log.warn("management change {s} ended {d}, not recorded: {t}", .{ entry, status, err });
+    };
+}
+
+fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
+    const method = request.head.method;
     if (std.mem.startsWith(u8, request.head.target, "/events")) return @import("event_route.zig").handle(server, io, request);
     if (std.mem.eql(u8, request.head.target, "/operations")) return operations(server, io, request);
     if (std.mem.startsWith(u8, request.head.target, "/openapi")) return openapi(server, io, request);

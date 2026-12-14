@@ -27,6 +27,8 @@ pub const ServerContext = struct {
     schema_model: *const pg_gql.schema.SchemaModel,
     type_system: *const pg_gql.graphql_schema.TypeSystem,
     admin_secret: ?@import("admin_auth.zig").Secrets = null,
+    /// Who else may use the management listener.
+    operators: ?*const @import("operators.zig").Config = null,
     roles: engine.Registry = .{},
     anonymous_role: ?*const engine.Role = null,
     commands: engine.Commands = .{},

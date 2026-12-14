@@ -282,6 +282,34 @@ or admitted with `"limits": {"outage": "admit"}`. The server's database role
 needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, which `pg-gql setup`
 creates ([0024](decisions/0024-one-budget-in-the-database.md)).
 
+## Operator access
+
+The admin secret does everything. Give others only what they need on the
+management listener:
+
+| Scope | Allows |
+|---|---|
+| `metrics` | `GET /metrics` |
+| `read` | `GET /revision`, `/operations`, `/openapi`, `/events`, `/audit`, `/schema`, `/capabilities` |
+| `operate` | redelivering, invoking and pruning events |
+| `deploy` | `POST /revision` |
+
+A person sends a token from your identity provider, checked against
+`PG_GQL_OPERATOR_JWT_ISSUER`, `PG_GQL_OPERATOR_JWT_AUDIENCE` and
+`PG_GQL_OPERATOR_JWKS_URL` (or `PG_GQL_OPERATOR_JWT_HS256_KEY`), with scopes such
+as `"scope": "pggql:read pggql:operate"`. A service sends its own token, listed
+by hash in `PG_GQL_OPERATORS_PATH`:
+
+```json
+{"operators": [{"name": "prometheus", "token_sha256": "<hex>",
+                "scopes": ["metrics"], "expires_at": 1830000000}]}
+```
+
+Both are `Authorization: Bearer`. Every change is written to
+`pggql_control.admin_audit` before it is made, and refused if it cannot be: the
+server's database role needs `SELECT, INSERT, UPDATE` on that table
+([0027](decisions/0027-operators-have-scopes-and-changes-a-record.md)).
+
 ## Read replicas and rotated secrets
 
 With `PG_GQL_REPLICA_HOST` (and `PG_GQL_REPLICA_PORT`), queries read a streaming

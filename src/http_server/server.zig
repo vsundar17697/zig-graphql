@@ -73,12 +73,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",   "ADMIN_SECRETS",     "AUTH_HOOK",          "AUTH_HOOK_MODE",   "CONSOLE_ORIGIN",           "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",  "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",        "DB_PASSFILE",       "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
-        "DB_USER",        "DEV_MODE",          "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
-        "JWT_AUDIENCE",   "JWT_HS256_KEY",     "JWT_ISSUER",         "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",            "MAX_RESULT_BYTES",
-        "MAX_ROWS",       "METADATA_FILE",     "OTLP_ENDPOINT",      "TRACE_SAMPLE",     "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",            "TENANCY_PATH",
-        "TRACKED_TABLES", "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",                     "ADMIN_SECRETS",       "AUTH_HOOK",                 "AUTH_HOOK_MODE",    "CONSOLE_ORIGIN",             "CONTRACT",               "CURSOR_KEYS",         "CURSOR_TTL_SECONDS", "CORS_ORIGINS",     "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                          "DB_PASSFILE",         "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",          "REPLICA_MAX_LAG_MS",
+        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",         "HTTP_IDLE_TIMEOUT_SECONDS",
+        "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",         "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS",   "JWT_JWKS_URL",
+        "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",      "TRACE_SAMPLE",     "POOL_SIZE",                  "POOL_WAIT_MS",
+        "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -135,6 +135,26 @@ fn loadMetadata(allocator: std.mem.Allocator, arena: std.mem.Allocator, io: std.
     const json = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024));
     defer allocator.free(json);
     return pg_gql.schema.metadata.parse(arena, json);
+}
+
+/// The identity provider operators sign in with, if one is named.
+fn operatorConfig(app: Config) !?@import("operators.zig").Config {
+    const key = app.get("PG_GQL_OPERATOR_JWT_HS256_KEY");
+    const url = app.get("PG_GQL_OPERATOR_JWKS_URL");
+    const issuer = app.get("PG_GQL_OPERATOR_JWT_ISSUER");
+    const audience = app.get("PG_GQL_OPERATOR_JWT_AUDIENCE");
+    const path = app.getOr("PG_GQL_OPERATORS_PATH", "");
+    var config: @import("operators.zig").Config = .{ .path = path };
+    if (key != null or url != null or issuer != null or audience != null) {
+        if (@intFromBool(key != null) + @intFromBool(url != null) != @as(u2, 1)) return error.InvalidOperatorConfiguration;
+        config.jwt = .{
+            .key = key orelse "",
+            .issuer = issuer orelse return error.InvalidOperatorConfiguration,
+            .audience = audience orelse return error.InvalidOperatorConfiguration,
+        };
+        if (key != null and key.?.len < 32) return error.InvalidOperatorConfiguration;
+    } else if (path.len == 0) return null;
+    return config;
 }
 
 fn jwtConfig(app: Config) !?@import("jwt.zig").Config {
@@ -194,6 +214,9 @@ pub const Server = struct {
     jwks: ?*@import("jwt.zig").jwks.Store = null,
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
+    operators: ?@import("operators.zig").Config = null,
+    operator_jwks: ?*@import("jwt.zig").jwks.Store = null,
+    refreshing_operators: ?std.Thread = null,
     delivering: ?std.Thread = null,
     notifying: ?std.Thread = null,
     workers: []std.Thread = &.{},
@@ -278,6 +301,27 @@ pub const Server = struct {
             jwt.?.keys = store;
         }
         if (jwt != null and admin_secret == null) return error.JwtRequiresAdminSecret;
+        if (try operatorConfig(app)) |wanted| {
+            if (admin_secret == null) return error.OperatorsRequireAdminSecret;
+            var settings = wanted;
+            if (settings.path.len != 0) {
+                settings.path = try a.dupe(u8, settings.path);
+                // A file that cannot be read now is a mistake to say at once.
+                var checked = std.heap.ArenaAllocator.init(self.allocator);
+                defer checked.deinit();
+                _ = @import("operators.zig").load(self.threaded.io(), checked.allocator(), settings.path) catch
+                    return error.InvalidOperatorsFile;
+            }
+            if (app.get("PG_GQL_OPERATOR_JWKS_URL")) |url| {
+                if (!@import("outbound.zig").secure(url)) return error.InsecureJwkSetUrl;
+                const store = try a.create(@import("jwt.zig").jwks.Store);
+                store.* = .{ .io = self.threaded.io(), .source = .{ .url = try a.dupe(u8, url) } };
+                try store.refresh(self.allocator);
+                self.operator_jwks = store;
+                settings.jwt.?.keys = store;
+            }
+            self.operators = settings;
+        }
 
         const hook: ?@import("auth_hook.zig").Config = if (app.get("PG_GQL_AUTH_HOOK")) |url| blk: {
             const mode = app.getOr("PG_GQL_AUTH_HOOK_MODE", "GET");
@@ -402,6 +446,7 @@ pub const Server = struct {
         self.hook_cache = .{ .gpa = allocator };
         self.context = .{
             .hook_cache = &self.hook_cache,
+            .operators = if (self.operators) |*held| held else null,
             .metrics = &self.metrics,
             .pool = &self.pool,
             // Each request binds the revision it pinned.
@@ -511,6 +556,7 @@ pub const Server = struct {
             std.log.info("management listener on {s}:{d}", .{ management_host, port });
         }
         if (self.jwks) |store| self.refreshing = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
+        if (self.operator_jwks) |store| self.refreshing_operators = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
         // Waits for work: a revision activated later may be the first to need it.
         self.delivering = try std.Thread.spawn(.{}, deliveryWorker, .{self});
         self.notifying = try std.Thread.spawn(.{}, eventWorker, .{self});
@@ -829,6 +875,10 @@ pub const Server = struct {
             thread.join();
             self.refreshing = null;
         }
+        if (self.refreshing_operators) |thread| {
+            thread.join();
+            self.refreshing_operators = null;
+        }
         if (self.exporting) |thread| {
             self.events.close(io);
             thread.join();
@@ -1139,7 +1189,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
         std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations") or
         std.mem.eql(u8, target, "/openapi") or std.mem.startsWith(u8, target, "/openapi?") or
-        std.mem.eql(u8, target, "/events") or std.mem.startsWith(u8, target, "/events/") or std.mem.startsWith(u8, target, "/events?")))
+        std.mem.eql(u8, target, "/audit") or std.mem.eql(u8, target, "/events") or std.mem.startsWith(u8, target, "/events/") or std.mem.startsWith(u8, target, "/events?")))
     {
         // A browser manages revisions only from the console an operator named.
         if (self.console_origin.len != 0) {

@@ -234,6 +234,21 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     // With a hook, whoever shows no admin secret is whoever the hook says.
     if (ctx.auth_hook) |hook| if (api and credentials.secret == null and !credentials.duplicate)
         return handleHook(allocator, io, request, ctx, hook, named_target);
+    if (credentials.authorization) |authorization| if (ctx.surface == .management) if (ctx.operators) |operators| {
+        if (credentials.secret != null or credentials.role != null or credentials.duplicate)
+            return respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const actor = try @import("operators.zig").identify(io, arena.allocator(), operators.*, authorization, std.Io.Clock.real.now(io).toSeconds()) orelse
+            return respondJson(request, "{\"error\":\"unknown operator\"}", .unauthorized);
+        const needed: @import("operators.zig").Scope = if (std.mem.eql(u8, target, "/metrics")) .metrics else .read;
+        const known = method == .GET and (needed == .metrics or std.mem.eql(u8, target, "/capabilities") or std.mem.eql(u8, target, "/schema"));
+        // What reaches data is the administrator's alone.
+        if (!known or !actor.scopes.contains(needed)) return respondJson(request, "{\"error\":\"not permitted\"}", .forbidden);
+        if (needed == .metrics) return handleMetrics(allocator, io, request, ctx);
+        if (std.mem.eql(u8, target, "/capabilities")) return respondJson(request, capabilities_json, .ok);
+        return respondSchema(allocator, request, ctx);
+    };
     if (credentials.authorization) |authorization| {
         if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
         return handleBearer(allocator, io, request, ctx, credentials, authorization, named_target);
@@ -272,17 +287,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return respondJson(request, capabilities_json, .ok);
     }
 
-    if (method == .GET and std.mem.eql(u8, target, "/schema")) {
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        defer arena.deinit();
-        const json_value = schema_json.toJson(arena.allocator(), ctx.schema_model) catch {
-            return respondJson(request, "{\"error\":\"failed to render schema\"}", .internal_server_error);
-        };
-        const text = std.json.Stringify.valueAlloc(arena.allocator(), json_value, .{}) catch {
-            return respondJson(request, "{\"error\":\"failed to serialize schema\"}", .internal_server_error);
-        };
-        return respondJson(request, text, .ok);
-    }
+    if (method == .GET and std.mem.eql(u8, target, "/schema")) return respondSchema(allocator, request, ctx);
 
     // Raw connector access has no tenant to pin.
     if (ctx.tenancy != null and method == .POST and (std.mem.eql(u8, target, "/query") or std.mem.eql(u8, target, "/mutation")))
@@ -311,6 +316,18 @@ fn asksForBackend(request: *const std.http.Server.Request) bool {
             asked = std.ascii.eqlIgnoreCase(header.value, "true");
     }
     return asked;
+}
+
+fn respondSchema(allocator: std.mem.Allocator, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const json_value = schema_json.toJson(arena.allocator(), ctx.schema_model) catch {
+        return respondJson(request, "{\"error\":\"failed to render schema\"}", .internal_server_error);
+    };
+    const text = std.json.Stringify.valueAlloc(arena.allocator(), json_value, .{}) catch {
+        return respondJson(request, "{\"error\":\"failed to serialize schema\"}", .internal_server_error);
+    };
+    return respondJson(request, text, .ok);
 }
 
 fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {

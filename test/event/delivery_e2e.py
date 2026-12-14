@@ -173,7 +173,8 @@ def main():
         log.seek(0)
         assert "EventStoreUnavailable" in log.read()
         psql("""GRANT INSERT, UPDATE, DELETE ON pggql_control.event TO runtime;
-            GRANT INSERT ON pggql_control.event_invocation TO runtime;""")
+            GRANT INSERT ON pggql_control.event_invocation TO runtime;
+            GRANT INSERT, UPDATE ON pggql_control.admin_audit TO runtime;""")
         missing = dict(environment)
         del missing["HOOK_TOKEN"]
         refused, _, log = start(missing)

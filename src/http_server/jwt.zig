@@ -24,13 +24,8 @@ pub const Session = struct {
 
 pub const Error = std.mem.Allocator.Error || error{ InvalidToken, InvalidRole };
 
-pub fn verify(
-    arena: std.mem.Allocator,
-    config: Config,
-    token: []const u8,
-    requested_role: ?[]const u8,
-    now: i64,
-) Error!Session {
+/// The claims of a token signed for this audience and good now.
+pub fn claims(arena: std.mem.Allocator, config: Config, token: []const u8, now: i64) Error!std.json.ObjectMap {
     if (token.len > 8192) return error.InvalidToken;
     var parts = std.mem.splitScalar(u8, token, '.');
     const header_segment = parts.next().?;
@@ -69,12 +64,22 @@ pub fn verify(
     if (payload.get("nbf")) |nbf| {
         if (nbf != .integer or nbf.integer > now) return error.InvalidToken;
     }
+    return payload;
+}
 
+pub fn verify(
+    arena: std.mem.Allocator,
+    config: Config,
+    token: []const u8,
+    requested_role: ?[]const u8,
+    now: i64,
+) Error!Session {
+    const payload = try claims(arena, config, token, now);
     const namespace = payload.get(claims_namespace) orelse return error.InvalidToken;
     if (namespace != .object) return error.InvalidToken;
-    const claims = namespace.object;
-    const default_role = try stringField(claims, "x-hasura-default-role");
-    const roles = claims.get("x-hasura-allowed-roles") orelse return error.InvalidToken;
+    const session = namespace.object;
+    const default_role = try stringField(session, "x-hasura-default-role");
+    const roles = session.get("x-hasura-allowed-roles") orelse return error.InvalidToken;
     if (roles != .array) return error.InvalidToken;
     const selected = requested_role orelse default_role;
     var selected_allowed = false;
@@ -88,7 +93,7 @@ pub fn verify(
     if (!selected_allowed or std.mem.eql(u8, selected, "admin")) return error.InvalidRole;
 
     const subject: ?[]const u8 = if (payload.get("sub")) |value| if (value == .string) value.string else null else null;
-    return .{ .role = selected, .claims = claims, .subject = subject };
+    return .{ .role = selected, .claims = session, .subject = subject };
 }
 
 fn matchesAudience(aud: std.json.Value, expected: []const u8) bool {
