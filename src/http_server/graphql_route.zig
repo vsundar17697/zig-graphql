@@ -279,18 +279,19 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
 
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |refusal|
         return respondCodedError(reply, a, refused, "validation-failed", refusalMessage(refusal));
-    var acted: usize = 0;
-    var other: usize = 0;
-    for (resolved.root_fields) |field| {
-        if (ctx.actions.find(field.name) != null) acted += 1 else if (!std.mem.eql(u8, field.name, "__typename")) other += 1;
-    }
-    if (acted > 0) {
-        // A handler cannot join the database's transaction.
-        if (other > 0) return respondCodedError(reply, a, refused, "validation-failed", "an operation with an action can select only actions");
+    var selects_action = false;
+    for (resolved.root_fields) |field| selects_action = selects_action or ctx.actions.find(field.name) != null;
+    if (selects_action) {
         // No receipt is kept, so a repeat would call the handler again.
         if (routes.idempotency_key != null or routes.invalid_key)
             return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover actions");
-        return handleActions(a, work.io, reply, ctx, resolved, query_text, session, work.deadline);
+        return switch (try runActions(a, work.io, ctx, resolved, query_text, session, work.deadline)) {
+            .none => unreachable,
+            .mixed => respondCodedError(reply, a, refused, "validation-failed", "an operation with an action can select only actions"),
+            .data => |data| respondActed(reply, a, data, "", null),
+            .refused => |answer| respondActed(reply, a, null, answer.message, answer.extensions),
+            .failed => respondActed(reply, a, null, "action failed", null),
+        };
     }
     if (resolved.operation_type == .mutation)
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
@@ -891,17 +892,34 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
     return engine.validation.verdict(a, @backingInt(answer.status), answer.body);
 }
 
+/// What an operation's actions came to.
+const Acted = union(enum) {
+    /// The operation selects none.
+    none,
+    /// Actions beside something else, which no handler can join.
+    mixed,
+    data: std.json.ObjectMap,
+    refused: engine.actions.Refusal,
+    failed,
+};
+
 /// Actions answer in document order, and the first that fails ends the request.
-fn handleActions(
+fn runActions(
     a: std.mem.Allocator,
     io: std.Io,
-    reply: Reply,
     ctx: *const ServerContext,
     resolved: pg_gql.graphql_parser.ResolvedOperation,
     request_query: []const u8,
     session: ?Session,
     deadline: i64,
-) !void {
+) !Acted {
+    var acted: usize = 0;
+    var other: usize = 0;
+    for (resolved.root_fields) |field| {
+        if (ctx.actions.find(field.name) != null) acted += 1 else if (!std.mem.eql(u8, field.name, "__typename")) other += 1;
+    }
+    if (acted == 0) return .none;
+    if (other > 0) return .mixed;
     const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const writes = resolved.operation_type == .mutation;
     if (writes) routes.observed.write = true;
@@ -913,25 +931,28 @@ fn handleActions(
             continue;
         };
         routes.observed.operation = declared.declared.name;
-        const outcome = try handler_call.action(a, io, ctx, session, declared, field, types, request_query, deadline);
-        const message, const extensions = switch (outcome) {
-            .value => |value| {
-                try data.put(a, field.responseKey(), value);
-                continue;
-            },
-            .refused => |refused| .{ refused.message, refused.extensions },
-            .failed => .{ "action failed", null },
-        };
-        const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
-        const item = &envelope.object.get("errors").?.array.items[0];
-        if (extensions) |found| try item.object.put(a, "extensions", found) else try setCode(a, item, "unexpected");
-        var answered = envelope;
-        if (reply.media != .legacy) try answered.object.put(a, "data", .null);
-        return respondEnvelope(reply, a, .ok, answered);
+        switch (try handler_call.action(a, io, ctx, session, declared, field, types, request_query, deadline)) {
+            .value => |value| try data.put(a, field.responseKey(), value),
+            .refused => |refused| return .{ .refused = refused },
+            .failed => return .failed,
+        }
     }
-    var envelope: std.json.ObjectMap = .empty;
-    try envelope.put(a, "data", .{ .object = data });
-    return respondEnvelope(reply, a, .ok, .{ .object = envelope });
+    return .{ .data = data };
+}
+
+/// As v2 answers: the data, or the handler's own message and extensions, or
+/// no detail.
+fn respondActed(reply: Reply, a: std.mem.Allocator, data: ?std.json.ObjectMap, message: []const u8, extensions: ?std.json.Value) !void {
+    if (data) |answered| {
+        var envelope: std.json.ObjectMap = .empty;
+        try envelope.put(a, "data", .{ .object = answered });
+        return respondEnvelope(reply, a, .ok, .{ .object = envelope });
+    }
+    var envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
+    const item = &envelope.object.get("errors").?.array.items[0];
+    if (extensions) |found| try item.object.put(a, "extensions", found) else try setCode(a, item, "unexpected");
+    if (reply.media != .legacy) try envelope.object.put(a, "data", .null);
+    return respondEnvelope(reply, a, .ok, envelope);
 }
 
 fn handleMutationOperation(
@@ -1244,18 +1265,26 @@ pub fn handleEndpoint(
     };
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |_|
         return rest_route.problem(request, .bad_request, "query_over_limit");
-    // The value of the one field, not the GraphQL answer around it.
-    var envelope: std.json.Value = .null;
-    const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope, .resource = true };
-    if (endpoint.mutation) {
-        // No receipt is kept, so no client may think one is.
-        if (routes.idempotency_key != null or routes.invalid_key)
-            return rest_route.problem(request, .bad_request, "idempotency_key_not_supported");
-        try handleMutationOperation(a, io, reply, ctx, resolved.root_fields, session, deadline, false);
-    } else try handleQueryOperation(a, io, reply, ctx, resolved.root_fields, session, deadline);
-    if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
+    // No receipt is kept for these, so no client may think one is.
+    if (endpoint.mutation and (routes.idempotency_key != null or routes.invalid_key))
+        return rest_route.problem(request, .bad_request, "idempotency_key_not_supported");
     const root = resolved.root_fields[0];
-    const data = envelope.object.get("data").?.object.get(root.responseKey()).?;
+    // The value of the one field, not the GraphQL answer around it.
+    const data = switch (try runActions(a, io, ctx, resolved, endpoint.query, session, deadline)) {
+        .mixed => unreachable, // A saved operation has one root.
+        .data => |answered| answered.get(root.responseKey()).?,
+        .refused => |refused| return rest_route.refusedByHandler(a, request, refused.message, refused.extensions),
+        .failed => return rest_route.problem(request, .internal_server_error, "action_failed"),
+        .none => blk: {
+            var envelope: std.json.Value = .null;
+            const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope, .resource = true };
+            if (endpoint.mutation) {
+                try handleMutationOperation(a, io, reply, ctx, resolved.root_fields, session, deadline, false);
+            } else try handleQueryOperation(a, io, reply, ctx, resolved.root_fields, session, deadline);
+            if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
+            break :blk envelope.object.get("data").?.object.get(root.responseKey()).?;
+        },
+    };
     if (data != .null) return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
     // An insert its conflict clause skipped did nothing, and is not lost.
     if (endpoint.mutation and std.mem.startsWith(u8, root.name, "insert_"))

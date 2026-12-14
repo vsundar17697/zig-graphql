@@ -7,7 +7,9 @@ import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,10 +46,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         CALLS.append({"engine": self.path.rsplit("/", 1)[1], "body": body,
-                      "static": self.headers.get("x-static"), "custom": self.headers.get("x-custom"),
+                      "static": self.headers.get("x-static"), "custom": self.headers.get("x-custom"), "dnt": self.headers.get("dnt"),
                       "admin": self.headers.get("x-hasura-admin-secret")})
         name, given = body["action"]["name"], body["input"]
-        if name == "get_profile":
+        if name == "sign_in":
+            status, answer = 200, {"label": given["user"]}
+        elif name == "get_profile":
             status, answer = 200, {"id": given["id"], "name": "n%d" % given["id"], "tags": [{"label": "x"}]}
         else:
             status, answer = BEHAVIOURS.get(given["order"]["sku"], (200, ORDER))
@@ -78,6 +82,8 @@ TYPES = [
 ACTIONS = [
     {"name": "get_profile", "operation": "query", "arguments": [{"name": "id", "type": "Int!"}],
      "output": "Profile!", "roles": ["user", "reader"]},
+    {"name": "sign_in", "operation": "mutation", "arguments": [{"name": "user", "type": "String!"}, {"name": "extra", "type": "Money"}],
+     "output": "Tag!", "roles": ["guest"]},
     {"name": "place_order", "operation": "mutation", "arguments": [{"name": "order", "type": "OrderInput!"}],
      "output": "OrderResult", "roles": ["user"], "forward_client_headers": True,
      "headers": [{"name": "x-static", "value": "s"}]},
@@ -85,7 +91,7 @@ ACTIONS = [
 
 
 def who(role):
-    return {"x-hasura-role": role, "x-hasura-user-id": "u1", "x-custom": "c"}
+    return {"x-hasura-role": role, "x-hasura-user-id": "u1", "x-custom": "c", "dnt": "1"}
 
 
 def case(name, query, role="user", **variables):
@@ -111,6 +117,12 @@ CASES = [
     order("refuse_code"),
     order("refuse_bare"),
     order("nothing"),
+    case("guest", 'mutation { sign_in(user: "g") { label } }', "guest"),
+    case("scalar object", 'mutation { sign_in(user: "g", extra: {cents: [1, null]}) { label } }', "guest"),
+    case("scalar variable", "mutation($e: Money) { sign_in(user: \"g\", extra: $e) { label } }", "guest", e={"cents": 1}),
+    case("explicit null", 'mutation { sign_in(user: "g", extra: null) { label } }', "guest"),
+    case("unset variable", "mutation($e: Money) { sign_in(user: \"g\", extra: $e) { label } }", "guest"),
+    case("one for a list", 'mutation { place_order(order: {sku: "l", qty: 1, notes: {text: "one"}}) { id } }'),
 ]
 # Both refuse with no data and make the same calls; only the wording differs.
 REFUSED = [
@@ -134,6 +146,34 @@ KEYED = order("g", name="keyed")
 KEYED["headers"] = dict(KEYED["headers"], **{"idempotency-key": "k-1"})
 
 
+def imported(admin, environment, handler_port):
+    """pg-gql's metadata, made by its importer from what v2 exports."""
+    exported = admin({"type": "export_metadata", "args": {}})
+    exported = json.loads(json.dumps(exported).replace(f"host.docker.internal:{handler_port}/hasura",
+                                                       f"127.0.0.1:{handler_port}/zig"))
+    exported = exported.get("metadata", exported)
+    with tempfile.TemporaryDirectory() as directory:
+        source, snapshot, native = (Path(directory) / n for n in ("export.json", "catalog.json", "native.json"))
+        source.write_text(json.dumps(exported))
+        subprocess.run([ROOT / "zig-out/bin/pg-gql-server"], check=True, stderr=subprocess.DEVNULL, timeout=60,
+                       env=dict(environment, PG_GQL_EXPORT_SCHEMA_FILE=str(snapshot)))
+        done = subprocess.run([ROOT / "zig-out/bin/pg-gql", "import", source, snapshot, native],
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return json.loads(native.read_text())
+
+
+# Saved operations over actions, and what a REST client sends each.
+SAVED = [
+    ("sign-in", "mutation($user: String!) { sign_in(user: $user) { label } }"),
+    ("order", "mutation($order: OrderInput!) { place_order(order: $order) { id status } }"),
+]
+SAVED_CASES = [
+    dict(name="saved", query="sign-in", headers=who("guest"), variables={"user": "s"}),
+    dict(name="saved refused", query="order", headers=who("user"), variables={"order": {"sku": "refuse", "qty": 1}}),
+]
+
+
 def refused(body):
     return bool(body.get("errors")) and body.get("data") is None
 
@@ -151,7 +191,7 @@ def main():
         call("pg_track_table", source="default", table="todo")
         for role in ("user", "reader"):
             call("pg_create_select_permission", source="default", table="todo", role=role,
-                 permission={"columns": "*", "filter": {}})
+                 permission={"columns": ["id", "title"], "filter": {}})
         by_kind = {kind: [t for t in TYPES if t["kind"] == kind] for kind in ("input", "object", "scalar", "enum")}
         call("set_custom_types",
              input_objects=[{"name": t["name"], "fields": t["fields"]} for t in by_kind["input"]],
@@ -168,26 +208,38 @@ def main():
             call("create_action", name=action["name"], definition=definition)
             for role in action["roles"]:
                 call("create_action_permission", action=action["name"], role=role)
+        saved = [{"name": name, "query": query} for name, query in SAVED]
+        call("create_query_collection", name="allowed-queries", definition={"queries": saved})
+        for name, _ in SAVED:
+            call("create_rest_endpoint", name=name, url=name, methods=["POST"],
+                 definition={"query": {"collection_name": "allowed-queries", "query_name": name}})
 
     def prepare(admin, environment):
-        roles = [{"name": role, "select": [{"collection": "todo", "columns": ["id", "title"], "predicate": {}}]}
-                 for role in ("user", "reader")]
-        actions = [dict(a, url=f"http://127.0.0.1:{handler_port}/zig") for a in ACTIONS]
-        return {"version": 1, "tables": ["todo"], "roles": roles, "action_types": TYPES, "actions": actions}
+        native = imported(admin, environment, handler_port)
+        assert {a["name"] for a in native["actions"]} == {a["name"] for a in ACTIONS}, native["actions"]
+        return native
 
     calls = {}
     original = replay.post
 
     def post(url, body, headers):
         start = len(CALLS)
-        answer = original(url, body, headers)
-        for found in CALLS[start:]:
+        saved = body.get("query") if body.get("query") in dict(SAVED) else None
+        if saved:
+            # The call a REST client makes: v2's path, then where it moved.
+            base = url.removesuffix("/v1/graphql")
+            answer = original(f"{base}/api/rest/{saved}", body["variables"], headers)
+            if answer["status"] == 404:
+                answer = original(f"{base}/api/v1/{saved}", body["variables"], headers)
+        else:
+            answer = original(url, body, headers)
+        for found in CALLS[start:]:  # the metadata API posts here too, and calls nothing
             calls.setdefault((body["query"], headers.get("x-hasura-role"), found["engine"]), []).append(found)
         return answer
 
     replay.post = post
     try:
-        observed = replay.run_engines(CASES + REFUSED + STRICTER + [KEYED], None, SEED, configure, prepare)
+        observed = replay.run_engines(CASES + REFUSED + STRICTER + [KEYED] + SAVED_CASES, None, SEED, configure, prepare)
     finally:
         replay.post = original
         server.shutdown()
@@ -207,6 +259,16 @@ def main():
             failed.append(spec["name"])
             print(spec["name"], old, new, made["hasura"], made["zig"], sep="\n  ")
     assert not failed, failed
+    for spec in SAVED_CASES:
+        sent = {engine: [c["body"]["input"] for c in calls.get((spec["query"], spec["headers"]["x-hasura-role"], engine), [])]
+                for engine in ("hasura", "zig")}
+        assert sent["hasura"] == sent["zig"] and sent["zig"], (spec["name"], sent)
+    # v2 wraps the value under the root field; /api/v1/ answers the value.
+    saved = observed["saved"]
+    assert saved["hasura"]["body"] == {"sign_in": saved["zig"]["body"]}, saved
+    refusal = observed["saved refused"]
+    assert refusal["hasura"]["status"] >= 400 and refusal["zig"]["status"] >= 400, refusal
+    assert refusal["zig"]["body"]["detail"] == "out of stock", refusal
     # pg-gql alone: it keeps no receipt for an action, so it takes no key.
     keyed = observed[KEYED["name"]]["zig"]["body"]
     assert "Idempotency-Key" in keyed["errors"][0]["message"], keyed

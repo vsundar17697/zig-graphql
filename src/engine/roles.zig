@@ -25,7 +25,6 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
     var roles: Registry = .{};
     for (declarations) |declaration| {
         if (declaration.name.len == 0 or std.mem.eql(u8, declaration.name, "admin")) return error.InvalidRole;
-        if (declaration.select.len == 0) return error.EmptyRole;
         const role = try roles.getOrPut(arena, declaration.name);
         if (role.found_existing) return error.DuplicateRole;
         const public = try frontend(arena, declaration);

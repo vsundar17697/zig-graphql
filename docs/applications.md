@@ -735,8 +735,18 @@ an action can select only actions and `__typename`. Actions run in order and the
 first failure ends the request; earlier calls are not undone. There is no
 `Idempotency-Key` receipt, so a request with the header is refused.
 
+A saved endpoint under `/api/v1/` may call an action. A handler's refusal is a
+400 problem with code `action_refused`, its message as `detail` and its
+`extensions`; any other failure is a 500 `action_failed`.
+
+`pg-gql import` and `convert` read v2's synchronous actions and custom types. A
+role that only calls actions is kept, with no table. These stop the conversion:
+an asynchronous action, a transform, a relationship from an output type, an
+environment template as the handler URL, a custom list of ignored headers, and
+actions across tenants.
+
 Not yet: asynchronous actions, request and response transforms, relationships
-from an action's output, OpenAPI import, and conversion of v2 action metadata.
+from an action's output, and OpenAPI import.
 
 ## Telemetry
 

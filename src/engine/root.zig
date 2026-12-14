@@ -142,6 +142,11 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     try identity.apply(arena, &model, identified);
     var types = try graphql_schema.buildTypeSystem(arena, &model);
     const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles), config.inherited_roles) else &.{};
+    // A role with no table is there to call an action, itself or as a parent.
+    for (declared) |role| {
+        if (role.select.len != 0) continue;
+        if (!callsAction(metadata.?, role.name)) return error.EmptyRole;
+    }
     var compiled = try compileRoles(arena, &model, declared);
     if (metadata) |config| try controls.apply(arena, &compiled, config);
     const paged: []const []const u8 = if (metadata) |config| config.pages else &.{};
@@ -160,6 +165,19 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .endpoints = try endpoints.compile(arena, &model, &types, &compiled, if (metadata) |config| config.endpoints else &.{}),
         .documents = try persisted.compile(arena, if (metadata) |config| config.persisted else &.{}),
     };
+}
+
+fn callsAction(config: schema.metadata.Metadata, role: []const u8) bool {
+    for (config.actions) |action| for (action.roles) |named| {
+        if (std.mem.eql(u8, named, role)) return true;
+        for (config.inherited_roles) |composed| {
+            if (!std.mem.eql(u8, composed.name, named) and !std.mem.eql(u8, composed.name, role)) continue;
+            for (composed.roles) |parent| {
+                if (std.mem.eql(u8, parent, role) or std.mem.eql(u8, parent, named)) return true;
+            }
+        }
+    };
+    return false;
 }
 
 /// A verified caller. `null` in its place means a trusted operator.

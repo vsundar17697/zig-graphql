@@ -189,7 +189,7 @@ test "unsupported features, unknown keys and partial projects are blocked by pat
     const base = try (Parts{}).text(arena);
     const cases = [_]struct { []const u8, []const u8, []const u8 }{
         .{ "\"cron_triggers\":[]", "\"cron_triggers\":[{\"name\":\"nightly\"}]", "cron_triggers" },
-        .{ "\"cron_triggers\":[]", "\"actions\":[{\"name\":\"pay\"}]", "actions" },
+        .{ "\"cron_triggers\":[]", "\"actions\":[{\"name\":\"pay\"}]", "actions[0].definition" },
         .{ "\"cron_triggers\":[]", "\"future_feature\":{\"on\":true}", "future_feature" },
         .{ "\"kind\":\"postgres\"", "\"kind\":\"mssql\"", "sources[0].kind" },
         .{ "{\"from_env\":\"TODO_DATABASE_URL\"}", "\"postgres://app:hunter2@db/app\"", "database_url" },
@@ -340,6 +340,59 @@ test "an input validation webhook converts whole, or stops the import" {
         const refused = try convertText(arena, try (Parts{ .delete = try std.fmt.allocPrint(arena, delete, .{bad}) }).text(arena));
         expectBlocked(refused, "validate_input") catch |err| {
             std.debug.print("case {s}\n", .{bad});
+            return err;
+        };
+    }
+}
+
+test "an action converts whole, or stops the import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const base = try (Parts{}).text(arena);
+    const good =
+        \\"actions":[{"name":"sign_in","comment":"c","permissions":[{"role":"guest"}],"definition":{
+        \\ "kind":"synchronous","handler":"https://auth.example/in","output_type":"Session!",
+        \\ "arguments":[{"name":"user","type":"String!"}],"headers":[{"name":"x-key","value_from_env":"AUTH_KEY"}]}}],
+        \\"custom_types":{"objects":[{"name":"Session","description":"d","fields":[{"name":"token","type":"String!"}]}],
+        \\ "enums":[{"name":"Way","values":[{"value":"sso","is_deprecated":true}]}]},
+    ;
+    const with = struct {
+        fn source(a: std.mem.Allocator, text: []const u8, added: []const u8) ![]const u8 {
+            return std.fmt.allocPrint(a, "{{{s}{s}", .{ added, text[1..] });
+        }
+    };
+    const source = try with.source(arena, base, good);
+    const report = try convertText(arena, source);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, source, .{}), "", report.entries);
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    const action = metadata.actions[0];
+    try std.testing.expectEqual(.mutation, action.operation);
+    try std.testing.expectEqual(@as(u32, 30), action.timeout_seconds);
+    try std.testing.expectEqualStrings("AUTH_KEY", action.headers[0].value_from_env.?);
+    // The role that only calls the action comes with it.
+    const guest = for (metadata.roles) |role| {
+        if (std.mem.eql(u8, role.name, "guest")) break role;
+    } else return error.NoGuest;
+    try std.testing.expectEqual(@as(usize, 0), guest.select.len);
+
+    const Case = struct { []const u8, []const u8, []const u8 };
+    for ([_]Case{
+        .{ "\"synchronous\"", "\"asynchronous\"", "definition.kind" },
+        .{ "https://auth.example/in", "{{AUTH_URL}}/in", "definition.handler" },
+        .{ "https://auth.example/in", "http://auth.internal/in", "definition.handler" },
+        .{ "\"output_type\":\"Session!\",", "\"output_type\":\"Session!\",\"request_transform\":{\"version\":2},", "request_transform" },
+        .{ "\"output_type\":\"Session!\",", "\"output_type\":\"Session!\",\"timeout\":9000,", "definition.timeout" },
+        .{ "AUTH_KEY", "PGPASSWORD", "definition.headers" },
+        .{ "\"description\":\"d\",", "\"relationships\":[{\"name\":\"r\"}],", "relationships" },
+        .{ "\"output_type\":\"Session!\"", "\"output_type\":\"Missing!\"", "sources[0]" },
+    }) |case| {
+        const text = try std.mem.replaceOwned(u8, arena, source, case[0], case[1]);
+        try std.testing.expect(!std.mem.eql(u8, text, source));
+        expectBlocked(try convertText(arena, text), case[2]) catch |err| {
+            std.debug.print("case {s}\n", .{case[1]});
             return err;
         };
     }

@@ -134,7 +134,28 @@ fn narrows(check: Value, scope: Value) bool {
     return false;
 }
 
+const ActionKind = @FieldType(schema.metadata.ActionType, "kind");
+
+/// What v2 keeps back from a handler unless an action says otherwise. v2 writes
+/// it into every export, and forwarding here keeps back the same.
+const ignored_by_default = [_][]const u8{
+    "Content-Length",  "Content-MD5",     "User-Agent",      "Host",          "Origin",     "Referer", "Accept",
+    "Accept-Encoding", "Accept-Language", "Accept-Datetime", "Cache-Control", "Connection", "DNT",     "Content-Type",
+};
+
+fn sameNames(value: Value, names: []const []const u8) bool {
+    if (value != .array or value.array.items.len != names.len) return false;
+    for (names) |name| {
+        for (value.array.items) |item| {
+            if (item == .string and std.ascii.eqlIgnoreCase(item.string, name)) break;
+        } else return false;
+    }
+    return true;
+}
+
 const Converter = struct {
+    action_types: std.ArrayListUnmanaged(schema.metadata.ActionType) = .empty,
+    actions: std.ArrayListUnmanaged(schema.metadata.Action) = .empty,
     arena: Allocator,
     catalog: schema.IntrospectionRows,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
@@ -199,8 +220,6 @@ const Converter = struct {
 
         for ([_]struct { []const u8, []const u8 }{
             .{ "cron_triggers", "scheduled jobs are not supported" },
-            .{ "actions", "actions are not imported" },
-            .{ "custom_types", "action types are not imported" },
             .{ "action_types_sdl", "action types are not imported" },
             .{ "remote_schemas", "remote schemas are not imported" },
             .{ "allow_list", "the older allow list form is not imported; export again" },
@@ -212,6 +231,9 @@ const Converter = struct {
         }) |feature| try root.unused(feature[0], feature[1]);
         try self.rest(try root.take("query_collections"), try root.take("rest_endpoints"), try root.take("allowlist"));
         try self.introspection(try root.take("graphql_schema_introspection"));
+        try self.customTypes(try root.take("custom_types"));
+        for (try self.items(try root.take("actions"), "actions"), 0..) |item, index|
+            try self.action(item, try self.print("actions[{d}]", .{index}));
         for (try self.items(try root.take("inherited_roles"), "inherited_roles"), 0..) |item, index|
             try self.inheritedRole(item, try self.print("inherited_roles[{d}]", .{index}));
 
@@ -236,6 +258,138 @@ const Converter = struct {
         try object.finish();
         for (parents.items) |parent| try self.parents.put(self.arena, parent, {});
         try self.inherited.append(self.arena, .{ .name = name orelse return, .roles = parents.items });
+    }
+
+    /// v2's `custom_types`, which only actions use.
+    fn customTypes(self: *Converter, value: ?Value) Allocator.Error!void {
+        const present = value orelse return;
+        if (isEmpty(present)) return self.mark("custom_types", .ignored, "empty");
+        var object = try self.fields(present, "custom_types") orelse return;
+        for ([_]struct { []const u8, ActionKind }{
+            .{ "input_objects", .input }, .{ "objects", .object }, .{ "scalars", .scalar }, .{ "enums", .@"enum" },
+        }) |section| {
+            const path = try object.at(section[0]);
+            for (try self.items(try object.take(section[0]), path), 0..) |item, index|
+                try self.customType(item, try self.print("{s}[{d}]", .{ path, index }), section[1]);
+        }
+        try object.finish();
+    }
+
+    fn customType(self: *Converter, value: Value, path: []const u8, kind: ActionKind) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const name = try self.required(&object, "name") orelse return;
+        try object.mark("name", .converted, "");
+        try object.ignore("description", "descriptions are not published");
+        var declared: schema.metadata.ActionType = .{ .name = name, .kind = kind };
+        switch (kind) {
+            .scalar => {},
+            .input, .object => {
+                if (kind == .object) try object.unused("relationships", "relationships from an action's output are not built yet");
+                declared.fields = try self.typedNames(&object, "fields");
+            },
+            .@"enum" => {
+                var values: std.ArrayListUnmanaged([]const u8) = .empty;
+                const list = try object.at("values");
+                for (try self.items(try object.take("values"), list), 0..) |item, index| {
+                    var entry = try self.fields(item, try self.print("{s}[{d}]", .{ list, index })) orelse continue;
+                    if (try self.required(&entry, "value")) |text| try values.append(self.arena, text);
+                    try entry.mark("value", .converted, "");
+                    try entry.ignore("description", "descriptions are not published");
+                    try entry.ignore("is_deprecated", "deprecation is not published");
+                    try entry.finish();
+                }
+                declared.values = values.items;
+            },
+        }
+        try object.finish();
+        try self.action_types.append(self.arena, declared);
+    }
+
+    /// A list of `{name, type}`, as fields and arguments are written.
+    fn typedNames(self: *Converter, object: *Fields, key: []const u8) Allocator.Error![]const schema.metadata.ActionType.Field {
+        var out: std.ArrayListUnmanaged(schema.metadata.ActionType.Field) = .empty;
+        const list = try object.at(key);
+        for (try self.items(try object.take(key), list), 0..) |item, index| {
+            var entry = try self.fields(item, try self.print("{s}[{d}]", .{ list, index })) orelse continue;
+            const name = try self.required(&entry, "name");
+            const written = try self.required(&entry, "type");
+            try entry.mark("name", .converted, "");
+            try entry.mark("type", .converted, "");
+            try entry.ignore("description", "descriptions are not published");
+            try entry.finish();
+            if (name != null and written != null) try out.append(self.arena, .{ .name = name.?, .type = written.? });
+        }
+        return out.items;
+    }
+
+    fn action(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const name = try self.required(&object, "name") orelse return;
+        try object.mark("name", .converted, "");
+        try object.ignore("comment", "comments are not published");
+        var roles: std.ArrayListUnmanaged([]const u8) = .empty;
+        const listed = try object.at("permissions");
+        for (try self.items(try object.take("permissions"), listed), 0..) |item, index| {
+            var entry = try self.fields(item, try self.print("{s}[{d}]", .{ listed, index })) orelse continue;
+            if (try self.required(&entry, "role")) |role| try roles.append(self.arena, role);
+            try entry.mark("role", .converted, "");
+            try entry.ignore("comment", "comments are not published");
+            try entry.finish();
+        }
+
+        var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse return;
+        try object.finish();
+        const kind = try definition.take("kind") orelse Value{ .string = "synchronous" };
+        const synchronous = kind == .string and std.mem.eql(u8, kind.string, "synchronous");
+        try definition.mark("kind", if (synchronous) .converted else .blocked, if (synchronous) "" else "asynchronous actions are not built yet");
+        const operation = try definition.take("type") orelse Value{ .string = "mutation" };
+        const query = operation == .string and std.mem.eql(u8, operation.string, "query");
+        const known = query or (operation == .string and std.mem.eql(u8, operation.string, "mutation"));
+        try definition.mark("type", if (known) .converted else .blocked, if (known) "" else "expected query or mutation");
+        const url = try self.required(&definition, "handler") orelse return;
+        const refused: ?[]const u8 = if (std.mem.indexOf(u8, url, "{{") != null)
+            "the URL is an environment template; state it"
+        else if (!engine.validation.secureUrl(url)) "the handler must be https or loopback" else null;
+        try definition.mark("handler", if (refused == null) .converted else .blocked, refused orelse "");
+        const output = try self.required(&definition, "output_type") orelse return;
+        try definition.mark("output_type", .converted, "");
+        const arguments = try self.typedNames(&definition, "arguments");
+
+        var headers: []const schema.metadata.Validation.Header = &.{};
+        if (try definition.take("headers")) |given| {
+            headers = std.json.parseFromValueLeaky([]const schema.metadata.Validation.Header, self.arena, given, .{}) catch |err| blk: {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                break :blk &.{.{ .name = "" }};
+            };
+            const sound = engine.validation.soundHeaders(headers);
+            try definition.mark("headers", if (sound) .converted else .blocked, if (sound) "" else "expected named headers, none reading a PG variable");
+            if (sound) for (headers) |header| if (header.value_from_env) |variable| try self.environment.put(self.arena, variable, {});
+        }
+        const forwards = try definition.take("forward_client_headers") orelse Value{ .bool = false };
+        try definition.mark("forward_client_headers", if (forwards == .bool) .converted else .blocked, if (forwards == .bool) "" else "expected true or false");
+        const timeout = try definition.take("timeout") orelse Value{ .integer = 30 };
+        const bounded = timeout == .integer and timeout.integer > 0 and timeout.integer <= engine.actions.max_timeout_seconds;
+        try definition.mark("timeout", if (bounded) .converted else .blocked, if (bounded) "" else "expected 1 to 300 seconds");
+        for ([_][]const u8{ "request_transform", "response_transform" }) |key|
+            try definition.unused(key, "transforms are not imported");
+        if (try definition.take("ignored_client_headers")) |given| {
+            const same = isEmpty(given) or sameNames(given, &ignored_by_default);
+            try definition.mark("ignored_client_headers", if (same) .ignored else .blocked, if (same) "the default" else "a custom list of ignored headers is not imported");
+        }
+        try definition.finish();
+        if (!bounded or forwards != .bool) return;
+
+        try self.actions.append(self.arena, .{
+            .name = name,
+            .operation = if (query) .query else .mutation,
+            .arguments = arguments,
+            .output = output,
+            .url = url,
+            .headers = headers,
+            .forward_client_headers = forwards.bool,
+            .timeout_seconds = @intCast(timeout.integer),
+            .roles = roles.items,
+        });
     }
 
     fn required(self: *Converter, object: *Fields, key: []const u8) Allocator.Error!?[]const u8 {
@@ -1497,6 +1651,15 @@ const Converter = struct {
             if (!entry.found_existing) entry.value_ptr.* = .empty;
             try entry.value_ptr.append(self.arena, granted.grant);
         }
+        // v2 lets a role call an action while it has no table permission.
+        for (self.actions.items) |declared| for (declared.roles) |role| {
+            for (self.inherited.items) |composed| {
+                if (std.mem.eql(u8, composed.name, role)) break;
+            } else {
+                const entry = try roles.getOrPut(self.arena, role);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+            }
+        };
         if (self.blocked != 0) return null;
         return self.assemble(roles);
     }
@@ -1566,6 +1729,8 @@ const Converter = struct {
         }
         metadata.roles = list;
         metadata.inherited_roles = self.inherited.items;
+        metadata.action_types = self.action_types.items;
+        metadata.actions = self.actions.items;
         // Only roles that have permissions here can be named.
         var defined: std.StringHashMapUnmanaged(void) = .empty;
         for (list) |role| try defined.put(self.arena, role.name, {});

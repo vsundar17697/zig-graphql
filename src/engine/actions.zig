@@ -111,7 +111,10 @@ const Publication = struct {
             if (!fits) return error.InvalidActionType;
             if (types.types.contains(name)) return;
             switch (found.kind) {
-                .scalar => try types.types.put(arena, name, .{ .scalar = name }),
+                .scalar => {
+                    try types.types.put(arena, name, .{ .scalar = name });
+                    try types.open_scalars.put(arena, name, {});
+                },
                 .@"enum" => try types.types.put(arena, name, .{ .enum_ = .{ .name = name, .values = found.values } }),
                 .input => {
                     const fields = try arena.alloc(graphql_schema.InputField, found.fields.len);
@@ -166,7 +169,8 @@ const Publication = struct {
         try self.need(types, namedOf(action.output), .output);
 
         const root = if (action.mutation()) types.mutation_type_name orelse "mutation_root" else types.query_type_name;
-        const existing: []const graphql_schema.ObjectField = if (types.get(root)) |definition| definition.object.fields else &.{};
+        var existing: []const graphql_schema.ObjectField = if (types.get(root)) |definition| definition.object.fields else &.{};
+        if (existing.len == 1 and std.mem.eql(u8, existing[0].name, "no_queries_available") and !action.mutation()) existing = &.{};
         const fields = try arena.alloc(graphql_schema.ObjectField, existing.len + 1);
         @memcpy(fields[0..existing.len], existing);
         fields[existing.len] = .{ .name = declared.name, .type = action.output, .arguments = arguments };

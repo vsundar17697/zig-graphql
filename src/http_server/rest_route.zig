@@ -21,6 +21,23 @@ pub fn problem(request: *std.http.Server.Request, status: std.http.Status, code:
     return answer(request, status, code, hint);
 }
 
+/// A handler's refusal, with its own words beside the stable code.
+pub fn refusedByHandler(a: std.mem.Allocator, request: *std.http.Server.Request, message: []const u8, extensions: std.json.Value) !void {
+    const body = try std.json.Stringify.valueAlloc(a, .{
+        .type = "about:blank",
+        .title = "Bad Request",
+        .status = 400,
+        .code = "action_refused",
+        .detail = message,
+        .extensions = extensions,
+        .requestId = pg_gql.pg_wire.trace.id(),
+    }, .{});
+    return routes.respond(request, body, .{ .status = .bad_request, .extra_headers = &.{
+        .{ .name = "content-type", .value = "application/problem+json" },
+        .{ .name = "cache-control", .value = "no-store" },
+    } });
+}
+
 pub fn notAllowed(request: *std.http.Server.Request, allow: []const u8) !void {
     return answer(request, .method_not_allowed, "method_not_allowed", .{ .name = "allow", .value = allow });
 }

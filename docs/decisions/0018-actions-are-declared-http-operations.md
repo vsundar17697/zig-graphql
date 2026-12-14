@@ -1,6 +1,6 @@
 # 0018: Actions are declared HTTP operations
 
-Status: accepted for G5.01. Step 1 implemented.
+Status: accepted for G5.01. Steps 1 and 2 implemented.
 
 ## Context
 

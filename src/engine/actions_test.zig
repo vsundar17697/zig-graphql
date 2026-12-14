@@ -62,6 +62,43 @@ test "a role sees only the actions it may call, and their types" {
     try std.testing.expect(!reader.type_system.types.contains("Out"));
 }
 
+test "a role may hold nothing but an action" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var metadata = try schema.metadata.parse(arena,
+        \\{"version":1,"tables":["todo"],"roles":[{"name":"guest","select":[]}]}
+    );
+    try std.testing.expectError(error.EmptyRole, engine.compileProject(arena, rows, null, metadata));
+    metadata.action_types = custom;
+    var call = sound;
+    call.operation = .query;
+    call.roles = &.{"guest"};
+    metadata.actions = &.{call};
+    const project = try engine.compileProject(arena, rows, null, metadata);
+    const guest = project.roles.get("guest").?.type_system;
+    const fields = guest.get(guest.query_type_name).?.object.fields;
+    try std.testing.expectEqual(@as(usize, 1), fields.len);
+    try std.testing.expectEqualStrings("act", fields[0].name);
+}
+
+test "an endpoint can call an action whose input requires fields" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var metadata = try schema.metadata.parse(arena,
+        \\{"version":1,"tables":["todo"],"roles":[{"name":"writer","select":[{"collection":"todo","columns":["id"]}]}]}
+    );
+    metadata.action_types = custom;
+    metadata.actions = &.{sound};
+    metadata.endpoints = &.{.{ .name = "act", .method = "POST", .path = "/api/v1/act", .query = "mutation($in: In!) { act(in: $in) { id } }" }};
+    const project = try engine.compileProject(arena, rows, null, metadata);
+    try std.testing.expectEqualStrings("writer", project.endpoints[0].roles[0]);
+    const described = try engine.openapi.text(arena, &project, "writer");
+    for ([_][]const u8{ "\"/api/v1/act\"", "\"a\"", "\"id\"" }) |part|
+        try std.testing.expect(std.mem.indexOf(u8, described, part) != null);
+}
+
 test "a declaration that cannot work is refused" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

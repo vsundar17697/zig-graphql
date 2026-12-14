@@ -121,9 +121,14 @@ fn baseType(name: []const u8) struct { []const u8, bool } {
 }
 
 /// A value that stands for any value of the type while compiling.
-fn placeholder(types: *const graphql_schema.TypeSystem, type_name: []const u8) Value {
+fn placeholder(arena: Allocator, types: *const graphql_schema.TypeSystem, type_name: []const u8) Allocator.Error!Value {
     const name, const single = baseType(type_name);
-    if (!single) return .{ .array = .init(std.heap.page_allocator) };
+    if (!single) return .{ .array = .init(arena) };
+    return named(arena, types, name, 0);
+}
+
+/// An input object holds what it requires, so that it is one.
+fn named(arena: Allocator, types: *const graphql_schema.TypeSystem, name: []const u8, depth: usize) Allocator.Error!Value {
     const eql = std.mem.eql;
     for ([_][]const u8{ "smallint", "Int", "bigint", "numeric", "money" }) |number| {
         if (eql(u8, name, number)) return .{ .integer = 0 };
@@ -133,7 +138,19 @@ fn placeholder(types: *const graphql_schema.TypeSystem, type_name: []const u8) V
     if (eql(u8, name, "uuid")) return .{ .string = "00000000-0000-0000-0000-000000000000" };
     if (types.get(name)) |definition| switch (definition) {
         .enum_ => |enumeration| if (enumeration.values.len != 0) return .{ .string = enumeration.values[0] },
-        .input_object => return .{ .object = .empty },
+        .input_object => |input| {
+            var object: std.json.ObjectMap = .empty;
+            // A type that requires itself has no value at all.
+            if (depth < 8) for (input.fields) |field| {
+                if (field.type != .non_null or field.default_value != null) continue;
+                const required: Value = switch (field.type.non_null.*) {
+                    .named => |inner| try named(arena, types, inner, depth + 1),
+                    else => .{ .array = .init(arena) },
+                };
+                try object.put(arena, field.name, required);
+            };
+            return .{ .object = object };
+        },
         // Only compiled, never read by PostgreSQL.
         .scalar => return .{ .string = "2000-01-01T00:00:00Z" },
         else => {},
@@ -149,7 +166,7 @@ fn accepts(
 ) Allocator.Error!?graphql_parser.ResolvedOperation {
     var values: std.json.ObjectMap = .empty;
     for (endpoint.document.operations[0].variable_definitions) |definition| {
-        try values.put(arena, definition.name, placeholder(types, definition.type_name));
+        try values.put(arena, definition.name, try placeholder(arena, types, definition.type_name));
     }
     const coerced = graphql_schema.resolveOperation(arena, &endpoint.document, null, .{ .object = values }, types) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else null;

@@ -66,6 +66,8 @@ pub const TypeDef = union(enum) {
 /// structure.
 pub const TypeSystem = struct {
     types: std.StringArrayHashMapUnmanaged(TypeDef) = .{},
+    /// Scalars whose values may be any JSON.
+    open_scalars: std.StringHashMapUnmanaged(void) = .empty,
     query_type_name: []const u8 = "query_root",
     mutation_type_name: ?[]const u8 = null,
     /// Published root field name to the generated one that lowering reads.

@@ -280,6 +280,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
     }
     // Parent roles are named per tenant, so composing them needs a person.
     if (list(metadata, "inherited_roles").len != 0) try rewrite.block("inherited_roles", .{}, "inherited roles are not converted across tenants");
+    if (list(metadata, "actions").len != 0) try rewrite.block("actions", .{}, "actions are not converted across tenants");
     // Nothing the export tracks may be left behind.
     for (list(metadata, "sources"), 0..) |item, index| {
         if (item != .object) continue;

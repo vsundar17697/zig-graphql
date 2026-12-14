@@ -31,7 +31,7 @@ pub fn headers(a: std.mem.Allocator, ctx: *const ServerContext, declared: []cons
         var sent = std.http.HeaderIterator.init(routes.client_head);
         client: while (sent.next()) |header| {
             if (!@import("auth_hook.zig").forwarded(header.name)) continue;
-            for ([_][]const u8{ "x-hasura-admin-secret", "origin", "referer", "accept-language", "cache-control" }) |kept_back| {
+            for ([_][]const u8{ "x-hasura-admin-secret", "origin", "referer", "accept-language", "cache-control", "accept-datetime", "dnt" }) |kept_back| {
                 if (std.ascii.eqlIgnoreCase(header.name, kept_back)) continue :client;
             }
             // The definition's own header wins.

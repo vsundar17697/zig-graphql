@@ -2438,6 +2438,22 @@ const project = {
    "lesson": "v2 adds session headers for the operator and passes a handler's `extensions` through unchanged.",
    "link": "../../test/mutation/action_compare.py",
    "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "At 7882bbe: 33 suites, with the Actions and cutover checks, and `verify-clean.sh` pass",
+   "lesson": "Actions step 1 holds from a clean checkout.",
+   "link": "../../test/mutation/action_compare.py",
+   "id": "G5.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Actions step 2: `pg-gql import` turns v2's export (actions, custom types, permissions) into the project that is served and compared: 19 requests answer as v2, 11 are refused, 31 handler calls match, two saved REST calls work at their new paths",
+   "lesson": "Importing what v2 exports found an ignored-header list on every action, two headers pg-gql forwarded that v2 keeps back, saved operations that could not take a required input object, and a saved-operation path that never reached actions.",
+   "link": "../../test/mutation/action_compare.py",
+   "id": "G5.01"
   }
  ],
  "reference": [
