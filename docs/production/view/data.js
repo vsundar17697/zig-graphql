@@ -1394,7 +1394,7 @@ const project = {
     },
     {
      "id": "G5.03",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Remote joins · C5",
      "test": "Batch duplicate keys. Restore order, nulls and paths. Explain partial mutation effects.",
      "edge": "Fanout cap, missing key, downstream failure after local commit."
@@ -2542,6 +2542,14 @@ const project = {
    "lesson": "Linux is untested: CI has not run without a push.",
    "link": "../../test/remote/remote_compare.py",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G5.03: all 41 suites and the clean checkout pass at 47db48e. `join_compare.py` matches v2 on rows, keys, arguments and permissions; missing keys, the fan-out cap, a service failing after a commit and hidden join keys are each exercised ([0020](../decisions/0020-remote-joins-run-after-the-rows.md))",
+   "lesson": "Stricter than v2: a preset on a bound argument removes the join. A failure costs the field, not the response. Joins from remote types, across database sources and beneath actions are not built. Linux untested",
+   "link": "../../test/remote/join_compare.py",
+   "id": "G5.03"
   }
  ],
  "reference": [
