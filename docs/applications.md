@@ -423,7 +423,51 @@ that the command runs again. The database role needs
 does not start. Receipts hold command results: grant that to no other role. A
 database set up by an earlier release gets the table from `pg-gql setup`.
 
-There is no OpenAPI export yet.
+## OpenAPI and tooling
+
+A stored read becomes an `/api/v1/` resource by giving its endpoint such a
+path. It answers with the value of its one root field, or 404 where that value
+is null. Path variables are written `{id}`:
+
+```json
+{"name": "item", "method": "GET", "path": "/api/v1/items/{id}",
+ "query": "query($id: Int!) { item_by_pk(id: $id) { id name } }"}
+```
+
+The document for typed commands, these routes, cursor pages and global IDs is
+on the management listener, never the public one. With `PG_GQL_ADMIN_SECRET`
+set:
+
+```bash
+pg-gql route http://127.0.0.1:9000 route.json --expect <revision>
+```
+
+```bash
+pg-gql openapi http://127.0.0.1:9000 --role user
+```
+
+```bash
+pg-gql request http://127.0.0.1:8080 /api/v1/items/1 --role user --session '{"x-hasura-user-id":"1"}'
+```
+
+`route` adds or replaces one endpoint in the expected revision. The console's
+Routes tab does the same. `GET /openapi[?role=r]` gives the same bytes to both,
+`status` names the SHA-256 of the administrator's document, and a role's
+document holds only what that role may see and call.
+
+### Changes within a version
+
+Activation is refused with 422 `BreakingChange`, naming the operations, when a
+client of the served document would no longer work: an operation or field
+removed, a type changed, or a new required input. It is judged on the
+administrator's view, so removing access from a role is never held back; review
+that with `openapi --role r --against old.json`, which exits 2 and lists them.
+
+To retire a stored read, set `"sunset": "YYYY-MM-DD"`. It is marked deprecated
+and may be removed after that date. A replacement takes a new path.
+`--allow-breaking` on `apply` or `route` overrides the check, and `revert`
+always does. Only `/api/v1/` exists; there is no `/api/v2/`. GraphQL and
+`/api/rest/` are not covered by this check. Typed commands have no sunset date.
 
 ## Tenants
 
@@ -642,7 +686,7 @@ the metadata against the database as it is now. It activates it only if
 | 200 | Active for new requests, and written to the metadata file |
 | 409 `RevisionConflict` | Someone else published first; review again |
 | 409 `RevisionDraining` | Requests still run under an earlier revision |
-| 422 | The candidate is invalid; nothing changed |
+| 422 | The candidate is invalid, or `BreakingChange` ([above](#changes-within-a-version)); nothing changed |
 
 A request finishes under the revision it started with. Wait for
 `"draining": false` before treating a revoked permission as gone. `drift` is

@@ -14,6 +14,8 @@ const Value = std.json.Value;
 pub const Declaration = schema.metadata.Endpoint;
 
 pub const prefix = "/api/rest/";
+/// Stored reads that answer as resources and keep their shape within a version.
+pub const native_prefix = "/api/v1/";
 /// Segments beyond this match nothing.
 const max_segments = 16;
 
@@ -25,8 +27,9 @@ pub const Error = error{
     InvalidEndpointDocument,
     /// Two endpoints could answer one request.
     AmbiguousEndpoint,
-    /// A GET that writes.
+    /// A GET that writes, or an `/api/v1/` binding that is not a read.
     UnsafeEndpoint,
+    InvalidEndpointSunset,
     /// The schema does not accept the operation.
     InvalidEndpoint,
     /// A path parameter without a scalar variable of the same name.
@@ -42,6 +45,11 @@ pub const Endpoint = struct {
     mutation: bool,
     /// Roles whose schema serves it, in name order. The operator always may.
     roles: []const []const u8 = &.{},
+    /// Under `/api/v1/`: one stored read whose value is the whole answer.
+    native: bool = false,
+    /// The path as declared, `{name}` and all.
+    declared: []const u8 = "",
+    sunset: []const u8 = "",
 
     pub fn allows(self: *const Endpoint, role: []const u8) bool {
         for (self.roles) |allowed| if (std.mem.eql(u8, allowed, role)) return true;
@@ -55,15 +63,38 @@ fn isName(name: []const u8) bool {
     return true;
 }
 
-fn checkPath(path: []const u8) Error!void {
-    if (!std.mem.startsWith(u8, path, prefix)) return error.InvalidEndpointPath;
-    var segments = std.mem.splitScalar(u8, path[prefix.len..], '/');
+fn isDate(text: []const u8) bool {
+    if (text.len != 10) return false;
+    for (text, 0..) |byte, index| {
+        if (if (index == 4 or index == 7) byte != '-' else !std.ascii.isDigit(byte)) return false;
+    }
+    return true;
+}
+
+/// `/api/v1/a/{id}` as the matcher reads it, `/api/v1/a/:id`.
+pub fn colons(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var segments = std.mem.splitScalar(u8, path, '/');
+    var first = true;
+    while (segments.next()) |segment| : (first = false) {
+        if (!first) try out.append(arena, '/');
+        if (engine.commands.parameter(segment)) |name|
+            try out.print(arena, ":{s}", .{name})
+        else
+            try out.appendSlice(arena, segment);
+    }
+    return out.items;
+}
+
+fn checkPath(path: []const u8, root: []const u8) Error!void {
+    if (!std.mem.startsWith(u8, path, root)) return error.InvalidEndpointPath;
+    var segments = std.mem.splitScalar(u8, path[root.len..], '/');
     var count: usize = 0;
     while (segments.next()) |segment| : (count += 1) {
         if (segment.len == 0 or std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.InvalidEndpointPath;
         if (segment[0] == ':') {
             if (!isName(segment[1..])) return error.InvalidEndpointPath;
-            var earlier = std.mem.splitScalar(u8, path[prefix.len..], '/');
+            var earlier = std.mem.splitScalar(u8, path[root.len..], '/');
             for (0..count) |_| {
                 if (std.mem.eql(u8, earlier.next().?, segment)) return error.InvalidEndpointPath;
             }
@@ -74,7 +105,7 @@ fn checkPath(path: []const u8) Error!void {
     if (count > max_segments) return error.InvalidEndpointPath;
 }
 
-fn overlaps(a: []const u8, b: []const u8) bool {
+pub fn overlaps(a: []const u8, b: []const u8) bool {
     var left = std.mem.splitScalar(u8, a, '/');
     var right = std.mem.splitScalar(u8, b, '/');
     while (true) {
@@ -129,6 +160,11 @@ fn accepts(
     return resolved;
 }
 
+/// The operation as `types` accepts it, or null where they do not.
+pub fn operationOf(arena: Allocator, types: *const graphql_schema.TypeSystem, endpoint: *const Endpoint) Allocator.Error!?graphql_parser.ResolvedOperation {
+    return accepts(arena, types, endpoint);
+}
+
 /// One declaration, with the roles that may use it. It must work for someone:
 /// the operator, or a role whose presets supply what the operator would have to.
 pub fn check(
@@ -142,7 +178,16 @@ pub fn check(
     const method: std.http.Method = for ([_]std.http.Method{ .GET, .POST, .PUT, .PATCH, .DELETE }) |candidate| {
         if (std.mem.eql(u8, @tagName(candidate), declaration.method)) break candidate;
     } else return error.InvalidEndpointMethod;
-    try checkPath(declaration.path);
+    const native = std.mem.startsWith(u8, declaration.path, native_prefix);
+    const declared = try arena.dupe(u8, declaration.path);
+    const path = if (native) try colons(arena, declared) else declared;
+    // `:name` is how the engine reads it, not how `/api/v1/` is declared.
+    if (native and std.mem.indexOfScalar(u8, declared, ':') != null) return error.InvalidEndpointPath;
+    try checkPath(path, if (native) native_prefix else prefix);
+    if (native) for ([_][]const u8{ "/api/v1/pages/", "/api/v1/objects/" }) |own| {
+        if (std.mem.startsWith(u8, path, own)) return error.InvalidEndpointPath;
+    };
+    if (declaration.sunset.len != 0 and (!native or !isDate(declaration.sunset))) return error.InvalidEndpointSunset;
 
     const query = try arena.dupe(u8, declaration.query);
     const document = graphql_parser.parse(arena, query) catch |err|
@@ -150,17 +195,22 @@ pub fn check(
     if (document.operations.len != 1) return error.InvalidEndpointDocument;
     const mutation = document.operations[0].operation_type == .mutation;
     if (mutation and method == .GET) return error.UnsafeEndpoint;
+    // Writes under `/api/v1/` are commands, with their keys and validators.
+    if (native and (mutation or method != .GET)) return error.UnsafeEndpoint;
 
     var endpoint: Endpoint = .{
         .name = try arena.dupe(u8, declaration.name),
         .method = method,
-        .path = try arena.dupe(u8, declaration.path),
+        .path = path,
+        .native = native,
+        .declared = declared,
+        .sunset = try arena.dupe(u8, declaration.sunset),
         .query = query,
         .document = document,
         .mutation = mutation,
     };
 
-    var segments = std.mem.splitScalar(u8, endpoint.path[prefix.len..], '/');
+    var segments = std.mem.splitScalar(u8, endpoint.path[@as(usize, if (native) native_prefix.len else prefix.len)..], '/');
     while (segments.next()) |segment| {
         if (segment[0] != ':') continue;
         const variable = for (document.operations[0].variable_definitions) |definition| {
@@ -171,13 +221,13 @@ pub fn check(
         if (types.get(name)) |definition| if (definition == .input_object) return error.EndpointParameter;
     }
 
-    var resolved = try accepts(arena, types, &endpoint);
+    var accepted = try accepts(arena, types, &endpoint);
     var allowed: std.ArrayListUnmanaged([]const u8) = .empty;
     var iterator = roles.iterator();
     while (iterator.next()) |entry| {
         const found = try accepts(arena, &entry.value_ptr.type_system, &endpoint) orelse continue;
         try allowed.append(arena, entry.key_ptr.*);
-        if (resolved == null) resolved = found;
+        if (accepted == null) accepted = found;
     }
     std.mem.sort([]const u8, allowed.items, {}, struct {
         fn less(_: void, a: []const u8, b: []const u8) bool {
@@ -186,7 +236,10 @@ pub fn check(
     }.less);
     endpoint.roles = allowed.items;
 
-    for ((resolved orelse return error.InvalidEndpoint).root_fields) |field| {
+    const roots = (accepted orelse return error.InvalidEndpoint).root_fields;
+    // The answer is that one value, so there is one.
+    if (native and roots.len != 1) return error.InvalidEndpointDocument;
+    for (roots) |field| {
         // Introspection has its own route.
         if (std.mem.startsWith(u8, field.name, "__")) return error.InvalidEndpointDocument;
         if (!mutation) _ = graphql_parser.lowerRootField(arena, field, model) catch |err|
@@ -313,9 +366,10 @@ pub fn variables(
 }
 
 test "paths match by segment and overlap is detected" {
-    try checkPath("/api/rest/todo/:id/notes");
+    try checkPath("/api/rest/todo/:id/notes", prefix);
+    try checkPath("/api/v1/todo/:id", native_prefix);
     for ([_][]const u8{ "/api/v1/todo", "/api/rest/", "/api/rest/a//b", "/api/rest/a/..", "/api/rest/:id/:id", "/api/rest/a b", "/api/rest/:1" }) |path|
-        try std.testing.expectError(error.InvalidEndpointPath, checkPath(path));
+        try std.testing.expectError(error.InvalidEndpointPath, checkPath(path, prefix));
     try std.testing.expect(overlaps("/api/rest/todo/:id", "/api/rest/todo/open"));
     try std.testing.expect(overlaps("/api/rest/:kind/1", "/api/rest/todo/:id"));
     try std.testing.expect(!overlaps("/api/rest/todo/:id", "/api/rest/todo"));

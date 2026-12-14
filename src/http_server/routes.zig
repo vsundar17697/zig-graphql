@@ -16,7 +16,7 @@ pub const Route = graphql_route.Route;
 pub const RouteContext = graphql_route.RouteContext;
 
 /// Paths the engine answers, or keeps for the APIs it will.
-const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision", "/operations" };
+const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision", "/operations", "/openapi" };
 const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1", "/api/rest" };
 
 pub fn checkRoutes(declared: []const Route) error{ ReservedRoute, DuplicateRoute, InvalidRoute }!void {
@@ -132,7 +132,7 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
         // A bound REST path says exactly what it takes.
         const own: ?[]const u8 = if (ctx.commands.bound(.OPTIONS, path) != null)
             ctx.commands.allow(path, &buffer)
-        else if (pageTable(ctx, path) != null or objectId(path) != null) "GET, HEAD, OPTIONS" else null;
+        else if (pageTable(ctx, path) != null or objectId(path) != null or nativeRead(ctx, path) != null) "GET, HEAD, OPTIONS" else null;
         try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
@@ -188,7 +188,9 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     };
     const graphql = std.mem.eql(u8, path, "/v1/graphql");
     const bound = ctx.commands.bound(method, path);
-    const endpoint = engine.endpoints.find(ctx.endpoints, method, path);
+    const endpoint = engine.endpoints.find(ctx.endpoints, method, path) orelse
+        // A native read answers HEAD as it answers GET.
+        if (method == .HEAD) nativeRead(ctx, path) else null;
     // A browser asks first, and a wrong method is answered as one.
     const other_method: ?std.http.Method = if (endpoint == null) for (ctx.endpoints) |*candidate| {
         if (engine.endpoints.matches(candidate, path)) break candidate.method;
@@ -336,6 +338,11 @@ const Target = struct {
     page: ?[]const u8 = null,
     object: ?[]const u8 = null,
 };
+
+fn nativeRead(ctx: *const ServerContext, path: []const u8) ?*const engine.endpoints.Endpoint {
+    const found = engine.endpoints.find(ctx.endpoints, .GET, path) orelse return null;
+    return if (found.native) found else null;
+}
 
 /// The ID in `/api/v1/objects/<globalId>`.
 fn objectId(path: []const u8) ?[]const u8 {

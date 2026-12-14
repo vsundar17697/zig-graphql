@@ -25,6 +25,15 @@ pub const Remote = struct {
     }
 
     pub fn send(self: Remote, path: []const u8, payload: ?[]const u8) !Response {
+        return self.sendWith(path, payload, &.{});
+    }
+
+    /// `send` with the caller's own headers besides the secret.
+    pub fn sendWith(self: Remote, path: []const u8, payload: ?[]const u8, extra: []const std.http.Header) !Response {
+        const headers = try std.mem.concat(self.arena, std.http.Header, &.{ &.{
+            .{ .name = "x-hasura-admin-secret", .value = self.secret },
+            .{ .name = "content-type", .value = "application/json" },
+        }, extra });
         var client: std.http.Client = .{ .allocator = self.arena, .io = self.io };
         defer client.deinit();
         var body: std.Io.Writer.Allocating = .init(self.arena);
@@ -36,10 +45,7 @@ pub const Remote = struct {
             .keep_alive = false,
             // A redirect could carry the secret elsewhere.
             .redirect_behavior = .unhandled,
-            .extra_headers = &.{
-                .{ .name = "x-hasura-admin-secret", .value = self.secret },
-                .{ .name = "content-type", .value = "application/json" },
-            },
+            .extra_headers = headers,
         });
         return .{ .status = result.status, .body = body.written() };
     }
@@ -51,9 +57,9 @@ pub const Remote = struct {
         return (try std.json.parseFromSliceLeaky(Status, self.arena, response.body, .{ .ignore_unknown_fields = true })).revision;
     }
 
-    pub fn publish(self: Remote, expected: []const u8, metadata: []const u8) !Response {
+    pub fn publish(self: Remote, expected: []const u8, metadata: []const u8, allow_breaking: bool) !Response {
         const value = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, metadata, .{});
-        const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected, .metadata = value }, .{});
+        const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected, .metadata = value, .allow_breaking = allow_breaking }, .{});
         return self.send("/revision", payload);
     }
 };

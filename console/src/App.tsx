@@ -5,6 +5,7 @@ import { AccessPage } from "@/features/access/AccessPage"
 import { ConnectionProvider, useConnection } from "@/features/connection/connection-context"
 import { DataBrowserPage } from "@/features/data-browser/DataBrowserPage"
 import { QueryRunnerPage } from "@/features/query-runner/QueryRunnerPage"
+import { RoutesPage } from "@/features/routes/RoutesPage"
 
 /** Pages hold results; a new endpoint or identity starts them empty. */
 function Pages() {
@@ -20,6 +21,9 @@ function Pages() {
       <TabsContent key={`access-${connectionKey}`} value="access" className="h-full min-h-0">
         <AccessPage />
       </TabsContent>
+      <TabsContent key={`routes-${connectionKey}`} value="routes" className="h-full min-h-0">
+        <RoutesPage />
+      </TabsContent>
     </>
   )
 }
@@ -34,6 +38,7 @@ export default function App() {
               <TabsTrigger value="graphiql">GraphiQL</TabsTrigger>
               <TabsTrigger value="data">Data</TabsTrigger>
               <TabsTrigger value="access">Access</TabsTrigger>
+              <TabsTrigger value="routes">Routes</TabsTrigger>
             </TabsList>
           }
         >

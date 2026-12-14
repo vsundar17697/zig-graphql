@@ -25,8 +25,12 @@
 //! Against a management listener, with PG_GQL_ADMIN_SECRET:
 //!   status   <url>
 //!   export   <url> [revision]
-//!   apply    <url> <metadata> --expect <revision>
+//!   apply    <url> <metadata> --expect <revision> [--allow-breaking]
 //!   revert   <url> <revision> --expect <revision>
+//!   route    <url> <route.json> --expect <revision>
+//!   openapi  <url> [--role r] [--against <document>]
+//! Against a public listener, with PG_GQL_ADMIN_SECRET:
+//!   request  <url> <path> [--role r] [--session json]
 //!
 //! Every answer is JSON on stdout. Exit 0: done. 2: refused, blocked or a
 //! failed case. 1: bad usage or unreadable input.
@@ -61,8 +65,11 @@ const usage =
     \\       pg-gql ops <app>
     \\       pg-gql call <app> <operation> [--args json] [--role r] [--session json]
     \\       pg-gql status|export <url> [revision]
-    \\       pg-gql apply <url> <metadata> --expect <revision>
+    \\       pg-gql apply <url> <metadata> --expect <revision> [--allow-breaking]
     \\       pg-gql revert <url> <revision> --expect <revision>
+    \\       pg-gql route <url> <route.json> --expect <revision>
+    \\       pg-gql openapi <url> [--role r] [--against <document>]
+    \\       pg-gql request <url> <path> [--role r] [--session json]
 ;
 
 const Cli = struct {
@@ -219,16 +226,80 @@ const Cli = struct {
         }
         const expected = options.get("expect");
         if (eql(u8, command, "apply") and args.len == 2 and expected != null)
-            return self.answer(try (try self.remote(args[0])).publish(expected.?, try self.read(args[1])));
+            return self.answer(try (try self.remote(args[0])).publish(expected.?, try self.read(args[1]), options.contains("allow-breaking")));
         if (eql(u8, command, "revert") and args.len == 2 and expected != null) {
             const server = try self.remote(args[0]);
             const earlier = try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", args[1] }), null);
             if (earlier.status != .ok) return self.answer(earlier);
-            // Compiled again against the database as it is now.
-            return self.answer(try server.publish(expected.?, earlier.body));
+            // Compiled again against the database as it is now. Returning to what
+            // was served is the operator's call, whatever it takes away.
+            return self.answer(try server.publish(expected.?, earlier.body, true));
         }
+        if (eql(u8, command, "route") and args.len == 2 and expected != null)
+            return self.route(try self.remote(args[0]), expected.?, try self.read(args[1]), options.contains("allow-breaking"));
+        if (eql(u8, command, "openapi") and args.len == 1) return self.openapi(try self.remote(args[0]), options.get("role"), options.get("against"));
+        if (eql(u8, command, "request") and args.len == 2) return self.request(try self.remote(args[0]), args[1], options.get("role"), options.get("session") orelse "{}");
         std.log.err("{s}", .{usage});
         return 1;
+    }
+
+    /// Adds one route to the expected revision, or replaces the one so named.
+    fn route(self: Cli, server: Remote, expected: []const u8, declaration: []const u8, allow_breaking: bool) !u8 {
+        const current = try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", expected }), null);
+        if (current.status != .ok) return self.answer(current);
+        var metadata = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, current.body, .{});
+        const added = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, declaration, .{});
+        if (metadata != .object or added != .object) return error.InvalidRoute;
+        const name = added.object.get("name") orelse return error.InvalidRoute;
+        if (name != .string) return error.InvalidRoute;
+        var routes = std.json.Array.init(self.arena);
+        if (metadata.object.get("endpoints")) |listed| {
+            if (listed != .array) return error.InvalidRoute;
+            for (listed.array.items) |entry| {
+                const other = if (entry == .object) entry.object.get("name") else null;
+                if (other != null and other.? == .string and std.mem.eql(u8, other.?.string, name.string)) continue;
+                try routes.append(entry);
+            }
+        }
+        try routes.append(added);
+        try metadata.object.put(self.arena, "endpoints", .{ .array = routes });
+        return self.answer(try server.publish(expected, try std.json.Stringify.valueAlloc(self.arena, metadata, .{}), allow_breaking));
+    }
+
+    /// The server's document, byte for byte, or what it would break.
+    fn openapi(self: Cli, server: Remote, role: ?[]const u8, against: ?[]const u8) !u8 {
+        const path = if (role) |name| try std.mem.concat(self.arena, u8, &.{ "/openapi?role=", name }) else "/openapi";
+        const current = try server.send(path, null);
+        if (current.status != .ok) return self.answer(current);
+        const baseline = against orelse {
+            try self.out.writeAll(current.body);
+            return 0;
+        };
+        const api = pg_gql.engine.openapi;
+        const broken = try api.breaking(
+            self.arena,
+            try std.json.parseFromSliceLeaky(std.json.Value, self.arena, try self.read(baseline), .{}),
+            try std.json.parseFromSliceLeaky(std.json.Value, self.arena, current.body, .{}),
+            try api.date(self.arena, std.Io.Clock.real.now(self.io).toSeconds()),
+        );
+        try self.print(.{ .breaking = broken });
+        return if (broken.len == 0) 0 else 2;
+    }
+
+    /// One `GET` of a route, as an operator or as `role` with `session`.
+    fn request(self: Cli, server: Remote, path: []const u8, role: ?[]const u8, session: []const u8) !u8 {
+        const claims = try std.json.parseFromSliceLeaky(std.json.ArrayHashMap([]const u8), self.arena, session, .{});
+        var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
+        if (role) |name| try headers.append(self.arena, .{ .name = "x-hasura-role", .value = name });
+        for (claims.map.keys(), claims.map.values()) |name, value| {
+            for ([_][]const u8{ name, value }) |text| if (std.mem.indexOfAny(u8, text, "\r\n") != null) return error.InvalidSession;
+            try headers.append(self.arena, .{ .name = name, .value = value });
+        }
+        if (!std.mem.startsWith(u8, path, "/api/")) return error.InvalidPath;
+        const response = try server.sendWith(path, null, headers.items);
+        try self.out.writeAll(response.body);
+        try self.out.writeByte('\n');
+        return if (response.status == .ok) 0 else 2;
     }
 
     fn import(self: Cli, source: []const u8, snapshot: []const u8, output: []const u8, names: ?[]const u8) !u8 {
@@ -271,11 +342,11 @@ pub fn main(init: std.process.Init) !u8 {
     while (index < arguments.len) : (index += 1) {
         const argument: []const u8 = arguments[index];
         if (std.mem.startsWith(u8, argument, "--")) {
-            if (std.mem.eql(u8, argument, "--reset")) {
-                try options.put(a, "reset", "");
+            if (std.mem.eql(u8, argument, "--reset") or std.mem.eql(u8, argument, "--allow-breaking")) {
+                try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

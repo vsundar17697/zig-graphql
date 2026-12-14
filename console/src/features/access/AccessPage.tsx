@@ -4,19 +4,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useConnection } from "@/features/connection/connection-context"
-import { identityHeaders } from "@/lib/graphql/identity"
+import { defaultManagement, manage, MANAGEMENT_STORAGE_KEY } from "@/lib/management"
 import { activationBody, grantOf, withGrant } from "./policy"
-
-const STORAGE_KEY = "pg-gql-console.management"
-
-const defaultManagement = (endpoint: string) => {
-  try {
-    const url = new URL(endpoint)
-    return `${url.protocol}//${url.hostname}:9000`
-  } catch {
-    return "http://localhost:9000"
-  }
-}
 
 interface Loaded {
   revision: string
@@ -26,7 +15,7 @@ interface Loaded {
 /** Read the active metadata, change who may read what, and activate it. */
 export function AccessPage() {
   const { endpoint, identity, refreshSchema } = useConnection()
-  const [url, setUrl] = useState(() => localStorage.getItem(STORAGE_KEY) ?? defaultManagement(endpoint))
+  const [url, setUrl] = useState(() => localStorage.getItem(MANAGEMENT_STORAGE_KEY) ?? defaultManagement(endpoint))
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [text, setText] = useState("")
   const [role, setRole] = useState("")
@@ -36,28 +25,7 @@ export function AccessPage() {
   const [message, setMessage] = useState<{ failed: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const call = async (path: string, body?: string): Promise<string> => {
-    const response = await fetch(url.replace(/\/$/, "") + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        ...identityHeaders({ ...identity, role: "" }),
-        ...(body !== undefined && { "content-type": "application/json" }),
-      },
-      body,
-      cache: "no-store",
-    })
-    const answer = await response.text()
-    if (!response.ok) {
-      let reason = answer
-      try {
-        reason = (JSON.parse(answer) as { error?: string }).error ?? answer
-      } catch {
-        // Not JSON: show it as it came.
-      }
-      throw new Error(`${response.status}: ${reason}`)
-    }
-    return answer
-  }
+  const call = (path: string, body?: string) => manage(url, identity, path, body)
 
   const attempt = async (work: () => Promise<string | void>) => {
     setBusy(true)
@@ -72,7 +40,7 @@ export function AccessPage() {
   }
 
   const load = async () => {
-    localStorage.setItem(STORAGE_KEY, url)
+    localStorage.setItem(MANAGEMENT_STORAGE_KEY, url)
     const { revision } = JSON.parse(await call("/revision")) as { revision: string }
     const metadata = await call(`/revision/${revision}`)
     setLoaded({ revision, text: metadata })

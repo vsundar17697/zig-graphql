@@ -46,6 +46,28 @@ fn reply(request: *std.http.Server.Request, status: std.http.Status, value: anyt
     return routes.respondJson(request, out.buffered(), status);
 }
 
+/// `GET /openapi[?role=r]`: the `/api/v1/` routes as that caller sees them.
+fn openapi(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
+    if (request.head.method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
+    const target = request.head.target;
+    const role: ?[]const u8 = if (std.mem.eql(u8, target, "/openapi"))
+        null
+    else if (std.mem.startsWith(u8, target, "/openapi?role="))
+        target["/openapi?role=".len..]
+    else
+        return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
+    const active = server.revisions.pin(io);
+    defer server.revisions.unpin(io, active);
+    var arena = std.heap.ArenaAllocator.init(server.allocator);
+    defer arena.deinit();
+    const named: ?[]const u8 = if (role) |name| if (std.mem.eql(u8, name, "admin")) null else name else null;
+    const text = pg_gql.engine.openapi.text(arena.allocator(), &active.project, named) catch |err| switch (err) {
+        error.UnknownRole => return routes.respondJson(request, "{\"error\":\"UnknownRole\"}", .not_found),
+        else => return err,
+    };
+    return routes.respondJson(request, text, .ok);
+}
+
 fn operations(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
     if (request.head.method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
     const active = server.revisions.pin(io);
@@ -101,6 +123,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
 
     if (std.mem.eql(u8, request.head.target, "/operations")) return operations(server, io, request);
+    if (std.mem.startsWith(u8, request.head.target, "/openapi")) return openapi(server, io, request);
     if (request.head.target.len > "/revision".len) {
         if (method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
         const id = request.head.target["/revision/".len..];
@@ -121,7 +144,11 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         const active = server.revisions.pin(io);
         defer server.revisions.unpin(io, active);
         const status = server.revisions.status(io);
-        return reply(request, .ok, .{ .revision = status.revision, .contract = active.manifest.contract, .draining = status.draining, .drift = drift(server, io, active) });
+        var arena = std.heap.ArenaAllocator.init(server.allocator);
+        defer arena.deinit();
+        var sha: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(try pg_gql.engine.openapi.text(arena.allocator(), &active.project, null), &sha, .{});
+        return reply(request, .ok, .{ .revision = status.revision, .contract = active.manifest.contract, .openapi = std.fmt.bytesToHex(sha, .lower), .draining = status.draining, .drift = drift(server, io, active) });
     }
     if (method != .POST) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET, POST");
 
@@ -133,7 +160,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     var read_buffer: [4096]u8 = undefined;
     const body = request.readerExpectNone(&read_buffer).readAlloc(arena.allocator(), @intCast(length)) catch
         return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
-    const Body = struct { expected: []const u8, metadata: std.json.Value };
+    const Body = struct { expected: []const u8, metadata: std.json.Value, allow_breaking: bool = false };
     const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch |err| {
         // A declaration that says one thing twice is refused as it is elsewhere.
         if (err == error.DuplicateField) return reply(request, .bad_request, .{ .@"error" = @errorName(err) });
@@ -141,7 +168,9 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     };
     const metadata = try std.json.Stringify.valueAlloc(arena.allocator(), parsed.metadata, .{ .whitespace = .indent_1 });
 
-    const revision = server.activate(io, parsed.expected, metadata) catch |err| switch (err) {
+    var broken: []const []const u8 = &.{};
+    const revision = server.activateReviewed(io, parsed.expected, metadata, parsed.allow_breaking, arena.allocator(), &broken) catch |err| switch (err) {
+        error.BreakingChange => return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err), .breaking = broken }),
         error.RevisionConflict, error.RevisionDraining, error.NotFileBacked => return reply(request, .conflict, .{
             .@"error" = @errorName(err),
             .revision = server.revisions.status(io).revision,

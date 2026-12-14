@@ -95,6 +95,8 @@ pub const Endpoint = struct {
     method: []const u8,
     path: []const u8,
     query: []const u8,
+    /// `YYYY-MM-DD` after which an `/api/v1/` route may be removed.
+    sunset: []const u8 = "",
 };
 
 pub const Metadata = struct {

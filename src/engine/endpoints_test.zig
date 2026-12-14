@@ -66,7 +66,12 @@ test "a binding that cannot work is refused" {
         } },
         // Reserved and malformed paths.
         .{ .expected = error.InvalidEndpointPath, .declarations = &.{one("GET", "/graphql", "{ todo { id } }")} },
-        .{ .expected = error.InvalidEndpointPath, .declarations = &.{one("GET", "/api/v1/todo", "{ todo { id } }")} },
+        // `/api/v1/` takes reads with one value, declared its own way.
+        .{ .expected = error.InvalidEndpointPath, .declarations = &.{one("GET", "/api/v1/todo/:id", "query($id: Int!) { todo(where: {id: {_eq: $id}}) { id } }")} },
+        .{ .expected = error.InvalidEndpointPath, .declarations = &.{one("GET", "/api/v1/pages/todo", "{ todo { id } }")} },
+        .{ .expected = error.InvalidEndpointPath, .declarations = &.{one("GET", "/api/v1/objects/x", "{ todo { id } }")} },
+        .{ .expected = error.UnsafeEndpoint, .declarations = &.{one("POST", "/api/v1/todo", "{ todo { id } }")} },
+        .{ .expected = error.InvalidEndpointDocument, .declarations = &.{one("GET", "/api/v1/todo", "{ todo { id } again: todo { id } }")} },
         .{ .expected = error.InvalidEndpointPath, .declarations = &.{one("GET", "/api/rest/../healthz", "{ todo { id } }")} },
         .{ .expected = error.InvalidEndpointMethod, .declarations = &.{one("HEAD", "/api/rest/a", "{ todo { id } }")} },
         .{ .expected = error.UnsafeEndpoint, .declarations = &.{one("GET", "/api/rest/todo/:id", remove)} },

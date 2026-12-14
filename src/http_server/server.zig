@@ -570,6 +570,24 @@ pub const Server = struct {
     /// revision the caller reviewed. The metadata file is rewritten first, so a
     /// restart serves what was activated.
     pub fn activate(self: *Server, io: std.Io, expected: []const u8, metadata: []const u8) !pg_gql.engine.bundle.Digest {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        var broken: []const []const u8 = &.{};
+        return self.activateReviewed(io, expected, metadata, false, arena.allocator(), &broken);
+    }
+
+    /// `activate`, naming in `broken` the `/api/v1/` operations the candidate
+    /// would stop serving to existing clients. Unless `allow_breaking`, as for
+    /// a revert, any refuses it.
+    pub fn activateReviewed(
+        self: *Server,
+        io: std.Io,
+        expected: []const u8,
+        metadata: []const u8,
+        allow_breaking: bool,
+        report: std.mem.Allocator,
+        broken: *[]const []const u8,
+    ) !pg_gql.engine.bundle.Digest {
         if (self.metadata_path.len == 0) return error.NotFileBacked;
         self.publishing.lockUncancelable(io);
         defer self.publishing.unlock(io);
@@ -583,6 +601,22 @@ pub const Server = struct {
         const revision = candidate.manifest.bundle;
         // Repeating an activation that already happened is not a conflict.
         if (stale) return if (std.mem.eql(u8, &status.revision, &revision)) revision else error.RevisionConflict;
+        // The operator's view, so that taking access from a role is never held back.
+        if (!allow_breaking) {
+            const serving = self.revisions.pin(io);
+            defer self.revisions.unpin(io, serving);
+            const openapi = pg_gql.engine.openapi;
+            const found = try openapi.breaking(
+                report,
+                try openapi.document(report, &serving.project, null),
+                try openapi.document(report, &candidate.project, null),
+                try openapi.date(report, std.Io.Clock.real.now(io).toSeconds()),
+            );
+            if (found.len != 0) {
+                broken.* = found;
+                return error.BreakingChange;
+            }
+        }
         // Kept before it is served, so that it can always be restored.
         try self.remember(io, candidate);
         var file = try std.Io.Dir.cwd().createFileAtomic(io, self.metadata_path, .{ .replace = true });
@@ -890,7 +924,8 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     // Pins for itself: activation must not wait for its own request.
     const target = request.head.target;
     if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
-        std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations")))
+        std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations") or
+        std.mem.eql(u8, target, "/openapi") or std.mem.startsWith(u8, target, "/openapi?")))
     {
         // A browser manages revisions only from the console an operator named.
         if (self.console_origin.len != 0) {

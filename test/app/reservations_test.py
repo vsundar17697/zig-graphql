@@ -334,6 +334,39 @@ def check_native(port, management):
     assert status == 401 and headers["www-authenticate"] == "Bearer", (status, headers)
 
 
+def check_openapi(port, management):
+    """G3.21: the typed commands as OpenAPI describes them, and as they behave."""
+    def document(role=""):
+        request = Request(f"http://127.0.0.1:{management}/openapi{role}", headers={"x-hasura-admin-secret": SECRET})
+        with urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    spec = document()
+    operations = {(method, path): op for path, item in spec["paths"].items() for method, op in item.items()}
+    assert set(operations) == {("post", "/api/v1/reservations"), ("get", "/api/v1/availability"),
+                               ("get", "/api/v1/reservations/{reservation_id}"),
+                               ("put", "/api/v1/reservations/{reservation_id}")}, set(operations)
+    make = operations[("post", "/api/v1/reservations")]
+    body = make["requestBody"]["content"]["application/json"]["schema"]
+    assert make["operationId"] == "reserveSeat" and body["additionalProperties"] is False, make
+    assert body["required"] == ["seat_id", "quantity"], body
+    assert [p["name"] for p in make["parameters"]] == ["Idempotency-Key"] and "Location" in make["responses"]["201"]["headers"], make
+    read = operations[("get", "/api/v1/reservations/{reservation_id}")]
+    assert [(p["name"], p["in"], p["required"]) for p in read["parameters"]] == [
+        ("reservation_id", "path", True), ("If-None-Match", "header", False)], read
+    assert "304" in read["responses"] and "ETag" in read["responses"]["200"]["headers"], read
+    change = operations[("put", "/api/v1/reservations/{reservation_id}")]
+    assert [p["name"] for p in change["parameters"]] == ["reservation_id", "If-Match"], change
+    assert {"412", "428"} <= set(change["responses"]), change
+    # What it says of an answer is what an answer is.
+    sql("INSERT INTO seat VALUES (31, 3)")
+    status, _, made = rest(port, "POST", "/api/v1/reservations", {"seat_id": 31, "quantity": 1}, key="openapi-1")
+    assert status == 201 and sorted(made) == sorted(make["responses"]["201"]["content"]["application/json"]["schema"]["required"]), made
+    # A role sees the commands it may call.
+    viewer = document("?role=viewer")
+    assert ("/api/v1/reservations" not in viewer["paths"]) and viewer["info"]["x-role"] == "viewer", list(viewer["paths"])
+
+
 def check_validators(port):
     """G3.17: revalidate reads, and let one of two writers replace a version."""
     sql("INSERT INTO seat VALUES (40, 6)")
@@ -663,6 +696,7 @@ def main():
                 try:
                     check_native(native_port, management)
                     check_validators(native_port)
+                    check_openapi(native_port, management)
                 finally:
                     native.terminate()
                     native.wait(timeout=5)

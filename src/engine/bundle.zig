@@ -281,15 +281,13 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
     std.mem.sort(OperationDigest, operations.items, {}, byName(OperationDigest));
 
     var bound: std.ArrayListUnmanaged(EndpointDigest) = .empty;
-    for (project.endpoints) |endpoint| try bound.append(arena, .{
-        .name = endpoint.name,
-        .contract = digest(try canonical(arena, .{
-            .method = @tagName(endpoint.method),
-            .path = endpoint.path,
-            .query = endpoint.query,
-            .roles = endpoint.roles,
-        })),
-    });
+    for (project.endpoints) |endpoint| {
+        const method = @tagName(endpoint.method);
+        try bound.append(arena, .{ .name = endpoint.name, .contract = digest(if (endpoint.sunset.len == 0)
+            try canonical(arena, .{ .method = method, .path = endpoint.path, .query = endpoint.query })
+        else
+            try canonical(arena, .{ .method = method, .path = endpoint.path, .query = endpoint.query, .sunset = endpoint.sunset })) });
+    }
     std.mem.sort(EndpointDigest, bound.items, {}, byName(EndpointDigest));
 
     var out: Manifest = .{

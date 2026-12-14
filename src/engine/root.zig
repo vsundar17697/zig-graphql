@@ -42,10 +42,52 @@ pub const Project = struct {
     /// Publishes application commands. Call once, before serving.
     pub fn publishCommands(self: *Project, arena: std.mem.Allocator, modules: []const Module) !void {
         self.commands = try commands.publish(arena, &self.types, &self.roles, modules);
+        try distinct(arena, self.commands.items, self.endpoints);
     }
 };
 
 pub const endpoints = @import("endpoints.zig");
+pub const openapi = @import("openapi.zig");
+
+/// Under `/api/v1/` every route has one owner, one OpenAPI path and one id.
+fn distinct(arena: std.mem.Allocator, published: []const commands.Published, bound: []const endpoints.Endpoint) !void {
+    for (published, 0..) |entry, index| {
+        const own = entry.command.name;
+        if (std.mem.eql(u8, own, "get_object") or (std.mem.startsWith(u8, own, "list_") and std.mem.endsWith(u8, own, "_page")))
+            return error.DuplicateOperationId;
+        const rest = entry.command.rest orelse continue;
+        const path = try endpoints.colons(arena, rest.path);
+        for (published[0..index]) |earlier| {
+            const other = earlier.command.rest orelse continue;
+            const taken = try endpoints.colons(arena, other.path);
+            // One shape, two spellings of its parameters.
+            if (endpoints.overlaps(path, taken) and sameShape(path, taken) and !std.mem.eql(u8, path, taken)) return error.AmbiguousRoute;
+        }
+        for (bound) |endpoint| {
+            if (std.mem.eql(u8, endpoint.name, own)) return error.DuplicateOperationId;
+            if (!endpoint.native) continue;
+            if (rest.method == .GET and endpoints.overlaps(path, endpoint.path)) return error.AmbiguousRoute;
+            if (sameShape(path, endpoint.path) and !std.mem.eql(u8, path, endpoint.path)) return error.AmbiguousRoute;
+        }
+    }
+    for (bound) |endpoint| if (endpoint.native) {
+        if (std.mem.eql(u8, endpoint.name, "get_object") or (std.mem.startsWith(u8, endpoint.name, "list_") and std.mem.endsWith(u8, endpoint.name, "_page")))
+            return error.DuplicateOperationId;
+    };
+}
+
+/// Parameters where the other has parameters, and the same text elsewhere.
+fn sameShape(a: []const u8, b: []const u8) bool {
+    var left = std.mem.splitScalar(u8, a, '/');
+    var right = std.mem.splitScalar(u8, b, '/');
+    while (left.next()) |x| {
+        const y = right.next() orelse return false;
+        const parameters = std.mem.startsWith(u8, x, ":");
+        if (parameters != std.mem.startsWith(u8, y, ":")) return false;
+        if (!parameters and !std.mem.eql(u8, x, y)) return false;
+    }
+    return right.next() == null;
+}
 pub const pages = @import("pages.zig");
 pub const identity = @import("identity.zig");
 
@@ -502,6 +544,7 @@ test {
     _ = tenancy;
     _ = pages;
     _ = identity;
+    _ = openapi;
 }
 
 test {

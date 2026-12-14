@@ -7,6 +7,8 @@ pub const ScalarType = struct {
     name: []const u8,
     comparison_operators: []const ndc_ir.BinaryOperator,
     supports_is_null: bool = true,
+    /// A database enum: its values travel as text.
+    text_enum: bool = false,
 };
 
 fn among(name: []const u8, names: []const []const u8) bool {

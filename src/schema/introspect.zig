@@ -297,7 +297,7 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
 /// encodes it. An array argument keeps PostgreSQL's name, as v2 types it.
 fn functionScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, pg_type: []const u8) Error!?[]const u8 {
     const enumeration = enumScalarName(pg_type);
-    if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
+    if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
     return enumeration orelse pgTypeToScalarName(pg_type);
 }
 
@@ -578,7 +578,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         const array = std.mem.endsWith(u8, col.pg_type, "[]");
         const element = if (array) col.pg_type[0 .. col.pg_type.len - 2] else col.pg_type;
         const enumeration = enumScalarName(element);
-        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS });
+        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
         const scalar_name = enumeration orelse pgTypeToScalarName(element) orelse {
             if (tracking.report_unsupported) |report| {
                 const collection = schema.collections.get(name).?;

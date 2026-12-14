@@ -712,7 +712,9 @@ fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, error
         .forbidden
     else if (std.mem.eql(u8, code, "rate-limit-exceeded"))
         .too_many_requests
-    else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed"))
+    else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed") or
+        // PostgreSQL's class 22: a value the caller sent does not parse.
+        std.mem.eql(u8, code, "data-exception"))
         .bad_request
     else if (extensions == null)
         .service_unavailable
@@ -1142,6 +1144,15 @@ pub fn handleEndpoint(
     };
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |_|
         return rest_route.problem(request, .bad_request, "query_over_limit");
+    if (endpoint.native) {
+        // The value of the one field, not the GraphQL answer around it.
+        var envelope: std.json.Value = .null;
+        try handleQueryOperation(a, io, .{ .request = request, .media = .graphql, .slot = &envelope }, ctx, resolved.root_fields, session, deadline);
+        if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
+        const data = envelope.object.get("data").?.object.get(resolved.root_fields[0].responseKey()).?;
+        if (data == .null) return rest_route.problem(request, .not_found, "not_found");
+        return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+    }
     if (endpoint.mutation)
         return handleMutationOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline, false);
     return handleQueryOperation(a, io, .{ .request = request, .media = .endpoint }, ctx, resolved.root_fields, session, deadline);
