@@ -146,7 +146,7 @@ def main():
             assert int(span["endTimeUnixNano"]) <= int(root["endTimeUnixNano"]), (span["name"], found)
             assert span is root or span["parentSpanId"] == root["spanId"]
         statements = subprocess.run(["docker", "logs", db], capture_output=True, text=True).stderr
-        assert f"/*trace_id='{read}'*/ " in statements, statements[-800:]
+        assert f"/*trace_id='{read}'*/" in statements, statements[-800:]
         assert not audited(read), "a plain read is not audited"
 
         # Writes, refusals and errors inside a 200 are.

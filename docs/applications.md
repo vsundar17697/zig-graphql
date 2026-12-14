@@ -427,7 +427,7 @@ changes nothing.
 ## Telemetry
 
 Every request has a trace id: the caller's `traceparent`, or a new one. The
-response returns it as `x-request-id`, and each statement starts with
+response returns it as `x-request-id`, and each statement ends with
 `/*trace_id='…'*/`, so PostgreSQL's logs and activity views name the request.
 
 **Traces.** `PG_GQL_OTLP_ENDPOINT` is a collector's full traces URL (HTTPS, or

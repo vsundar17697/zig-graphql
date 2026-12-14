@@ -486,10 +486,11 @@ pub const Connection = struct {
 };
 
 /// The statement as PostgreSQL logs it, naming the request that sent it. The
-/// id is 32 hex digits, so it cannot end the comment.
+/// id is 32 hex digits, so it cannot end the comment. It goes last, leaving
+/// the statement's start as written.
 fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![:0]const u8 {
     if (std.mem.eql(u8, trace.id(), "-")) return scratch.dupeSentinel(u8, sql, 0);
-    return std.fmt.allocPrintSentinel(scratch, "/*trace_id='{s}'*/ {s}", .{ trace.id(), sql }, 0);
+    return std.fmt.allocPrintSentinel(scratch, "{s} /*trace_id='{s}'*/", .{ sql, trace.id() }, 0);
 }
 
 /// libpq wants each text param as a NUL-terminated C string, which
