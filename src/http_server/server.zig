@@ -189,6 +189,7 @@ pub const Server = struct {
     jwks_refresh_seconds: u32 = 60,
     refreshing: ?std.Thread = null,
     delivering: ?std.Thread = null,
+    notifying: ?std.Thread = null,
     workers: []std.Thread = &.{},
     workers_started: usize = 0,
     accepting: ?std.Thread = null,
@@ -484,6 +485,7 @@ pub const Server = struct {
         if (self.jwks) |store| self.refreshing = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
         // Waits for work: a revision activated later may be the first to need it.
         self.delivering = try std.Thread.spawn(.{}, deliveryWorker, .{self});
+        self.notifying = try std.Thread.spawn(.{}, eventWorker, .{self});
         self.dispatching = try std.Thread.spawn(.{}, dispatchWorker, .{self});
         self.accepting = try std.Thread.spawn(.{}, acceptWorker, .{self});
         std.log.info("pg-gql-server listening on {s}:{d} ({d} HTTP workers, {d} held connections, pool size {d})", .{
@@ -536,6 +538,16 @@ pub const Server = struct {
         return error.ActionStoreUnavailable;
     }
 
+    /// Delivery records what it did beside each event.
+    fn admitEventStore(self: *Server, io: std.Io) !void {
+        var lease = try self.pool.acquire(io);
+        defer lease.release(io);
+        if (try pg_gql.engine.event_store.ready(lease.conn)) return;
+        std.log.err("run `pg-gql setup`; the database role needs: GRANT SELECT, INSERT, UPDATE, DELETE ON pggql_control.event, " ++
+            "and SELECT, INSERT ON pggql_control.event_invocation", .{});
+        return error.EventStoreUnavailable;
+    }
+
     fn admitted(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {
         const self: *Server = @ptrCast(@alignCast(context));
         var arena = std.heap.ArenaAllocator.init(self.allocator);
@@ -583,6 +595,11 @@ pub const Server = struct {
             defer lease.release(io);
             try pg_gql.engine.events.verify(arena, lease.conn, generation.project.events, exact);
         }
+        for (generation.project.subscriptions) |subscription| {
+            if (subscription.declared.url == null and !subscription.declared.manual) continue;
+            try self.admitEventStore(io);
+            break;
+        }
         // A cursor nobody can sign would be a page nobody can continue.
         if (generation.project.pages.len != 0 and
             std.mem.trim(u8, self.config.get("PG_GQL_CURSOR_KEYS") orelse "", ",").len == 0) return error.CursorKeyRequired;
@@ -609,6 +626,10 @@ pub const Server = struct {
             };
         }
         for (generation.project.actions.items) |action| for (action.declared.headers) |header| {
+            const name = header.value_from_env orelse continue;
+            if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
+        };
+        for (generation.project.subscriptions) |subscription| for (subscription.declared.headers) |header| {
             const name = header.value_from_env orelse continue;
             if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
         };
@@ -752,6 +773,10 @@ pub const Server = struct {
             thread.join();
             self.delivering = null;
         }
+        if (self.notifying) |thread| {
+            thread.join();
+            self.notifying = null;
+        }
         // After the last request, and before the services an exporter may use stop.
         if (self.refreshing) |thread| {
             thread.join();
@@ -878,6 +903,19 @@ fn deliveryWorker(self: *Server) void {
     var threaded: std.Io.Threaded = .init(self.allocator, .{});
     defer threaded.deinit();
     var worker: @import("action_delivery.zig").Worker = .{
+        .allocator = self.allocator,
+        .pool = &self.pool,
+        .revisions = &self.revisions,
+        .environment = self.config.environment,
+        .stopping = &self.stopping,
+    };
+    worker.run(threaded.io());
+}
+
+fn eventWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    var worker: @import("event_delivery.zig").Worker = .{
         .allocator = self.allocator,
         .pool = &self.pool,
         .revisions = &self.revisions,
@@ -1046,7 +1084,8 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     const target = request.head.target;
     if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
         std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations") or
-        std.mem.eql(u8, target, "/openapi") or std.mem.startsWith(u8, target, "/openapi?")))
+        std.mem.eql(u8, target, "/openapi") or std.mem.startsWith(u8, target, "/openapi?") or
+        std.mem.eql(u8, target, "/events") or std.mem.startsWith(u8, target, "/events/") or std.mem.startsWith(u8, target, "/events?")))
     {
         // A browser manages revisions only from the console an operator named.
         if (self.console_origin.len != 0) {

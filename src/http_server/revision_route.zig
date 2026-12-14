@@ -122,6 +122,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         (credentials.role != null and !std.mem.eql(u8, credentials.role.?, "admin")))
         return routes.respondJson(request, "{\"error\":\"admin authentication required\"}", .unauthorized);
 
+    if (std.mem.startsWith(u8, request.head.target, "/events")) return @import("event_route.zig").handle(server, io, request);
     if (std.mem.eql(u8, request.head.target, "/operations")) return operations(server, io, request);
     if (std.mem.startsWith(u8, request.head.target, "/openapi")) return openapi(server, io, request);
     if (request.head.target.len > "/revision".len) {

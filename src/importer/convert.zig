@@ -158,6 +158,7 @@ fn sameNames(value: Value, names: []const []const u8) bool {
 const Converter = struct {
     action_types: std.ArrayListUnmanaged(schema.metadata.ActionType) = .empty,
     links: std.ArrayListUnmanaged(Link) = .empty,
+    event_triggers: std.ArrayListUnmanaged(schema.metadata.EventTrigger) = .empty,
     actions: std.ArrayListUnmanaged(schema.metadata.Action) = .empty,
     remotes: std.ArrayListUnmanaged(struct { path: []const u8, declared: schema.metadata.RemoteSchema }) = .empty,
     remote_sdls: load.Files = .empty,
@@ -447,16 +448,7 @@ const Converter = struct {
         try definition.mark("output_type", .converted, "");
         const arguments = try self.typedNames(&definition, "arguments");
 
-        var headers: []const schema.metadata.Validation.Header = &.{};
-        if (try definition.take("headers")) |given| {
-            headers = std.json.parseFromValueLeaky([]const schema.metadata.Validation.Header, self.arena, given, .{}) catch |err| blk: {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                break :blk &.{.{ .name = "" }};
-            };
-            const sound = engine.validation.soundHeaders(headers);
-            try definition.mark("headers", if (sound) .converted else .blocked, if (sound) "" else "expected named headers, none reading a PG variable");
-            if (sound) for (headers) |header| if (header.value_from_env) |variable| try self.environment.put(self.arena, variable, {});
-        }
+        const headers = try self.declaredHeaders(&definition);
         const forwards = try definition.take("forward_client_headers") orelse Value{ .bool = false };
         try definition.mark("forward_client_headers", if (forwards == .bool) .converted else .blocked, if (forwards == .bool) "" else "expected true or false");
         const timeout = try definition.take("timeout") orelse Value{ .integer = 30 };
@@ -485,6 +477,107 @@ const Converter = struct {
             .response_transform = response,
             .roles = roles.items,
         });
+    }
+
+    fn declaredHeaders(self: *Converter, definition: *Fields) Allocator.Error![]const schema.metadata.Validation.Header {
+        const given = try definition.take("headers") orelse return &.{};
+        const headers = std.json.parseFromValueLeaky([]const schema.metadata.Validation.Header, self.arena, given, .{}) catch |err| blk: {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            break :blk @as([]const schema.metadata.Validation.Header, &.{.{ .name = "" }});
+        };
+        const sound = engine.validation.soundHeaders(headers);
+        try definition.mark("headers", if (sound) .converted else .blocked, if (sound) "" else "expected named headers, none reading a PG variable");
+        if (!sound) return &.{};
+        for (headers) |header| if (header.value_from_env) |variable| try self.environment.put(self.arena, variable, {});
+        return headers;
+    }
+
+    /// One of a table's v2 `event_triggers`.
+    fn eventTrigger(self: *Converter, table: usize, value: Value, path: []const u8) Allocator.Error!void {
+        var object = try self.fields(value, path) orelse return;
+        const name = try self.required(&object, "name") orelse return;
+        const named = engine.events.isName(name);
+        try object.mark("name", if (named) .converted else .blocked, if (named) "" else "only up to 40 letters, digits and underscores name a database trigger here");
+        var out: schema.metadata.EventTrigger = .{ .name = name, .table = self.tables.items[table].collection };
+
+        const definition_path = try object.at("definition");
+        const definition = try object.take("definition") orelse return self.mark(definition_path, .blocked, "required");
+        var operations = try self.fields(definition, definition_path) orelse return;
+        const manual = try operations.take("enable_manual") orelse Value{ .bool = false };
+        try operations.mark("enable_manual", if (manual == .bool) .converted else .blocked, if (manual == .bool) "" else "expected true or false");
+        out.manual = isTrue(manual);
+        inline for (.{ "insert", "update", "delete" }) |op| {
+            if (try operations.take(op)) |given| if (given != .null) {
+                @field(out, op) = try self.eventOperation(table, given, try operations.at(op), std.mem.eql(u8, op, "update"));
+            };
+        }
+        try operations.finish();
+        if (out.insert == null and out.update == null and out.delete == null and !out.manual)
+            try self.mark(definition_path, .blocked, "no operation is recorded and it is not manual");
+
+        const given_url = try object.take("webhook");
+        const url: ?[]const u8 = if (given_url != null and given_url.? == .string) given_url.?.string else null;
+        try object.unused("webhook_from_env", "the URL is read from the environment; state it as webhook");
+        const refused: ?[]const u8 = if (url == null)
+            "no webhook is stated"
+        else if (std.mem.indexOf(u8, url.?, "{{") != null)
+            "the URL is an environment template; state it"
+        else if (!engine.validation.secureUrl(url.?)) "the webhook must be https or loopback" else null;
+        if (refused) |why| try self.mark(try object.at("webhook"), .blocked, why) else try object.mark("webhook", .converted, "");
+        out.url = url;
+        out.headers = try self.declaredHeaders(&object);
+        out.request_transform = try self.requestTransform(&object, url orelse "");
+        try object.unused("response_transform", "the answer is kept as it arrives");
+
+        const retry_path = try object.at("retry_conf");
+        if (try object.take("retry_conf")) |given| {
+            var retry = try self.fields(given, retry_path) orelse return;
+            inline for (.{
+                .{ "num_retries", "retries", 0, 100 },
+                .{ "interval_sec", "retry_interval_seconds", 0, 86_400 },
+                .{ "timeout_sec", "timeout_seconds", 1, 3_600 },
+            }) |setting| {
+                if (try retry.take(setting[0])) |stated| if (stated != .null) {
+                    const sound = stated == .integer and stated.integer >= setting[2] and stated.integer <= setting[3];
+                    try retry.mark(setting[0], if (sound) .converted else .blocked, if (sound) "" else "out of range");
+                    if (sound) @field(out, setting[1]) = @intCast(stated.integer);
+                };
+            }
+            try retry.finish();
+        }
+        if (try object.take("cleanup_config")) |given| {
+            const off = isEmpty(given) or (given == .object and isTrue(given.object.get("paused")));
+            try object.mark("cleanup_config", if (off) .ignored else .blocked, if (off)
+                "off"
+            else
+                "retention is not scheduled here: call POST /events/prune from your scheduler, then remove this");
+        }
+        try object.ignore("comment", "comments are not published");
+        try object.finish();
+        try self.event_triggers.append(self.arena, out);
+    }
+
+    fn eventOperation(self: *Converter, table: usize, value: Value, path: []const u8, update: bool) Allocator.Error!?schema.metadata.EventTrigger.Operation {
+        var object = try self.fields(value, path) orelse return null;
+        var out: schema.metadata.EventTrigger.Operation = .{};
+        // "*" is every column, which is what leaving one out says here.
+        inline for (.{ "columns", "payload" }) |key| {
+            if (try object.take(key)) |given| {
+                if (given == .null or (given == .string and std.mem.eql(u8, given.string, "*"))) {
+                    try object.mark(key, .converted, "");
+                } else if (!update and std.mem.eql(u8, key, "columns")) {
+                    try object.mark(key, .ignored, "v2 narrows only an update by column");
+                } else if (std.json.parseFromValueLeaky([]const []const u8, self.arena, given, .{})) |listed| {
+                    try object.mark(key, .converted, "");
+                    @field(out, key) = try self.apiColumns(table, listed);
+                } else |err| {
+                    if (err == error.OutOfMemory) return error.OutOfMemory;
+                    try object.mark(key, .blocked, "expected \"*\" or column names");
+                }
+            }
+        }
+        try object.finish();
+        return out;
     }
 
     fn remoteSchema(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
@@ -522,16 +615,7 @@ const Converter = struct {
         else if (!engine.validation.secureUrl(url)) "the service must be https or loopback" else null;
         try definition.mark("url", if (refused == null) .converted else .blocked, refused orelse "");
 
-        var headers: []const schema.metadata.Validation.Header = &.{};
-        if (try definition.take("headers")) |given| {
-            headers = std.json.parseFromValueLeaky([]const schema.metadata.Validation.Header, self.arena, given, .{}) catch |err| blk: {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                break :blk &.{.{ .name = "" }};
-            };
-            const sound = engine.validation.soundHeaders(headers);
-            try definition.mark("headers", if (sound) .converted else .blocked, if (sound) "" else "expected named headers, none reading a PG variable");
-            if (sound) for (headers) |header| if (header.value_from_env) |variable| try self.environment.put(self.arena, variable, {});
-        }
+        const headers = try self.declaredHeaders(&definition);
         const forwards = try definition.take("forward_client_headers") orelse Value{ .bool = false };
         try definition.mark("forward_client_headers", if (forwards == .bool) .converted else .blocked, if (forwards == .bool) "" else "expected true or false");
         const timeout = try definition.take("timeout_seconds") orelse Value{ .integer = 60 };
@@ -2037,7 +2121,12 @@ const Converter = struct {
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
                 try entry.value_ptr.append(self.arena, grant);
             }
-            try table.fields.unused("event_triggers", "event triggers are not imported");
+            if (try table.fields.take("event_triggers")) |given| {
+                const listed = try table.fields.at("event_triggers");
+                if (isEmpty(given)) try table.fields.mark("event_triggers", .ignored, "empty");
+                for (try self.items(given, listed), 0..) |item, at|
+                    try self.eventTrigger(index, item, try self.print("{s}[{d}]", .{ listed, at }));
+            }
             if (try table.fields.take("remote_relationships")) |given| {
                 const listed = try table.fields.at("remote_relationships");
                 if (isEmpty(given)) try table.fields.mark("remote_relationships", .ignored, "empty");
@@ -2097,6 +2186,7 @@ const Converter = struct {
         var entities: std.ArrayListUnmanaged([]const u8) = .empty;
         for (self.tables.items) |table| if (table.is_entity) try entities.append(self.arena, table.collection);
         metadata.entities = entities.items;
+        metadata.event_triggers = self.event_triggers.items;
         if (tracked.len == 0) {
             try self.mark("sources", .blocked, "no tracked tables");
             return null;
@@ -2212,6 +2302,10 @@ fn tableName(value: Value) ?struct { schema: []const u8, name: []const u8 } {
     const name = value.object.get("name") orelse return null;
     if (namespace != .string or name != .string) return null;
     return .{ .schema = namespace.string, .name = name.string };
+}
+
+fn isTrue(value: ?Value) bool {
+    return value != null and value.? == .bool and value.?.bool;
 }
 
 /// Unset in every way v2 writes it.

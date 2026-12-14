@@ -168,6 +168,12 @@ Where this engine is stricter than v2, or answers what v2 cannot:
   any are written alike, as v2 gives them. Where they are not, it has none of
   that service and the report says so.
 
+- Event triggers, with their operations, columns, payloads, retries, headers,
+  request transforms and manual flag, as
+  [database events](applications.md#database-events). Generate their triggers
+  with `pg-gql event-triggers` and migrate before starting. v2's own triggers
+  stay in the database it managed: drop them when you cut over, or both record.
+
 ## Blocked
 
 A native grant has one row filter per role and table, and writes obey it.
@@ -186,6 +192,9 @@ Rewrite these in the source, or move the operation into a
 | SQL migrations | Not converted by the importer: rename `<version>_<name>/up.sql` to `<version>_<name>.sql` and `down.sql` to `<version>_<name>.down.sql`, then [`baseline`](applications.md) a populated database |
 | Allow lists, introspection settings | Converted, and enforced; v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST` |
 | Cron triggers, API limits | Not supported |
+| An event trigger's `webhook_from_env` or templated URL | State the URL |
+| An event trigger's `cleanup_config`, unless paused | Nothing runs on a schedule: prune from your scheduler |
+| An event trigger's `response_transform`, or a name with `-` | Not supported |
 | A remote schema's `url_from_env` or templated URL | State the URL |
 | Renamed fields below a remote's query and mutation types | Not supported |
 | Remote relationships from a remote type, or from a table to a database source | Not supported |

@@ -203,7 +203,7 @@ test "unsupported features, unknown keys and partial projects are blocked by pat
         .{ "\"version\":3", "\"version\":2", "version" },
         .{ "\"limit\":50", "\"limit\":50,\"allow_aggregations\":true", "permission.limit" },
         .{ "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_stream\"]", "query_root_fields" },
-        .{ "\"object_relationships\"", "\"event_triggers\":[{\"name\":\"e\"}],\"object_relationships\"", "event_triggers" },
+        .{ "\"object_relationships\"", "\"event_triggers\":[{\"name\":\"e\"}],\"object_relationships\"", "event_triggers[0].definition" },
         .{ "\"name\":\"account\"},", "\"name\":\"ghost\"},", "tables[0]" },
         .{ "\"foreign_key_constraint_on\":\"user_id\"", "\"foreign_key_constraint_on\":\"title\"", "object_relationships[0]" },
     };
@@ -638,6 +638,58 @@ test "a remote relationship converts to a join, or stops the import" {
         try std.testing.expect(refused.metadata == null);
         expectNoted(refused, case[1]) catch |err| {
             std.debug.print("case {s}\n", .{case[0]});
+            return err;
+        };
+    }
+}
+
+test "an event trigger converts whole, or stops the import" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const run = struct {
+        fn report(a: std.mem.Allocator, trigger: []const u8) !conversion.Report {
+            const account = "{\"table\":{\"schema\":\"public\",\"name\":\"account\"},";
+            const tracked = try std.fmt.allocPrint(a, "{s}\"configuration\":{{\"column_config\":{{\"id\":{{\"custom_name\":\"key\"}}}}}}," ++
+                "\"event_triggers\":[{s}],", .{ account, trigger });
+            return convertText(a, try std.mem.replaceOwned(u8, a, try (Parts{}).text(a), account, tracked));
+        }
+    };
+    const whole =
+        \\{"name":"account_changed","definition":{"enable_manual":true,
+        \\ "insert":{"columns":"*"},"update":{"columns":["id"],"payload":"*"},"delete":{"columns":"*","payload":["id"]}},
+        \\ "retry_conf":{"num_retries":3,"interval_sec":15,"timeout_sec":20},"webhook":"https://hooks.internal/account",
+        \\ "headers":[{"name":"x-token","value_from_env":"HOOK_TOKEN"}],"cleanup_config":{"paused":true}}
+    ;
+    const report = try run.report(arena, whole);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    const trigger = (try schema.metadata.parse(arena, report.metadata.?)).event_triggers[0];
+    try std.testing.expectEqualStrings("account", trigger.table);
+    try std.testing.expectEqualStrings("https://hooks.internal/account", trigger.url.?);
+    try std.testing.expect(trigger.manual);
+    try std.testing.expectEqual(@as(u32, 3), trigger.retries);
+    try std.testing.expectEqual(@as(u32, 15), trigger.retry_interval_seconds);
+    try std.testing.expectEqual(@as(u32, 20), trigger.timeout_seconds);
+    try std.testing.expect(trigger.insert.?.columns == null and trigger.insert.?.payload == null);
+    // A renamed column is named as it is published.
+    try std.testing.expectEqualStrings("key", trigger.update.?.columns.?[0]);
+    try std.testing.expectEqualStrings("key", trigger.delete.?.payload.?[0]);
+
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "https://hooks.internal/account", "{{BASE}}/account", ".webhook" },
+        .{ "https://hooks.internal/account", "http://elsewhere/account", ".webhook" },
+        .{ "\"webhook\":", "\"webhook_from_env\":", ".webhook_from_env" },
+        .{ "\"paused\":true", "\"clear_older_than\":24", ".cleanup_config" },
+        .{ "\"account_changed\"", "\"account-changed\"", ".name" },
+        .{ "\"num_retries\":3", "\"num_retries\":1000", ".num_retries" },
+        .{ "\"columns\":[\"id\"]", "\"columns\":7", ".columns" },
+        .{ "\"cleanup_config\"", "\"future\"", ".future" },
+    }) |case| {
+        const changed = try std.mem.replaceOwned(u8, arena, whole, case[0], case[1]);
+        try std.testing.expect(!std.mem.eql(u8, changed, whole));
+        expectBlocked(try run.report(arena, changed), case[2]) catch |err| {
+            std.debug.print("case {s}\n", .{case[2]});
             return err;
         };
     }

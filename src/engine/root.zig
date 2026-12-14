@@ -44,6 +44,7 @@ pub const Project = struct {
     joins: joins.Joins = .empty,
     /// What a serving database must have installed.
     events: []const events.Trigger = &.{},
+    subscriptions: []const events.Published = &.{},
     entities: federation.Entities = .empty,
 
     /// Publishes application commands. Call once, before serving.
@@ -118,6 +119,7 @@ pub const tenancy = @import("tenancy.zig");
 pub const remotes = @import("remotes.zig");
 pub const joins = @import("joins.zig");
 pub const events = @import("events.zig");
+pub const event_store = @import("event_store.zig");
 pub const federation = @import("federation.zig");
 pub const isolation = @import("isolation.zig");
 pub const bundle = @import("bundle.zig");
@@ -179,6 +181,7 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         .remotes = composed,
         .joins = joined,
         .events = captured,
+        .subscriptions = try events.published(arena, &model, if (metadata) |config| config.event_triggers else &.{}),
         .entities = entities,
         .pages = paged,
         .model = model,

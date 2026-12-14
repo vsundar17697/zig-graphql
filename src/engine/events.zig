@@ -6,6 +6,8 @@
 const std = @import("std");
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
+const transform = @import("transform.zig");
+const validation = @import("validation.zig");
 
 const Allocator = std.mem.Allocator;
 const Declaration = schema.metadata.EventTrigger;
@@ -40,7 +42,7 @@ pub const Trigger = struct {
     }
 };
 
-fn isName(name: []const u8) bool {
+pub fn isName(name: []const u8) bool {
     if (name.len == 0 or name.len > max_name) return false;
     for (name) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
     return true;
@@ -156,6 +158,7 @@ pub fn plan(arena: Allocator, model: *const schema.SchemaModel, declarations: []
         if (!isName(declared.name) or (try names.getOrPut(arena, declared.name)).found_existing) return error.InvalidEventTrigger;
         const collection = model.collections.get(declared.table) orelse return error.InvalidEventTrigger;
         if (collection.logical) return error.InvalidEventTrigger;
+        try checkDelivery(arena, declared);
         var any = false;
         for ([_]struct { Op, ?Declaration.Operation }{ .{ .insert, declared.insert }, .{ .update, declared.update }, .{ .delete, declared.delete } }) |entry| {
             const operation = entry[1] orelse continue;
@@ -168,7 +171,8 @@ pub fn plan(arena: Allocator, model: *const schema.SchemaModel, declarations: []
                 .body = try source(arena, model, collection, declared, entry[0], operation),
             });
         }
-        if (!any) return error.InvalidEventTrigger;
+        // One only the operator invokes needs no database trigger.
+        if (!any and !declared.manual) return error.InvalidEventTrigger;
     }
     return out.items;
 }
@@ -240,6 +244,49 @@ pub fn script(arena: Allocator, wanted: []const Trigger, others: []const Trigger
         try out.appendSlice(arena, "();\n");
     }
     return out.items;
+}
+
+/// A declaration as delivery and the operator see it.
+pub const Published = struct {
+    declared: Declaration,
+    /// The namespace and name of the table, as installed.
+    table: []const u8,
+    /// Quoted, for `to_regclass`, and unqualified where the search path decides.
+    relation: []const u8,
+    /// Empty where the search path decides.
+    schema: []const u8,
+};
+
+/// What `plan` accepted, with what delivery needs to find its events.
+pub fn published(arena: Allocator, model: *const schema.SchemaModel, declarations: []const Declaration) Error![]const Published {
+    const out = try arena.alloc(Published, declarations.len);
+    for (declarations, out) |declared, *found| {
+        const collection = model.collections.get(declared.table) orelse return error.InvalidEventTrigger;
+        var relation: std.ArrayListUnmanaged(u8) = .empty;
+        try qualified(arena, &relation, collection.db_schema, collection.db_table);
+        found.* = .{
+            .declared = declared,
+            .table = collection.db_table,
+            .relation = relation.items,
+            .schema = if (std.mem.eql(u8, collection.db_schema, "public")) "" else collection.db_schema,
+        };
+    }
+    return out;
+}
+
+/// Refuses settings no delivery could follow.
+fn checkDelivery(arena: Allocator, declared: Declaration) Error!void {
+    if (declared.retries > 100 or declared.retry_interval_seconds > 86_400 or
+        declared.timeout_seconds == 0 or declared.timeout_seconds > 3_600) return error.InvalidEventTrigger;
+    const url = declared.url orelse {
+        if (declared.headers.len != 0 or declared.request_transform != null) return error.InvalidEventTrigger;
+        return;
+    };
+    if (!validation.secureUrl(url) or !validation.soundHeaders(declared.headers)) return error.InvalidEventTrigger;
+    if (declared.request_transform) |request| {
+        if (request.url != null and std.mem.indexOfScalar(u8, url, '?') != null) return error.InvalidEventTrigger;
+        transform.check(arena, request) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEventTrigger;
+    }
 }
 
 pub const Refusal = error{ EventTriggerMissing, EventTriggerDisabled, EventTriggerStale };

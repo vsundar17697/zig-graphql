@@ -104,7 +104,16 @@ const create_control =
     \\CREATE TABLE IF NOT EXISTS pggql_control.event (
     \\  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), sequence bigint GENERATED ALWAYS AS IDENTITY,
     \\  scope text NOT NULL, trigger_name text NOT NULL, table_schema text NOT NULL, table_name text NOT NULL,
-    \\  op text NOT NULL, old jsonb, new jsonb, session jsonb, created_at timestamptz NOT NULL DEFAULT now());
+    \\  op text NOT NULL, old jsonb, new jsonb, session jsonb, created_at timestamptz NOT NULL DEFAULT now(),
+    \\  status text NOT NULL DEFAULT 'pending', tries integer NOT NULL DEFAULT 0, lost integer NOT NULL DEFAULT 0,
+    \\  due_at timestamptz NOT NULL DEFAULT now(), lease uuid, claimed_until timestamptz);
+    \\CREATE INDEX IF NOT EXISTS event_open ON pggql_control.event (trigger_name, due_at, sequence)
+    \\  WHERE status IN ('pending', 'sending');
+    \\CREATE TABLE IF NOT EXISTS pggql_control.event_invocation (
+    \\  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    \\  event_id uuid NOT NULL REFERENCES pggql_control.event ON DELETE CASCADE,
+    \\  at timestamptz NOT NULL DEFAULT now(), http_status integer, response text);
+    \\CREATE INDEX IF NOT EXISTS event_invocation_of ON pggql_control.event_invocation (event_id, id);
     \\CREATE OR REPLACE FUNCTION pggql_control.refuse() RETURNS trigger LANGUAGE plpgsql AS
     \\  $$ BEGIN RAISE EXCEPTION 'the project lock is immutable'; END $$;
     \\CREATE OR REPLACE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON pggql_control.project

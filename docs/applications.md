@@ -877,8 +877,38 @@ When the declarations change, name the metadata they replace with
 project whose triggers are missing, disabled, edited or left over, and reports a
 lost one as `breaking` drift while it runs.
 
-Nothing delivers the events yet, and nothing removes them: watch the table's
-size.
+### Delivering them
+
+```json
+{"name": "order_changed", "table": "orders", "insert": {},
+ "url": "https://hooks.internal/orders", "headers": [{"name": "x-token", "value_from_env": "HOOK_TOKEN"}],
+ "retries": 3, "retry_interval_seconds": 15, "timeout_seconds": 60, "manual": true}
+```
+
+With a `url`, each event is posted there with v2's body; `request_transform`
+is read as for actions. Delivery is at least once, so treat one `id` as one
+event ([0022](decisions/0022-events-are-delivered-at-least-once.md)). Without a
+`url`, events wait in the table for whatever else reads it.
+
+The runtime role needs:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON pggql_control.event TO app;
+GRANT SELECT, INSERT ON pggql_control.event_invocation TO app;
+```
+
+On the management listener, with the admin secret:
+
+| Request | Does |
+| --- | --- |
+| `GET /events?trigger=&status=&limit=` | Backlog by trigger and status, and recent events |
+| `GET /events/<id>` | One event and its attempts |
+| `POST /events/<id>/redeliver` | Sends it again, with a fresh set of retries |
+| `POST /events/invoke` `{"trigger": ..., "payload": ...}` | Sends a payload of your own, for a `manual` trigger |
+| `POST /events/prune` `{"older_than_seconds": 604800}` | Removes old delivered and failed events; `"status": ["pending"]` drops a backlog |
+
+Nothing removes events by itself. Call `prune` from your scheduler, and watch
+the backlog: a trigger with no `url` only grows.
 
 ## Remote schemas
 

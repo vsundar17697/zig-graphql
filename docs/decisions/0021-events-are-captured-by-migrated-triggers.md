@@ -1,6 +1,7 @@
 # 0021: Events are captured by triggers a migration installs
 
-Status: accepted and implemented for G5.04. Delivery is G5.05.
+Status: accepted and implemented for G5.04. Delivery is
+[0022](0022-events-are-delivered-at-least-once.md).
 
 ## Context
 
@@ -49,8 +50,3 @@ and an event's `scope` is the schema that was written.
 A write is never refused because `hasura.user` is not JSON: the event has no
 session. With no column list, a number rewritten with another scale is a change
 even where the table has no `json` column.
-
-## Not built
-
-Delivery, retries, manual invocation, retention and importing v2's event
-triggers (G5.05): an imported one would record what nothing delivers.

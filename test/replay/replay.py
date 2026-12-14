@@ -109,11 +109,12 @@ def permissions_to_hasura(metadata, admin):
                     "allow_aggregations": grant.get("allow_aggregates", False)}}})
 
 
-def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql"):
+def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql", server=None):
     """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`.
     `prepare(admin, environment)` instead returns that metadata, made from what
     v2 holds; the environment reaches pg-gql's database. Another `login`, a role
-    the seed creates, is what both engines read and write as."""
+    the seed creates, is what both engines read and write as. `server` is more
+    environment for pg-gql's."""
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
         net = "pg-gql-replay-" + uuid.uuid4().hex
@@ -174,7 +175,7 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
         process = subprocess.Popen([str(ROOT / "zig-out/bin/pg-gql-server")], env=dict(
             env, PG_GQL_DB_PORT=port(db, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME="zig", PG_GQL_DB_USER=login,
             PG_GQL_ADMIN_SECRET=key, PG_GQL_METADATA_FILE=handle.name,
-            PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=zig_port),
+            PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=zig_port, **(server or {})),
             stdout=subprocess.DEVNULL, stderr=sys.stderr)
         scope.callback(process.wait, timeout=10)
         scope.callback(process.terminate)

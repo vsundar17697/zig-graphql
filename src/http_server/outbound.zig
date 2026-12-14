@@ -1,7 +1,12 @@
 //! One bounded HTTP call to an identity service.
 const std = @import("std");
 
-pub const Answer = struct { status: std.http.Status, body: []const u8 };
+pub const Answer = struct {
+    status: std.http.Status,
+    body: []const u8,
+    /// `Retry-After` in seconds; its date form is not read.
+    retry_after: ?u32 = null,
+};
 
 pub const Request = struct {
     url: []const u8,
@@ -26,18 +31,44 @@ pub fn secure(url: []const u8) bool {
 fn call(io: std.Io, arena: std.mem.Allocator, request: Request) anyerror!Answer {
     var client: std.http.Client = .{ .allocator = arena, .io = io };
     defer client.deinit();
-    const buffer = try arena.alloc(u8, request.max_body);
-    var body: std.Io.Writer = .fixed(buffer);
-    const response = try client.fetch(.{
-        .location = .{ .url = request.url },
-        .method = request.method orelse if (request.payload == null) .GET else .POST,
-        .payload = request.payload,
+    const method = request.method orelse if (request.payload == null) std.http.Method.GET else .POST;
+    var sent = try client.request(method, try std.Uri.parse(request.url), .{
         .extra_headers = request.headers,
-        .response_writer = &body,
         .redirect_behavior = .unhandled,
         .keep_alive = false,
     });
-    return .{ .status = response.status, .body = body.buffered() };
+    defer sent.deinit();
+    if (request.payload) |payload| {
+        sent.transfer_encoding = .{ .content_length = payload.len };
+        var writer = try sent.sendBodyUnflushed(&.{});
+        try writer.writer.writeAll(payload);
+        try writer.end();
+        try sent.connection.?.flush();
+    } else try sent.sendBodiless();
+    var response = try sent.receiveHead(&.{});
+    var retry_after: ?u32 = null;
+    // Read before the body, which reuses the head's memory.
+    var headers = response.head.iterateHeaders();
+    while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "retry-after"))
+            retry_after = std.fmt.parseInt(u32, std.mem.trim(u8, header.value, " \t"), 10) catch null;
+    }
+    const status = response.head.status;
+    const window: []u8 = switch (response.head.content_encoding) {
+        .identity => &.{},
+        .zstd => try arena.alloc(u8, std.compress.zstd.default_window_len),
+        .deflate, .gzip => try arena.alloc(u8, std.compress.flate.max_window_len),
+        .compress => return error.UnsupportedCompressionMethod,
+    };
+    var transfer: [64]u8 = undefined;
+    var decompress: std.http.Decompress = undefined;
+    const reader = response.readerDecompressing(&transfer, &decompress, window);
+    var body: std.Io.Writer = .fixed(try arena.alloc(u8, request.max_body));
+    _ = reader.streamRemaining(&body) catch |err| switch (err) {
+        error.ReadFailed => return response.bodyErr().?,
+        else => |e| return e,
+    };
+    return .{ .status = status, .body = body.buffered(), .retry_after = retry_after };
 }
 
 /// The answer, borrowed from `arena`, or an error once the deadline passes.

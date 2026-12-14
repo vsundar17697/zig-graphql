@@ -223,6 +223,17 @@ pub const EventTrigger = struct {
     insert: ?Operation = null,
     update: ?Operation = null,
     delete: ?Operation = null,
+    /// Where each event is posted. Without one they are recorded and wait for
+    /// whatever else reads them.
+    url: ?[]const u8 = null,
+    headers: []const Validation.Header = &.{},
+    request_transform: ?RequestTransform = null,
+    /// Attempts after the first, and the wait before each.
+    retries: u32 = 0,
+    retry_interval_seconds: u32 = 10,
+    timeout_seconds: u32 = 60,
+    /// The operator may send it a payload of its own.
+    manual: bool = false,
 
     pub const Operation = struct {
         /// Of an update: fire only when one of these changes. Absent is any.
