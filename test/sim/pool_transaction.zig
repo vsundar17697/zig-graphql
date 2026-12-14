@@ -111,6 +111,13 @@ const FakeConn = struct {
         return !self.dead and !world.fault(.ping_failed, 20);
     }
 
+    /// A socket closed from the other end is sometimes seen before it is used;
+    /// one that only went quiet is not.
+    pub fn dropped(self: *FakeConn) bool {
+        std.debug.assert(!self.closed and self.borrower == null);
+        return self.dead and world.random().boolean();
+    }
+
     pub fn isIdle(self: *FakeConn) bool {
         std.debug.assert(!self.closed);
         return !self.dead and !self.in_transaction;
