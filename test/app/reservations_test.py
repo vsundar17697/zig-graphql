@@ -1,5 +1,6 @@
 """G1.09/G1.10: the example application, built from public packages, against a
 disposable database. Run by scripts/app-test.sh."""
+import contextlib
 import json
 import os
 import shutil
@@ -16,6 +17,8 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bind import bind  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "replay"))
+import replay  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "examples/reservations"
@@ -738,6 +741,172 @@ def check_replicas(binary, log):
         psql("pggql", "-c", f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
 
 
+class Relay:
+    """Forwards to whichever database is named, and drops what it held."""
+
+    def __init__(self, target):
+        self.target, self.held = target, []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            try:
+                server = socket.create_connection(("127.0.0.1", self.target), timeout=5)
+            except OSError:
+                client.close()
+                continue
+            server.settimeout(None)
+            self.held += [client, server]
+            for source, sink in ((client, server), (server, client)):
+                threading.Thread(target=self.copy, args=(source, sink), daemon=True).start()
+
+    @staticmethod
+    def copy(source, sink):
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                sink.sendall(data)
+        for end in (source, sink):
+            with contextlib.suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+    def switch(self, target):
+        self.target = target
+        held, self.held = self.held, []
+        for end in held:
+            with contextlib.suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+
+def check_failover(binary, log):
+    """G6.10: writes under load, across a primary that drops off the network and
+    a standby promoted in its place, have one effect each; the old primary is
+    not written again; and connections nobody uses are given back."""
+    password = uuid.uuid4().hex
+    with contextlib.ExitStack() as scope:
+        network = replay.docker("network", "create", f"pggql-failover-{os.getpid()}")
+        scope.callback(replay.docker, "network", "rm", network)
+        primary = replay.docker("run", "-d", "--network", network, "--network-alias", "primary", "-p", "127.0.0.1::5432",
+                                "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + password, replay.POSTGRES)
+        scope.callback(replay.docker, "rm", "-f", "-v", primary)
+
+        def query(container, statement, database="app"):
+            done = subprocess.run(["docker", "exec", "-i", container, "psql", "-qAt", "-v", "ON_ERROR_STOP=1",
+                                   "-U", "pggql", "-d", database], input=statement, capture_output=True, text=True, timeout=60)
+            assert done.returncode == 0, (statement, done.stderr)
+            return done.stdout.strip()
+
+        def ready(container):
+            return subprocess.run(["docker", "exec", container, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]
+                                  ).returncode == 0
+
+        replay.wait(lambda: ready(primary), "primary startup")
+        primary_port = int(replay.port(primary, 5432))
+        replay.docker("exec", primary, "bash", "-c", 'echo "host replication all all scram-sha-256" >> "$PGDATA/pg_hba.conf"')
+        query(primary, "SELECT pg_reload_conf()", "pggql")
+        query(primary, "CREATE DATABASE app", "pggql")
+        for migration in sorted((APP / "migrations").glob("*.sql")):
+            query(primary, migration.read_text())
+        query(primary, "INSERT INTO seat VALUES (1, 1000000)")
+        bind("app", "127.0.0.1", primary_port, "pggql", password)
+        standby = replay.docker("run", "-d", "--network", network, "-p", "127.0.0.1::5432", "--user", "postgres",
+                                "-e", "PGPASSWORD=" + password, "--entrypoint", "bash", replay.POSTGRES, "-c",
+                                "pg_basebackup -h primary -U pggql -D /tmp/data -R -X stream -c fast && "
+                                "chmod 700 /tmp/data && exec postgres -D /tmp/data")
+        scope.callback(replay.docker, "rm", "-f", "-v", standby)
+        replay.wait(lambda: ready(standby), "standby startup")
+        standby_port = int(replay.port(standby, 5432))
+        # Nothing is acknowledged that the standby does not hold.
+        query(primary, "ALTER SYSTEM SET synchronous_standby_names = '*'")
+        query(primary, "SELECT pg_reload_conf()")
+        replay.wait(lambda: query(primary, "SELECT sync_state FROM pg_stat_replication") == "sync", "synchronous standby")
+
+        relay = Relay(primary_port)
+        scope.callback(relay.listener.close)
+        metadata = os.path.join(SCRATCH, "failover.json")
+        shutil.copy(APP / "project/metadata.json", metadata)
+        process, port = serve(binary, log, PG_GQL_DB_HOST="127.0.0.1", PG_GQL_DB_PORT=str(relay.port),
+                              PG_GQL_DB_PASSWORD=password, PG_GQL_DB_NAME="app", PG_GQL_METADATA_FILE=metadata,
+                              PG_GQL_POOL_SIZE="4", PG_GQL_POOL_WAIT_MS="1000", PG_GQL_REQUEST_TIMEOUT_MS="2000",
+                              PG_GQL_DB_IDLE_SECONDS="1")
+        scope.callback(process.wait, 30)
+        scope.callback(process.terminate)
+        path, body = "/api/v1/reservations", {"seat_id": 1, "quantity": 1}
+
+        def attempt(key):
+            try:
+                status, _, answer = rest(port, "POST", path, body, key=key)
+            except (OSError, ValueError):
+                return None, None
+            return status, answer
+
+        acked, failures, stop, broken = {}, [], threading.Event(), []
+
+        def client():
+            while not stop.is_set():
+                key = str(uuid.uuid4())
+                deadline = time.monotonic() + 90
+                while True:
+                    status, answer = attempt(key)
+                    if status == 201:
+                        acked[key] = answer["reservation_id"]
+                        break
+                    failures.append(status)
+                    if time.monotonic() > deadline:
+                        broken.append((key, status, answer))
+                        return
+                    time.sleep(0.1)
+
+        clients = [threading.Thread(target=client, daemon=True) for _ in range(4)]
+        scope.callback(stop.set)
+        for thread in clients:
+            thread.start()
+        replay.wait(lambda: len(acked) > 40, "load")
+
+        # Partitioned: nothing is acknowledged, and no request hangs.
+        replay.docker("pause", primary)
+        time.sleep(1)
+        during = len(acked)
+        time.sleep(5)
+        assert len(acked) == during and failures, (during, len(acked))
+        query(standby, "SELECT pg_promote()")
+        relay.switch(standby_port)
+        replay.wait(lambda: len(acked) > during + 40, "writes to the new primary")
+        stop.set()
+        for thread in clients:
+            thread.join(timeout=120)
+        assert not broken and not any(thread.is_alive() for thread in clients), broken
+
+        # Each intent once, whether its answer was lost or not.
+        rows = set(query(standby, "SELECT reservation_id FROM reservation").split())
+        assert rows == {str(value) for value in acked.values()} and len(rows) == len(acked), (len(rows), len(acked))
+        assert query(standby, "SELECT available FROM seat") == str(1000000 - len(acked))
+
+        # Idle connections are closed.
+        idle = ("SELECT count(*) FROM pg_stat_activity WHERE datname = 'app' AND backend_type = 'client backend' "
+                "AND pid <> pg_backend_pid()")
+        replay.wait(lambda: query(standby, idle) == "0", "idle connections given back")
+
+        # The old primary is back and writable, and the name points at it again.
+        replay.docker("unpause", primary)
+        query(primary, "ALTER SYSTEM RESET synchronous_standby_names")
+        query(primary, "SELECT pg_reload_conf()")
+        time.sleep(1)
+        before = query(primary, "SELECT count(*) FROM reservation")
+        relay.switch(primary_port)
+        for _ in range(3):
+            assert attempt(str(uuid.uuid4()))[0] != 201, "written to the old primary"
+        assert query(primary, "SELECT count(*) FROM reservation") == before
+        relay.switch(standby_port)
+        replay.wait(lambda: attempt(str(uuid.uuid4()))[0] == 201, "back on the new primary")
+    print(f"failover: {len(acked)} writes, {len(failures)} attempts refused or lost, each once")
+
+
 def check_receipt_grant(binary):
     """A role that cannot keep receipts does not serve commands."""
     role = f"pggql_bare_{os.getpid()}"
@@ -784,6 +953,7 @@ def main():
                     native.wait(timeout=5)
                 check_promotion(binary, stock, changed, log)
                 check_replicas(binary, log)
+                check_failover(binary, log)
                 sql("INSERT INTO seat VALUES (4, 1)")
                 assert "errors" not in graphql(single_port, f"mutation {{ {reserve(4)} }}")
             finally:

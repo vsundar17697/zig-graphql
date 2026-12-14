@@ -43,6 +43,9 @@ pub fn PoolOf(comptime Conn: type) type {
         /// this; fresher connections are handed out unpinged. Overridable
         /// after `init`.
         validate_after_idle_ms: i64 = 30 * std.time.ms_per_s,
+        /// `reap` closes a connection idle longer than this; zero keeps them
+        /// all. Set before the pool is shared.
+        max_idle_ms: i64 = 0,
         /// Run on every new connection; one it refuses is closed and reported
         /// as a failed connection. Set before the pool is shared.
         check: ?struct { context: *anyopaque, run: *const fn (*anyopaque, *Conn) bool } = null,
@@ -80,6 +83,26 @@ pub fn PoolOf(comptime Conn: type) type {
 
         pub fn init(allocator: std.mem.Allocator, options: Conn.Options, max: usize) Self {
             return .{ .allocator = allocator, .options = options, .max = max };
+        }
+
+        /// Gives back to the database what has sat idle past `max_idle_ms`.
+        pub fn reap(self: *Self, io: std.Io) void {
+            if (self.max_idle_ms == 0) return;
+            const now = Conn.now();
+            while (true) {
+                const found: *Conn = found: {
+                    self.mutex.lockUncancelable(io);
+                    defer self.mutex.unlock(io);
+                    for (self.idle.items, 0..) |entry, index| {
+                        if (now - entry.idle_since_ms <= self.max_idle_ms) continue;
+                        const removed = self.idle.orderedRemove(index);
+                        self.open_count -= 1;
+                        break :found removed.conn;
+                    }
+                    return;
+                };
+                found.close();
+            }
         }
 
         /// Closes every idle connection. Leases still outstanding when this is

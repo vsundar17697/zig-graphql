@@ -73,12 +73,12 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",              "ADMIN_SECRETS",                    "AUTH_HOOK",           "AUTH_HOOK_MODE",            "CONSOLE_ORIGIN",    "CONTRACT",                   "CURSOR_KEYS",            "CURSOR_TTL_SECONDS",  "CORS_ORIGINS",       "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                   "DB_PASSFILE",                      "SYNC_SECONDS",        "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",               "REPLICA_POOL_SIZE",
-        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",           "EXPORT_SCHEMA_FILE",
-        "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",         "JWT_JWKS_FILE",              "JWT_JWKS_REFRESH_SECONDS",
-        "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",      "TRACE_SAMPLE",               "POOL_SIZE",
-        "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",             "ADMIN_SECRETS",             "AUTH_HOOK",                        "AUTH_HOOK_MODE",      "CONSOLE_ORIGIN",            "CONTRACT",          "CURSOR_KEYS",                "CURSOR_TTL_SECONDS",     "CORS_ORIGINS",        "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                  "DB_PASSFILE",               "SYNC_SECONDS",                     "DB_IDLE_SECONDS",     "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",               "REPLICA_PORT",
+        "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES",         "EXPORT_FUNCTIONS",
+        "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",                 "JWT_JWKS_FILE",
+        "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",              "TRACE_SAMPLE",
+        "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -222,6 +222,9 @@ pub const Server = struct {
     /// The database publishes something this one could not take up.
     behind: std.atomic.Value(bool) = .init(false),
     syncing: ?std.Thread = null,
+    /// The highest timeline a primary has shown this process.
+    timeline: std.atomic.Value(u32) = .init(0),
+    reaping: ?std.Thread = null,
     operators: ?@import("operators.zig").Config = null,
     operator_jwks: ?*@import("jwt.zig").jwks.Store = null,
     refreshing_operators: ?std.Thread = null,
@@ -403,6 +406,9 @@ pub const Server = struct {
         self.pool = .init(allocator, db_options, pool_size);
         errdefer self.pool.deinit();
         self.pool.acquire_timeout_ms = try app.positive(u32, "PG_GQL_POOL_WAIT_MS", 5_000);
+        // Zero keeps idle connections until they age out.
+        if (app.get("PG_GQL_DB_IDLE_SECONDS") != null)
+            self.pool.max_idle_ms = @as(i64, try app.positive(u32, "PG_GQL_DB_IDLE_SECONDS", 60)) * 1000;
 
         self.tracked_tables = tracked_tables;
         self.export_enum_tables = (try trackedTables(a, app.getOr("PG_GQL_EXPORT_ENUM_TABLES", ""))) orelse &.{};
@@ -538,12 +544,14 @@ pub const Server = struct {
             if (max_lag < 250 or max_lag > limit) return error.InvalidReplicaLag;
             self.replica = .{ .pool = .init(allocator, replica_options, try app.positive(u16, "PG_GQL_REPLICA_POOL_SIZE", @intCast(pool_size))), .max_lag_ms = max_lag };
             self.replica.?.pool.acquire_timeout_ms = self.pool.acquire_timeout_ms;
+            self.replica.?.pool.max_idle_ms = self.pool.max_idle_ms;
             self.replica.?.pool.check = .{ .context = self, .run = admitted };
             self.context.replica = &self.replica.?;
             self.management_context.replica = &self.replica.?;
             self.watching = try std.Thread.spawn(.{}, watchReplica, .{self});
         }
         if (self.sync_seconds != 0) self.syncing = try std.Thread.spawn(.{}, followRevisions, .{self});
+        if (self.pool.max_idle_ms != 0) self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try @import("listener.zig").listen(address);
         self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
@@ -661,10 +669,26 @@ pub const Server = struct {
         return error.EventStoreUnavailable;
     }
 
+    /// After a failover the old primary may answer again, still writable. It
+    /// is on an earlier timeline than the one promoted, and is not used again.
+    /// A standby has no timeline of its own to show.
+    fn newestTimeline(self: *Server, connection: *pg_gql.pg_wire.Connection) bool {
+        var found = connection.query("SELECT CASE WHEN pg_catalog.pg_is_in_recovery() THEN '0' " ++
+            "ELSE pg_catalog.substr(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_lsn()), 1, 8) END", &.{}) catch
+            return self.timeline.load(.acquire) == 0;
+        defer found.deinit();
+        const current = std.fmt.parseInt(u32, found.rows[0].columns[0].?, 16) catch return false;
+        const seen = self.timeline.fetchMax(current, .acq_rel);
+        if (current >= seen) return true;
+        std.log.warn("database refused: timeline {d} is behind {d}", .{ current, seen });
+        return false;
+    }
+
     fn admitted(context: *anyopaque, connection: *pg_gql.pg_wire.Connection) bool {
         const self: *Server = @ptrCast(@alignCast(context));
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
+        if (!self.newestTimeline(connection)) return false;
         const found = pg_gql.engine.isolation.read(arena.allocator(), connection) catch return false;
         pg_gql.engine.isolation.admit(found, if (self.has_tenancy) &self.tenancy else null) catch |err| {
             std.log.warn("database refused: {t}", .{err});
@@ -955,6 +979,8 @@ pub const Server = struct {
         self.watching = null;
         if (self.syncing) |thread| thread.join();
         self.syncing = null;
+        if (self.reaping) |thread| thread.join();
+        self.reaping = null;
         if (self.listener) |*listener| listener.deinit(io);
         self.listener = null;
         if (self.management_listener) |*listener| listener.deinit(io);
@@ -1126,6 +1152,17 @@ fn eventWorker(self: *Server) void {
         .stopping = &self.stopping,
     };
     worker.run(threaded.io());
+}
+
+fn reapIdle(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    while (!self.stopping.load(.acquire)) {
+        io.sleep(.fromMilliseconds(200), .awake) catch return;
+        self.pool.reap(io);
+        if (self.replica) |*replica| replica.pool.reap(io);
+    }
 }
 
 fn watchReplica(self: *Server) void {

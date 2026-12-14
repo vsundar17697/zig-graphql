@@ -321,6 +321,18 @@ release runs.
   receipts, events and published revision. After `pg_restore` the same release
   serves the same revision; `pg-gql migrate` applies nothing twice.
 
+## Failover
+
+Point the server at a name that follows the primary. Requests fail within their
+deadline while it is away, and a retry with the same `Idempotency-Key` finds
+what had committed.
+
+- Replicate synchronously if no acknowledged write may be lost.
+- Stop the old primary. A running process refuses to open a connection on an
+  older timeline, but that does not fence it for others
+  ([0030](decisions/0030-failover-and-idle-connections.md)).
+- `PG_GQL_DB_IDLE_SECONDS` returns the connections of a quiet tenant.
+
 ## Operator access
 
 The admin secret does everything. Give others only what they need on the
