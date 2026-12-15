@@ -1204,7 +1204,7 @@ const project = {
     },
     {
      "id": "G3.07",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Database logic · A7",
      "test": "Run UW Flow search, tracked functions, computed fields, native queries and logical models with grants.",
      "edge": "Volatile functions, named arguments, validation timeout, changed output type."
@@ -2694,6 +2694,14 @@ const project = {
    "lesson": "G2 stays Planned: its dependency G1 is not closed, and G0.04, G0.05, G0.08 and G0.09 are open.",
    "link": "../../test/corpus/todo_migration.py",
    "id": "G2.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G3.07: `test/corpus/uwflow_migration.py` converts UW Flow's metadata, both tracked search functions and all 43 operations (`pg-gql convert`, no problems) and runs the saved scenario against the served project: 49 answers equal v2's, 9 refusals match (including the spoofed review owner, which both answer with no rows), the rows left equal v2's, and anonymous and user roles publish the same 41 and 101 root fields with the same arguments as v2 (read with `pg-gql describe`, since the metadata disables introspection for both). Search runs through `search_courses` and `search_profs` with named arguments for both roles. Making `search_courses` volatile stops the server at start with a message naming it; making it stable again starts it. An unauthenticated caller is served, and a role header, user header, admin secret or bad token does not widen it.",
+   "lesson": "Two gaps, both fixed, were found only by a real application: a declared relationship named like a foreign key's (`review.user`) was refused, and a project with tenants refused every anonymous caller ([0032](../decisions/0032-declared-names-and-public-roles-in-a-tenant.md)). Numeric values answer as strings where v2 answers numbers (69 in this scenario), the documented difference in importing.md; G4.06 must check what UW Flow's front end does with them. Computed fields, native queries and logical models are not in UW Flow and are covered by `database_logic_e2e.py`.",
+   "link": "../../test/corpus/uwflow_migration.py",
+   "id": "G3.07"
   }
  ],
  "reference": [

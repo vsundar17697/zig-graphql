@@ -272,8 +272,17 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
         return handleBearer(allocator, io, request, ctx, credentials, authorization, named_target);
     }
-    // With tenants, an admin secret or an anonymous caller names no member.
+    // With tenants, an admin secret names no member, and a caller with no identity is served only
+    // as the unauthenticated role the operator configured, in the one tenant this process holds.
     if (api and ctx.tenancy != null) {
+        if (credentials.secret == null and credentials.role == null and !credentials.duplicate) {
+            if (ctx.anonymous_role) |role| {
+                var arena = std.heap.ArenaAllocator.init(allocator);
+                defer arena.deinit();
+                const open = try pg_gql.engine.tenancy.publicAccess(arena.allocator(), ctx.tenancy.?);
+                return serve(allocator, io, request, ctx, named_target, .{ .role = role, .signed_claims = open.claims, .tenant = open.pinned });
+            }
+        }
         if (rest) return rest_route.problem(request, .unauthorized, "identity_required");
         return respondJson(request, "{\"errors\":[{\"message\":\"a signed identity is required\"}]}", .unauthorized);
     }

@@ -162,6 +162,20 @@ pub fn pin(arena: std.mem.Allocator, tenancy: *const Tenancy, identity: Identity
     return pinned;
 }
 
+/// How long an unauthenticated caller's tenant may be relied on: as long as the local directory's answer.
+pub const public_valid_ms: u32 = 30_000;
+
+/// What a caller with no identity sees where the operator configured an
+/// unauthenticated role: the one tenant this process holds, at the epoch it was
+/// placed, as the signed claim that row policies read. Nothing the caller sent
+/// reaches it.
+pub fn publicAccess(arena: std.mem.Allocator, tenancy: *const Tenancy) std.mem.Allocator.Error!struct { claims: std.json.ObjectMap, pinned: Pinned } {
+    const id = try arena.dupe(u8, tenancy.tenant);
+    var claims: std.json.ObjectMap = .empty;
+    try claims.put(arena, claim_name, .{ .string = id });
+    return .{ .claims = claims, .pinned = .{ .id = id, .epoch = tenancy.epoch, .valid_ms = public_valid_ms } };
+}
+
 /// The project's declaration and pinned local directory:
 /// `{"project", "isolation", "serves", "tenants": [{"id","target","epoch"}],
 ///   "members": [{"issuer","subject","tenant","roles"}]}`.

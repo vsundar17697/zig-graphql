@@ -501,7 +501,10 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
     const collection = findCollection(schema, first.return_schema, first.return_table) orelse return Error.UnsupportedFunction;
     const mutation = tracked.exposed_as == .mutation;
     // A volatile function may write, which a query must not.
-    if (first.is_volatile and !mutation) return Error.VolatileFunction;
+    if (first.is_volatile and !mutation) {
+        std.log.warn("function {s} is volatile and cannot be exposed as a query", .{tracked.name});
+        return Error.VolatileFunction;
+    }
 
     var arguments: std.ArrayListUnmanaged(model.Function.Argument) = .empty;
     var session_found = false;

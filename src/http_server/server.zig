@@ -429,7 +429,6 @@ pub const Server = struct {
         } else null;
         if (tenancy) |value| {
             if (jwt == null) return error.TenancyRequiresJwt;
-            if (anonymous_role_name != null) return error.TenancyRefusesAnonymous;
             self.tenancy = value;
             self.has_tenancy = true;
         }
