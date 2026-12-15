@@ -74,7 +74,10 @@
     {"id": "password-hash-not-exposed", "as": "ada", "admin": true, "expect": "error", "query": "{ user_email { password_hash } }"},
     {"id": "wrong-role", "op": "getUser", "as": "ada", "role": "admin", "variables": {"id": 1}, "expect": "error"},
     {"id": "expired-identity", "op": "getUser", "as": "ada", "expired": true, "variables": {"id": 1}, "expect": "error"},
-    {"id": "tampered-identity", "op": "getUser", "as": "ada", "tampered": true, "variables": {"id": 1}, "expect": "error"}
+    {"id": "tampered-identity", "op": "getUser", "as": "ada", "tampered": true, "variables": {"id": 1}, "expect": "error"},
+    {"id": "sitemap-script", "as": null, "expect": "data", "query": "query SitemapRoutes {\n    course_search_index(order_by: { code: asc }) {\n      code\n    }\n    prof_search_index(order_by: { code: asc }) {\n      code\n    }\n  }"},
+    {"id": "loadtest-get-user", "as": "ada", "expect": "data", "variables": {"user_id": 1}, "query": "query get($user_id: Int!) {\n  user(where: {id: {_eq: $user_id}}) {\n    id\n    first_name\n    last_name\n    full_name\n    email\n    picture_url\n    program\n    secret_id\n  }\n}"},
+    {"id": "loadtest-delete-other", "as": "ada", "expect": "data", "variables": {"user_id": 2}, "query": "mutation mutate($user_id: Int!) {\n  delete_user(where: {id: {_eq: $user_id}}) {\n    affected_rows\n  }\n}"}
   ],
   "excluded": [],
   "hidden": [{"role": "user", "type": "user", "field": "join_source"}, {"role": "user", "type": "user", "field": "join_date"}],

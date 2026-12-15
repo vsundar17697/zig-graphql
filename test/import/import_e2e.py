@@ -109,7 +109,11 @@ def send(base, method, target, body, headers):
             text = response.read()
             return response.status, json.loads(text) if text else None
     except urllib.error.HTTPError as error:
-        return error.code, None
+        text = error.read()
+        try:
+            return error.code, json.loads(text) if text else None
+        except ValueError:
+            return error.code, None
 
 
 def migrated(routes, method, path, body):
@@ -130,10 +134,11 @@ def migrated(routes, method, path, body):
     return None
 
 
-def compare_call(hasura_url, zig_url, routes, method, path, body, headers):
+def compare_call(hasura_url, zig_url, routes, method, path, body, headers, captured):
     """v2 wraps the value under the root field and answers a missing row with
     null; the resource route answers the value itself or 404."""
     status, old = send(hasura_url, method, "/api/rest/" + path, body, headers)
+    captured.append({"method": method, "path": path, "body": body, "status": status, "response": old})
     patched = migrated(routes, method, path, body)
     if patched is None:
         return "refused" if status >= 400 else ("unmapped", old), "refused"
@@ -489,13 +494,14 @@ def main():
         described = send("http://127.0.0.1:" + management, "GET", "/openapi", None, operator)[1]["paths"]
         assert set(described["/api/v1/todo/{id}/done"]) == {"put", "patch"}, described.keys()
         assert not [path for path in described if path.startswith("/api/rest")], described.keys()
-        calls = 0
+        calls, captured = 0, []
         for user in (1, 2):
             headers = {"x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": str(user)}
             for method, path, body in CALLS:
                 if body and body.get("id") == "NEW":
                     body = dict(body, id=20 + user)
-                answers = list(compare_call(hasura_url, zig_url, routes, method, path, body, headers))
+                answers = list(compare_call(hasura_url, zig_url, routes, method, path, body, headers, captured))
+                captured[-1]["user"] = user
                 calls += 1
                 if answers[0] != answers[1]:
                     differences.append((user, f"{method} {path} {body}", answers))
@@ -503,6 +509,15 @@ def main():
         for query in rows:
             if psql("hge", query) != psql("zig", query):
                 differences.append(("rows", query, [psql("hge", query), psql("zig", query)]))
+        # What v2 answered, successes and failures, kept for clients to be checked
+        # against after v2 is gone. A change here is a change in the pinned v2.
+        fixtures = Path(__file__).with_name("rest_v2.json")
+        said = json.dumps(captured, indent=1, sort_keys=True) + "\n"
+        if "--update" in sys.argv[1:]:
+            fixtures.write_text(said)
+        elif fixtures.read_text() != said:
+            differences.append(("v2 REST", "answers differ from " + fixtures.name,
+                                [c for c in captured if c not in json.loads(fixtures.read_text())][:3]))
         for difference in differences:
             print("DIFFERENT", difference)
         if differences:

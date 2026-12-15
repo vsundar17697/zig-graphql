@@ -1140,6 +1140,35 @@
   },
   "status": 200
  },
+ "loadtest-delete-other": {
+  "body": {
+   "data": {
+    "delete_user": {
+     "affected_rows": 0
+    }
+   }
+  },
+  "status": 200
+ },
+ "loadtest-get-user": {
+  "body": {
+   "data": {
+    "user": [
+     {
+      "email": "ada.new@example.test",
+      "first_name": "Ada",
+      "full_name": "Ada Example",
+      "id": 1,
+      "last_name": "Example",
+      "picture_url": null,
+      "program": "Software Engineering",
+      "secret_id": "syntheticsecr001"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
  "other-users-rows": {
   "body": {
    "data": {
@@ -1875,6 +1904,32 @@
     "delete_user_shortlist": {
      "affected_rows": 1
     }
+   }
+  },
+  "status": 200
+ },
+ "sitemap-script": {
+  "body": {
+   "data": {
+    "course_search_index": [
+     {
+      "code": "cs135"
+     },
+     {
+      "code": "cs136"
+     },
+     {
+      "code": "math135"
+     }
+    ],
+    "prof_search_index": [
+     {
+      "code": "alan_example"
+     },
+     {
+      "code": "grace_example"
+     }
+    ]
    }
   },
   "status": 200

@@ -933,7 +933,7 @@ const project = {
     },
     {
      "id": "G0.09",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Client inventory",
      "test": "Inventory URLs, saved requests and role schemas. Capture v2 REST success and failure fixtures. Flag Relay dependencies and unknown coverage.",
      "edge": "Dynamic URLs, missing traffic, undocumented client, admin-only export."
@@ -2726,6 +2726,14 @@ const project = {
    "lesson": "The cutover must change what the login service signs, and tokens signed before it stop working; both are in [importing.md](../importing.md). Test identities that are declared by hand prove nothing about how real users arrive.",
    "link": "../../test/corpus/uwflow_migration.py",
    "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G0.09: `test/corpus/pilots/inventory.json` names every file in both pinned pilots that reaches the API (3 and 17), what each is and what the cutover does to it; `inventory.py` fails on an unlisted file, changed marks, a role without a saved schema, or a request written outside the application's documents that the scenario does not run (both of the first and last shown failing). It found UW Flow's sitemap script and load test, whose three requests were never run: they are in the scenario now, with v2's answers, and `pg-gql` gives the same. Role schemas are saved for anonymous and user, not only admin. Neither pilot has REST endpoints, actions, allow lists or query collections; v2's REST answers, 22 successes and 10 failures from the import fixture, are saved in `test/import/rest_v2.json` and checked against the pinned v2. No Relay use.",
+   "lesson": "Todo's client has a WebSocket link and two subscriptions, which are out of scope: those screens change or go. UW Flow's Go service writes the database directly, so the one-writer rule at cutover has to include it. No traffic capture exists, so what only production sends is unknown, and the inventory says so.",
+   "link": "../../test/corpus/inventory.py",
+   "id": "G0.09"
   }
  ],
  "reference": [

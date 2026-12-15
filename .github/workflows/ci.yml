@@ -165,6 +165,7 @@ jobs:
       - run: python3 test/corpus/pilots.py --sources zig-out/pilots
       - run: python3 test/corpus/todo_migration.py --sources zig-out/pilots
       - run: python3 test/corpus/uwflow_migration.py --sources zig-out/pilots
+      - run: python3 test/corpus/inventory.py --sources zig-out/pilots
 
       - run: python3 test/import/import_e2e.py
 
