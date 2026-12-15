@@ -21,6 +21,13 @@ pub const Config = struct {
     /// Service users, read for every request: removing one is at once.
     path: []const u8 = "",
     jwt: ?jwt.Config = null,
+    /// The claim that names a person in the audit: `sub`, or `email` where the
+    /// provider's subject is not one a person can read.
+    name_claim: []const u8 = "sub",
+    /// For a provider that cannot sign scopes: where it lists a person's
+    /// groups, and what each group grants as `group=scope,group=scope`.
+    groups_claim: []const u8 = "groups",
+    group_scopes: []const u8 = "",
 };
 
 const File = struct {
@@ -44,16 +51,59 @@ pub fn identify(io: std.Io, arena: std.mem.Allocator, config: Config, authorizat
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
-    const subject = claims.get("sub") orelse return null;
-    const granted = claims.get("scope") orelse return null;
-    if (subject != .string or subject.string.len == 0 or granted != .string) return null;
+    const subject = claims.get(config.name_claim) orelse return null;
+    if (subject != .string or subject.string.len == 0) return null;
+    // A token with no scopes named is no one's, unless groups can grant them.
+    const granted = claims.get("scope");
+    if (granted == null and config.group_scopes.len == 0) return null;
+    if (granted != null and granted.? != .string) return null;
     var actor: Actor = .{ .name = try std.fmt.allocPrint(arena, "user:{s}", .{subject.string}), .scopes = .empty };
-    var names = std.mem.tokenizeScalar(u8, granted.string, ' ');
-    while (names.next()) |name| {
-        if (!std.mem.startsWith(u8, name, prefix)) continue;
-        if (std.meta.stringToEnum(Scope, name[prefix.len..])) |scope| actor.scopes.insert(scope);
+    if (granted) |text| {
+        var names = std.mem.tokenizeScalar(u8, text.string, ' ');
+        while (names.next()) |name| {
+            if (!std.mem.startsWith(u8, name, prefix)) continue;
+            if (std.meta.stringToEnum(Scope, name[prefix.len..])) |scope| actor.scopes.insert(scope);
+        }
     }
+    if (claims.get(config.groups_claim)) |groups| switch (groups) {
+        .array => |items| for (items.items) |item| if (item == .string) grant(&actor, item.string, config.group_scopes),
+        .string => |one| grant(&actor, one, config.group_scopes),
+        else => {},
+    };
     return actor;
+}
+
+/// What `group` grants under `group=scope,group=scope`.
+fn grant(actor: *Actor, group: []const u8, mapping: []const u8) void {
+    var entries = std.mem.tokenizeScalar(u8, mapping, ',');
+    while (entries.next()) |entry| {
+        const split = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+        if (!std.mem.eql(u8, std.mem.trim(u8, entry[0..split], " "), group)) continue;
+        if (std.meta.stringToEnum(Scope, std.mem.trim(u8, entry[split + 1 ..], " "))) |scope| actor.scopes.insert(scope);
+    }
+}
+
+/// Whether every entry names a group and a scope that exists.
+pub fn validMapping(mapping: []const u8) bool {
+    var entries = std.mem.tokenizeScalar(u8, mapping, ',');
+    while (entries.next()) |entry| {
+        const split = std.mem.indexOfScalar(u8, entry, '=') orelse return false;
+        if (std.mem.trim(u8, entry[0..split], " ").len == 0) return false;
+        if (std.meta.stringToEnum(Scope, std.mem.trim(u8, entry[split + 1 ..], " ")) == null) return false;
+    }
+    return true;
+}
+
+test "groups grant the scopes they are mapped to" {
+    const map = "readers=read, ops = operate,ops=deploy";
+    var actor: Actor = .{ .name = "x", .scopes = .empty };
+    grant(&actor, "readers", map);
+    grant(&actor, "ops", map);
+    grant(&actor, "other", map);
+    try std.testing.expect(actor.scopes.contains(.read) and actor.scopes.contains(.operate) and actor.scopes.contains(.deploy));
+    try std.testing.expect(!actor.scopes.contains(.metrics));
+    try std.testing.expect(validMapping(map) and validMapping(""));
+    try std.testing.expect(!validMapping("readers") and !validMapping("readers=admin") and !validMapping("=read"));
 }
 
 fn service(io: std.Io, arena: std.mem.Allocator, path: []const u8, token: []const u8, now: i64) !?Actor {

@@ -73,12 +73,13 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",     "ADMIN_SECRETS",            "AUTH_HOOK",                 "AUTH_HOOK_MODE",                   "CONSOLE_ORIGIN",      "CONTRACT",                  "CURSOR_KEYS",       "CURSOR_TTL_SECONDS",         "CORS_ORIGINS",           "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",          "DB_PASSFILE",              "SYNC_SECONDS",              "DB_IDLE_SECONDS",                  "CONNECTIONS_PATH",    "OPERATORS_PATH",            "OPERATOR_JWKS_URL", "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER",        "REPLICA_HOST",
-        "REPLICA_PORT",     "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",             "DB_SSLMODE",                "DB_SSLROOTCERT",    "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                "DEV_MODE",                   "EXPORT_ENUM_TABLES",
-        "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY", "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",      "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_AUDIENCE",           "JWT_HS256_KEY",              "JWT_ISSUER",
-        "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",         "MANAGEMENT_HOST",           "MANAGEMENT_PORT",   "MAX_RESULT_BYTES",           "MAX_ROWS",               "METADATA_FILE",              "OTLP_ENDPOINT",
-        "TRACE_SAMPLE",     "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",  "SCHEMA_FILE",               "TELEMETRY_QUEUE",   "TENANCY_PATH",               "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",           "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",   "CONSOLE_ORIGIN",           "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",    "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                "DB_PASSFILE",         "SYNC_SECONDS",       "DB_IDLE_SECONDS",  "CONNECTIONS_PATH",         "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM", "OPERATOR_GROUP_SCOPES",     "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
+        "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",               "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
+        "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",   "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
+        "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",         "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",           "MANAGEMENT_HOST",           "MANAGEMENT_PORT",            "MAX_RESULT_BYTES",
+        "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",      "TRACE_SAMPLE",     "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",    "SCHEMA_FILE",               "TELEMETRY_QUEUE",            "TENANCY_PATH",
+        "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -145,6 +146,11 @@ fn operatorConfig(app: Config) !?@import("operators.zig").Config {
     const audience = app.get("PG_GQL_OPERATOR_JWT_AUDIENCE");
     const path = app.getOr("PG_GQL_OPERATORS_PATH", "");
     var config: @import("operators.zig").Config = .{ .path = path };
+    config.name_claim = app.getOr("PG_GQL_OPERATOR_NAME_CLAIM", "sub");
+    config.groups_claim = app.getOr("PG_GQL_OPERATOR_GROUPS_CLAIM", "groups");
+    config.group_scopes = app.getOr("PG_GQL_OPERATOR_GROUP_SCOPES", "");
+    if (config.name_claim.len == 0 or config.groups_claim.len == 0 or !@import("operators.zig").validMapping(config.group_scopes))
+        return error.InvalidOperatorConfiguration;
     if (key != null or url != null or issuer != null or audience != null) {
         if (@intFromBool(key != null) + @intFromBool(url != null) != @as(u2, 1)) return error.InvalidOperatorConfiguration;
         config.jwt = .{
@@ -153,7 +159,7 @@ fn operatorConfig(app: Config) !?@import("operators.zig").Config {
             .audience = audience orelse return error.InvalidOperatorConfiguration,
         };
         if (key != null and key.?.len < 32) return error.InvalidOperatorConfiguration;
-    } else if (path.len == 0) return null;
+    } else if (config.group_scopes.len != 0) return error.InvalidOperatorConfiguration else if (path.len == 0) return null;
     return config;
 }
 

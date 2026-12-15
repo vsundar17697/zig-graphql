@@ -348,7 +348,12 @@ management listener:
 A person sends a token from your identity provider, checked against
 `PG_GQL_OPERATOR_JWT_ISSUER`, `PG_GQL_OPERATOR_JWT_AUDIENCE` and
 `PG_GQL_OPERATOR_JWKS_URL` (or `PG_GQL_OPERATOR_JWT_HS256_KEY`), with scopes such
-as `"scope": "pggql:read pggql:operate"`. A service sends its own token, listed
+as `"scope": "pggql:read pggql:operate"`. A provider that cannot sign scopes, such
+as Dex over a directory, lists groups instead: `PG_GQL_OPERATOR_GROUP_SCOPES`
+(`readers=read,ops=operate,ops=deploy`) says what each group grants, from the
+claim `PG_GQL_OPERATOR_GROUPS_CLAIM` (`groups`). A person is named in the audit by
+`sub`, or by `PG_GQL_OPERATOR_NAME_CLAIM` (`email`) where the subject is opaque.
+A service sends its own token, listed
 by hash in `PG_GQL_OPERATORS_PATH`:
 
 ```json

@@ -17,7 +17,10 @@ application data stay with the admin secret.
 **People sign in with the operator's identity provider**: a bearer token it
 signed for `PG_GQL_OPERATOR_JWT_AUDIENCE`, naming scopes as `pggql:read` and
 the like in `scope`. A directory is bridged by the provider mapping its groups to
-those scopes. Keys come from `PG_GQL_OPERATOR_JWKS_URL`, cached as the
+those scopes, or, where it cannot sign scopes, by `PG_GQL_OPERATOR_GROUP_SCOPES`
+(`group=scope,...`) over the claim `PG_GQL_OPERATOR_GROUPS_CLAIM`. The audit names
+a person by `sub`, or `PG_GQL_OPERATOR_NAME_CLAIM` (Dex's `sub` is an opaque
+encoding of the directory entry). Keys come from `PG_GQL_OPERATOR_JWKS_URL`, cached as the
 application's are.
 
 **Services have their own tokens** in `PG_GQL_OPERATORS_PATH`: a name, the
