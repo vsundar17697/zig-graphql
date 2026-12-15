@@ -6,6 +6,8 @@ access, and RS256/ES256 tokens whose JWK set rotates under a running server.
 import base64
 import contextlib
 import functools
+import hashlib
+import hmac
 import http.server
 import json
 import os
@@ -90,6 +92,14 @@ class Signer:
         return f"{signed}.{b64(self.sign(signed.encode()) if signature is None else signature)}"
 
 
+class Shared(Signer):
+    def __init__(self, kid, key):
+        self.kid, self.key, self.algorithm = kid, key, "HS256"
+
+    def sign(self, message):
+        return hmac.new(self.key.encode(), message, hashlib.sha256).digest()
+
+
 def request(url, headers, body=None):
     data = None if body is None else json.dumps(body).encode()
     found = urllib.request.Request(url, data, {"Content-Type": "application/json", **headers})
@@ -136,6 +146,122 @@ class Hook(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+
+HASURA = "https://hasura.io/jwt/claims"
+
+
+def laid_out(scope, directory, base, signer, operator):
+    """A provider that puts the claims elsewhere (PG_GQL_JWT_CLAIMS), as v2's
+    claims_namespace, claims_namespace_path, claims_format and claims_map do."""
+    session = {"x-hasura-default-role": "user", "x-hasura-allowed-roles": ["user"], "x-hasura-user-id": "u1"}
+    server = str(ROOT / "zig-out/bin/pg-gql-server")
+
+    for wrong in ('{"path": "claims"}', '{"path": "$.a..b"}', '{"path": "$", "namespace": "x"}', '{"pth": "$"}', "{}",
+                  '{"map": {"x-hasura-default-role": "user"}}',
+                  '{"map": {"x-hasura-allowed-roles": ["user"], "x-hasura-default-role": "user", "sub": {"path": "$.sub"}}}',
+                  '{"map": {"x-hasura-allowed-roles": ["user"], "x-hasura-default-role": "user"}, "format": "stringified_json"}'):
+        refused = subprocess.run([server], capture_output=True, text=True, timeout=60,
+                                 env=dict(base, PG_GQL_LISTEN_PORT=replay.free_port(), PG_GQL_JWT_CLAIMS=wrong))
+        assert refused.returncode != 0 and "InvalidClaimsConfiguration" in refused.stderr, (wrong, refused.stderr[-600:])
+
+    @contextlib.contextmanager
+    def serving(claims):
+        chosen = replay.free_port()
+        with (directory / "claims.log").open("w") as log:
+            process = subprocess.Popen([server], stdout=subprocess.DEVNULL, stderr=log, env=dict(
+                base, PG_GQL_LISTEN_PORT=chosen, PG_GQL_JWT_CLAIMS=json.dumps(claims)))
+            try:
+                url = f"http://127.0.0.1:{chosen}"
+                replay.wait(lambda: process.poll() is None and replay.http_ok(url + "/readyz"), "pg-gql startup")
+
+                def ask(token, **extra):
+                    return request(url + "/v1/graphql", {"Authorization": "Bearer " + token, **extra}, {"query": QUERY})
+
+                yield ask
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+
+    def refused(answer):
+        status, body = answer
+        # A token refused at the door, or a rule left without the variable it needs.
+        denied = status == 200 and body["errors"][0]["extensions"]["code"] == "access-denied"
+        assert (status in (401, 403) or denied) and "data" not in body, answer
+
+    # Under one key of the provider's choosing; the usual one then means nothing.
+    with serving({"namespace": "https://idp.test/claims"}) as ask:
+        assert ids(ask(signer.token(**{"https://idp.test/claims": session, HASURA: None}))) == [1]
+        refused(ask(signer.token()))
+    with serving({"path": "$.app['claims'].list[0]"}) as ask:
+        assert ids(ask(signer.token(app={"claims": {"list": [session]}}))) == [1]
+        refused(ask(signer.token()))
+        refused(ask(signer.token(app={"claims": {"list": []}})))
+    with serving({"namespace": HASURA, "format": "stringified_json"}) as ask:
+        assert ids(ask(signer.token(**{HASURA: json.dumps(session)}))) == [1]
+        refused(ask(signer.token()))
+        refused(ask(signer.token(**{HASURA: "not json"})))
+    # Claim by claim. Only mapped claims become the session: a block the token
+    # also carries under the usual key is not read.
+    mapping = {"x-hasura-allowed-roles": {"path": "$['https://idp.test/roles']", "default": ["user"]},
+               "x-hasura-default-role": "user", "x-hasura-user-id": {"path": "$.who.id"}}
+    with serving({"map": mapping}) as ask:
+        other = {**session, "x-hasura-user-id": "u2"}
+        assert ids(ask(signer.token(who={"id": "u1"}, **{HASURA: other}))) == [1]
+        assert ids(ask(signer.token(who={"id": "u2"}, **{"https://idp.test/roles": ["user"]}))) == [2]
+        refused(ask(signer.token()))
+        refused(ask(signer.token(who={"id": 1})))
+        refused(ask(signer.token(who={"id": "u1"}, **{"https://idp.test/roles": "user"})))
+        refused(ask(signer.token(who={"id": "u1"}, **{"https://idp.test/roles": ["other"]})))
+        refused(ask(signer.token(who={"id": "u1"}, **{"https://idp.test/roles": ["user", "admin"]}), **{"x-hasura-role": "admin"}))
+
+
+def several(directory, base, rsa):
+    """Two providers, each with its own keys, audience and layout; the token's
+    issuer picks which one judges it."""
+    other_issuer = "https://second.test"
+    shared = Shared("h1", secrets.token_hex(32))
+    published = directory / "first.json"
+    published.write_text(json.dumps({"keys": [rsa.jwk]}))
+    first = {"issuer": ISSUER, "audience": AUDIENCE, "jwks_file": str(published)}
+    second = {"issuer": other_issuer, "audience": "second", "hs256_key": shared.key,
+              "claims": {"namespace": "claims"}}
+    server = str(ROOT / "zig-out/bin/pg-gql-server")
+    env = {k: v for k, v in base.items() if not k.startswith("PG_GQL_JWT")}
+
+    for providers, extra in (([first, {**second, "issuer": ISSUER}], {}), ([], {}), ([{**first, "jwks_url": "https://x.test"}], {}),
+                             ([{**second, "hs256_key": "short"}], {}), ([{**first, "audiences": "a"}], {}),
+                             ([first], {"PG_GQL_JWT_ISSUER": ISSUER})):
+        refused = subprocess.run([server], capture_output=True, text=True, timeout=60, env=dict(
+            env, PG_GQL_LISTEN_PORT=replay.free_port(), PG_GQL_JWT_PROVIDERS=json.dumps(providers), **extra))
+        assert refused.returncode != 0 and "InvalidJwtConfiguration" in refused.stderr, (providers, refused.stderr[-600:])
+        assert shared.key not in refused.stderr
+
+    chosen = replay.free_port()
+    with (directory / "providers.log").open("w") as log:
+        process = subprocess.Popen([server], stdout=subprocess.DEVNULL, stderr=log, env=dict(
+            env, PG_GQL_LISTEN_PORT=chosen, PG_GQL_JWT_PROVIDERS=json.dumps([first, second])))
+        try:
+            url = f"http://127.0.0.1:{chosen}"
+            replay.wait(lambda: process.poll() is None and replay.http_ok(url + "/readyz"), "pg-gql startup")
+
+            def ask(token):
+                return request(url + "/v1/graphql", {"Authorization": "Bearer " + token}, {"query": QUERY})
+
+            claims = {"x-hasura-default-role": "user", "x-hasura-allowed-roles": ["user"], "x-hasura-user-id": "u2"}
+            theirs = {"iss": other_issuer, "aud": "second", "claims": claims}
+            assert ids(ask(rsa.token())) == [1]
+            assert ids(ask(shared.token(**theirs))) == [2]
+            for name, token in {
+                    "the second provider signing as the first": shared.token(),
+                    "the first signing as the second": rsa.token(**theirs),
+                    "the first's audience at the second": shared.token(**{**theirs, "aud": AUDIENCE}),
+                    "an issuer nobody configured": rsa.token(iss="https://third.test")}.items():
+                status, body = ask(token)
+                assert status == 401 and "data" not in body, (name, status, body)
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
 
 
 def hooked(scope, directory, base, secret):
@@ -285,6 +411,9 @@ def main():
             assert "data" not in body, (headers.keys(), status, body)
         status, body = request(graphql, {"x-hasura-admin-secret": current, "x-hasura-role": "worker", **asked}, write)
         assert status == 200 and body["data"]["insert_item"]["affected_rows"] == 0, (status, body)
+
+        laid_out(scope, Path(directory), base, rsa, current)
+        several(Path(directory), base, rsa)
 
         # The provider rotates: the new key works and the old one stops.
         publish(later, ec)

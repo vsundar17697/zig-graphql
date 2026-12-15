@@ -167,12 +167,12 @@ def encode(value):
     return base64.urlsafe_b64encode(value).rstrip(b"=")
 
 
-def token(key, tenant, claimed=None):
+def token(key, tenant, claimed=None, issuer="i"):
     claims = {"x-hasura-default-role": "member", "x-hasura-allowed-roles": ["member"]}
     if claimed:
         claims["x-hasura-tenant-id"] = claimed
     signed = encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()) + b"." + encode(json.dumps({
-        "iss": "i", "aud": "a", "sub": tenant + "-user", "exp": int(time.time()) + 3600,
+        "iss": issuer, "aud": "a", "sub": tenant + "-user", "exp": int(time.time()) + 3600,
         "https://hasura.io/jwt/claims": claims}).encode())
     return (signed + b"." + encode(hmac.new(key.encode(), signed, hashlib.sha256).digest())).decode()
 
@@ -255,9 +255,11 @@ def run(fixture, db, database_port, admin_password, psql, scope, directory, base
         wait(lambda: process.poll() is not None or http_ok(urls[tenant] + "/readyz"), name + " " + tenant)
         assert process.poll() is None, log.read_text()
 
-    def ask(tenant, query, variables=None, user=None, claimed=None):
+    def ask(tenant, query, variables=None, user=None, claimed=None, issuer="i"):
         body = {"query": query, **({"variables": variables} if variables else {})}
-        return post(urls[tenant] + "/v1/graphql", body, {"authorization": "Bearer " + token(base["PG_GQL_JWT_HS256_KEY"], user or tenant, claimed)})
+        keys = {p["issuer"]: p["hs256_key"] for p in json.loads(base["PG_GQL_JWT_PROVIDERS"])}
+        signed = token(keys[issuer], user or tenant, claimed, issuer)
+        return post(urls[tenant] + "/v1/graphql", body, {"authorization": "Bearer " + signed})
 
     def rows(tenant):
         database, schema = places[tenant]
@@ -318,7 +320,8 @@ def run(fixture, db, database_port, admin_password, psql, scope, directory, base
     before = {tenant: rows(tenant) for tenant in TENANTS}
     for tenant, other in (("north", "south"), ("south", "north")):
         write_ = fixture["write"][0] % "stolen"
-        for answer in (ask(other, write_, user=tenant), ask(tenant, write_, claimed=other)):
+        # The same subject from another issuer the server trusts is someone else.
+        for answer in (ask(other, write_, user=tenant), ask(tenant, write_, claimed=other), ask(tenant, write_, issuer="j")):
             assert answer["status"] == 403 and "tenant_denied" in json.dumps(answer["body"]), (name, answer)
         wrong = ask(other, page, {"after": issued[tenant]})["body"]
         assert wrong["errors"][0]["extensions"]["code"] == "invalid-cursor", (name, wrong)
@@ -403,8 +406,9 @@ def main():
             return found
 
         base = {"PG_GQL_DB_PORT": database_port, "PG_GQL_DB_PASSWORD": app_password, "PG_GQL_ADMIN_SECRET": secrets.token_hex(32),
-                "PG_GQL_LISTEN_HOST": "127.0.0.1", "PG_GQL_JWT_HS256_KEY": secrets.token_hex(32), "PG_GQL_JWT_ISSUER": "i",
-                "PG_GQL_JWT_AUDIENCE": "a", "PG_GQL_CURSOR_KEYS": "k" * 40}
+                "PG_GQL_LISTEN_HOST": "127.0.0.1", "PG_GQL_CURSOR_KEYS": "k" * 40,
+                "PG_GQL_JWT_PROVIDERS": json.dumps([{"issuer": i, "audience": "a", "hs256_key": secrets.token_hex(32)}
+                                                    for i in ("i", "j")])}
         for fixture in (SHOP, TASKS, LIBRARY):
             with contextlib.ExitStack() as servers:
                 steps, errors, statements = run(fixture, db, database_port, password, psql, servers, directory, base, offsets)

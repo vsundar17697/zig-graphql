@@ -559,7 +559,7 @@ fn handleBearer(
     const rest = named.command != null or named.endpoint != null;
     const unauthorized = "{\"errors\":[{\"message\":\"invalid bearer credentials\"}]}";
     const forbidden = "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}";
-    const config = ctx.jwt orelse return respondJson(request, unauthorized, .unauthorized);
+    if (ctx.jwt.len == 0) return respondJson(request, unauthorized, .unauthorized);
     if (credentials.duplicate or credentials.secret != null or authorization.len <= 7 or
         !std.ascii.eqlIgnoreCase(authorization[0..7], "Bearer "))
         return respondJson(request, unauthorized, .unauthorized);
@@ -567,7 +567,11 @@ fn handleBearer(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const session = jwt.verify(arena.allocator(), config, authorization[7..], credentials.role, now) catch |err| switch (err) {
+    const config = jwt.provider(arena.allocator(), ctx.jwt, authorization[7..]) catch |err| switch (err) {
+        error.InvalidToken, error.InvalidRole => return respondJson(request, unauthorized, .unauthorized),
+        error.OutOfMemory => return err,
+    };
+    const session = jwt.verify(arena.allocator(), config.*, authorization[7..], credentials.role, now) catch |err| switch (err) {
         error.InvalidToken => return respondJson(request, unauthorized, .unauthorized),
         error.InvalidRole => return respondJson(request, forbidden, .forbidden),
         error.OutOfMemory => return err,
@@ -879,4 +883,5 @@ pub fn respondJson(request: *std.http.Server.Request, body: []const u8, status: 
 test {
     _ = admin_auth;
     _ = jwt;
+    _ = jwt.layout;
 }

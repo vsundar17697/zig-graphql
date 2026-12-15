@@ -1,10 +1,9 @@
-//! Hasura-claims JWT verification for one configured issuer: a shared HS256
-//! key, or the asymmetric keys of a JWK set. Never both.
+//! Hasura-claims JWT verification. Each configured issuer has a shared HS256
+//! key or the asymmetric keys of a JWK set, never both.
 const std = @import("std");
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
 const Decoder = std.base64.url_safe_no_pad.Decoder;
-const claims_namespace = "https://hasura.io/jwt/claims";
-
+pub const layout = @import("claims.zig");
 pub const jwks = @import("jwks.zig");
 
 pub const Config = struct {
@@ -14,7 +13,39 @@ pub const Config = struct {
     keys: ?*jwks.Store = null,
     issuer: []const u8,
     audience: []const u8,
+    /// Where the session is in the payload.
+    claims: layout.Layout = .{ .block = .{} },
 };
+
+/// The most issuers one server takes tokens from.
+pub const max_providers = 8;
+
+/// One provider as configured, by the `PG_GQL_JWT_*` variables or as an entry
+/// of `PG_GQL_JWT_PROVIDERS`.
+pub const Written = struct {
+    issuer: []const u8,
+    audience: []const u8,
+    hs256_key: ?[]const u8 = null,
+    jwks_url: ?[]const u8 = null,
+    jwks_file: ?[]const u8 = null,
+    /// As `PG_GQL_JWT_CLAIMS`.
+    claims: ?std.json.Value = null,
+};
+
+/// The provider whose issuer the token names, not yet verified: only that
+/// provider's keys, audience and layout then judge it.
+pub fn provider(arena: std.mem.Allocator, providers: []const Config, token: []const u8) Error!*const Config {
+    if (providers.len == 1) return &providers[0];
+    if (token.len > 8192) return error.InvalidToken;
+    var parts = std.mem.splitScalar(u8, token, '.');
+    _ = parts.next();
+    const payload = try decodeObject(arena, parts.next() orelse return error.InvalidToken);
+    const issuer = try stringField(payload, "iss");
+    for (providers) |*config| {
+        if (std.mem.eql(u8, config.issuer, issuer)) return config;
+    }
+    return error.InvalidToken;
+}
 
 pub const Session = struct {
     role: []const u8,
@@ -75,9 +106,7 @@ pub fn verify(
     now: i64,
 ) Error!Session {
     const payload = try claims(arena, config, token, now);
-    const namespace = payload.get(claims_namespace) orelse return error.InvalidToken;
-    if (namespace != .object) return error.InvalidToken;
-    const session = namespace.object;
+    const session = try layout.session(arena, config.claims, payload);
     const default_role = try stringField(session, "x-hasura-default-role");
     const roles = session.get("x-hasura-allowed-roles") orelse return error.InvalidToken;
     if (roles != .array) return error.InvalidToken;

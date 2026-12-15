@@ -73,13 +73,13 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",           "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",   "CONSOLE_ORIGIN",           "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",    "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                "DB_PASSFILE",         "SYNC_SECONDS",       "DB_IDLE_SECONDS",  "CONNECTIONS_PATH",         "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM", "OPERATOR_GROUP_SCOPES",     "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
-        "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",        "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",               "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
-        "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE",       "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",   "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
-        "JWT_AUDIENCE",           "JWT_HS256_KEY",       "JWT_ISSUER",         "JWT_JWKS_FILE",    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "LISTEN_HOST",                      "LISTEN_PORT",           "MANAGEMENT_HOST",           "MANAGEMENT_PORT",            "MAX_RESULT_BYTES",
-        "MAX_ROWS",               "METADATA_FILE",       "OTLP_ENDPOINT",      "TRACE_SAMPLE",     "POOL_SIZE",                "POOL_WAIT_MS",              "RECEIPT_TTL_SECONDS",              "REQUEST_TIMEOUT_MS",    "SCHEMA_FILE",               "TELEMETRY_QUEUE",            "TENANCY_PATH",
-        "TRACKED_TABLES",         "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",           "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",    "CONSOLE_ORIGIN",     "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",    "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                "DB_PASSFILE",         "SYNC_SECONDS",       "DB_IDLE_SECONDS",   "CONNECTIONS_PATH",   "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM", "OPERATOR_GROUP_SCOPES",     "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
+        "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",      "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",               "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
+        "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",  "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",   "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
+        "JWT_AUDIENCE",           "JWT_CLAIMS",          "JWT_HS256_KEY",      "JWT_ISSUER",        "JWT_JWKS_FILE",      "JWT_JWKS_REFRESH_SECONDS",  "JWT_JWKS_URL",                     "JWT_PROVIDERS",         "LISTEN_HOST",               "LISTEN_PORT",                "MANAGEMENT_HOST",
+        "MANAGEMENT_PORT",        "MAX_RESULT_BYTES",    "MAX_ROWS",           "METADATA_FILE",     "OTLP_ENDPOINT",      "TRACE_SAMPLE",              "POOL_SIZE",                        "POOL_WAIT_MS",          "RECEIPT_TTL_SECONDS",       "REQUEST_TIMEOUT_MS",         "SCHEMA_FILE",
+        "TELEMETRY_QUEUE",        "TENANCY_PATH",        "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -163,21 +163,39 @@ fn operatorConfig(app: Config) !?@import("operators.zig").Config {
     return config;
 }
 
-fn jwtConfig(app: Config) !?@import("jwt.zig").Config {
-    const key = app.get("PG_GQL_JWT_HS256_KEY");
-    const issuer = app.get("PG_GQL_JWT_ISSUER");
-    const audience = app.get("PG_GQL_JWT_AUDIENCE");
-    const sets = @as(usize, @intFromBool(app.get("PG_GQL_JWT_JWKS_FILE") != null)) + @intFromBool(app.get("PG_GQL_JWT_JWKS_URL") != null);
-    if (key == null and issuer == null and audience == null and sets == 0) return null;
-    // One source of keys: a shared one, or one set.
-    if (sets + @intFromBool(key != null) != 1) return error.InvalidJwtConfiguration;
-    const config: @import("jwt.zig").Config = .{
-        .key = key orelse "",
-        .issuer = issuer orelse return error.IncompleteJwtConfiguration,
-        .audience = audience orelse return error.IncompleteJwtConfiguration,
+/// The providers as written: the list, or the one the single variables name.
+fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig").Written {
+    const Written = @import("jwt.zig").Written;
+    const single = .{
+        app.get("PG_GQL_JWT_HS256_KEY"), app.get("PG_GQL_JWT_ISSUER"),   app.get("PG_GQL_JWT_AUDIENCE"),
+        app.get("PG_GQL_JWT_JWKS_FILE"), app.get("PG_GQL_JWT_JWKS_URL"), app.get("PG_GQL_JWT_CLAIMS"),
     };
-    if ((key != null and config.key.len < 32) or config.issuer.len == 0 or config.audience.len == 0) return error.InvalidJwtConfiguration;
-    return config;
+    var named: usize = 0;
+    // Set but empty still counts: it is refused below, not passed over.
+    inline for (single) |value| named += @intFromBool(value != null);
+    if (app.get("PG_GQL_JWT_PROVIDERS")) |text| {
+        if (named != 0) return error.InvalidJwtConfiguration;
+        const list = std.json.parseFromSliceLeaky([]const Written, arena, text, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The text holds keys, so the reason is not repeated.
+            else => return error.InvalidJwtConfiguration,
+        };
+        if (list.len == 0 or list.len > @import("jwt.zig").max_providers) return error.InvalidJwtConfiguration;
+        return list;
+    }
+    if (named == 0) return &.{};
+    var written: Written = .{
+        .issuer = single[1] orelse return error.IncompleteJwtConfiguration,
+        .audience = single[2] orelse return error.IncompleteJwtConfiguration,
+        .hs256_key = single[0],
+        .jwks_file = if (single[3]) |path| if (path.len != 0) path else null else null,
+        .jwks_url = if (single[4]) |url| if (url.len != 0) url else null else null,
+    };
+    if (single[5]) |claims| written.claims = std.json.parseFromSliceLeaky(std.json.Value, arena, claims, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidClaimsConfiguration,
+    };
+    return arena.dupe(Written, &.{written});
 }
 
 pub const Server = struct {
@@ -218,9 +236,10 @@ pub const Server = struct {
     /// The standbys queries may read: the replica and any named connections.
     standbys: std.ArrayListUnmanaged(*@import("replica.zig").Replica) = .empty,
     watching: std.ArrayListUnmanaged(std.Thread) = .empty,
-    jwks: ?*@import("jwt.zig").jwks.Store = null,
+    /// The key sets of the token providers, each refreshed by its own thread.
+    jwks: std.ArrayListUnmanaged(*@import("jwt.zig").jwks.Store) = .empty,
     jwks_refresh_seconds: u32 = 60,
-    refreshing: ?std.Thread = null,
+    refreshing: std.ArrayListUnmanaged(std.Thread) = .empty,
     /// Seconds between looks for a revision another replica published; zero
     /// where each replica is activated on its own.
     sync_seconds: u32 = 0,
@@ -304,21 +323,8 @@ pub const Server = struct {
         const anonymous_role_name = app.get("PG_GQL_UNAUTHORIZED_ROLE");
         if (anonymous_role_name != null and admin_secret == null) return error.AnonymousRoleRequiresAdminSecret;
 
-        var jwt = try jwtConfig(app);
-        const jwks_url = app.getOr("PG_GQL_JWT_JWKS_URL", "");
-        const jwks_file = app.getOr("PG_GQL_JWT_JWKS_FILE", "");
-        if (jwks_url.len != 0 or jwks_file.len != 0) {
-            // Keys fetched in the clear could be replaced on the way.
-            if (jwks_url.len != 0 and !@import("outbound.zig").secure(jwks_url)) return error.InsecureJwkSetUrl;
-            const store = try a.create(@import("jwt.zig").jwks.Store);
-            store.* = .{ .io = self.threaded.io(), .source = if (jwks_url.len != 0) .{ .url = jwks_url } else .{ .file = jwks_file } };
-            try store.refresh(self.allocator);
-            self.jwks = store;
-            self.jwks_refresh_seconds = try app.positive(u32, "PG_GQL_JWT_JWKS_REFRESH_SECONDS", 60);
-            if (self.jwks_refresh_seconds > @import("jwt.zig").jwks.max_stale_seconds / 2) return error.InvalidJwtConfiguration;
-            jwt.?.keys = store;
-        }
-        if (jwt != null and admin_secret == null) return error.JwtRequiresAdminSecret;
+        const jwt = try self.openProviders(app, a);
+        if (jwt.len != 0 and admin_secret == null) return error.JwtRequiresAdminSecret;
         if (try operatorConfig(app)) |wanted| {
             if (admin_secret == null) return error.OperatorsRequireAdminSecret;
             var settings = wanted;
@@ -347,7 +353,7 @@ pub const Server = struct {
             if (!@import("outbound.zig").secure(url)) return error.InsecureAuthHookUrl;
             // One way to identify a caller who holds no admin secret.
             if (admin_secret == null) return error.AuthHookRequiresAdminSecret;
-            if (jwt != null) return error.ConflictingAuthentication;
+            if (jwt.len != 0) return error.ConflictingAuthentication;
             if (anonymous_role_name != null) return error.ConflictingAuthentication;
             break :blk .{ .url = url, .post = std.mem.eql(u8, mode, "POST") };
         } else if (app.get("PG_GQL_AUTH_HOOK_MODE") != null) return error.InvalidAuthHookMode else null;
@@ -428,7 +434,7 @@ pub const Server = struct {
             break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);
         } else null;
         if (tenancy) |value| {
-            if (jwt == null) return error.TenancyRequiresJwt;
+            if (jwt.len == 0) return error.TenancyRequiresJwt;
             self.tenancy = value;
             self.has_tenancy = true;
         }
@@ -608,7 +614,7 @@ pub const Server = struct {
             self.managing = try std.Thread.spawn(.{}, managementWorker, .{self});
             std.log.info("management listener on {s}:{d}", .{ management_host, port });
         }
-        if (self.jwks) |store| self.refreshing = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
+        for (self.jwks.items) |store| try self.refreshing.append(a, try std.Thread.spawn(.{}, refreshKeys, .{ self, store }));
         if (self.operator_jwks) |store| self.refreshing_operators = try std.Thread.spawn(.{}, refreshKeys, .{ self, store });
         // Waits for work: a revision activated later may be the first to need it.
         self.delivering = try std.Thread.spawn(.{}, deliveryWorker, .{self});
@@ -1057,10 +1063,8 @@ pub const Server = struct {
             self.notifying = null;
         }
         // After the last request, and before the services an exporter may use stop.
-        if (self.refreshing) |thread| {
-            thread.join();
-            self.refreshing = null;
-        }
+        for (self.refreshing.items) |thread| thread.join();
+        self.refreshing.items.len = 0;
         if (self.refreshing_operators) |thread| {
             thread.join();
             self.refreshing_operators = null;
@@ -1078,6 +1082,39 @@ pub const Server = struct {
             const service = self.config.services[self.services_started];
             service.stop(service.context);
         }
+    }
+
+    /// Each provider checked, and its keys fetched, before anything listens.
+    fn openProviders(self: *Server, app: Config, a: std.mem.Allocator) ![]const @import("jwt.zig").Config {
+        const jwt = @import("jwt.zig");
+        const written = try jwtProviders(app, a);
+        const providers = try a.alloc(jwt.Config, written.len);
+        for (written, providers, 0..) |given, *config, index| {
+            const sources = @as(usize, @intFromBool(given.hs256_key != null)) + @intFromBool(given.jwks_url != null) +
+                @intFromBool(given.jwks_file != null);
+            // One source of keys: a shared one, or one set.
+            if (sources != 1 or given.issuer.len == 0 or given.audience.len == 0) return error.InvalidJwtConfiguration;
+            if (given.hs256_key) |key| if (key.len < 32) return error.InvalidJwtConfiguration;
+            // The issuer alone picks the provider.
+            for (written[0..index]) |earlier| {
+                if (std.mem.eql(u8, earlier.issuer, given.issuer)) return error.InvalidJwtConfiguration;
+            }
+            config.* = .{ .key = given.hs256_key orelse "", .issuer = given.issuer, .audience = given.audience };
+            if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try std.json.Stringify.valueAlloc(a, claims, .{}));
+            if (given.hs256_key != null) continue;
+            // Keys fetched in the clear could be replaced on the way.
+            if (given.jwks_url) |url| if (!@import("outbound.zig").secure(url)) return error.InsecureJwkSetUrl;
+            const store = try a.create(jwt.jwks.Store);
+            store.* = .{ .io = self.threaded.io(), .source = if (given.jwks_url) |url| .{ .url = url } else .{ .file = given.jwks_file.? } };
+            try store.refresh(self.allocator);
+            try self.jwks.append(a, store);
+            config.keys = store;
+        }
+        if (self.jwks.items.len != 0) {
+            self.jwks_refresh_seconds = try app.positive(u32, "PG_GQL_JWT_JWKS_REFRESH_SECONDS", 60);
+            if (self.jwks_refresh_seconds > jwt.jwks.max_stale_seconds / 2) return error.InvalidJwtConfiguration;
+        }
+        return providers;
     }
 
     fn refreshKeys(self: *Server, store: *@import("jwt.zig").jwks.Store) void {

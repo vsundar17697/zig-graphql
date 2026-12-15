@@ -54,7 +54,8 @@ pub const ServerContext = struct {
     tenancy: ?*const engine.tenancy.Tenancy = null,
     /// False serves REST bindings only.
     graphql: bool = true,
-    jwt: ?@import("jwt.zig").Config = null,
+    /// The token providers; empty where tokens are not accepted.
+    jwt: []const @import("jwt.zig").Config = &.{},
     auth_hook: ?@import("auth_hook.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.

@@ -17,6 +17,8 @@ const Body = struct {
     session: ?std.json.Value = null,
     /// Who the caller is, where tenants are resolved from that.
     subject: ?[]const u8 = null,
+    /// Needed beside `subject` where tokens come from several issuers.
+    issuer: ?[]const u8 = null,
 };
 
 pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
@@ -44,7 +46,9 @@ fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const en
         const role = project.roles.getPtr(named.string) orelse return error.UnknownRole;
         const claimed: engine.Session = .{ .role = role, .claims = .{ .signed = given.object } };
         if (!server.has_tenancy) break :session claimed;
-        const issuer = if (server.context.jwt) |config| config.issuer else return error.TenantRequired;
+        const providers = server.context.jwt;
+        if (providers.len == 0) return error.TenantRequired;
+        const issuer = body.issuer orelse if (providers.len == 1) providers[0].issuer else return error.IssuerRequired;
         break :session try engine.tenancy.pin(a, &server.tenancy, .{ .issuer = issuer, .subject = body.subject orelse "" }, claimed);
     } else null;
     const types = if (session) |bound| &bound.role.type_system else &project.types;

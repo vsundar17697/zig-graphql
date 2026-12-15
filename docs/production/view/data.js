@@ -2774,6 +2774,14 @@ const project = {
    "lesson": "The product was right and the check was too strict in the one direction that depends on the clock.",
    "link": "../../test/http/pages_e2e.py",
    "id": "G3.20"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B1, token layouts and issuers: `auth_e2e.py` accepts tokens under a named claim, at a path, as a stringified object and claim by claim (`PG_GQL_JWT_CLAIMS`), and refuses ten bad settings at startup. With `PG_GQL_JWT_PROVIDERS`, two issuers each accept only their own keys, audience and layout. `tenant_isolation_e2e.py` shows the same subject from a second trusted issuer is denied the tenant's rows. Both failed before the change.",
+   "lesson": "The issuer read before verification only picks the provider, which then requires it. `applications.md` and `standard.md` had said webhook answers are not cached; they are, for their max-age (G6.03, ADR 0025).",
+   "link": "../../test/http/auth_e2e.py",
+   "id": "G3.08"
   }
  ],
  "reference": [

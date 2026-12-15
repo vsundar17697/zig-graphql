@@ -25,7 +25,7 @@ says so.
 
 | Area | Absent |
 |---|---|
-| Sign-in (B1) | More than one token issuer; a configurable claims namespace or claims map; a token read from a cookie; caching or expiry of webhook answers |
+| Sign-in (B1) | A token read from a cookie or from a header other than `Authorization`; `allowed_skew`; a webhook's `Expires` header (its `max-age` is read) |
 | Limits (B3) | A time limit per role (timeouts are per server); v2's `api_limits` are not imported, so declare `limits` again |
 | Telemetry (B4) | OpenTelemetry metrics and logs; scrape `/metrics` and collect stderr |
 | Caching and routing (B5) | A shared cache service such as Redis; connection templates over headers or operation names (routes are declared by role and session variable); mutations on anything but the primary |

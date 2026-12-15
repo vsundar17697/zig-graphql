@@ -201,6 +201,36 @@ without it, and again every `PG_GQL_JWT_JWKS_REFRESH_SECONDS` (60). When it
 cannot be read the last keys stay, for at most an hour. A token signed with a
 new key is refused until the next refresh.
 
+The session is read from the object under `https://hasura.io/jwt/claims`.
+`PG_GQL_JWT_CLAIMS` says otherwise, as v2's `claims_namespace`,
+`claims_namespace_path`, `claims_format` and `claims_map` do:
+`{"namespace": "https://idp/claims"}` or `{"path": "$.app['claims'][0]"}`,
+either with `"format": "stringified_json"`, or a map that takes each variable
+from its own place:
+
+```json
+{"map": {"x-hasura-allowed-roles": {"path": "$.roles", "default": ["user"]},
+         "x-hasura-default-role": "user",
+         "x-hasura-user-id": {"path": "$.sub"}}}
+```
+
+A map names the default and allowed roles, and only mapped variables are set. A
+path that finds nothing, with no default, leaves its variable unset, so a rule
+that needs it refuses the request.
+
+**Several issuers.** `PG_GQL_JWT_PROVIDERS` replaces the variables above with a
+list of up to eight, each with its own `issuer`, `audience`, one of
+`hs256_key`, `jwks_url` or `jwks_file`, and optionally `claims`:
+
+```json
+[{"issuer": "https://a.example", "audience": "app", "jwks_url": "https://a.example/jwks.json"},
+ {"issuer": "https://b.example", "audience": "app", "hs256_key": "...", "claims": {"namespace": "claims"}}]
+```
+
+The token's `iss` picks the provider, and only that provider's keys judge it.
+Tenant membership is a pair of issuer and subject, so the same subject from
+another issuer is another person.
+
 **Webhook.** `PG_GQL_AUTH_HOOK` receives the request's headers, as headers
 (`PG_GQL_AUTH_HOOK_MODE=GET`, the default) or as `{"headers": {...}}` (`POST`).
 It answers 200 with `X-Hasura-Role` and the session variables, or 401; it is not
@@ -208,9 +238,10 @@ sent the query. It has
 five seconds. A request with no admin secret always goes to the hook, so it
 cannot be combined with tokens, tenants or `PG_GQL_UNAUTHORIZED_ROLE`.
 
-Both URLs must be `https`, or `http` to the same machine. Unlike v2, neither
-tokens nor the hook can make an administrator, and hook answers are not cached.
-One issuer is supported, with claims under `https://hasura.io/jwt/claims`.
+Provider and hook URLs must be `https`, or `http` to the same machine. Unlike
+v2, neither tokens nor the hook can make an administrator, `audience` and
+`issuer` are required, and a token is not read from a cookie. A hook's answer
+is reused only for the `max-age` it gives, up to an hour.
 
 ## Role composition
 
