@@ -2662,6 +2662,14 @@ const project = {
    "lesson": "macOS arm64 only, signed with a throwaway key: the project's release key and a Linux build are not exercised. Maintenance is draining; there is no read-only mode",
    "link": "../../test/operations/release_e2e.py",
    "id": "G6.07"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3.14: the 24-hour soak was interrupted at 21.5 h when the host rebooted: 1,290 one-minute windows at 100 req/s, no failure, wrong answer, dropped event or non-200; resident memory 14 to 26 MB and falling (hourly mean 24 to 18 MB), 163 to 178 descriptors",
+   "lesson": "Not Verified: 24 h not completed. 50 windows passed 100 ms p99 (worst 2.6 s) while suites, image pulls and a browser shared the host, so tail latency from this run is not a limit. A detached rerun began 15 Dec 11:59 IST; a reboot or sleep still ends it",
+   "link": "../../docs/production/performance.md",
+   "id": "G3.14"
   }
  ],
  "reference": [

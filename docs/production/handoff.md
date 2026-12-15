@@ -6,7 +6,7 @@
 
 **Blockers.** Push not authorized (CI). G0.06, and with it G0.09, G2.06, G4.06 and the G2 exit, needs permission to fetch Todo (learn-graphql da7eeb0) and UW Flow (fa9f11d). G3.06 needs permission to pull PostGIS.
 
-**Next action.** G6.05 needs a real IdP and directory: images the user must allow; G6.08 needs 180 agent trials not yet approved; G7 waits on G6. G3.14: a 24-hour run is in `zig-out/soak` (started 14 Dec 13:59); pass means `report.json` has `passed: true`, then record it; it still needs an incident owner named by the user. G3.07 lacks only UW Flow. G4.07 does not exist.
+**Next action.** G6.05 needs a real IdP and directory: images the user must allow; G6.08 needs 180 agent trials not yet approved; G7 waits on G6. G3.14: the first 24-hour run died at 21.5 h in a reboot (`zig-out/soak-interrupted`); a detached rerun in `zig-out/soak` began 15 Dec 11:59 IST, done about 13:00 on the 16th; pass means `report.json` has `passed: true`, then record it; it still needs an incident owner named by the user. G3.07 lacks only UW Flow. G4.07 does not exist.
 
 **Verify.** Commit first. `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; every `test/**/*_e2e.py`, `*_compare.py`, `query_calls.py`, `replay.py` and `tenants.py` (list in `.github/workflows/ci.yml`); `npm --prefix console test`.
 

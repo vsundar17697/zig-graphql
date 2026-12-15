@@ -65,5 +65,8 @@ generator shares the machine.
 One audit line per write and refusal goes to stderr, about 300 bytes each:
 under 1 GB a day at 100 req/s with this mix. Rotate it.
 
-**Not yet shown:** the 24-hour soak, a dedicated host, Linux, and more
+**24-hour soak:** one run ended at 21.5 h when the host rebooted: 1,290 windows at 100 req/s with no failure, wrong answer or
+non-200, memory flat (14 to 26 MB) and descriptors 163 to 178. A second run began 15 December 11:59 IST.
+
+**Not yet shown:** a completed 24-hour soak, a dedicated host, Linux, and more
 connections than the held limit under load. **Incident owner: not named.**
