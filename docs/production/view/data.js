@@ -1461,7 +1461,7 @@ const project = {
     },
     {
      "id": "G6.05",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Operator access · B6",
      "test": "Validate SSO, directory bridge, scoped service users and durable administrative audit.",
      "edge": "Provider outage, revoked permission, expired scraper identity."
@@ -2617,10 +2617,10 @@ const project = {
   },
   {
    "date": "2026-12-14",
-   "kind": "Evidence",
-   "finding": "G6.05: at 878ef5c, scoped operator tokens and service users, revocation, provider outage and an audit that refuses what it cannot record ([0027](../decisions/0027-operators-have-scopes-and-changes-a-record.md))",
-   "lesson": "Not Verified: the identity provider is the test's own. No real provider or directory bridge has been used, since their images need permission to download",
-   "link": "../../test/operations/operators_e2e.py",
+   "kind": "Verified",
+   "finding": "G6.05: at 50fcb3a all 58 suites and the clean checkout pass. People sign in through Dex over OpenLDAP: a directory group grants its scopes and no others, the audit names a person by address, a group taken away stops the next token, and a directory or provider that is gone leaves issued tokens working until they expire. Service users, an expired scraper token, revocation and an audit that refuses what it cannot record are in the operators test ([0027](../decisions/0027-operators-have-scopes-and-changes-a-record.md))",
+   "lesson": "A real provider found two gaps the test's own signer hid: Dex signs groups, not scopes, and its subject is opaque, so groups map to scopes by setting and the audit takes a name claim. Sign-in used the password grant; the browser code flow and SAML are not exercised. A person's access lasts as long as their token: keep tokens short. macOS only",
+   "link": "../../test/operations/directory_e2e.py",
    "id": "G6.05"
   },
   {

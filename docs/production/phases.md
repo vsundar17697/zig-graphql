@@ -147,7 +147,7 @@ Close self-hosted Enterprise and management gaps.
 | G6.02 | Verified | Operational monitoring · B4 | Diagnose HTTP 200 failures, pool wait, event backlog and lag from dashboards and alerts. | Export outage, trace sampling, expired retention. |
 | G6.03 | Verified | Caching · B5 | Separate templates, results and webhook caches. Prove revocation and expiry across replicas. | Shared query across roles, stale generation, cache loss. |
 | G6.04 | Verified | Source routing · B5 | Verify read replicas, primary consistency, connection templates, dynamic secrets and pool budgets. | Replica lag, promotion, rotated CA, rolling restart. |
-| G6.05 | Partial | Operator access · B6 | Validate SSO, directory bridge, scoped service users and durable administrative audit. | Provider outage, revoked permission, expired scraper identity. |
+| G6.05 | Verified | Operator access · B6 | Validate SSO, directory bridge, scoped service users and durable administrative audit. | Provider outage, revoked permission, expired scraper identity. |
 | G6.06 | Verified | Control APIs · C1–C3 | Cover metadata bulk modes, reload, inconsistencies, schema/query APIs, saved operations and native tooling equivalents. | Resource conflict, partial bulk, unsupported legacy calls. |
 | G6.07 | Verified | Deployment · C7 | Signed packages, health, config, version, dump and explain controls pass upgrade, failover and restore drills. | Lost notification, incompatible downgrade, maintenance, active requests. |
 | G6.08 | Planned | Agent efficiency | Run 30 tasks × 3 trials per arm. Target ≥90% success, no regression, ≥50% lower median tokens. | Failed retries, new schema, oversized output, permission changes. |
