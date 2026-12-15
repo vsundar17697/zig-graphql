@@ -1,0 +1,8 @@
+# frontend/src/graphql/mutations/Upvote.tsx
+mutation insertCourseReviewVote($user_id: Int, $review_id: Int) {
+    insert_course_review_upvote(
+      objects: { review_id: $review_id, user_id: $user_id }
+    ) {
+      affected_rows
+    }
+  }

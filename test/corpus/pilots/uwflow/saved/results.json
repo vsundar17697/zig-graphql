@@ -1,0 +1,2295 @@
+{
+ "anonymous-shortlist": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "validation-failed",
+      "path": "$"
+     },
+     "message": "no mutations exist"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "course": {
+  "body": {
+   "data": {
+    "course": [
+     {
+      "aliases": [
+       {
+        "code": "cs135old"
+       }
+      ],
+      "antireqs": "cs115, cs145",
+      "code": "cs135",
+      "coreqs": null,
+      "course_easy_buckets": [
+       {
+        "count": 1,
+        "value": 2
+       },
+       {
+        "count": 1,
+        "value": 4
+       }
+      ],
+      "course_useful_buckets": [
+       {
+        "count": 1,
+        "value": 3
+       },
+       {
+        "count": 1,
+        "value": 4
+       }
+      ],
+      "description": "Functional programming with recursion and structured data.",
+      "id": 1,
+      "name": "Designing Functional Programs",
+      "postrequisites": [
+       {
+        "postrequisite": {
+         "code": "cs136",
+         "id": 2,
+         "name": "Elementary Algorithm Design and Data Abstraction"
+        }
+       }
+      ],
+      "prereqs": null,
+      "profs_teaching": [
+       {
+        "prof": {
+         "code": "grace_example",
+         "id": 1,
+         "name": "Grace Example",
+         "rating": {
+          "comment_count": 1,
+          "liked": 0.8
+         }
+        }
+       }
+      ],
+      "rating": {
+       "comment_count": 2,
+       "easy": 0.75,
+       "filled_count": 2,
+       "liked": 0.5,
+       "useful": 0.875
+      },
+      "sections": [
+       {
+        "class_number": 1001,
+        "enrollment_capacity": 100,
+        "enrollment_total": 90,
+        "exams": [],
+        "id": 1,
+        "meetings": [
+         {
+          "days": [
+           "M",
+           "W",
+           "F"
+          ],
+          "end_date": "2026-04-10",
+          "end_seconds": 39000,
+          "is_cancelled": false,
+          "is_closed": false,
+          "is_tba": false,
+          "location": "EXAMPLE 101",
+          "prof": {
+           "code": "grace_example",
+           "id": 1,
+           "name": "Grace Example"
+          },
+          "start_date": "2026-01-05",
+          "start_seconds": 36000
+         }
+        ],
+        "section_name": "LEC 001",
+        "term_id": 1261,
+        "updated_at": "<timestamp>"
+       },
+       {
+        "class_number": 1002,
+        "enrollment_capacity": 30,
+        "enrollment_total": 30,
+        "exams": [],
+        "id": 2,
+        "meetings": [
+         {
+          "days": [
+           "T"
+          ],
+          "end_date": "2026-04-10",
+          "end_seconds": 46200,
+          "is_cancelled": false,
+          "is_closed": false,
+          "is_tba": false,
+          "location": "EXAMPLE 102",
+          "prof": {
+           "code": "grace_example",
+           "id": 1,
+           "name": "Grace Example"
+          },
+          "start_date": "2026-01-05",
+          "start_seconds": 43200
+         }
+        ],
+        "section_name": "TUT 101",
+        "term_id": 1261,
+        "updated_at": "<timestamp>"
+       },
+       {
+        "class_number": 2001,
+        "enrollment_capacity": 100,
+        "enrollment_total": 10,
+        "exams": [],
+        "id": 4,
+        "meetings": [
+         {
+          "days": [],
+          "end_date": "2026-08-07",
+          "end_seconds": null,
+          "is_cancelled": false,
+          "is_closed": false,
+          "is_tba": true,
+          "location": null,
+          "prof": {
+           "code": "grace_example",
+           "id": 1,
+           "name": "Grace Example"
+          },
+          "start_date": "2026-05-04",
+          "start_seconds": null
+         }
+        ],
+        "section_name": "LEC 001",
+        "term_id": 1265,
+        "updated_at": "<timestamp>"
+       }
+      ]
+     }
+    ],
+    "course_alias": []
+   }
+  },
+  "status": 200
+ },
+ "course-by-alias": {
+  "body": {
+   "data": {
+    "course": [],
+    "course_alias": [
+     {
+      "course": {
+       "aliases": [
+        {
+         "code": "cs135old"
+        }
+       ],
+       "antireqs": "cs115, cs145",
+       "code": "cs135",
+       "coreqs": null,
+       "course_easy_buckets": [
+        {
+         "count": 1,
+         "value": 2
+        },
+        {
+         "count": 1,
+         "value": 4
+        }
+       ],
+       "course_useful_buckets": [
+        {
+         "count": 1,
+         "value": 3
+        },
+        {
+         "count": 1,
+         "value": 4
+        }
+       ],
+       "description": "Functional programming with recursion and structured data.",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "postrequisites": [
+        {
+         "postrequisite": {
+          "code": "cs136",
+          "id": 2,
+          "name": "Elementary Algorithm Design and Data Abstraction"
+         }
+        }
+       ],
+       "prereqs": null,
+       "profs_teaching": [
+        {
+         "prof": {
+          "code": "grace_example",
+          "id": 1,
+          "name": "Grace Example",
+          "rating": {
+           "comment_count": 1,
+           "liked": 0.8
+          }
+         }
+        }
+       ],
+       "rating": {
+        "comment_count": 2,
+        "easy": 0.75,
+        "filled_count": 2,
+        "liked": 0.5,
+        "useful": 0.875
+       },
+       "sections": [
+        {
+         "class_number": 1001,
+         "enrollment_capacity": 100,
+         "enrollment_total": 90,
+         "exams": [],
+         "id": 1,
+         "meetings": [
+          {
+           "days": [
+            "M",
+            "W",
+            "F"
+           ],
+           "end_date": "2026-04-10",
+           "end_seconds": 39000,
+           "is_cancelled": false,
+           "is_closed": false,
+           "is_tba": false,
+           "location": "EXAMPLE 101",
+           "prof": {
+            "code": "grace_example",
+            "id": 1,
+            "name": "Grace Example"
+           },
+           "start_date": "2026-01-05",
+           "start_seconds": 36000
+          }
+         ],
+         "section_name": "LEC 001",
+         "term_id": 1261,
+         "updated_at": "<timestamp>"
+        },
+        {
+         "class_number": 1002,
+         "enrollment_capacity": 30,
+         "enrollment_total": 30,
+         "exams": [],
+         "id": 2,
+         "meetings": [
+          {
+           "days": [
+            "T"
+           ],
+           "end_date": "2026-04-10",
+           "end_seconds": 46200,
+           "is_cancelled": false,
+           "is_closed": false,
+           "is_tba": false,
+           "location": "EXAMPLE 102",
+           "prof": {
+            "code": "grace_example",
+            "id": 1,
+            "name": "Grace Example"
+           },
+           "start_date": "2026-01-05",
+           "start_seconds": 43200
+          }
+         ],
+         "section_name": "TUT 101",
+         "term_id": 1261,
+         "updated_at": "<timestamp>"
+        },
+        {
+         "class_number": 2001,
+         "enrollment_capacity": 100,
+         "enrollment_total": 10,
+         "exams": [],
+         "id": 4,
+         "meetings": [
+          {
+           "days": [],
+           "end_date": "2026-08-07",
+           "end_seconds": null,
+           "is_cancelled": false,
+           "is_closed": false,
+           "is_tba": true,
+           "location": null,
+           "prof": {
+            "code": "grace_example",
+            "id": 1,
+            "name": "Grace Example"
+           },
+           "start_date": "2026-05-04",
+           "start_seconds": null
+          }
+         ],
+         "section_name": "LEC 001",
+         "term_id": 1265,
+         "updated_at": "<timestamp>"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "course-reviews": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "prof_review_rating": {
+       "upvote_count": 0
+      },
+      "public": true,
+      "updated_at": "<timestamp>"
+     },
+     {
+      "author": {
+       "full_name": "Ben Example",
+       "picture_url": null,
+       "program": "Mathematics"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Heavy on proofs.",
+      "course_easy": 2,
+      "course_id": 1,
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "course_useful": 3,
+      "created_at": "<timestamp>",
+      "id": 2,
+      "liked": 0,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 3,
+      "prof_comment": null,
+      "prof_engaging": 3,
+      "prof_id": 1,
+      "prof_review_rating": {
+       "upvote_count": 0
+      },
+      "public": true,
+      "updated_at": "<timestamp>"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "course-reviews-user": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "course_review_upvotes": [],
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "prof_review_rating": {
+       "upvote_count": 0
+      },
+      "prof_review_upvotes": [],
+      "public": true,
+      "updated_at": "<timestamp>",
+      "user": {
+       "user_id": 1
+      }
+     },
+     {
+      "author": {
+       "full_name": "Ben Example",
+       "picture_url": null,
+       "program": "Mathematics"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Heavy on proofs.",
+      "course_easy": 2,
+      "course_id": 1,
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "course_review_upvotes": [],
+      "course_useful": 3,
+      "created_at": "<timestamp>",
+      "id": 2,
+      "liked": 0,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 3,
+      "prof_comment": null,
+      "prof_engaging": 3,
+      "prof_id": 1,
+      "prof_review_rating": {
+       "upvote_count": 0
+      },
+      "prof_review_upvotes": [],
+      "public": true,
+      "updated_at": "<timestamp>",
+      "user": null
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "course-vote": {
+  "body": {
+   "data": {
+    "insert_course_review_upvote": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "course-vote-remove": {
+  "body": {
+   "data": {
+    "delete_course_review_upvote": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "course-with-user": {
+  "body": {
+   "data": {
+    "course": [
+     {
+      "aliases": [
+       {
+        "code": "cs135old"
+       }
+      ],
+      "antireqs": "cs115, cs145",
+      "code": "cs135",
+      "coreqs": null,
+      "course_easy_buckets": [
+       {
+        "count": 1,
+        "value": 2
+       },
+       {
+        "count": 1,
+        "value": 4
+       }
+      ],
+      "course_useful_buckets": [
+       {
+        "count": 1,
+        "value": 3
+       },
+       {
+        "count": 1,
+        "value": 4
+       }
+      ],
+      "description": "Functional programming with recursion and structured data.",
+      "id": 1,
+      "name": "Designing Functional Programs",
+      "postrequisites": [
+       {
+        "postrequisite": {
+         "code": "cs136",
+         "id": 2,
+         "name": "Elementary Algorithm Design and Data Abstraction"
+        }
+       }
+      ],
+      "prereqs": null,
+      "profs_teaching": [
+       {
+        "prof": {
+         "code": "grace_example",
+         "id": 1,
+         "name": "Grace Example",
+         "rating": {
+          "comment_count": 1,
+          "liked": 0.8
+         }
+        }
+       }
+      ],
+      "rating": {
+       "comment_count": 2,
+       "easy": 0.75,
+       "filled_count": 2,
+       "liked": 0.5,
+       "useful": 0.875
+      },
+      "sections": [
+       {
+        "class_number": 1001,
+        "enrollment_capacity": 100,
+        "enrollment_total": 90,
+        "exams": [],
+        "id": 1,
+        "meetings": [
+         {
+          "days": [
+           "M",
+           "W",
+           "F"
+          ],
+          "end_date": "2026-04-10",
+          "end_seconds": 39000,
+          "is_cancelled": false,
+          "is_closed": false,
+          "is_tba": false,
+          "location": "EXAMPLE 101",
+          "prof": {
+           "code": "grace_example",
+           "id": 1,
+           "name": "Grace Example"
+          },
+          "start_date": "2026-01-05",
+          "start_seconds": 36000
+         }
+        ],
+        "section_name": "LEC 001",
+        "term_id": 1261,
+        "updated_at": "<timestamp>"
+       },
+       {
+        "class_number": 1002,
+        "enrollment_capacity": 30,
+        "enrollment_total": 30,
+        "exams": [],
+        "id": 2,
+        "meetings": [
+         {
+          "days": [
+           "T"
+          ],
+          "end_date": "2026-04-10",
+          "end_seconds": 46200,
+          "is_cancelled": false,
+          "is_closed": false,
+          "is_tba": false,
+          "location": "EXAMPLE 102",
+          "prof": {
+           "code": "grace_example",
+           "id": 1,
+           "name": "Grace Example"
+          },
+          "start_date": "2026-01-05",
+          "start_seconds": 43200
+         }
+        ],
+        "section_name": "TUT 101",
+        "term_id": 1261,
+        "updated_at": "<timestamp>"
+       },
+       {
+        "class_number": 2001,
+        "enrollment_capacity": 100,
+        "enrollment_total": 10,
+        "exams": [],
+        "id": 4,
+        "meetings": [
+         {
+          "days": [],
+          "end_date": "2026-08-07",
+          "end_seconds": null,
+          "is_cancelled": false,
+          "is_closed": false,
+          "is_tba": true,
+          "location": null,
+          "prof": {
+           "code": "grace_example",
+           "id": 1,
+           "name": "Grace Example"
+          },
+          "start_date": "2026-05-04",
+          "start_seconds": null
+         }
+        ],
+        "section_name": "LEC 001",
+        "term_id": 1265,
+        "updated_at": "<timestamp>"
+       }
+      ]
+     }
+    ],
+    "course_alias": [],
+    "queue_section_subscribed": [],
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "public": true,
+      "updated_at": "<timestamp>"
+     }
+    ],
+    "user": [
+     {
+      "email": "ada@example.test"
+     }
+    ],
+    "user_course_taken": [
+     {
+      "course_id": 1,
+      "term_id": 1261
+     }
+    ],
+    "user_shortlist": []
+   }
+  },
+  "status": 200
+ },
+ "dropdown": {
+  "body": {
+   "data": {
+    "course": [
+     {
+      "code": "cs135",
+      "name": "Designing Functional Programs"
+     },
+     {
+      "code": "cs136",
+      "name": "Elementary Algorithm Design and Data Abstraction"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "email-change": {
+  "body": {
+   "data": {
+    "update_user": {
+     "affected_rows": 1,
+     "returning": [
+      {
+       "email": "ada.new@example.test",
+       "id": 1
+      }
+     ]
+    }
+   }
+  },
+  "status": 200
+ },
+ "email-change-other": {
+  "body": {
+   "data": {
+    "update_user": {
+     "affected_rows": 0,
+     "returning": []
+    }
+   }
+  },
+  "status": 200
+ },
+ "expired-identity": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "invalid-jwt",
+      "path": "$"
+     },
+     "message": "Could not verify JWT: JWTExpired"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "explore-all": {
+  "body": {
+   "data": {
+    "course_search_index": [
+     {
+      "aliases": [
+       "cs135old"
+      ],
+      "code": "cs135",
+      "course_id": 1,
+      "easy": 0.75,
+      "has_prereqs": false,
+      "liked": 0.5,
+      "name": "Designing Functional Programs",
+      "prof_ids": [
+       1
+      ],
+      "ratings": 2,
+      "terms": [
+       1261,
+       1265
+      ],
+      "terms_with_online_sections": [],
+      "terms_with_seats": [
+       1261,
+       1265
+      ],
+      "useful": 0.875
+     },
+     {
+      "aliases": [],
+      "code": "cs136",
+      "course_id": 2,
+      "easy": 0.75,
+      "has_prereqs": true,
+      "liked": 1.0,
+      "name": "Elementary Algorithm Design and Data Abstraction",
+      "prof_ids": [
+       2
+      ],
+      "ratings": 1,
+      "terms": [
+       1261
+      ],
+      "terms_with_online_sections": [
+       1261
+      ],
+      "terms_with_seats": [
+       1261
+      ],
+      "useful": 1.0
+     },
+     {
+      "aliases": [],
+      "code": "math135",
+      "course_id": 3,
+      "easy": null,
+      "has_prereqs": false,
+      "liked": null,
+      "name": "Algebra for Honours Mathematics",
+      "prof_ids": [],
+      "ratings": 0,
+      "terms": [],
+      "terms_with_online_sections": [],
+      "terms_with_seats": [],
+      "useful": null
+     }
+    ],
+    "prof_search_index": [
+     {
+      "alias_links": [],
+      "clear": 0.875,
+      "code": "grace_example",
+      "course_codes": [
+       "cs135"
+      ],
+      "course_ids": [
+       1
+      ],
+      "engaging": 0.875,
+      "liked": 0.8,
+      "name": "Grace Example",
+      "prof_id": 1,
+      "ratings": 2
+     },
+     {
+      "alias_links": [],
+      "clear": 1.0,
+      "code": "alan_example",
+      "course_codes": [
+       "cs136"
+      ],
+      "course_ids": [
+       2
+      ],
+      "engaging": 1.0,
+      "liked": 1.0,
+      "name": "Alan Example",
+      "prof_id": 2,
+      "ratings": 1
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "explore-code": {
+  "body": {
+   "data": {
+    "search_courses": [],
+    "search_profs": []
+   }
+  },
+  "status": 200
+ },
+ "explore-text": {
+  "body": {
+   "data": {
+    "search_courses": [
+     {
+      "aliases": [
+       "cs135old"
+      ],
+      "code": "cs135",
+      "course_id": 1,
+      "easy": 0.75,
+      "has_prereqs": false,
+      "liked": 0.5,
+      "name": "Designing Functional Programs",
+      "prof_ids": [
+       1
+      ],
+      "ratings": 2,
+      "terms": [
+       1261,
+       1265
+      ],
+      "terms_with_online_sections": [],
+      "terms_with_seats": [
+       1261,
+       1265
+      ],
+      "useful": 0.875
+     }
+    ],
+    "search_profs": [
+     {
+      "alias_links": [],
+      "clear": 0.875,
+      "code": "grace_example",
+      "course_codes": [
+       "cs135"
+      ],
+      "course_ids": [
+       1
+      ],
+      "engaging": 0.875,
+      "liked": 0.8,
+      "name": "Grace Example",
+      "prof_id": 1,
+      "ratings": 2
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "group-accept": {
+  "body": {
+   "data": {
+    "update_shared_group_member": {
+     "affected_rows": 0
+    }
+   }
+  },
+  "status": 200
+ },
+ "group-create": {
+  "body": {
+   "data": {
+    "insert_shared_group_one": {
+     "id": 2,
+     "name": "Synthetic study group"
+    }
+   }
+  },
+  "status": 200
+ },
+ "group-delete": {
+  "body": {
+   "data": {
+    "delete_shared_group": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "group-leave": {
+  "body": {
+   "data": {
+    "delete_shared_group_member": {
+     "affected_rows": 0
+    }
+   }
+  },
+  "status": 200
+ },
+ "groups": {
+  "body": {
+   "data": {
+    "shared_group": [
+     {
+      "id": 1,
+      "members_aggregate": {
+       "aggregate": {
+        "count": 1
+       }
+      },
+      "membership": [
+       {
+        "status": "member"
+       }
+      ],
+      "name": "Seeded study group"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "hidden-join-source": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "validation-failed",
+      "path": "$.selectionSet.user.selectionSet.join_source"
+     },
+     "message": "field 'join_source' not found in type: 'user'"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "join-source-as-admin": {
+  "body": {
+   "data": {
+    "user": [
+     {
+      "id": 1,
+      "join_source": "email"
+     },
+     {
+      "id": 2,
+      "join_source": "google"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "other-users-rows": {
+  "body": {
+   "data": {
+    "user": []
+   }
+  },
+  "status": 200
+ },
+ "password-hash-not-exposed": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "validation-failed",
+      "path": "$.selectionSet.user_email"
+     },
+     "message": "field 'user_email' not found in type: 'query_root'"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "prof": {
+  "body": {
+   "data": {
+    "prof": [
+     {
+      "aliases": [],
+      "code": "grace_example",
+      "id": 1,
+      "merged_into_prof": null,
+      "name": "Grace Example",
+      "prof_clear_buckets": [
+       {
+        "count": 1,
+        "value": 3
+       },
+       {
+        "count": 1,
+        "value": 4
+       }
+      ],
+      "prof_courses": [
+       {
+        "course": {
+         "code": "cs135",
+         "id": 1
+        }
+       }
+      ],
+      "prof_engaging_buckets": [
+       {
+        "count": 1,
+        "value": 3
+       },
+       {
+        "count": 1,
+        "value": 4
+       }
+      ],
+      "rating": {
+       "clear": 0.875,
+       "comment_count": 1,
+       "engaging": 0.875,
+       "filled_count": 2,
+       "liked": 0.8
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "prof-reviews": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "prof_review_rating": {
+       "upvote_count": 0
+      },
+      "public": true,
+      "updated_at": "<timestamp>"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "prof-reviews-user": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "course_review_upvotes": [],
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "prof_review_rating": {
+       "upvote_count": 0
+      },
+      "prof_review_upvotes": [],
+      "public": true,
+      "updated_at": "<timestamp>",
+      "user": {
+       "user_id": 1
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "prof-vote": {
+  "body": {
+   "data": {
+    "insert_prof_review_upvote": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "prof-vote-remove": {
+  "body": {
+   "data": {
+    "delete_prof_review_upvote": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "ratings": {
+  "body": {
+   "data": {
+    "course": [
+     {
+      "id": 1,
+      "rating": {
+       "comment_count": 2,
+       "easy": 0.75,
+       "filled_count": 2,
+       "liked": 0.5,
+       "useful": 0.875
+      }
+     }
+    ],
+    "prof": [
+     {
+      "id": 1,
+      "rating": {
+       "clear": 0.875,
+       "comment_count": 1,
+       "engaging": 0.875,
+       "filled_count": 2,
+       "liked": 0.8
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "refetch-course-shortlist": {
+  "body": {
+   "data": {
+    "user_shortlist": []
+   }
+  },
+  "status": 200
+ },
+ "refetch-course-upvote": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "id": 2,
+      "prof_review_rating": {
+       "upvote_count": 0
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "refetch-prof-upvote": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "course_review_rating": {
+       "upvote_count": 0
+      },
+      "id": 2,
+      "prof_review_rating": {
+       "upvote_count": 0
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "refetch-reviews": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "public": true,
+      "updated_at": "<timestamp>"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "refetch-subscriptions": {
+  "body": {
+   "data": {
+    "queue_section_subscribed": []
+   }
+  },
+  "status": 200
+ },
+ "refetch-user-review": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "public": true,
+      "updated_at": "<timestamp>"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "refetch-user-shortlist": {
+  "body": {
+   "data": {
+    "user": [
+     {
+      "id": 1,
+      "shortlist": []
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "review-changed": {
+  "body": {
+   "after": [
+    {
+     "course_easy": 1,
+     "course_id": 2,
+     "id": 4,
+     "liked": 0,
+     "public": false,
+     "user_id": 1
+    }
+   ],
+   "response": {
+    "data": {
+     "insert_review": {
+      "returning": [
+       {
+        "course_comment": "Changed.",
+        "course_easy": 1,
+        "course_id": 2,
+        "course_useful": 2,
+        "created_at": "<timestamp>",
+        "id": 4,
+        "liked": 0,
+        "prof_clear": 2,
+        "prof_comment": "Changed.",
+        "prof_engaging": 2,
+        "prof_id": 2,
+        "public": false,
+        "updated_at": "<timestamp>"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "status": 200
+ },
+ "review-for-another-user": {
+  "body": {
+   "after": [
+    {
+     "course_comment": "Clear and well paced.",
+     "id": 1,
+     "liked": 0,
+     "user_id": 1
+    },
+    {
+     "course_comment": "Heavy on proofs.",
+     "id": 2,
+     "liked": 0,
+     "user_id": 2
+    }
+   ],
+   "response": {
+    "data": {
+     "insert_review": {
+      "returning": []
+     }
+    }
+   }
+  },
+  "status": 200
+ },
+ "review-liked": {
+  "body": {
+   "after": [
+    {
+     "course_comment": "Clear and well paced.",
+     "course_easy": 4,
+     "id": 1,
+     "liked": 0
+    }
+   ],
+   "response": {
+    "data": {
+     "insert_review": {
+      "returning": [
+       {
+        "id": 1,
+        "liked": 0
+       }
+      ]
+     }
+    }
+   }
+  },
+  "status": 200
+ },
+ "review-new": {
+  "body": {
+   "after": [
+    {
+     "course_easy": 3,
+     "course_id": 2,
+     "id": 4,
+     "liked": 1,
+     "user_id": 1
+    }
+   ],
+   "response": {
+    "data": {
+     "insert_review": {
+      "returning": [
+       {
+        "course_comment": "Synthetic comment.",
+        "course_easy": 3,
+        "course_id": 2,
+        "course_useful": 4,
+        "created_at": "<timestamp>",
+        "id": 4,
+        "liked": 1,
+        "prof_clear": 4,
+        "prof_comment": "Synthetic note.",
+        "prof_engaging": 4,
+        "prof_id": 2,
+        "public": true,
+        "updated_at": "<timestamp>"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "status": 200
+ },
+ "review-profs": {
+  "body": {
+   "data": {
+    "allProfs": [
+     {
+      "aliases": [],
+      "code": "alan_example",
+      "id": 2,
+      "name": "Alan Example"
+     },
+     {
+      "aliases": [],
+      "code": "grace_example",
+      "id": 1,
+      "name": "Grace Example"
+     }
+    ],
+    "reviewProfs": [
+     {
+      "course_id": 1,
+      "id": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example"
+      }
+     },
+     {
+      "course_id": 2,
+      "id": 3,
+      "prof": {
+       "code": "alan_example",
+       "id": 2,
+       "name": "Alan Example"
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "review-remove": {
+  "body": {
+   "data": {
+    "delete_review": {
+     "returning": [
+      {
+       "course_comment": "Changed.",
+       "course_easy": 1,
+       "course_id": 2,
+       "course_useful": 2,
+       "created_at": "<timestamp>",
+       "id": 4,
+       "liked": 0,
+       "prof_clear": 2,
+       "prof_comment": "Changed.",
+       "prof_engaging": 2,
+       "prof_id": 2,
+       "public": false,
+       "updated_at": "<timestamp>"
+      }
+     ]
+    }
+   }
+  },
+  "status": 200
+ },
+ "sections": {
+  "body": {
+   "data": {
+    "course_section": [
+     {
+      "class_number": 1001,
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs"
+      },
+      "enrollment_capacity": 100,
+      "enrollment_total": 90,
+      "exams": [],
+      "id": 1,
+      "meetings": [
+       {
+        "days": [
+         "M",
+         "W",
+         "F"
+        ],
+        "end_date": "2026-04-10",
+        "end_seconds": 39000,
+        "is_cancelled": false,
+        "is_tba": false,
+        "location": "EXAMPLE 101",
+        "prof": {
+         "code": "grace_example",
+         "id": 1,
+         "name": "Grace Example",
+         "rating": {
+          "clear": 0.875,
+          "engaging": 0.875
+         }
+        },
+        "section_id": 1,
+        "start_date": "2026-01-05",
+        "start_seconds": 36000
+       }
+      ],
+      "section_name": "LEC 001",
+      "term_id": 1261,
+      "updated_at": "<timestamp>"
+     },
+     {
+      "class_number": 1003,
+      "course": {
+       "code": "cs136",
+       "id": 2,
+       "name": "Elementary Algorithm Design and Data Abstraction"
+      },
+      "enrollment_capacity": 80,
+      "enrollment_total": 40,
+      "exams": [],
+      "id": 3,
+      "meetings": [
+       {
+        "days": [
+         "T",
+         "R"
+        ],
+        "end_date": "2026-04-10",
+        "end_seconds": 53400,
+        "is_cancelled": false,
+        "is_tba": false,
+        "location": "EXAMPLE 201",
+        "prof": {
+         "code": "alan_example",
+         "id": 2,
+         "name": "Alan Example",
+         "rating": {
+          "clear": 1.0,
+          "engaging": 1.0
+         }
+        },
+        "section_id": 3,
+        "start_date": "2026-01-05",
+        "start_seconds": 50400
+       }
+      ],
+      "section_name": "LEC 001",
+      "term_id": 1261,
+      "updated_at": "<timestamp>"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "shortlist-add": {
+  "body": {
+   "data": {
+    "insert_user_shortlist": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "shortlist-again": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "constraint-violation",
+      "path": "$.selectionSet.insert_user_shortlist.args.objects"
+     },
+     "message": "Uniqueness violation. duplicate key value violates unique constraint \"course_uniquely_shortlisted\""
+    }
+   ]
+  },
+  "status": 200
+ },
+ "shortlist-remove": {
+  "body": {
+   "data": {
+    "delete_user_shortlist": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "subscribe": {
+  "body": {
+   "data": {
+    "insert_queue_section_subscribed": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "swap-add": {
+  "body": {
+   "data": {
+    "insert_user_schedule_swap_one": {
+     "source_section_id": 1,
+     "user_id": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "swap-clear": {
+  "body": {
+   "data": {
+    "delete_user_schedule_swap": {
+     "affected_rows": 0
+    }
+   }
+  },
+  "status": 200
+ },
+ "swap-course": {
+  "body": {
+   "data": {
+    "course_section": [
+     {
+      "class_number": 1001,
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs"
+      },
+      "enrollment_capacity": 100,
+      "enrollment_total": 90,
+      "exams": [],
+      "id": 1,
+      "meetings": [
+       {
+        "days": [
+         "M",
+         "W",
+         "F"
+        ],
+        "end_date": "2026-04-10",
+        "end_seconds": 39000,
+        "is_cancelled": false,
+        "is_tba": false,
+        "location": "EXAMPLE 101",
+        "prof": {
+         "code": "grace_example",
+         "id": 1,
+         "name": "Grace Example",
+         "rating": {
+          "clear": 0.875,
+          "engaging": 0.875
+         }
+        },
+        "section_id": 1,
+        "start_date": "2026-01-05",
+        "start_seconds": 36000
+       }
+      ],
+      "section_name": "LEC 001",
+      "term_id": 1261,
+      "updated_at": "<timestamp>"
+     },
+     {
+      "class_number": 1002,
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs"
+      },
+      "enrollment_capacity": 30,
+      "enrollment_total": 30,
+      "exams": [],
+      "id": 2,
+      "meetings": [
+       {
+        "days": [
+         "T"
+        ],
+        "end_date": "2026-04-10",
+        "end_seconds": 46200,
+        "is_cancelled": false,
+        "is_tba": false,
+        "location": "EXAMPLE 102",
+        "prof": {
+         "code": "grace_example",
+         "id": 1,
+         "name": "Grace Example",
+         "rating": {
+          "clear": 0.875,
+          "engaging": 0.875
+         }
+        },
+        "section_id": 2,
+        "start_date": "2026-01-05",
+        "start_seconds": 43200
+       }
+      ],
+      "section_name": "TUT 101",
+      "term_id": 1261,
+      "updated_at": "<timestamp>"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "swap-other-component": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "permission-error",
+      "path": "$.selectionSet.insert_user_schedule_swap_one.args.object"
+     },
+     "message": "Check constraint violation. Schedule swap sections must have the same component type"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "swap-other-term": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "permission-error",
+      "path": "$.selectionSet.insert_user_schedule_swap_one.args.object"
+     },
+     "message": "Check constraint violation. Schedule swap sections must belong to the same term"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "swap-remove": {
+  "body": {
+   "data": {
+    "delete_user_schedule_swap_by_pk": {
+     "source_section_id": 1,
+     "user_id": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "swaps": {
+  "body": {
+   "data": {
+    "user_schedule_swap": []
+   }
+  },
+  "status": 200
+ },
+ "tampered-identity": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "invalid-jwt",
+      "path": "$"
+     },
+     "message": "Could not verify JWT: JWSError JWSInvalidSignature"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "unsubscribe": {
+  "body": {
+   "data": {
+    "delete_queue_section_subscribed": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "user": {
+  "body": {
+   "data": {
+    "review": [
+     {
+      "author": {
+       "full_name": "Ada Example",
+       "picture_url": null,
+       "program": "Software Engineering"
+      },
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       }
+      },
+      "course_comment": "Clear and well paced.",
+      "course_easy": 4,
+      "course_id": 1,
+      "course_useful": 4,
+      "created_at": "<timestamp>",
+      "id": 1,
+      "liked": 1,
+      "prof": {
+       "code": "grace_example",
+       "id": 1,
+       "name": "Grace Example",
+       "picture_url": null,
+       "rating": {
+        "liked": 0.8
+       }
+      },
+      "prof_clear": 4,
+      "prof_comment": "Explains recursion well.",
+      "prof_engaging": 4,
+      "prof_id": 1,
+      "public": true,
+      "updated_at": "<timestamp>"
+     }
+    ],
+    "user": [
+     {
+      "email": "ada@example.test",
+      "full_name": "Ada Example",
+      "id": 1,
+      "picture_url": null,
+      "program": "Software Engineering",
+      "schedule": [
+       {
+        "section": {
+         "class_number": 1001,
+         "course": {
+          "code": "cs135",
+          "id": 1,
+          "name": "Designing Functional Programs"
+         },
+         "exams": [],
+         "id": 1,
+         "meetings": [
+          {
+           "days": [
+            "M",
+            "W",
+            "F"
+           ],
+           "end_date": "2026-04-10",
+           "end_seconds": 39000,
+           "is_cancelled": false,
+           "location": "EXAMPLE 101",
+           "prof": {
+            "id": 1,
+            "name": "Grace Example"
+           },
+           "section_id": 1,
+           "start_date": "2026-01-05",
+           "start_seconds": 36000
+          }
+         ],
+         "section_name": "LEC 001",
+         "term_id": 1261
+        },
+        "user_id": 1
+       },
+       {
+        "section": {
+         "class_number": 1003,
+         "course": {
+          "code": "cs136",
+          "id": 2,
+          "name": "Elementary Algorithm Design and Data Abstraction"
+         },
+         "exams": [],
+         "id": 3,
+         "meetings": [
+          {
+           "days": [
+            "T",
+            "R"
+           ],
+           "end_date": "2026-04-10",
+           "end_seconds": 53400,
+           "is_cancelled": false,
+           "location": "EXAMPLE 201",
+           "prof": {
+            "id": 2,
+            "name": "Alan Example"
+           },
+           "section_id": 3,
+           "start_date": "2026-01-05",
+           "start_seconds": 50400
+          }
+         ],
+         "section_name": "LEC 001",
+         "term_id": 1261
+        },
+        "user_id": 1
+       }
+      ],
+      "secret_id": "syntheticsecr001",
+      "shortlist": []
+     }
+    ],
+    "user_course_taken": [
+     {
+      "course": {
+       "code": "cs135",
+       "id": 1,
+       "name": "Designing Functional Programs",
+       "profs_teaching": [
+        {
+         "prof": {
+          "code": "grace_example",
+          "id": 1,
+          "name": "Grace Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 0.5
+       },
+       "sections": [
+        {
+         "exams": [],
+         "id": 1,
+         "term_id": 1261,
+         "updated_at": "<timestamp>"
+        },
+        {
+         "exams": [],
+         "id": 2,
+         "term_id": 1261,
+         "updated_at": "<timestamp>"
+        },
+        {
+         "exams": [],
+         "id": 4,
+         "term_id": 1265,
+         "updated_at": "<timestamp>"
+        }
+       ]
+      },
+      "course_id": 1,
+      "term_id": 1261
+     },
+     {
+      "course": {
+       "code": "cs136",
+       "id": 2,
+       "name": "Elementary Algorithm Design and Data Abstraction",
+       "profs_teaching": [
+        {
+         "prof": {
+          "code": "alan_example",
+          "id": 2,
+          "name": "Alan Example"
+         }
+        }
+       ],
+       "rating": {
+        "liked": 1.0
+       },
+       "sections": [
+        {
+         "exams": [],
+         "id": 3,
+         "term_id": 1261,
+         "updated_at": "<timestamp>"
+        }
+       ]
+      },
+      "course_id": 2,
+      "term_id": 1261
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "wrong-role": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "access-denied",
+      "path": "$"
+     },
+     "message": "Your requested role is not in allowed roles"
+    }
+   ]
+  },
+  "status": 200
+ }
+}

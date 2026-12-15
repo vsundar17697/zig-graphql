@@ -1,0 +1,10 @@
+{
+ "migration": "1557464861534_alter_table_public_users_add_column_password.up.sql",
+ "replayed": [
+  "private-list-alice",
+  "private-list-bob",
+  "public-page-1",
+  "hidden-password"
+ ],
+ "rows_before_and_after_equal": true
+}

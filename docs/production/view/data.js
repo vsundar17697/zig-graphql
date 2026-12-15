@@ -912,7 +912,7 @@ const project = {
     },
     {
      "id": "G0.06",
-     "state": "Next",
+     "state": "Verified",
      "name": "Pilot corpus",
      "test": "Recreate Todo and UW Flow. Save role schemas, original operations and final rows.",
      "edge": "Populated migrations, hidden fields, synthetic identities."
@@ -2670,6 +2670,14 @@ const project = {
    "lesson": "Not Verified: 24 h not completed. 50 windows passed 100 ms p99 (worst 2.6 s) while suites, image pulls and a browser shared the host, so tail latency from this run is not a limit. A detached rerun began 15 Dec 11:59 IST; a reboot or sleep still ends it",
    "link": "../../docs/production/performance.md",
    "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G0.06: `test/corpus/pilots.py` rebuilds Todo (learn-graphql da7eeb0) and UW Flow (fa9f11d) from their pinned sources on Hasura v2.50.3 over PostgreSQL 16 and compares with 68 saved files: role schemas (todo admin/user; uwflow admin/anonymous/user), every operation each app's own code contains (10 and 43, extracted from the JS and TSX, with fragments expanded; each is run or excluded as a subscription), 79 answers for signed synthetic users, and the rows left behind. Original migrations apply in order to a populated seed. Hidden fields (todo `users.password`; uwflow `join_source`, `join_date`) absent from the user role; identities are HS256 users with `@example.test` addresses and placeholder passwords, with expired, tampered, wrong-role and anonymous variants; down and up of `add_column_password` and `prof_merged_into` on populated tables leaves rows and replayed answers equal. CI fetches the pinned commits; not run on CI (no push).",
+   "lesson": "The first pass of each scenario was wrong about the applications, not the engine: UW Flow rejects a spoofed review owner by returning no rows rather than an error, caps ratings at 4 and requires 60-character hashes, and its migration down and up first changed search results until the views were refreshed. The corpus now records what v2 does. A comparison that cannot fail proves nothing, so editing a saved row was shown to fail the run.",
+   "link": "../../test/corpus/pilots.py",
+   "id": "G0.06"
   }
  ],
  "reference": [

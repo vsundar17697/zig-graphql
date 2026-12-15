@@ -1,0 +1,6 @@
+# tutorials/frontend/nextjs/app-final/components/OnlineUsers/OnlineUsersWrapper.js
+mutation updateLastSeen($now: timestamptz!) {
+      update_users(where: {}, _set: { last_seen: $now }) {
+        affected_rows
+      }
+    }

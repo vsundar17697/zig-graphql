@@ -1,0 +1,20 @@
+# frontend/src/graphql/queries/user/User.tsx
+query refetchUserShortlist($id: Int) {
+    user(where: { id: { _eq: $id } }) {
+      id
+      ...UserShortlist
+    }
+  }
+
+fragment UserShortlist on user {
+      id
+      shortlist {
+        course_id
+        user_id
+        course {
+          id
+          code
+          name
+        }
+      }
+    }

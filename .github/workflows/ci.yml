@@ -156,6 +156,14 @@ jobs:
 
       - run: python3 test/corpus/tenants.py
 
+      - name: Fetch the pilot sources at their pinned commits
+        run: |
+          pip install pyyaml
+          fetch() { mkdir -p "zig-out/pilots/$2" && git -C "zig-out/pilots/$2" init -q && git -C "zig-out/pilots/$2" fetch -q --depth 1 "https://github.com/$1.git" "$3" && git -C "zig-out/pilots/$2" checkout -q FETCH_HEAD; }
+          fetch hasura/learn-graphql learn-graphql da7eeb06af650ff47f525d8d68f1e1f17cf23298
+          fetch UWFlow/uwflow uwflow fa9f11d1ea3a1af49f2902e188dd76f3fbaee0ce
+      - run: python3 test/corpus/pilots.py --sources zig-out/pilots
+
       - run: python3 test/import/import_e2e.py
 
       - run: python3 test/cli/cli_e2e.py

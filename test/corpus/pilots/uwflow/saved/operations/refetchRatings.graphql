@@ -1,0 +1,31 @@
+# frontend/src/graphql/queries/course/Course.tsx
+query refetchRatings($course_id: Int, $prof_id: Int) {
+    course(where: { id: { _eq: $course_id } }) {
+      ...CourseRating
+    }
+    prof(where: { id: { _eq: $prof_id } }) {
+      ...ProfRating
+    }
+  }
+
+fragment CourseRating on course {
+      id
+      rating {
+        liked
+        easy
+        useful
+        filled_count
+        comment_count
+      }
+    }
+
+fragment ProfRating on prof {
+      id
+      rating {
+        liked
+        clear
+        engaging
+        filled_count
+        comment_count
+      }
+    }

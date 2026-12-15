@@ -1,0 +1,6 @@
+# tutorials/frontend/nextjs/app-final/components/Todo/TodoItem.js
+mutation removeTodo($id: Int!) {
+      delete_todos(where: { id: { _eq: $id } }) {
+        affected_rows
+      }
+    }

@@ -1,0 +1,118 @@
+{
+ "public.course_review_upvote": [],
+ "public.prof": [
+  {
+   "code": "grace_example",
+   "id": 1,
+   "merged_into": null,
+   "name": "Grace Example",
+   "picture_url": null
+  },
+  {
+   "code": "alan_example",
+   "id": 2,
+   "merged_into": null,
+   "name": "Alan Example",
+   "picture_url": null
+  }
+ ],
+ "public.prof_review_upvote": [],
+ "public.review": [
+  {
+   "course_comment": "Clear and well paced.",
+   "course_easy": 4,
+   "course_id": 1,
+   "course_useful": 4,
+   "created_at": "<timestamp>",
+   "id": 1,
+   "legacy": false,
+   "liked": 0,
+   "prof_clear": 4,
+   "prof_comment": "Explains recursion well.",
+   "prof_engaging": 4,
+   "prof_id": 1,
+   "public": true,
+   "updated_at": "<timestamp>",
+   "user_id": 1
+  },
+  {
+   "course_comment": "Heavy on proofs.",
+   "course_easy": 2,
+   "course_id": 1,
+   "course_useful": 3,
+   "created_at": "<timestamp>",
+   "id": 2,
+   "legacy": false,
+   "liked": 0,
+   "prof_clear": 3,
+   "prof_comment": null,
+   "prof_engaging": 3,
+   "prof_id": 1,
+   "public": true,
+   "updated_at": "<timestamp>",
+   "user_id": 2
+  },
+  {
+   "course_comment": "Good assignments.",
+   "course_easy": 3,
+   "course_id": 2,
+   "course_useful": 4,
+   "created_at": "<timestamp>",
+   "id": 3,
+   "legacy": false,
+   "liked": 1,
+   "prof_clear": 4,
+   "prof_comment": "Engaging lectures.",
+   "prof_engaging": 4,
+   "prof_id": 2,
+   "public": true,
+   "updated_at": "<timestamp>",
+   "user_id": 2
+  }
+ ],
+ "public.shared_group": [
+  {
+   "created_at": "<timestamp>",
+   "created_by": 1,
+   "id": 2,
+   "name": "Synthetic study group"
+  }
+ ],
+ "public.shared_group_member": [
+  {
+   "created_at": "<timestamp>",
+   "group_id": 2,
+   "status": "member",
+   "user_id": 1
+  }
+ ],
+ "public.user": [
+  {
+   "email": "ada.new@example.test",
+   "first_name": "Ada",
+   "full_name": "Ada Example",
+   "id": 1,
+   "join_date": "<timestamp>",
+   "join_source": "email",
+   "last_name": "Example",
+   "picture_url": null,
+   "program": "Software Engineering",
+   "secret_id": "syntheticsecr001"
+  },
+  {
+   "email": "ben@example.test",
+   "first_name": "Ben",
+   "full_name": "Ben Example",
+   "id": 2,
+   "join_date": "<timestamp>",
+   "join_source": "google",
+   "last_name": "Example",
+   "picture_url": null,
+   "program": "Mathematics",
+   "secret_id": "syntheticsecr002"
+  }
+ ],
+ "public.user_schedule_swap": [],
+ "public.user_shortlist": [],
+ "queue.section_subscribed": []
+}

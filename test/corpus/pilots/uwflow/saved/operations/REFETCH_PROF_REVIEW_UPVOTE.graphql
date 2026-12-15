@@ -1,0 +1,16 @@
+# frontend/src/graphql/queries/prof/ProfReview.tsx
+query REFETCH_PROF_REVIEW_UPVOTE($review_id: Int) {
+    review(where: { id: { _eq: $review_id } }) {
+      ...ReviewVoteCounts
+    }
+  }
+
+fragment ReviewVoteCounts on review {
+      id
+      course_review_rating {
+        upvote_count
+      }
+      prof_review_rating {
+        upvote_count
+      }
+    }

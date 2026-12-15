@@ -1,0 +1,8 @@
+# frontend/src/graphql/mutations/SectionSubscription.tsx
+mutation deleteSectionSubscription($section_id: Int) {
+    delete_queue_section_subscribed(
+      where: { section_id: { _eq: $section_id } }
+    ) {
+      affected_rows
+    }
+  }

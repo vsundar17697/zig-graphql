@@ -18,7 +18,7 @@ Reproduce the build and pin client behavior.
 | G0.03 | Verified | Hasura comparison | Replay seven reads and schema probes. Record three matches and four differences. | Aggregate shorthand, update-many, missing field, subscription root. |
 | G0.04 | Partial | Clean checkout | Fresh clone passes build, console, C link, TLS 1.2 and 1.3 on CI. | Untracked sources, missing assets, Linux x86-64. |
 | G0.05 | Partial | Differential replay | Pin images, SQL, sessions and flags. CI fails on new schema, status or data drift. | Unordered rows, generated IDs, coercion status warning. |
-| G0.06 | Next | Pilot corpus | Recreate Todo and UW Flow. Save role schemas, original operations and final rows. | Populated migrations, hidden fields, synthetic identities. |
+| G0.06 | Verified | Pilot corpus | Recreate Todo and UW Flow. Save role schemas, original operations and final rows. | Populated migrations, hidden fields, synthetic identities. |
 | G0.07 | Verified | App ownership contract | Review the public packages, feature installation and reservation example against a downstream app layout. | Name collision, private engine import, missing handler. |
 | G0.08 | Partial | Performance baseline | Record CPU, RSS, DB calls and p50/p95/p99 for raw SQL, v2 and Zig. | Cold cache, hot tenant, large JSON, uneven joins. |
 | G0.09 | Planned | Client inventory | Inventory URLs, saved requests and role schemas. Capture v2 REST success and failure fixtures. Flag Relay dependencies and unknown coverage. | Dynamic URLs, missing traffic, undocumented client, admin-only export. |

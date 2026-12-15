@@ -1,0 +1,8 @@
+# tutorials/frontend/nextjs/app-final/components/Todo/TodoPrivateList.js
+mutation clearCompleted {
+    delete_todos(
+      where: { is_completed: { _eq: true }, is_public: { _eq: false } }
+    ) {
+      affected_rows
+    }
+  }

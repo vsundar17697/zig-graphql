@@ -1,0 +1,10 @@
+# frontend/src/graphql/mutations/ScheduleSwap.tsx
+mutation deleteScheduleSwap($userId: Int!, $sourceSectionId: Int!) {
+    delete_user_schedule_swap_by_pk(
+      user_id: $userId
+      source_section_id: $sourceSectionId
+    ) {
+      user_id
+      source_section_id
+    }
+  }

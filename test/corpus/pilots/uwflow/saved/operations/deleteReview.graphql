@@ -1,0 +1,24 @@
+# frontend/src/graphql/mutations/Review.tsx
+mutation deleteReview($review_id: Int) {
+    delete_review(where: { id: { _eq: $review_id } }) {
+      returning {
+        ...ReviewUpdateInfo
+      }
+    }
+  }
+
+fragment ReviewUpdateInfo on review {
+      id
+      created_at
+      updated_at
+      public
+      liked
+      course_comment
+      course_easy
+      course_useful
+      prof_engaging
+      prof_comment
+      prof_clear
+      course_id
+      prof_id
+    }

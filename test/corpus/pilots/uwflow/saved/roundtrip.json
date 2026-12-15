@@ -1,0 +1,11 @@
+{
+ "migration": "1793200000000_prof_merged_into",
+ "replayed": [
+  "course",
+  "prof",
+  "explore-text",
+  "course-reviews",
+  "hidden-join-source"
+ ],
+ "rows_before_and_after_equal": true
+}

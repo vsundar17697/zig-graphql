@@ -1,0 +1,210 @@
+# frontend/src/graphql/queries/course/Course.tsx
+query getCourseWithUserData($code: String, $user_id: Int) {
+    course(where: { code: { _eq: $code } }) {
+      ...CourseInfo
+      ...CourseSchedule
+      ...CourseRequirements
+      ...CourseRating
+      ...CourseReviewDistribution
+    }
+    course_alias(where: { code: { _eq: $code } }) {
+      course {
+        ...CourseInfo
+        ...CourseSchedule
+        ...CourseRequirements
+        ...CourseRating
+        ...CourseReviewDistribution
+      }
+    }
+    user_shortlist(
+      where: {
+        user_id: { _eq: $user_id }
+        course: {
+          _or: [{ code: { _eq: $code } }, { aliases: { code: { _eq: $code } } }]
+        }
+      }
+    ) {
+      course_id
+      user_id
+    }
+    user_course_taken(
+      where: {
+        course: {
+          _or: [{ code: { _eq: $code } }, { aliases: { code: { _eq: $code } } }]
+        }
+        user_id: { _eq: $user_id }
+      }
+    ) {
+      term_id
+      course_id
+    }
+    queue_section_subscribed(
+      where: {
+        section: {
+          course: {
+            _or: [
+              { code: { _eq: $code } }
+              { aliases: { code: { _eq: $code } } }
+            ]
+          }
+        }
+        user_id: { _eq: $user_id }
+      }
+    ) {
+      section_id
+      user_id
+    }
+    review(
+      where: {
+        course: {
+          _or: [{ code: { _eq: $code } }, { aliases: { code: { _eq: $code } } }]
+        }
+        user: { user_id: { _eq: $user_id } }
+      }
+    ) {
+      ...ReviewInfo
+    }
+    user {
+      email
+    }
+  }
+
+fragment CourseInfo on course {
+      id
+      code
+      name
+      description
+      aliases {
+        code
+      }
+      profs_teaching {
+        prof {
+          id
+          code
+          name
+          rating {
+            liked
+            comment_count
+          }
+        }
+      }
+    }
+
+fragment CourseSchedule on course {
+      id
+      sections {
+        id
+        enrollment_capacity
+        enrollment_total
+        class_number
+        section_name
+        term_id
+        updated_at
+        meetings {
+          days
+          start_date
+          end_date
+          start_seconds
+          end_seconds
+          location
+          prof {
+            id
+            code
+            name
+          }
+          is_closed
+          is_cancelled
+          is_tba
+        }
+        exams {
+          date
+          day
+          end_seconds
+          is_tba
+          location
+          section_id
+          start_seconds
+        }
+      }
+    }
+
+fragment CourseRequirements on course {
+      id
+      antireqs
+      prereqs
+      coreqs
+      postrequisites {
+        postrequisite {
+          id
+          code
+          name
+        }
+      }
+    }
+
+fragment CourseRating on course {
+      id
+      rating {
+        liked
+        easy
+        useful
+        filled_count
+        comment_count
+      }
+    }
+
+fragment CourseReviewDistribution on course {
+      id
+      course_useful_buckets {
+        value
+        count
+      }
+      course_easy_buckets {
+        value
+        count
+      }
+    }
+
+fragment ReviewInfo on review {
+      id
+      created_at
+      updated_at
+      public
+      liked
+      course_comment
+      course_easy
+      course_useful
+      prof_engaging
+      prof_comment
+      prof_clear
+      author {
+        full_name
+        picture_url
+        program
+      }
+      course_id
+      course {
+        id
+        code
+        name
+        profs_teaching {
+          prof {
+            id
+            name
+          }
+        }
+        rating {
+          liked
+        }
+      }
+      prof_id
+      prof {
+        id
+        name
+        code
+        picture_url
+        rating {
+          liked
+        }
+      }
+    }
