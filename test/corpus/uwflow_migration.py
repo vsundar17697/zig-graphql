@@ -14,8 +14,11 @@ step v2 refused must be refused, and the rows left must be the saved ones.
 Sources are data: nothing in them is run, only read.
 """
 import argparse
+import base64
 import contextlib
 from decimal import Decimal, InvalidOperation
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -127,10 +130,14 @@ def main():
         targets = write("targets.json", {"main": {"host": "127.0.0.1", "port": int(base["PG_GQL_DB_PORT"]),
                                                   "user": "pggql", "database": "app"}})
         cli("setup", converted / "project/tenancy.json", targets)
+        # UW Flow has open sign-up, so its own user table is the member list. 9002 is
+        # listed as suspended: the list decides for anyone it names.
         identities = scenario["identities"]
         declared = json.loads((converted / "project/tenancy.json").read_text())
-        tenancy = write("tenancy.json", dict(declared, serves="main", members=[
-            {"issuer": ISSUER, "subject": str(who["id"]), "tenant": "main", "roles": ["user"]} for who in identities.values()]))
+        tenancy = write("tenancy.json", dict(
+            declared, serves="main",
+            registered={"issuer": ISSUER, "table": "public.user", "column": "id", "roles": ["user"]},
+            members=[{"issuer": ISSUER, "subject": "9002", "tenant": "main", "roles": ["user"], "suspended": True}]))
 
         def serve(metadata=None, management=None):
             listen = free_port()
@@ -290,15 +297,43 @@ def main():
         assert restored["revision"] == started["revision"], restored
         assert answers(["course-reviews", "course-reviews-user"]) == reads, "the old revision answers what it did"
 
+        def status_of(bearer):
+            return post(url + "/v1/graphql", {"query": "{ user { id } }"}, {"authorization": "Bearer " + bearer})
+
+        # Someone who signs up while the server runs is a member at once, and stops
+        # being one with their row. A signature alone makes nobody a member.
+        assert status_of(token(secret, "9001"))["status"] == 403
+        psql('INSERT INTO "user" (id, secret_id, first_name, last_name, join_source, join_date) VALUES '
+             "(9001, 'syntheticsecr901', 'New', 'Comer', 'email', now()), "
+             "(9002, 'syntheticsecr902', 'Sus', 'Pended', 'email', now())")
+        newcomer = status_of(token(secret, "9001"))
+        assert newcomer["status"] == 200 and {"id": 9001} in newcomer["body"]["data"]["user"], newcomer
+        for subject in ("9002", "9999", "not-a-number", "9001 OR true", ""):
+            refused = status_of(token(secret, subject))
+            assert refused["status"] in (401, 403) and "data" not in refused["body"], (subject, refused)
+        psql('DELETE FROM "user" WHERE id IN (9001, 9002)')
+        assert status_of(token(secret, "9001"))["status"] == 403
+        # The pilot's login service signs no issuer, audience or subject: its tokens
+        # are refused, so the cutover has to change what it signs.
+        head, body, _ = token(secret, "1").split(".")
+        claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        for missing in (("iss", "aud", "sub"), ("iss",), ("aud",), ("sub",)):
+            unsigned = head + "." + base64.urlsafe_b64encode(json.dumps(
+                {k: v for k, v in claims.items() if k not in missing}).encode()).rstrip(b"=").decode()
+            signed = unsigned + "." + base64.urlsafe_b64encode(
+                hmac.new(secret.encode(), unsigned.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+            answer = status_of(signed)
+            assert answer["status"] == 401 and "data" not in answer["body"], (missing, answer)
+
         # A tracked function that becomes volatile, or stops returning what the grants name, is refused
         # when the server starts rather than served: the pilot's own search function, changed under it.
-        def starts(name):
+        def starts(name, members=None):
             listen_to = free_port()
             log = directory / f"{name}.log"
             with log.open("w") as sink:
                 attempt = subprocess.Popen(
                     [str(BIN / "pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink,
-                    env=dict(base, PG_GQL_LISTEN_PORT=listen_to, PG_GQL_TENANCY_PATH=str(tenancy),
+                    env=dict(base, PG_GQL_LISTEN_PORT=listen_to, PG_GQL_TENANCY_PATH=str(members or tenancy),
                              PG_GQL_METADATA_FILE=str(converted / "project/metadata.json")))
             try:
                 wait(lambda: attempt.poll() is not None or http_ok(f"http://127.0.0.1:{listen_to}/readyz"), name)
@@ -316,6 +351,11 @@ def main():
         psql("ALTER FUNCTION search_courses STABLE")
         running, said = starts("stable-again")
         assert running, said[-800:]
+        # A member table the server cannot read stops it, rather than refusing everyone.
+        misnamed = json.loads(tenancy.read_text())
+        misnamed["registered"]["column"] = "no_such_column"
+        running, said = starts("misnamed", write("misnamed.json", misnamed))
+        assert not running and "RegisteredMembersUnreadable" in said, said[-800:]
 
     print(f"uwflow migration passed: {compared} answers equal v2's ({len(numerics)} numeric values as strings, "
           f"a documented difference), {refusals} refusals, final rows equal, migration round trip and upgrade rehearsed")

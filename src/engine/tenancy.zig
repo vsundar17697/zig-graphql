@@ -59,6 +59,34 @@ pub const Tenancy = struct {
     contract: ?[]const u8 = null,
     /// When set, the migration this tenant must have run before it is served.
     release: ?[]const u8 = null,
+    /// Members the application's table registers. The server looks them up; a
+    /// host that pins sessions itself supplies a `Directory` instead.
+    registered: ?Registration = null,
+};
+
+/// The manifest's `registered` rule, with what decides it besides the table.
+pub const Registration = struct {
+    issuer: []const u8,
+    table: []const u8,
+    column: []const u8,
+    roles: []const []const u8,
+    /// Identities the manifest names, which the rule leaves to the list.
+    listed: []const Manifest.Member,
+    /// Whether the served tenant is open.
+    ready: bool,
+
+    /// Whether a row would make this caller a member of `tenant` in this role.
+    pub fn admits(self: Registration, query: Query, tenant: []const u8) bool {
+        if (!std.mem.eql(u8, query.identity.issuer, self.issuer)) return false;
+        if (query.tenant) |claimed| if (!std.mem.eql(u8, claimed, tenant)) return false;
+        for (self.listed) |member| {
+            if (std.mem.eql(u8, member.issuer, self.issuer) and std.mem.eql(u8, member.subject, query.identity.subject)) return false;
+        }
+        for (self.roles) |role| {
+            if (std.mem.eql(u8, role, query.role)) return true;
+        }
+        return false;
+    }
 };
 
 /// A plain lowercase identifier that is not the server's own.
@@ -178,7 +206,8 @@ pub fn publicAccess(arena: std.mem.Allocator, tenancy: *const Tenancy) std.mem.A
 
 /// The project's declaration and pinned local directory:
 /// `{"project", "isolation", "serves", "tenants": [{"id","target","epoch"}],
-///   "members": [{"issuer","subject","tenant","roles"}]}`.
+///   "members": [{"issuer","subject","tenant","roles"}],
+///   "registered": {"issuer","table","column","roles"}}`.
 pub const Manifest = struct {
     project: []const u8,
     /// Chosen once; `isolation.zig` writes it into each database.
@@ -187,6 +216,9 @@ pub const Manifest = struct {
     serves: []const u8 = "",
     tenants: []const Tenant,
     members: []const Member = &.{},
+    /// Also a member: whoever this issuer signs whose subject is in `column` of
+    /// `table`. For applications with open sign-up.
+    registered: ?Registered = null,
     /// The `contract` digest every tenant must serve.
     contract: ?[]const u8 = null,
     /// The newest migration of the release being served.
@@ -209,6 +241,14 @@ pub const Manifest = struct {
         suspended: bool = false,
     };
 
+    pub const Registered = struct {
+        issuer: []const u8,
+        /// `table` or `schema.table`.
+        table: []const u8,
+        column: []const u8,
+        roles: []const []const u8,
+    };
+
     pub const Error = std.mem.Allocator.Error || error{ InvalidTenancyManifest, MissingIsolation };
 
     /// The result and what it points to live in `arena`.
@@ -226,6 +266,14 @@ pub const Manifest = struct {
             .schema = served.schema,
             .contract = manifest.contract,
             .release = manifest.release,
+            .registered = if (manifest.registered) |rule| .{
+                .issuer = rule.issuer,
+                .table = rule.table,
+                .column = rule.column,
+                .roles = rule.roles,
+                .listed = manifest.members,
+                .ready = served.state == .ready,
+            } else null,
         };
     }
 
@@ -238,6 +286,15 @@ pub const Manifest = struct {
         // Required even with one tenant.
         const model = manifest.isolation orelse return error.MissingIsolation;
         if (manifest.project.len == 0 or manifest.tenants.len == 0) return error.InvalidTenancyManifest;
+        if (manifest.registered) |rule| {
+            // One table says who is in; it cannot say which tenant.
+            if (model != .database or rule.issuer.len == 0 or rule.roles.len == 0) return error.InvalidTenancyManifest;
+            const dots = std.mem.count(u8, rule.table, ".");
+            if (rule.table.len == 0 or rule.column.len == 0 or dots > 1) return error.InvalidTenancyManifest;
+            for ([_][]const u8{ rule.table, rule.column }) |name| {
+                if (std.mem.indexOfAny(u8, name, "\"\x00") != null) return error.InvalidTenancyManifest;
+            }
+        }
         for (manifest.tenants, 0..) |tenant, index| {
             if (tenant.id.len == 0 or tenant.target.len == 0) return error.InvalidTenancyManifest;
             if (model == .schema) {
@@ -463,4 +520,59 @@ test "a role's write scopes stay in the tenant's schema" {
             try std.testing.expect(std.mem.indexOf(u8, sql, other) == null and std.mem.indexOf(u8, sql, "\"public\"") == null);
         }
     }
+}
+
+test "a registered rule names one table and admits only unlisted subjects of its issuer" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest =
+        \\{{"project":"shop","isolation":"{s}","serves":"north",
+        \\ "tenants":[{{"id":"north","target":"main","epoch":1{s}}}],
+        \\ "registered":{{"issuer":"{s}","table":"{s}","column":"{s}","roles":{s}}},
+        \\ "members":[{{"issuer":"idp","subject":"sus","tenant":"north","roles":["member"],"suspended":true}}]}}
+    ;
+    const Case = struct {
+        model: []const u8 = "database",
+        schema: []const u8 = "",
+        issuer: []const u8 = "idp",
+        table: []const u8 = "public.user",
+        column: []const u8 = "id",
+        roles: []const u8 = "[\"member\"]",
+    };
+    for ([_]Case{
+        // One table cannot say which tenant, so only a database per tenant.
+        .{ .model = "schema", .schema = ",\"schema\":\"north\"" },
+        .{ .model = "shared" },
+        .{ .issuer = "" },
+        .{ .table = "" },
+        .{ .table = "a.b.c" },
+        .{ .table = "user\\\" OR true --" },
+        .{ .column = "" },
+        .{ .column = "id\\\"" },
+        .{ .roles = "[]" },
+    }) |bad| {
+        const json = try std.fmt.allocPrint(a, manifest, .{ bad.model, bad.schema, bad.issuer, bad.table, bad.column, bad.roles });
+        try std.testing.expectError(error.InvalidTenancyManifest, Manifest.parse(a, json));
+    }
+
+    const good: Case = .{};
+    const parsed = try Manifest.parse(a, try std.fmt.allocPrint(a, manifest, .{ good.model, good.schema, good.issuer, good.table, good.column, good.roles }));
+    const rule = parsed.registered.?;
+    const caller: Query = .{ .project = "shop", .identity = .{ .issuer = "idp", .subject = "new" }, .tenant = null, .role = "member" };
+    try std.testing.expect(rule.admits(caller, "north"));
+    var other = caller;
+    other.identity.issuer = "elsewhere";
+    try std.testing.expect(!rule.admits(other, "north"));
+    other = caller;
+    other.identity.subject = "sus";
+    try std.testing.expect(!rule.admits(other, "north"));
+    other = caller;
+    other.role = "admin";
+    try std.testing.expect(!rule.admits(other, "north"));
+    other = caller;
+    other.tenant = "south";
+    try std.testing.expect(!rule.admits(other, "north"));
+    // The manifest alone still knows no such member.
+    try std.testing.expectError(error.Denied, parsed.directory.resolveFn(parsed.directory.context, a, caller));
 }

@@ -215,6 +215,13 @@ none.
 Set these on the server: the database connection, the admin secret, JWT, CORS
 and the anonymous role (`PG_GQL_UNAUTHORIZED_ROLE`).
 
+**Tokens change.** Whatever signs them must add `iss` and `aud`, matching
+`PG_GQL_JWT_ISSUER` and `PG_GQL_JWT_AUDIENCE`, and, for a converted project,
+`sub`. The Hasura claims stay as they are. A token without them is refused, so
+tokens signed before the cutover stop working. An application with open sign-up
+also names its user table as the member list
+([Tenants](applications.md#tenants)).
+
 Clients that relied on these need a change:
 
 | Request | v2 | Here |

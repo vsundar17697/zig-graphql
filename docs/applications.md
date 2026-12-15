@@ -698,6 +698,21 @@ then it is that role in the one tenant this server holds, and nothing it sends
  "members":[{"issuer":"https://id.example","subject":"ann","tenant":"north","roles":["member"]}]}
 ```
 
+An application with open sign-up names its own user table instead of listing
+people. With a database per tenant only:
+
+```json
+"registered":{"issuer":"https://id.example","table":"public.user","column":"id","roles":["user"]}
+```
+
+A token from that issuer whose `sub` is in the column is a member of the served
+tenant, in those roles only. The table is asked on every request, so a new row
+counts at once and a deleted one stops at once. `members` still decides for
+everyone it lists, so a suspension there holds. Startup fails if the server
+cannot read the column. Keep the table out of reach of roles that could add rows
+for someone else. A host that pins sessions itself supplies a `Directory`; this
+rule is the ready-made server's.
+
 A server serves one tenant, the manifest's `serves`. To serve another tenant,
 run another server, or another `server.Server`.
 

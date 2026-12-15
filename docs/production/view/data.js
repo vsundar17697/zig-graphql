@@ -2718,6 +2718,14 @@ const project = {
    "lesson": "Not Verified: neither attempt reached 24 h; this host stops too often to count on.",
    "link": "performance.md",
    "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4.06: two things the earlier pilot run hid, because it listed its two users by hand. A project with tenants admitted only people named in the manifest at start, so anyone signing up later was refused: the manifest now has `registered` (issuer, table, column, roles), read on every request ([0033](../decisions/0033-members-from-the-applications-table.md)). In `uwflow_migration.py` a new row is a member at once and a deleted one is not, a listed suspension holds, unknown, mistyped and hostile subjects are refused, and a misnamed column stops startup. And UW Flow's login service signs no `iss`, `aud` or `sub`: such tokens are refused (shown by the same test).",
+   "lesson": "The cutover must change what the login service signs, and tokens signed before it stop working; both are in [importing.md](../importing.md). Test identities that are declared by hand prove nothing about how real users arrive.",
+   "link": "../../test/corpus/uwflow_migration.py",
+   "id": "G4.06"
   }
  ],
  "reference": [

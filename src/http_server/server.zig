@@ -444,6 +444,11 @@ pub const Server = struct {
             self.admit(io, a) catch |err| if (err != error.ConnectionFailed or snapshot_path.len == 0) return err;
             self.pool.check = .{ .context = self, .run = admitted };
         }
+        if (export_path.len == 0 and self.has_tenancy) if (self.tenancy.registered) |rule| {
+            const registered = try @import("registered.zig").create(a, &self.tenancy, rule, &self.pool, io);
+            registered.check() catch |err| if (err != error.ConnectionFailed or snapshot_path.len == 0) return err;
+            self.tenancy.directory = registered.directory();
+        };
         if (app.get("PG_GQL_SYNC_SECONDS") != null and export_path.len == 0) {
             const sync = @import("revision_sync.zig");
             self.sync_seconds = try app.positive(u32, "PG_GQL_SYNC_SECONDS", 2);
