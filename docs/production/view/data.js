@@ -1440,7 +1440,7 @@ const project = {
     },
     {
      "id": "G6.02",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Operational monitoring · B4",
      "test": "Diagnose HTTP 200 failures, pool wait, event backlog and lag from dashboards and alerts.",
      "edge": "Export outage, trace sampling, expired retention."
@@ -2593,9 +2593,9 @@ const project = {
   },
   {
    "date": "2026-12-14",
-   "kind": "Evidence",
-   "finding": "G6.02: all 8 shipped rules fire unmodified in Prometheus 3.17.0 over running servers, none on the healthy one; all 11 dashboard queries return data; pruning the event log, read as the gate's expired retention, clears the event alerts; trace sampling and export outage are exercised",
-   "lesson": "Not Verified: the dashboard has not been loaded in Grafana, whose image needs permission. Run on macOS only; the Linux branch waits on CI",
+   "kind": "Verified",
+   "finding": "G6.02: all 8 shipped rules fire unmodified in Prometheus 3.17.0 over running servers, none on the healthy one; Grafana 13.4.0 provisions the dashboard, its 11 panels answer and show each fault when opened in a browser; pruning the event log, read as the gate's expired retention, clears the event alerts; trace sampling and export outage are exercised ([alerts](../../test/operations/alerts_e2e.py), [monitoring](../../test/operations/monitoring_e2e.py))",
+   "lesson": "The first runs found nothing wrong with the rules; the test's own mistakes were a port and Grafana reading only `.yaml`. macOS only: the Linux branch (host network) waits on CI. Events are database-wide, so every replica on one database alerts together",
    "link": "../../test/operations/alerts_e2e.py",
    "id": "G6.02"
   },
