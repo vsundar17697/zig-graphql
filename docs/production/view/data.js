@@ -2766,6 +2766,14 @@ const project = {
    "lesson": "The rollback covers data and reads and writes, not idempotency receipts or queued events across builds, whose tables have not changed since that build. CI does not set the variable: there is no published release to go back to.",
    "link": "../../test/operations/release_e2e.py",
    "id": "G6.07"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "At f35dc69, 63 of 64 suites and the clean checkout passed. `pages_e2e.py` compared a REST page with a GraphQL page byte for byte, but a cursor signs its expiry to the second, so the two differ when a second passes between them; a one-second pause reproduced it. The check now compares rows and continues each transport's cursor on the other, after such a pause; it passed three times.",
+   "lesson": "The product was right and the check was too strict in the one direction that depends on the clock.",
+   "link": "../../test/http/pages_e2e.py",
+   "id": "G3.20"
   }
  ],
  "reference": [

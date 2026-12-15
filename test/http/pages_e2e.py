@@ -188,7 +188,15 @@ def main():
         status, continued, sent = rest("item", {"first": "5", "order_by": [{"grp": "asc"}], "after": start["nextCursor"], "fields": "id"})
         assert status == 200 and continued["items"] == expected([{"grp": "asc"}])[5:10], continued
         assert sent["cache-control"] == "no-store" and sent["content-type"] == "application/json"
-        assert page(first=5, order=[{"grp": "asc"}], after=start["nextCursor"]) == continued
+        # A cursor signs when it expires, to the second, so the same page asked a moment
+        # later carries other bytes: the rows are the same, and each side takes the other's.
+        time.sleep(1.1)
+        same = page(first=5, order=[{"grp": "asc"}], after=start["nextCursor"])
+        assert same["items"] == continued["items"], (same, continued)
+        ids = [{"id": row["id"]} for row in expected([{"grp": "asc"}])[10:15]]
+        assert page(first=5, order=[{"grp": "asc"}], after=continued["nextCursor"])["items"] == ids
+        status, further, _ = rest("item", {"first": "5", "order_by": [{"grp": "asc"}], "after": same["nextCursor"], "fields": "id"})
+        assert status == 200 and further["items"] == ids, further
         # Without `fields`, the role's columns and no others.
         status, body, _ = rest("item", {"first": "1"})
         assert status == 200 and sorted(body["items"][0]) == ["grp", "id", "score"], body
