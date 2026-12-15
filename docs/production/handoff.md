@@ -2,7 +2,7 @@
 
 **2026-12-16 · G6 · Next: G3.14 soak result**
 
-**State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.06, G0.07, G0.09, G0.10, G1.01–G1.13, G2.01–G2.13, G3.01–G3.05, G3.07–G3.13, G3.15–G3.23, G4.04, G4.05, G4.09, G5.01–G5.06 (G5 exit met), G6.01–G6.07, G6.09, G6.10. All 64 suites and the clean checkout passed at 3a172e6. Partial: G3.14, G4.06 (front ends not run; UW Flow's must convert rating strings, see [inventory](../../test/corpus/pilots/inventory.json)), G4.08 (needs certified clients), G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback. G4.07 does not exist.
+**State.** Branch `g0/baseline`, local only. Verified: G0.01–G0.03, G0.06, G0.07, G0.09, G0.10, G1.01–G1.13, G2.01–G2.13, G3.01–G3.05, G3.07–G3.13, G3.15–G3.23, G4.04, G4.05, G4.09, G5.01–G5.06 (G5 exit met), G6.01–G6.07, G6.09, G6.10. All 64 suites and the clean checkout passed at 0ca5177. Partial: G3.14, G4.06 (front ends not run; UW Flow's must convert rating strings, see [inventory](../../test/corpus/pilots/inventory.json)), G4.08 (needs certified clients), G0.04, G0.05 (no CI), G0.08 ([baseline](performance.md) on a shared host). G1 cannot close before G0, and has no rehearsed rollback. G4.07 does not exist.
 
 **Blockers.** Push not authorized (CI). G3.06 needs permission to pull PostGIS. G3.14 needs an incident owner named by the user.
 
