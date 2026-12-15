@@ -1342,7 +1342,7 @@ const Converter = struct {
             } else if (std.mem.eql(u8, key, "_not")) {
                 if (try self.modelFilter(operand, columns, at, depth + 1)) |child| try out.put(self.arena, key, child) else ok = false;
             } else if (hasField(columns, key)) {
-                if (try self.comparisons(operand, at)) |converted| try out.put(self.arena, key, converted) else ok = false;
+                if (try self.comparisons(operand, at, null)) |converted| try out.put(self.arena, key, converted) else ok = false;
             } else {
                 try self.mark(at, .blocked, "not a field or supported operator");
                 ok = false;
@@ -1670,7 +1670,7 @@ const Converter = struct {
                 if (reads) |found| {
                     if (index == found.root) try found.columns.put(self.arena, key, {});
                 }
-                if (try self.comparisons(operand, at)) |converted| try out.put(self.arena, key, converted) else ok = false;
+                if (try self.comparisons(operand, at, self.columnType(table, key))) |converted| try out.put(self.arena, key, converted) else ok = false;
             } else if (table.relationships.get(key)) |relationship| {
                 if (reads) |found| {
                     if (index == found.root) {
@@ -1706,7 +1706,7 @@ const Converter = struct {
         return .{ .object = out };
     }
 
-    fn comparisons(self: *Converter, value: Value, path: []const u8) Allocator.Error!?Value {
+    fn comparisons(self: *Converter, value: Value, path: []const u8, pg_type: ?[]const u8) Allocator.Error!?Value {
         if (value != .object or value.object.count() == 0) {
             try self.mark(path, .blocked, "expected operators");
             return null;
@@ -1718,13 +1718,13 @@ const Converter = struct {
             const converted: ?Value = if (std.mem.eql(u8, operator, "_is_null"))
                 if (operand == .bool) operand else null
             else if (oneOf(operator, &.{ "_eq", "_neq", "_gt", "_gte", "_lt", "_lte" }))
-                try self.operandOf(operand)
+                try self.operandOf(operand, pg_type, at)
             else if (oneOf(operator, &.{ "_in", "_nin" })) blk: {
                 // v2 session lists are Postgres array literals; native claims are JSON.
                 if (operand != .array) break :blk null;
                 var list = std.json.Array.init(self.arena);
                 for (operand.array.items) |item| {
-                    const element = try self.operandOf(item) orelse break :blk null;
+                    const element = try self.operandOf(item, pg_type, at) orelse break :blk null;
                     if (element == .object) break :blk null;
                     try list.append(element);
                 }
@@ -1741,11 +1741,11 @@ const Converter = struct {
     }
 
     /// A literal, or `{"session": name}` for a session variable.
-    fn operandOf(self: *Converter, value: Value) Allocator.Error!?Value {
+    fn operandOf(self: *Converter, value: Value, pg_type: ?[]const u8, path: []const u8) Allocator.Error!?Value {
         switch (value) {
             .integer, .float, .bool => return value,
             .string => |text| {
-                if (!isSession(text)) return value;
+                if (!isSession(text)) return try self.typedLiteral(value, pg_type, path);
                 const claim = try std.ascii.allocLowerString(self.arena, text);
                 if (!schema.metadata.validSessionClaimName(claim)) return null;
                 var bound: ObjectMap = .empty;
@@ -1754,6 +1754,33 @@ const Converter = struct {
             },
             else => return null,
         }
+    }
+
+    /// v2 reads a string literal as its column's type, so `"true"` filters a
+    /// boolean and `"7"` an integer; native filters take typed values.
+    fn typedLiteral(self: *Converter, value: Value, pg_type: ?[]const u8, path: []const u8) Allocator.Error!Value {
+        const kind = pg_type orelse return value;
+        const text = value.string;
+        if (std.mem.eql(u8, kind, "boolean")) {
+            const truth = std.mem.eql(u8, text, "true");
+            if (!truth and !std.mem.eql(u8, text, "false")) return value;
+            try self.mark(path, .converted, "a string literal on a boolean column is read as a boolean");
+            return .{ .bool = truth };
+        }
+        if (std.mem.eql(u8, kind, "smallint") or std.mem.eql(u8, kind, "integer") or std.mem.eql(u8, kind, "bigint")) {
+            const number = std.fmt.parseInt(i64, text, 10) catch return value;
+            try self.mark(path, .converted, "a string literal on an integer column is read as a number");
+            return .{ .integer = number };
+        }
+        return value;
+    }
+
+    fn columnType(self: *Converter, table: *const Table, column: []const u8) ?[]const u8 {
+        for (self.catalog.columns) |row| {
+            if (std.mem.eql(u8, row.schema_name, table.schema_name) and std.mem.eql(u8, row.table_name, table.name) and
+                std.mem.eql(u8, row.column_name, column)) return row.pg_type;
+        }
+        return null;
     }
 
     /// Explicit, existing columns. v2's `*` would grant columns added later.
@@ -1796,7 +1823,7 @@ const Converter = struct {
             return null;
         }
         for (value.object.keys(), value.object.values()) |column, preset| {
-            const operand = try self.operandOf(preset) orelse {
+            const operand = try self.operandOf(preset, self.columnType(&self.tables.items[index], column), path) orelse {
                 try self.mark(path, .blocked, "unsupported preset value");
                 return null;
             };

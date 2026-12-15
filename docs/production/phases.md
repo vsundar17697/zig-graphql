@@ -61,7 +61,7 @@ Compile Hasura projects into immutable, reviewable revisions.
 | G2.03 | Verified | Reproducible bundles | Same inputs yield identical role SDL, policy and bundle hashes across hosts. | Map order, local OIDs, secret rotation, ordered mutations. |
 | G2.04 | Verified | Revision activation | Stale apply conflicts. Invalid candidate leaves prior generation active. Bound old generations. | Concurrent publishers, slow reader, revoked role, drift. |
 | G2.05 | Verified | Agent CLI · C3 | Describe, plan, test, apply, export and revert by revision. JSON diagnostics identify changed paths. | Repeated apply, stale page token, restricted caller. |
-| G2.06 | Planned | Todo migration | Converted signed CRUD matches source effects for two users. New columns stay hidden until granted. | Owner spoof, empty filter, changed default, trigger rewrite. |
+| G2.06 | Verified | Todo migration | Converted signed CRUD matches source effects for two users. New columns stay hidden until granted. | Owner spoof, empty filter, changed default, trigger rewrite. |
 | G2.07 | Verified | Editable feature source | Scaffold an app, add a feature, edit it and upgrade the pinned engine without overwrites. | Reinstall, dirty files, incompatible descriptor. |
 | G2.08 | Verified | Local development | One command runs migrations, seed and app with PostgreSQL. Discover and test custom operations by ID. | Fresh clone, repeat start, port conflict, stale fixture. |
 | G2.09 | Verified | Route compiler | Translate source REST bindings once. Compile native paths, verbs, inputs and results. Show route and grant diffs before activation. | Ambiguous template, reserved path, missing collection, invalid coercion. |

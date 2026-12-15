@@ -133,7 +133,9 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 - Object and array relationships, from foreign keys or manual mappings.
 - Select permissions: listed columns, row filters, limits, aggregations.
 - Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
-  `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables.
+  `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables. A string
+  literal on a boolean or integer column is read as that type, as v2 reads it
+  (Hasura's Todo tutorial filters `is_public` with `"true"`); the report says so.
 - Insert, update and delete permissions with column presets. An insert or
   update check becomes a written-row check when the select filter admits every
   row, or the check is that filter `_and` something more.

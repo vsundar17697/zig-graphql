@@ -116,6 +116,22 @@ test "an owner-scoped project converts, with every path accounted for" {
     try std.testing.expectEqualStrings("x-hasura-user-id", todo.predicate.?.object.get("user_id").?.object.get("_eq").?.object.get("session").?.string);
 }
 
+test "a string literal is read as its column's type, as v2 reads it" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const select = "{\"_or\":[{\"done\":{\"_eq\":\"true\"}},{\"user_id\":{\"_in\":[\"7\",\"8\"]}}]}";
+    const report = try convertText(arena, try (Parts{ .select = select }).text(arena));
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    const metadata = try schema.metadata.parse(arena, report.metadata.?);
+    const terms = metadata.roles[0].select[1].predicate.?.object.get("_or").?.array.items;
+    try std.testing.expectEqual(true, terms[0].object.get("done").?.object.get("_eq").?.bool);
+    try std.testing.expectEqual(@as(i64, 7), terms[1].object.get("user_id").?.object.get("_in").?.array.items[0].integer);
+    // Text that is not the column's type stays text, and the engine refuses it.
+    const other = try convertText(arena, try (Parts{ .select = "{\"done\":{\"_eq\":\"maybe\"}}" }).text(arena));
+    try std.testing.expect(other.blocked() == 1);
+}
+
 test "anything the native grant cannot express exactly blocks the whole import" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

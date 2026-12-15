@@ -1095,7 +1095,7 @@ const project = {
     },
     {
      "id": "G2.06",
-     "state": "Planned",
+     "state": "Verified",
      "name": "Todo migration",
      "test": "Converted signed CRUD matches source effects for two users. New columns stay hidden until granted.",
      "edge": "Owner spoof, empty filter, changed default, trigger rewrite."
@@ -2678,6 +2678,14 @@ const project = {
    "lesson": "The first pass of each scenario was wrong about the applications, not the engine: UW Flow rejects a spoofed review owner by returning no rows rather than an error, caps ratings at 4 and requires 60-character hashes, and its migration down and up first changed search results until the views were refreshed. The corpus now records what v2 does. A comparison that cannot fail proves nothing, so editing a saved row was shown to fail the run.",
    "link": "../../test/corpus/pilots.py",
    "id": "G0.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Verified",
+   "finding": "G2.06: `test/corpus/todo_migration.py` converts the Todo pilot's metadata with its own operations (`pg-gql convert`, database isolation) and runs the saved scenario against the served project as two signed users: 13 answers equal v2's (timestamps aside, with the same rows after each write), 6 refusals match (anonymous, hidden password, spoofed owner, wrong role, expired and tampered tokens), and the rows left equal v2's. A column added later (`pinned`) is hidden from the role, a changed default and a rewriting trigger show in the result and the row, and an empty select filter on `users` returns every user. The importer first refused the project: Hasura's tutorial filters boolean `is_public` with the string `\"true\"`, which v2 reads as a boolean.",
+   "lesson": "The converter now reads a string literal as its column's type (boolean, integer) and says so in the report; before, the engine rejected the whole project with `InvalidGrant` and no path. The convert report also stops on the two subscription documents, as scoped: the project converts only with them left out. `zig build test` prints a stderr warning (`endpoint \"b\" was refused`, from a test of refused endpoints) on every rerun as \"failed command\" while the step passes and exits 0; it is output, not a failure.",
+   "link": "../../test/corpus/todo_migration.py",
+   "id": "G2.06"
   }
  ],
  "reference": [

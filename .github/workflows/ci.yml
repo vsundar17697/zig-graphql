@@ -163,6 +163,7 @@ jobs:
           fetch hasura/learn-graphql learn-graphql da7eeb06af650ff47f525d8d68f1e1f17cf23298
           fetch UWFlow/uwflow uwflow fa9f11d1ea3a1af49f2902e188dd76f3fbaee0ce
       - run: python3 test/corpus/pilots.py --sources zig-out/pilots
+      - run: python3 test/corpus/todo_migration.py --sources zig-out/pilots
 
       - run: python3 test/import/import_e2e.py
 
