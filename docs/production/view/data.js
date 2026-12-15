@@ -2846,6 +2846,14 @@ const project = {
    "lesson": "Name order stands in for v2's numeric order only at one width, so versions are padded.",
    "link": "../../test/cli/migrations_e2e.py",
    "id": "G3.12"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C6: `retention_hours` removes a trigger's delivered and failed events once old; `delivery_e2e.py` sees an aged delivered event removed while pending ones and other triggers' stay (failed before). v2's `cleanup_config`, which blocked a conversion unless paused, becomes it.",
+   "lesson": "Retention is upkeep rather than a scheduled job, so it needs no scheduler. It runs in the delivery worker, over the placements that server serves.",
+   "link": "../../test/event/delivery_e2e.py",
+   "id": "G5.05"
   }
  ],
  "reference": [

@@ -1126,7 +1126,10 @@ instance sends only the events of the tenant the database places with it, and
 every call it makes names that tenant in `x-pggql-tenant`
 ([0023](decisions/0023-effects-keep-their-tenant.md)).
 
-Nothing removes events by itself. Call `prune` from your scheduler, and watch
+A trigger's `retention_hours` removes its delivered and failed events once they
+are that old; pending ones stay. The server looks every
+`PG_GQL_EVENT_CLEANUP_SECONDS` (60). Without it, call `prune` from your
+scheduler. Either way, watch
 the backlog: a trigger with no `url` only grows.
 
 ## Remote schemas

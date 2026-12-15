@@ -73,13 +73,13 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",             "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",   "CONSOLE_ORIGIN",     "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",       "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                  "DB_PASSFILE",         "SYNC_SECONDS",       "DB_IDLE_SECONDS",  "CONNECTIONS_PATH",   "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM",    "OPERATOR_GROUP_SCOPES",     "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
-        "OPERATOR_JWT_HS256_KEY",   "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",                  "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
-        "DB_USER",                  "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
-        "JWT_ALLOWED_SKEW_SECONDS", "JWT_AUDIENCE",        "JWT_CLAIMS",         "JWT_HEADER",       "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "JWT_PROVIDERS",              "LISTEN_HOST",
-        "LISTEN_PORT",              "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES", "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "TRACE_SAMPLE",             "POOL_SIZE",                 "POOL_WAIT_MS",               "RECEIPT_TTL_SECONDS",
-        "REQUEST_TIMEOUT_MS",       "SCHEMA_FILE",         "TELEMETRY_QUEUE",    "TENANCY_PATH",     "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",               "ADMIN_SECRETS",            "AUTH_HOOK",           "AUTH_HOOK_MODE",     "CONSOLE_ORIGIN",        "CONTRACT",           "CURSOR_KEYS",               "CURSOR_TTL_SECONDS",               "CORS_ORIGINS",             "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                    "DB_PASSFILE",              "SYNC_SECONDS",        "DB_IDLE_SECONDS",    "EVENT_CLEANUP_SECONDS", "CONNECTIONS_PATH",   "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM",    "OPERATOR_GROUP_SCOPES",      "OPERATOR_JWKS_URL",
+        "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY",   "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",          "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",                  "DB_SSLMODE",                 "DB_SSLROOTCERT",
+        "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                  "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",      "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
+        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_ALLOWED_SKEW_SECONDS", "JWT_AUDIENCE",        "JWT_CLAIMS",         "JWT_HEADER",            "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "JWT_PROVIDERS",
+        "LISTEN_HOST",                "LISTEN_PORT",              "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",      "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "TRACE_SAMPLE",             "POOL_SIZE",                  "POOL_WAIT_MS",
+        "RECEIPT_TTL_SECONDS",        "REQUEST_TIMEOUT_MS",       "SCHEMA_FILE",         "TELEMETRY_QUEUE",    "TENANCY_PATH",          "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -245,6 +245,7 @@ pub const Server = struct {
     /// The key sets of the token providers, each refreshed by its own thread.
     jwks: std.ArrayListUnmanaged(*@import("jwt.zig").jwks.Store) = .empty,
     jwks_refresh_seconds: u32 = 60,
+    event_cleanup_seconds: u32 = 60,
     refreshing: std.ArrayListUnmanaged(std.Thread) = .empty,
     /// Seconds between looks for a revision another replica published; zero
     /// where each replica is activated on its own.
@@ -329,6 +330,7 @@ pub const Server = struct {
         const anonymous_role_name = app.get("PG_GQL_UNAUTHORIZED_ROLE");
         if (anonymous_role_name != null and admin_secret == null) return error.AnonymousRoleRequiresAdminSecret;
 
+        self.event_cleanup_seconds = try app.positive(u32, "PG_GQL_EVENT_CLEANUP_SECONDS", 60);
         const jwt = try self.openProviders(app, a);
         if (jwt.len != 0 and admin_secret == null) return error.JwtRequiresAdminSecret;
         if (try operatorConfig(app)) |wanted| {
@@ -1255,6 +1257,7 @@ fn eventWorker(self: *Server) void {
         .environment = self.context.environment,
         .epoch = if (self.has_tenancy) self.tenancy.epoch else 0,
         .stopping = &self.stopping,
+        .cleanup_ms = @as(i64, self.event_cleanup_seconds) * std.time.ms_per_s,
     };
     worker.run(threaded.io());
 }

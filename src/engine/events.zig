@@ -278,6 +278,7 @@ pub fn published(arena: Allocator, model: *const schema.SchemaModel, declaration
 
 /// Refuses settings no delivery could follow.
 fn checkDelivery(arena: Allocator, declared: Declaration) Error!void {
+    if (declared.retention_hours) |hours| if (hours == 0) return error.InvalidEventTrigger;
     if (declared.retries > 100 or declared.retry_interval_seconds > 86_400 or
         declared.timeout_seconds == 0 or declared.timeout_seconds > 3_600) return error.InvalidEventTrigger;
     const url = declared.url orelse {

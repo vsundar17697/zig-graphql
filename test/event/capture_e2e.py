@@ -231,6 +231,7 @@ def main():
                        trigger(update={"columns": ["secret_note"]}), trigger(insert={"payload": ["nothing"]}),
                        dict(trigger(insert={}), name="no spaces"), dict(trigger(insert={}), name="x" * 43),
                        dict(trigger(insert={}), name="-leading"),
+                       dict(trigger(insert={}), retention_hours=0),
                        dict(trigger(insert={}), table="nothing")):
             cli("event-triggers", metadata("broken.json", broken), catalog, migrations, "0009_broken", fails="InvalidEventTrigger")
         assert not (migrations / "0009_broken.sql").exists()

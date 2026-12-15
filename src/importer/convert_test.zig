@@ -781,6 +781,15 @@ test "an event trigger converts whole, or stops the import" {
     try std.testing.expectEqual(@as(u32, 15), trigger.retry_interval_seconds);
     try std.testing.expectEqual(@as(u32, 20), trigger.timeout_seconds);
     try std.testing.expect(trigger.insert.?.columns == null and trigger.insert.?.payload == null);
+    // Paused cleanup keeps everything, as here.
+    try std.testing.expect(trigger.retention_hours == null);
+    for ([_]struct { []const u8, u32 }{
+        .{ "{\"schedule\":\"0 0 * * *\",\"batch_size\":100,\"clear_older_than\":24,\"timeout\":60,\"clean_invocation_logs\":false}", 24 },
+        .{ "{\"schedule\":\"0 0 * * *\"}", 168 },
+    }) |case| {
+        const cleaned = try run.report(arena, try std.mem.replaceOwned(u8, arena, whole, "{\"paused\":true}", case[0]));
+        try std.testing.expectEqual(@as(?u32, case[1]), (try schema.metadata.parse(arena, cleaned.metadata.?)).event_triggers[0].retention_hours);
+    }
     // A renamed column is named as it is published.
     try std.testing.expectEqualStrings("key", trigger.update.?.columns.?[0]);
     try std.testing.expectEqualStrings("key", trigger.delete.?.payload.?[0]);
@@ -789,7 +798,7 @@ test "an event trigger converts whole, or stops the import" {
         .{ "https://hooks.internal/account", "{{BASE}}/account", ".webhook" },
         .{ "https://hooks.internal/account", "http://elsewhere/account", ".webhook" },
         .{ "\"webhook\":", "\"webhook_from_env\":", ".webhook_from_env" },
-        .{ "\"paused\":true", "\"clear_older_than\":24", ".cleanup_config" },
+        .{ "\"paused\":true", "\"clear_older_than\":0", ".cleanup_config" },
         .{ "\"account_changed\"", "\"account changed\"", ".name" },
         .{ "\"num_retries\":3", "\"num_retries\":1000", ".num_retries" },
         .{ "\"columns\":[\"id\"]", "\"columns\":7", ".columns" },

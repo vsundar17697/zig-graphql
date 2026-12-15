@@ -235,6 +235,9 @@ pub const EventTrigger = struct {
     timeout_seconds: u32 = 60,
     /// The operator may send it a payload of its own.
     manual: bool = false,
+    /// Delivered and failed events older than this are removed. Absent keeps
+    /// them until they are pruned.
+    retention_hours: ?u32 = null,
 
     pub const Operation = struct {
         /// Of an update: fire only when one of these changes. Absent is any.

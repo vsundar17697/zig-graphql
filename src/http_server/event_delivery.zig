@@ -21,6 +21,8 @@ const poll_ms = 500;
 const busy_ms = 10;
 /// How often lapsed leases are looked for.
 const sweep_ms = 1_000;
+/// Events of one trigger removed in one statement.
+const cleanup_batch = 1_000;
 const grace_ms = 10_000;
 /// A lease outlasts the call's timeout by this.
 const lease_margin = 10;
@@ -43,6 +45,9 @@ pub const Worker = struct {
     /// Where the next pass starts.
     turn: usize = 0,
     swept: i64 = 0,
+    /// How often events past their retention are removed.
+    cleanup_ms: i64,
+    cleaned: i64 = 0,
     /// What each trigger has in flight, by name. Only `poll` adds to the map.
     busy: std.StringHashMapUnmanaged(*std.atomic.Value(u32)) = .empty,
 
@@ -58,6 +63,7 @@ pub const Worker = struct {
                 if (self.failures % (60_000 / poll_ms) == 0) std.log.warn("events not delivered: {t}", .{err});
                 self.failures +%= 1;
             }
+            self.clean(io) catch |err| std.log.warn("old events not removed: {t}", .{err});
             io.sleep(.fromMilliseconds(if (claimed == 0) poll_ms else busy_ms), .awake) catch break;
         }
         var waited: u32 = 0;
@@ -85,6 +91,36 @@ pub const Worker = struct {
         made.* = .init(0);
         try self.busy.put(self.allocator, name, made);
         return made;
+    }
+
+    /// Removes delivered and failed events past their trigger's retention.
+    fn clean(self: *Worker, io: std.Io) !void {
+        const now = pg_gql.pg_wire.monotonicMs();
+        if (now - self.cleaned < self.cleanup_ms) return;
+        self.cleaned = now;
+        const generation = self.revisions.pin(io);
+        defer self.revisions.unpin(io, generation);
+        for (generation.project.subscriptions) |*subscription| {
+            const declared = &subscription.declared;
+            const hours = declared.retention_hours orelse continue;
+            var scratch: std.heap.ArenaAllocator = .init(self.allocator);
+            defer scratch.deinit();
+            var lease = try self.pool.acquire(io);
+            defer lease.release(io);
+            lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
+            const removed = try store.prune(scratch.allocator(), lease.conn, .{
+                .schemas = "[]",
+                .tenant = self.environment.tenant,
+                .epoch = self.epoch,
+            }, .{
+                .older_than_seconds = @as(u64, hours) * 3600,
+                .statuses = "[\"delivered\",\"error\"]",
+                .trigger = declared.name,
+                .limit = cleanup_batch,
+            });
+            // More than a batch is waiting: come straight back.
+            if (removed == cleanup_batch) self.cleaned = 0;
+        }
     }
 
     /// How many events it took.

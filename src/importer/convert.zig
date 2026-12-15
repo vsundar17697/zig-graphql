@@ -547,13 +547,24 @@ const Converter = struct {
             }
             try retry.finish();
         }
-        if (try object.take("cleanup_config")) |given| {
-            const off = isEmpty(given) or (given == .object and isTrue(given.object.get("paused")));
-            try object.mark("cleanup_config", if (off) .ignored else .blocked, if (off)
-                "off"
-            else
-                "retention is not scheduled here: call POST /events/prune from your scheduler, then remove this");
-        }
+        if (try object.take("cleanup_config")) |given| if (given == .null or (given == .object and given.object.count() == 0)) {
+            try object.mark("cleanup_config", .ignored, "empty");
+        } else {
+            const at = try object.at("cleanup_config");
+            var cleanup = try self.fields(given, at) orelse return;
+            if (isTrue(try cleanup.take("paused"))) {
+                try self.mark(at, .ignored, "paused");
+            } else {
+                const hours = try cleanup.take("clear_older_than") orelse Value{ .integer = 168 };
+                // How v2 schedules its run has no counterpart: events go as they age.
+                for ([_][]const u8{ "schedule", "batch_size", "timeout", "clean_invocation_logs" }) |setting| _ = try cleanup.take(setting);
+                try cleanup.finish();
+                if (hours == .integer and hours.integer >= 1 and hours.integer <= 87_600) {
+                    out.retention_hours = @intCast(hours.integer);
+                    try self.mark(at, .converted, "removed as they age rather than on a schedule; their attempts go too");
+                } else try self.mark(at, .blocked, "clear_older_than is 1 to 87600 hours");
+            }
+        };
         try object.ignore("comment", "comments are not published");
         try object.finish();
         try self.event_triggers.append(self.arena, out);

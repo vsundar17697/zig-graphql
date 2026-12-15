@@ -310,6 +310,22 @@ def main():
         assert total() == {}
         stop(process)
 
+        # `retention_hours` removes what is finished and older, and nothing else.
+        retained = directory / "retained.json"
+        retained.write_text(json.dumps({"version": 1, "tables": ["todo"], "event_triggers": [
+            dict(t, retention_hours=2) if t["name"] in ("quick", "kept") else t for t in triggers]}))
+        clear()
+        process, operator = serving(dict(environment, PG_GQL_EVENT_CLEANUP_SECONDS="1"), retained)
+        insert(2)
+        replay.wait(lambda: events("quick") == events("slow") == ["delivered"] * 2, "delivered")
+        psql("UPDATE pggql_control.event SET created_at = now() - interval '3 hours' WHERE sequence IN "
+             "(SELECT min(sequence) FROM pggql_control.event GROUP BY trigger_name)")
+        replay.wait(lambda: events("quick") == ["delivered"], "the old delivered event removed")
+        time.sleep(2.5)
+        # A pending event is never removed, however old, nor another trigger's.
+        assert events("quick") == ["delivered"] and events("kept") == ["pending"] * 2 and events("slow") == ["delivered"] * 2
+        stop(process)
+
         # Tenants sharing a database: each instance sends, shows and replays
         # only its own schema's events.
         clear()
