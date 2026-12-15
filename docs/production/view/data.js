@@ -2686,6 +2686,14 @@ const project = {
    "lesson": "The converter now reads a string literal as its column's type (boolean, integer) and says so in the report; before, the engine rejected the whole project with `InvalidGrant` and no path. The convert report also stops on the two subscription documents, as scoped: the project converts only with them left out. `zig build test` prints a stderr warning (`endpoint \"b\" was refused`, from a test of refused endpoints) on every rerun as \"failed command\" while the step passes and exits 0; it is output, not a failure.",
    "link": "../../test/corpus/todo_migration.py",
    "id": "G2.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G2 exit rehearsal on the Todo pilot (`todo_migration.py`): importing the metadata twice writes identical bytes and one bundle digest; converting twice gives identical project, tenancy and report files, unchanged by a column added later; a served project upgrades by revision (a granted column then answers), a writer holding the old revision is refused (`RevisionConflict`), and reverting restores the old bundle, which answers as before and refuses the column.",
+   "lesson": "G2 stays Planned: its dependency G1 is not closed, and G0.04, G0.05, G0.08 and G0.09 are open.",
+   "link": "../../test/corpus/todo_migration.py",
+   "id": "G2.06"
   }
  ],
  "reference": [

@@ -164,6 +164,9 @@ pub fn build(allocator: std.mem.Allocator, rows: IntrospectionRows) Error!model.
     return buildTracked(allocator, rows, .{});
 }
 
+/// A relationship the metadata declares, which no derived one may take the name of.
+pub const DeclaredRelationship = struct { collection: []const u8, name: []const u8 };
+
 pub const Tracking = struct {
     /// Bare names address public tables. Use schema.table for other schemas.
     /// Null exposes the supplied catalog scope. Live discovery defaults to public.
@@ -177,6 +180,8 @@ pub const Tracking = struct {
     computed_fields: []const model.TrackedComputedField = &.{},
     logical_models: []const model.LogicalModel = &.{},
     native_queries: []const model.NativeQuery = &.{},
+    /// A foreign key whose short name a declaration holds takes its qualified name.
+    declared_relationships: []const DeclaredRelationship = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
 };
 
@@ -640,7 +645,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     }
     const grouped = try groupForeignKeys(allocator, exposed_keys.items);
     const pending = try buildPendingRelationships(allocator, grouped);
-    try addRelationships(allocator, &schema, pending);
+    try addRelationships(allocator, &schema, pending, tracking.declared_relationships);
 
     for (tracking.enum_tables) |entry| try applyEnumTable(allocator, &schema, rows, entry);
     for (tracking.functions) |tracked| try applyFunction(allocator, &schema, rows, tracked);
@@ -799,7 +804,7 @@ fn buildPendingRelationships(allocator: std.mem.Allocator, grouped: []const Grou
 /// direction), is a hard `Error.DuplicateRelationshipName` -- silently
 /// overwriting or dropping a relationship would be worse than refusing to
 /// introspect.
-fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pending: []const PendingRelationship) Error!void {
+fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pending: []const PendingRelationship, declared: []const DeclaredRelationship) Error!void {
     var by_collection: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(*const PendingRelationship)) = .{};
     for (pending) |*p| {
         const gop = try by_collection.getOrPut(allocator, p.from_collection);
@@ -822,7 +827,9 @@ fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pe
 
         for (entry.value_ptr.items) |p| {
             var name = p.preferred_name;
-            if ((object_type != null and object_type.?.fields.contains(name)) or wanted.get(name).? > 1) {
+            if ((object_type != null and object_type.?.fields.contains(name)) or wanted.get(name).? > 1 or
+                declaredHere(declared, collection_name, name))
+            {
                 name = p.qualified_name orelse return Error.DuplicateRelationshipName;
             }
             if ((object_type != null and object_type.?.fields.contains(name)) or chosen_names.contains(name))
@@ -835,6 +842,11 @@ fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pe
             try gop.value_ptr.put(allocator, name, p.relationship);
         }
     }
+}
+
+fn declaredHere(declared: []const DeclaredRelationship, collection: []const u8, name: []const u8) bool {
+    for (declared) |item| if (std.mem.eql(u8, item.collection, collection) and std.mem.eql(u8, item.name, name)) return true;
+    return false;
 }
 
 test "build populates the fixed scalar type registry" {
@@ -1102,6 +1114,36 @@ test "a relationship name colliding with a column name falls back to the qualifi
     const album_relationships = schema.relationships.get("album").?;
     try std.testing.expect(!album_relationships.contains("artist")); // claimed by the column
     try std.testing.expect(album_relationships.contains("artist_by_artist_id"));
+}
+
+test "a declared relationship holds its name, and the foreign key's takes the qualified form" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const rows: IntrospectionRows = .{
+        .tables = &.{
+            .{ .schema_name = "public", .table_name = "artist" },
+            .{ .schema_name = "public", .table_name = "album" },
+        },
+        .columns = &.{
+            .{ .table_name = "artist", .column_name = "artist_id", .pg_type = "integer", .nullable = false },
+            .{ .table_name = "album", .column_name = "artist_id", .pg_type = "integer", .nullable = false },
+        },
+        .foreign_keys = &.{
+            .{ .constraint_name = "album_artist_id_fkey", .table_name = "album", .column_name = "artist_id", .foreign_table_name = "artist", .foreign_column_name = "artist_id" },
+        },
+    };
+    const open = try buildTracked(allocator, rows, .{});
+    try std.testing.expect(open.relationships.get("album").?.contains("artist"));
+
+    const held = try buildTracked(allocator, rows, .{ .declared_relationships = &.{.{ .collection = "album", .name = "artist" }} });
+    const album = held.relationships.get("album").?;
+    try std.testing.expect(!album.contains("artist"));
+    try std.testing.expect(album.contains("artist_by_artist_id"));
+    // Only the declaring collection loses the short name.
+    const elsewhere = try buildTracked(allocator, rows, .{ .declared_relationships = &.{.{ .collection = "artist", .name = "artist" }} });
+    try std.testing.expect(elsewhere.relationships.get("album").?.contains("artist"));
 }
 
 test "build rejects an unrecognized Postgres type" {

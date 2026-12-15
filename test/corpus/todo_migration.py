@@ -108,9 +108,9 @@ def main():
                                     PG_GQL_EXPORT_SCHEMA_FILE=str(path)))
             return path
 
-        def cli(*args, expect=0):
+        def cli(*args, expect=0, secret=None):
             done = subprocess.run([str(BIN / "pg-gql"), *map(str, args)], capture_output=True, text=True, timeout=120,
-                                  env=dict(clean, PGPASSWORD=password))
+                                  env=dict(clean, PGPASSWORD=password, **({"PG_GQL_ADMIN_SECRET": secret} if secret else {})))
             assert done.returncode == expect, (args, done.returncode, done.stdout[-3000:], done.stderr[-1500:])
             return json.loads(done.stdout)
 
@@ -144,13 +144,14 @@ def main():
             {"issuer": ISSUER, "subject": who, "tenant": "main", "roles": ["user"]} for who in ("user-alice", "user-bob")])
         tenancy = write("tenancy.json", manifest)
 
-        def serve():
+        def serve(metadata=None, management=None):
             listen = free_port()
             with (directory / "server.log").open("w") as sink:
                 process = subprocess.Popen(
                     [str(BIN / "pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink,
-                    env=dict(base, PG_GQL_LISTEN_PORT=listen, PG_GQL_METADATA_FILE=str(converted / "project/metadata.json"),
-                             PG_GQL_TENANCY_PATH=str(tenancy)))
+                    env=dict(base, PG_GQL_LISTEN_PORT=listen, PG_GQL_TENANCY_PATH=str(tenancy),
+                             PG_GQL_METADATA_FILE=str(metadata or converted / "project/metadata.json"),
+                             **({"PG_GQL_MANAGEMENT_PORT": management} if management else {})))
             scope.callback(process.wait, timeout=10)
             scope.callback(process.terminate)
             url = "http://127.0.0.1:" + listen
@@ -247,8 +248,56 @@ def main():
         spoof = ask("mutation { insert_todos(objects: {title: \"x\", user_id: \"user-alice\"}) { affected_rows } }", None, "bob")
         assert "errors" in spoof["body"], spoof
 
+        # Rehearsal: the same import twice has one digest, a stale upgrade is refused, and the
+        # revision it replaced comes back whole.
+        process.terminate()
+        process.wait(timeout=10)
+        later = catalog_now("catalog-later.json")
+        once, twice = (cli("import", write("v2.json", source), later, directory / name) for name in ("once.json", "twice.json"))
+        assert (directory / "once.json").read_bytes() == (directory / "twice.json").read_bytes() and once == twice
+        digests = {cli("bundle", directory / name, later)["bundle"] for name in ("once.json", "twice.json")}
+        assert len(digests) == 1, digests
+        # Converting the same inputs twice gives the same project, byte for byte.
+        projects = []
+        for name in ("again-a", "again-b"):
+            projects.append((cli("convert", write("v2.json", source), later, directory / name, "--project", "todo",
+                                 "--isolation", "database", "--clients", clients), directory / name))
+        assert projects[0][0]["semantic_hash"] == projects[1][0]["semantic_hash"], "converting twice changed the hash"
+        for part in ("project/metadata.json", "project/tenancy.json", "report.json"):
+            assert (projects[0][1] / part).read_bytes() == (projects[1][1] / part).read_bytes(), part
+        assert (projects[0][1] / "project/metadata.json").read_bytes() == (converted / "project/metadata.json").read_bytes(), \
+            "a column added later changed the converted metadata"
+
+        served = directory / "served.json"
+        served.write_bytes((converted / "project/metadata.json").read_bytes())
+        management = free_port()
+        process, url = serve(served, management)
+        control = "http://127.0.0.1:" + management
+        started = cli("status", control, secret=base["PG_GQL_ADMIN_SECRET"])
+        assert started["drift"] == "none" and started["revision"] in digests, (started, digests)
+        mine = ask("{ todos(order_by: {id: asc}) { id title is_public } }", None, "alice")["body"]
+        candidate = json.loads(served.read_text())
+        user = next(r for r in candidate["roles"] if r["name"] == "user")
+        grant = next(g for g in user["select"] if g["collection"] == "todos")
+        grant["columns"] = grant["columns"] + ["pinned"]
+        upgraded = cli("apply", control, write("upgrade.json", candidate), "--expect", started["revision"],
+                       secret=base["PG_GQL_ADMIN_SECRET"])
+        assert upgraded["previous"] == started["revision"] and upgraded["revision"] != started["revision"], upgraded
+        pinned = ask("{ todos(order_by: {id: asc}) { id pinned } }", None, "alice")["body"]
+        assert "errors" not in pinned and all(t["pinned"] is False for t in pinned["data"]["todos"]), pinned
+        # Someone else upgraded first: a writer still holding the old revision is refused.
+        stale = cli("apply", control, converted / "project/metadata.json", "--expect", started["revision"], expect=2,
+                    secret=base["PG_GQL_ADMIN_SECRET"])
+        assert stale["error"] == "RevisionConflict", stale
+        assert cli("export", control, started["revision"], secret=base["PG_GQL_ADMIN_SECRET"]) == json.loads(
+            (converted / "project/metadata.json").read_text())
+        restored = cli("revert", control, started["revision"], "--expect", upgraded["revision"], secret=base["PG_GQL_ADMIN_SECRET"])
+        assert restored["revision"] == started["revision"], restored
+        assert ask("{ todos(order_by: {id: asc}) { id title is_public } }", None, "alice")["body"] == mine
+        assert "errors" in ask("{ todos { pinned } }", None, "alice")["body"], "the old bundle must not serve the new column"
+
     print(f"todo migration passed: {compared} answers equal v2's, {refusals} refusals, final rows equal, "
-          f"later columns hidden, default and trigger honoured")
+          f"later columns hidden, default and trigger honoured, import twice one digest, stale upgrade refused, old bundle restored")
 
 
 if __name__ == "__main__":

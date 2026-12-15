@@ -132,6 +132,30 @@ test "a string literal is read as its column's type, as v2 reads it" {
     try std.testing.expect(other.blocked() == 1);
 }
 
+test "a relationship that differs from the foreign key's of the same name is the API's" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const own = "\"object_relationships\":[{\"name\":\"user\",\"using\":{\"foreign_key_constraint_on\":\"user_id\"}}]";
+    const other = "\"object_relationships\":[{\"name\":\"user\",\"using\":{\"manual_configuration\":{\"remote_table\":{\"schema\":\"public\",\"name\":\"account\"},\"column_mapping\":{\"title\":\"name\"}}}}]";
+    const text = try (Parts{}).text(arena);
+    try std.testing.expect(std.mem.indexOf(u8, text, own) != null);
+
+    // The same relationship is the foreign key's, and is not declared again.
+    const same = try convertText(arena, text);
+    try std.testing.expectEqual(@as(usize, 0), same.blocked());
+    try std.testing.expectEqual(@as(usize, 1), (try schema.metadata.parse(arena, same.metadata.?)).relationships.len);
+
+    const changed = try convertText(arena, try std.mem.replaceOwned(u8, arena, text, own, other));
+    for (changed.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    try std.testing.expectEqual(@as(usize, 0), changed.blocked());
+    const metadata = try schema.metadata.parse(arena, changed.metadata.?);
+    try std.testing.expectEqual(@as(usize, 2), metadata.relationships.len);
+    var declared_user = false;
+    for (metadata.relationships) |item| declared_user = declared_user or (std.mem.eql(u8, item.source, "todo") and std.mem.eql(u8, item.name, "user"));
+    try std.testing.expect(declared_user);
+}
+
 test "anything the native grant cannot express exactly blocks the whole import" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -140,7 +140,12 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     for (tracked orelse &.{}) |table| {
         if (std.mem.startsWith(u8, table, isolation.control_schema ++ ".")) return error.ReservedSchema;
     }
+    const reserved = try arena.alloc(schema.DeclaredRelationship, if (metadata) |config| config.relationships.len else 0);
+    if (metadata) |config| for (config.relationships, reserved) |declaration, *out| {
+        out.* = .{ .collection = declaration.source, .name = declaration.name };
+    };
     var model = try schema.buildTrackedSchemaModel(arena, rows, .{
+        .declared_relationships = reserved,
         .tables = if (metadata) |config| config.tables else tables,
         .collection_names = if (metadata) |config| config.collection_names else .{},
         .column_names = if (metadata) |config| config.column_names else .{},

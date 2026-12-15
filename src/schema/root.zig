@@ -47,6 +47,7 @@ pub const collectionName = introspect.collectionName;
 pub const findCollection = introspect.findCollection;
 pub const buildTrackedSchemaModel = introspect.buildTracked;
 pub const Tracking = introspect.Tracking;
+pub const DeclaredRelationship = introspect.DeclaredRelationship;
 pub const Error = introspect.Error;
 
 pub const ProcedureKind = procedures.ProcedureKind;

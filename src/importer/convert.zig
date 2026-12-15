@@ -2245,8 +2245,9 @@ const Converter = struct {
                         const mapped = found.column_mapping.get(pair.source) orelse "";
                         same = same and std.mem.eql(u8, mapped, pair.target);
                     }
-                    if (!same) try self.mark(table.path, .blocked, try self.print("relationship {s} differs from the one derived from a foreign key", .{name}));
-                    continue;
+                    if (same) continue;
+                    // The declaration is the API's; the key's own relationship keeps its qualified name.
+                    try self.mark(table.path, .converted, try self.print("relationship {s} takes the name a foreign key would derive", .{name}));
                 }
                 try declared.append(self.arena, .{ .source = table.collection, .name = name, .target = target, .kind = relationship.kind, .columns = relationship.columns });
             }
