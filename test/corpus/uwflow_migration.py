@@ -107,9 +107,9 @@ def main():
                                 PG_GQL_TRACKED_TABLES=tracked, PG_GQL_EXPORT_FUNCTIONS=functions,
                                 PG_GQL_EXPORT_SCHEMA_FILE=str(catalog)))
 
-        def cli(*args, expect=0):
+        def cli(*args, expect=0, secret=None):
             done = subprocess.run([str(BIN / "pg-gql"), *map(str, args)], capture_output=True, text=True, timeout=300,
-                                  env=dict(clean, PGPASSWORD=password))
+                                  env=dict(clean, PGPASSWORD=password, **({"PG_GQL_ADMIN_SECRET": secret} if secret else {})))
             assert done.returncode == expect, (args, done.returncode, done.stdout[-3000:], done.stderr[-1500:])
             return json.loads(done.stdout)
 
@@ -132,17 +132,22 @@ def main():
         tenancy = write("tenancy.json", dict(declared, serves="main", members=[
             {"issuer": ISSUER, "subject": str(who["id"]), "tenant": "main", "roles": ["user"]} for who in identities.values()]))
 
-        listen = free_port()
-        with (directory / "server.log").open("w") as sink:
-            process = subprocess.Popen(
-                [str(BIN / "pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink,
-                env=dict(base, PG_GQL_LISTEN_PORT=listen, PG_GQL_TENANCY_PATH=str(tenancy),
-                         PG_GQL_METADATA_FILE=str(converted / "project/metadata.json")))
-        scope.callback(process.wait, timeout=10)
-        scope.callback(process.terminate)
-        url = "http://127.0.0.1:" + listen
-        wait(lambda: process.poll() is not None or http_ok(url + "/readyz"), "server")
-        assert process.poll() is None, (directory / "server.log").read_text()
+        def serve(metadata=None, management=None):
+            listen = free_port()
+            with (directory / "server.log").open("w") as sink:
+                running = subprocess.Popen(
+                    [str(BIN / "pg-gql-server")], stdout=subprocess.DEVNULL, stderr=sink,
+                    env=dict(base, PG_GQL_LISTEN_PORT=listen, PG_GQL_TENANCY_PATH=str(tenancy),
+                             PG_GQL_METADATA_FILE=str(metadata or converted / "project/metadata.json"),
+                             **({"PG_GQL_MANAGEMENT_PORT": management} if management else {})))
+            scope.callback(running.wait, timeout=10)
+            scope.callback(running.terminate)
+            where = "http://127.0.0.1:" + listen
+            wait(lambda: running.poll() is not None or http_ok(where + "/readyz"), "server")
+            assert running.poll() is None, (directory / "server.log").read_text()
+            return running, where
+
+        process, url = serve()
 
         def ask(text, variables, who, role=None, **how):
             headers = {}
@@ -232,6 +237,59 @@ def main():
                        {"x-hasura-tenant-id": "other", "x-hasura-user-id": "1"})
         assert "data" not in hostile["body"], hostile
 
+        def answers(names):
+            out = {}
+            for name in names:
+                step = next(x for x in scenario["steps"] if x["id"] == name)
+                text = (converted / "clients" / f"{step['op']}.graphql").read_text() if "op" in step else step["query"]
+                out[name] = ask(text, step.get("variables"), step.get("as"), step.get("role"))["body"]
+            return out
+
+        # The pilot's last migration rolled down and up over the populated database, and the server
+        # restarted on it, answers what it answered before.
+        roundtrip = scenario["roundtrip"]
+        item = next(p for p in (project / "migrations/default").iterdir() if roundtrip["migration"] in p.name)
+        psql(";\n".join(roundtrip["prepare"]) + ";")
+        before = answers(roundtrip["replay"])
+        rows_before = {t: psql(sql, flags=["-t", "-A"]) for t, sql in roundtrip["rows"].items()}
+        process.terminate()
+        process.wait(timeout=10)
+        psql((item / "down.sql").read_text())
+        psql((item / "up.sql").read_text())
+        psql(";\n".join(roundtrip["prepare"]) + ";")
+        process, url = serve()
+        after = answers(roundtrip["replay"])
+        assert after == before, {n: (before[n], after[n]) for n in before if before[n] != after[n]}
+        assert {t: psql(sql, flags=["-t", "-A"]) for t, sql in roundtrip["rows"].items()} == rows_before
+
+        # An upgrade of the served project goes in by revision: a client document that names a field the
+        # new revision withdraws is refused whole, a writer holding the old revision is refused, and
+        # reverting brings the old documents back.
+        process.terminate()
+        process.wait(timeout=10)
+        served = directory / "served.json"
+        served.write_bytes((converted / "project/metadata.json").read_bytes())
+        management = free_port()
+        process, url = serve(served, management)
+        control = "http://127.0.0.1:" + management
+        started = cli("status", control, secret=operator)
+        assert started["drift"] == "none", started
+        reads = answers(["course-reviews", "course-reviews-user"])
+        assert all("errors" not in body for body in reads.values()), reads
+        candidate = json.loads(served.read_text())
+        user = next(r for r in candidate["roles"] if r["name"] == "user")
+        grant = next(g for g in user["select"] if g["collection"] == "review")
+        grant["columns"] = [c for c in grant["columns"] if c != "prof_comment"]
+        upgraded = cli("apply", control, write("upgrade.json", candidate), "--expect", started["revision"], secret=operator)
+        assert upgraded["previous"] == started["revision"] and upgraded["revision"] != started["revision"], upgraded
+        stale_client = answers(["course-reviews-user"])["course-reviews-user"]
+        assert "data" not in stale_client and stale_client["errors"][0]["extensions"]["code"] == "validation-failed", stale_client
+        lost = cli("apply", control, converted / "project/metadata.json", "--expect", started["revision"], expect=2, secret=operator)
+        assert lost["error"] == "RevisionConflict", lost
+        restored = cli("revert", control, started["revision"], "--expect", upgraded["revision"], secret=operator)
+        assert restored["revision"] == started["revision"], restored
+        assert answers(["course-reviews", "course-reviews-user"]) == reads, "the old revision answers what it did"
+
         # A tracked function that becomes volatile, or stops returning what the grants name, is refused
         # when the server starts rather than served: the pilot's own search function, changed under it.
         def starts(name):
@@ -260,7 +318,7 @@ def main():
         assert running, said[-800:]
 
     print(f"uwflow migration passed: {compared} answers equal v2's ({len(numerics)} numeric values as strings, "
-          f"a documented difference), {refusals} refusals, final rows equal")
+          f"a documented difference), {refusals} refusals, final rows equal, migration round trip and upgrade rehearsed")
 
 
 if __name__ == "__main__":

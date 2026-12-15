@@ -1348,7 +1348,7 @@ const project = {
     },
     {
      "id": "G4.06",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Client certification",
      "test": "Verify Todo ownership, CRUD and paging plus UW Flow search, reviews and upgrades with migrated clients.",
      "edge": "Hidden fields, conditional upsert, stale schema."
@@ -2702,6 +2702,22 @@ const project = {
    "lesson": "Two gaps, both fixed, were found only by a real application: a declared relationship named like a foreign key's (`review.user`) was refused, and a project with tenants refused every anonymous caller ([0032](../decisions/0032-declared-names-and-public-roles-in-a-tenant.md)). Numeric values answer as strings where v2 answers numbers (69 in this scenario), the documented difference in importing.md; G4.06 must check what UW Flow's front end does with them. Computed fields, native queries and logical models are not in UW Flow and are covered by `database_logic_e2e.py`.",
    "link": "../../test/corpus/uwflow_migration.py",
    "id": "G3.07"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4.06: both pilots' own documents, as `pg-gql convert` writes them, run against the served projects. Todo: ownership, CRUD, cursor paging, hidden password, spoofed owner and an upgrade by revision. UW Flow: search, review upsert twice (the conditional upsert), another user's review, hidden fields, its last migration rolled down and up with the same answers and rows, and an upgrade that withdraws a granted column: a document naming it is refused whole (`validation-failed`, no data), a stale writer gets `RevisionConflict`, and reverting restores the old answers.",
+   "lesson": "Partial: the front ends themselves were not run (their packages are not installed, and downloading them is not authorized). UW Flow's rating aggregates arrive as strings; reading its source shows arithmetic on them, which coerces, but no run shows it. Withdrawing a role's column is not a `BreakingChange`, as documented: that check covers `/api/v1/` as the operator sees it, not GraphQL.",
+   "link": "../../test/corpus/uwflow_migration.py",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3.14: the second 24-hour soak (started 15 Dec 11:59 IST) ended at about 14:27 with the host, which rebooted at 17:01: baseline, capacity, burst, slow clients, database outage, schema drift and restore drills passed with no failure or wrong answer, then 2.4 hours of soak at 100 req/s, resident memory 18 to 23 MB, 167 to 176 descriptors.",
+   "lesson": "Not Verified: neither attempt reached 24 h; this host stops too often to count on.",
+   "link": "performance.md",
+   "id": "G3.14"
   }
  ],
  "reference": [
