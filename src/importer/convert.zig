@@ -175,6 +175,8 @@ const Converter = struct {
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     has_allowlist: bool = false,
+    limits: schema.metadata.Limits = .{},
+    role_limits: std.StringArrayHashMapUnmanaged(schema.metadata.Limits) = .empty,
     allowed: std.ArrayListUnmanaged(schema.metadata.Allowed) = .empty,
     unintrospectable: std.ArrayListUnmanaged([]const u8) = .empty,
     blocked: usize = 0,
@@ -229,7 +231,6 @@ const Converter = struct {
             .{ "cron_triggers", "scheduled jobs are not supported" },
             .{ "action_types_sdl", "action types are not imported" },
             .{ "allow_list", "the older allow list form is not imported; export again" },
-            .{ "api_limits", "API limits are deployment settings" },
             .{ "network", "network settings are not imported" },
             .{ "metrics_config", "metrics settings are not imported" },
             .{ "backend_configs", "backend settings are not imported" },
@@ -237,6 +238,7 @@ const Converter = struct {
         }) |feature| try root.unused(feature[0], feature[1]);
         try self.rest(try root.take("query_collections"), try root.take("rest_endpoints"), try root.take("allowlist"));
         try self.introspection(try root.take("graphql_schema_introspection"));
+        try self.apiLimits(try root.take("api_limits"));
         try self.customTypes(try root.take("custom_types"));
         for (try self.items(try root.take("actions"), "actions"), 0..) |item, index|
             try self.action(item, try self.print("actions[{d}]", .{index}));
@@ -952,6 +954,76 @@ const Converter = struct {
         }
         try object.mark("disabled_for_roles", .converted, "");
         try object.finish();
+    }
+
+    /// v2's `api_limits`, each restated in `limits` or blocking.
+    fn apiLimits(self: *Converter, value: ?Value) Allocator.Error!void {
+        const given = value orelse return;
+        if (isEmpty(given)) return self.mark("api_limits", .ignored, "empty");
+        var object = try self.fields(given, "api_limits") orelse return;
+        const disabled = try object.take("disabled") orelse .null;
+        if (disabled == .bool and disabled.bool) return self.mark("api_limits", .ignored, "switched off");
+        try object.mark("disabled", .converted, "");
+        // v2 counts object levels, and `depth` the fields under them too.
+        try self.apiLimit(&object, "depth_limit", "depth", 1, "one more than v2's: the fields count as a level");
+        try self.apiLimit(&object, "time_limit", "timeout_seconds", 0, "within the server's own request time limit");
+        try self.apiLimit(&object, "batch_limit", "batch", 0, "a batch never holds more than 10");
+        try object.unused("node_limit", "v2 counts fields with a selection set and `nodes` counts every field; declare limits.nodes");
+        if (try object.take("rate_limit")) |rate_value| if (!isEmpty(rate_value)) {
+            const path = try object.at("rate_limit");
+            var rate = try self.fields(rate_value, path) orelse return;
+            if (try rate.take("global")) |entry| if (entry != .null) {
+                self.limits.requests_per_minute = try self.rateLimit(entry, path);
+            };
+            if (try rate.take("per_role")) |per_role| if (per_role != .null) {
+                if (per_role != .object) return self.mark(path, .blocked, "expected an object");
+                for (per_role.object.keys(), per_role.object.values()) |role, entry|
+                    (try self.roleLimits(role)).requests_per_minute = try self.rateLimit(entry, path);
+            };
+            try rate.finish();
+            try self.mark(path, .converted, "counted in fixed minutes, not a sliding one");
+        };
+        try object.finish();
+    }
+
+    fn apiLimit(self: *Converter, object: *Fields, key: []const u8, comptime field: []const u8, add: u32, note: []const u8) Allocator.Error!void {
+        const value = try object.take(key) orelse return;
+        const path = try object.at(key);
+        if (isEmpty(value)) return self.mark(path, .ignored, "empty");
+        var limit = try self.fields(value, path) orelse return;
+        if (try limit.take("global")) |number| if (number != .null) {
+            @field(self.limits, field) = try self.atLeastOne(number, add, path);
+        };
+        if (try limit.take("per_role")) |per_role| if (per_role != .null) {
+            if (per_role != .object) return self.mark(path, .blocked, "expected an object");
+            for (per_role.object.keys(), per_role.object.values()) |role, number|
+                @field(try self.roleLimits(role), field) = try self.atLeastOne(number, add, path);
+        };
+        try limit.finish();
+        try self.mark(path, .converted, note);
+    }
+
+    fn roleLimits(self: *Converter, role: []const u8) Allocator.Error!*schema.metadata.Limits {
+        const found = try self.role_limits.getOrPut(self.arena, role);
+        if (!found.found_existing) found.value_ptr.* = .{};
+        return found.value_ptr;
+    }
+
+    fn atLeastOne(self: *Converter, value: Value, add: u32, path: []const u8) Allocator.Error!?u32 {
+        if (value == .integer and value.integer > 0 and value.integer <= std.math.maxInt(u32) - add)
+            return @as(u32, @intCast(value.integer)) + add;
+        try self.mark(path, .blocked, "expected a positive number");
+        return null;
+    }
+
+    fn rateLimit(self: *Converter, value: Value, path: []const u8) Allocator.Error!?u32 {
+        var entry = try self.fields(value, path) orelse return null;
+        const unique = try entry.take("unique_params") orelse .null;
+        const count = try entry.take("max_reqs_per_min") orelse .null;
+        try entry.finish();
+        if (isEmpty(unique)) return self.atLeastOne(count, 0, path);
+        try self.mark(path, .blocked, "keyed on unique_params; requests_per_minute counts per role");
+        return null;
     }
 
     /// One allow list entry: every query of a collection, for some roles.
@@ -2313,6 +2385,13 @@ const Converter = struct {
             metadata.allowlist = allowed.items;
         }
         metadata.introspection_disabled = try self.among(defined, self.unintrospectable.items);
+        metadata.limits.global = self.limits;
+        var limited = self.role_limits.iterator();
+        while (limited.next()) |own| {
+            if (defined.contains(own.key_ptr.*)) {
+                try metadata.limits.roles.map.put(self.arena, own.key_ptr.*, own.value_ptr.*);
+            } else try self.mark("api_limits", .ignored, try self.print("role {s} has no permission here", .{own.key_ptr.*}));
+        }
         if (self.blocked != 0) return null;
         var columns: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
         for (metadata.native_queries) |query| for (metadata.logical_models) |logical| {

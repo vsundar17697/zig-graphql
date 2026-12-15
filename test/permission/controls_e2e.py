@@ -25,6 +25,7 @@ import permission_compare  # noqa: E402
 from query_compare import same  # noqa: E402
 
 SEED = """
+CREATE VIEW slow AS SELECT 1 AS id, pg_sleep(2)::text AS waited;
 CREATE TABLE shelf (id int PRIMARY KEY);
 CREATE TABLE item (id int PRIMARY KEY, shelf_id int NOT NULL REFERENCES shelf(id), name text);
 INSERT INTO shelf VALUES (1);
@@ -91,9 +92,15 @@ def grant(*columns):
 
 
 ROLES = [{"name": name, "select": grant("id", "shelf_id", "name")} for name in ("open", "bounded", "rated", "blind")]
-LIMITED = {"version": 1, "tables": ["shelf", "item"], "roles": ROLES, "introspection_disabled": ["blind"],
+SLOW = "{ slow { id waited } }"
+SLOWED = [{"name": name, "select": [*grant("id", "shelf_id", "name"),
+                                    {"collection": "slow", "columns": ["id", "waited"], "predicate": {}}]}
+          for name in ("open", "hurried", "patient")]
+LIMITED = {"version": 1, "tables": ["shelf", "item", "slow"], "roles": ROLES[1:] + SLOWED,
+           "introspection_disabled": ["blind"],
            "limits": {"global": {"depth": 3, "nodes": 8, "batch": 3},
-                      "roles": {"bounded": {"depth": 2}, "rated": {"requests_per_minute": 3}}}}
+                      "roles": {"bounded": {"depth": 2}, "rated": {"requests_per_minute": 3},
+                                "hurried": {"timeout_seconds": 1}, "patient": {"timeout_seconds": 20}}}}
 PLAIN, SHELVES, UNLISTED = "{ item { id } }", "query S { shelf { id } }", "{ item { shelf_id } }"
 LISTED = {"version": 1, "tables": ["shelf", "item"], "roles": ROLES,
           "allowlist": [{"query": PLAIN}, {"query": SHELVES, "roles": ["open"]}],
@@ -185,6 +192,12 @@ def controls():
                 refused(url, "blind", query, "introspection is disabled")
                 runs(url, "open", query)
             runs(url, "blind", "{ __typename }")
+            # A role's time limit stops the statement; the next request is served.
+            status, body = asked(url, "hurried", {"query": SLOW})
+            assert body["data"] is None and "DeadlineExceeded" in body["errors"][0]["message"], (status, body)
+            runs(url, "hurried", PLAIN)
+            runs(url, "open", SLOW)
+            runs(url, "patient", SLOW)
             statuses = [asked(url, "rated", {"query": PLAIN})[0] for _ in range(10)]
             # A minute boundary may pass once inside the run.
             assert statuses[:3] == [200] * 3 and 429 in statuses and statuses.count(200) <= 6, statuses

@@ -20,12 +20,13 @@ pub const Allowed = struct { query: []const u8, roles: ?[]const []const u8 = nul
 
 /// What bounds a role's requests. `depth` counts nested fields, a root field
 /// being 1; `nodes` counts every selected field; `batch` the entries of one
-/// request.
+/// request; `timeout_seconds` shortens the server's request time limit.
 pub const Limits = struct {
     depth: ?u32 = null,
     nodes: ?u32 = null,
     batch: ?u32 = null,
     requests_per_minute: ?u32 = null,
+    timeout_seconds: ?u32 = null,
 };
 
 pub const QueryRoot = enum { select, select_by_pk, select_aggregate };

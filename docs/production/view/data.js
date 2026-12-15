@@ -2822,6 +2822,14 @@ const project = {
    "lesson": "A cookie is ambient, so v2's behaviour without the `Origin` rule would let another site act as the user. Data responses are `no-store` or `private`, so a shared cache does not hold a cookie caller's rows.",
    "link": "../../test/http/auth_e2e.py",
    "id": "G3.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B3: a role's `timeout_seconds` cancels a slow statement and the next request is served (`controls_e2e.py`, failed before). v2's `api_limits`, which blocked every conversion, are restated: depth plus one, time, batch and rate, with `node_limit` and `unique_params` still blocking by path (`convert_test.zig`, failed before). The counting rules are from v2's [API limits](https://hasura.io/docs/2.0/security/api-limits/) page.",
+   "lesson": "The limits are an Enterprise feature the pinned open-source image does not enforce, so they are not replayed against v2. A role's digest includes the time limit only when set, so earlier digests stand.",
+   "link": "../../src/importer/convert_test.zig",
+   "id": "G3.10"
   }
  ],
  "reference": [

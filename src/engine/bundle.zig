@@ -233,7 +233,14 @@ fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const
     const controls = role.controls;
     if (controls.allowed != null or !controls.introspection or !std.meta.eql(controls.limits, .{})) {
         const allowed: ?[]const []const u8 = if (controls.allowed) |documents| try sorted(arena, documents.keys()) else null;
-        own = digest(try canonical(arena, .{ own, allowed, controls.introspection, controls.limits }));
+        // Named one by one, so a limit added later leaves earlier digests alone.
+        own = digest(try canonical(arena, .{ own, allowed, controls.introspection, .{
+            .depth = controls.limits.depth,
+            .nodes = controls.limits.nodes,
+            .batch = controls.limits.batch,
+            .requests_per_minute = controls.limits.requests_per_minute,
+        } }));
+        if (controls.limits.timeout_seconds) |seconds| own = digest(try canonical(arena, .{ own, seconds }));
     }
     const backend = role.backend orelse return own;
     return digest(try canonical(arena, .{ own, try policyDigest(arena, model, backend) }));

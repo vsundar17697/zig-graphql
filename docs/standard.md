@@ -25,7 +25,7 @@ says so.
 
 | Area | Absent |
 |---|---|
-| Limits (B3) | A time limit per role (timeouts are per server); v2's `api_limits` are not imported, so declare `limits` again |
+| Limits (B3) | v2's node count (`nodes` counts every field, so `node_limit` is not imported); rate limits keyed on `unique_params` |
 | Telemetry (B4) | OpenTelemetry metrics and logs; scrape `/metrics` and collect stderr |
 | Caching and routing (B5) | A shared cache service such as Redis; connection templates over headers or operation names (routes are declared by role and session variable); mutations on anything but the primary |
 | Operator access (B6) | A sign-in page in the console: it takes a bearer token obtained from your provider |

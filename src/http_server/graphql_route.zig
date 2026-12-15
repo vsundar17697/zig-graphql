@@ -114,10 +114,12 @@ pub const Access = struct {
     tenant: ?engine.tenancy.Pinned = null,
 };
 
-/// A request also ends within the time its tenant placement may be relied on.
+/// A request also ends within its role's time limit, and within the time its
+/// tenant placement may be relied on.
 pub fn requestTimeout(ctx: *const ServerContext, access: ?Access) i64 {
-    const limit: i64 = ctx.request_timeout_ms;
+    var limit: i64 = ctx.request_timeout_ms;
     const scoped = access orelse return limit;
+    if (scoped.role.controls.limits.timeout_seconds) |seconds| limit = @min(limit, @as(i64, seconds) * std.time.ms_per_s);
     return if (scoped.tenant) |pinned| @min(limit, pinned.valid_ms) else limit;
 }
 

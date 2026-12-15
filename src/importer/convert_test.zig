@@ -252,6 +252,51 @@ test "backend-only writes and query root fields convert" {
     try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{.select_by_pk}, todo.query_root_fields.?);
 }
 
+test "v2's api limits are restated in this build's measures, or block" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const plain = try (Parts{}).text(arena);
+    const limited = struct {
+        fn with(a: std.mem.Allocator, text: []const u8, limits: []const u8) !conversion.Report {
+            const replacement = try std.fmt.allocPrint(a, "{{\"version\":3,\"api_limits\":{s},", .{limits});
+            return convertText(a, try std.mem.replaceOwned(u8, a, text, "{\"version\":3,", replacement));
+        }
+    };
+
+    const report = try limited.with(arena, plain,
+        \\{"disabled":false,
+        \\ "depth_limit":{"global":3,"per_role":{"user":2,"ghost":9}},
+        \\ "time_limit":{"global":10,"per_role":{}},
+        \\ "batch_limit":{"global":4},
+        \\ "rate_limit":{"global":{"unique_params":null,"max_reqs_per_min":100},"per_role":{"user":{"max_reqs_per_min":10}}},
+        \\ "node_limit":null}
+    );
+    const json = report.metadata orelse return error.Blocked;
+    const metadata = try schema.metadata.parse(arena, json);
+    // v2 counts object levels; `depth` counts the fields under them too.
+    try std.testing.expectEqual(@as(?u32, 4), metadata.limits.global.depth);
+    try std.testing.expectEqual(@as(?u32, 10), metadata.limits.global.timeout_seconds);
+    try std.testing.expectEqual(@as(?u32, 4), metadata.limits.global.batch);
+    try std.testing.expectEqual(@as(?u32, 100), metadata.limits.global.requests_per_minute);
+    const user = metadata.limits.roles.map.get("user").?;
+    try std.testing.expectEqual(@as(?u32, 3), user.depth);
+    try std.testing.expectEqual(@as(?u32, 10), user.requests_per_minute);
+    // A role with no permission here can ask nothing, so its limit is dropped.
+    try std.testing.expect(metadata.limits.roles.map.get("ghost") == null);
+
+    const off = try limited.with(arena, plain, "{\"disabled\":true,\"node_limit\":{\"global\":1}}");
+    try std.testing.expect((try schema.metadata.parse(arena, off.metadata.?)).limits.global.nodes == null);
+
+    for ([_][2][]const u8{
+        .{ "{\"node_limit\":{\"global\":50}}", ".node_limit" },
+        .{ "{\"depth_limit\":{\"global\":0}}", ".depth_limit" },
+        .{ "{\"time_limit\":{\"per_role\":{\"user\":-1}}}", ".time_limit" },
+        .{ "{\"rate_limit\":{\"global\":{\"unique_params\":\"IP\",\"max_reqs_per_min\":5}}}", ".rate_limit" },
+        .{ "{\"cost_limit\":{\"global\":1}}", ".cost_limit" },
+    }) |case| try expectBlocked(try limited.with(arena, plain, case[0]), case[1]);
+}
+
 test "unsupported features, unknown keys and partial projects are blocked by path" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

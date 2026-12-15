@@ -319,8 +319,10 @@ request: every selected field, with fragments spread and aliases counted. Neithe
 counts introspection, which `introspection_disabled` refuses outright. `batch`
 caps the entries of one request, within the overall 10. `requests_per_minute`
 counts operations per role, in fixed minutes of the database's clock, and also
-covers typed commands. Replicas share the count, and each tenant has its own. A
-role's value replaces the global one, key by key.
+covers typed commands. Replicas share the count, and each tenant has its own.
+`timeout_seconds` ends a role's request sooner than the server's own time limit,
+and never later: the database statement is cancelled and the answer says
+`DeadlineExceeded`. A role's value replaces the global one, key by key.
 
 When the count cannot be checked a limited role's request is refused with 503,
 or admitted with `"limits": {"outage": "admit"}`. The server's database role
