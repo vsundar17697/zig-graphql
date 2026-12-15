@@ -73,13 +73,13 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",           "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",    "CONSOLE_ORIGIN",     "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",    "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                "DB_PASSFILE",         "SYNC_SECONDS",       "DB_IDLE_SECONDS",   "CONNECTIONS_PATH",   "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM", "OPERATOR_GROUP_SCOPES",     "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
-        "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",      "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",               "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
-        "DB_USER",                "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",  "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",   "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
-        "JWT_AUDIENCE",           "JWT_CLAIMS",          "JWT_HS256_KEY",      "JWT_ISSUER",        "JWT_JWKS_FILE",      "JWT_JWKS_REFRESH_SECONDS",  "JWT_JWKS_URL",                     "JWT_PROVIDERS",         "LISTEN_HOST",               "LISTEN_PORT",                "MANAGEMENT_HOST",
-        "MANAGEMENT_PORT",        "MAX_RESULT_BYTES",    "MAX_ROWS",           "METADATA_FILE",     "OTLP_ENDPOINT",      "TRACE_SAMPLE",              "POOL_SIZE",                        "POOL_WAIT_MS",          "RECEIPT_TTL_SECONDS",       "REQUEST_TIMEOUT_MS",         "SCHEMA_FILE",
-        "TELEMETRY_QUEUE",        "TENANCY_PATH",        "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",             "ADMIN_SECRETS",       "AUTH_HOOK",          "AUTH_HOOK_MODE",   "CONSOLE_ORIGIN",     "CONTRACT",                  "CURSOR_KEYS",                      "CURSOR_TTL_SECONDS",       "CORS_ORIGINS",              "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                  "DB_PASSFILE",         "SYNC_SECONDS",       "DB_IDLE_SECONDS",  "CONNECTIONS_PATH",   "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM",    "OPERATOR_GROUP_SCOPES",     "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
+        "OPERATOR_JWT_HS256_KEY",   "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",     "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",                  "DB_SSLMODE",                "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",
+        "DB_USER",                  "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",               "HTTP_WRITE_TIMEOUT_SECONDS",
+        "JWT_ALLOWED_SKEW_SECONDS", "JWT_AUDIENCE",        "JWT_CLAIMS",         "JWT_HEADER",       "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",              "JWT_PROVIDERS",              "LISTEN_HOST",
+        "LISTEN_PORT",              "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES", "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "TRACE_SAMPLE",             "POOL_SIZE",                 "POOL_WAIT_MS",               "RECEIPT_TTL_SECONDS",
+        "REQUEST_TIMEOUT_MS",       "SCHEMA_FILE",         "TELEMETRY_QUEUE",    "TENANCY_PATH",     "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -167,8 +167,9 @@ fn operatorConfig(app: Config) !?@import("operators.zig").Config {
 fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig").Written {
     const Written = @import("jwt.zig").Written;
     const single = .{
-        app.get("PG_GQL_JWT_HS256_KEY"), app.get("PG_GQL_JWT_ISSUER"),   app.get("PG_GQL_JWT_AUDIENCE"),
-        app.get("PG_GQL_JWT_JWKS_FILE"), app.get("PG_GQL_JWT_JWKS_URL"), app.get("PG_GQL_JWT_CLAIMS"),
+        app.get("PG_GQL_JWT_HS256_KEY"), app.get("PG_GQL_JWT_ISSUER"),               app.get("PG_GQL_JWT_AUDIENCE"),
+        app.get("PG_GQL_JWT_JWKS_FILE"), app.get("PG_GQL_JWT_JWKS_URL"),             app.get("PG_GQL_JWT_CLAIMS"),
+        app.get("PG_GQL_JWT_HEADER"),    app.get("PG_GQL_JWT_ALLOWED_SKEW_SECONDS"),
     };
     var named: usize = 0;
     // Set but empty still counts: it is refused below, not passed over.
@@ -195,6 +196,11 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidClaimsConfiguration,
     };
+    if (single[6]) |header| written.header = std.json.parseFromSliceLeaky(@import("jwt.zig").WrittenSource, arena, header, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidJwtConfiguration,
+    };
+    if (single[7]) |skew| written.allowed_skew = std.fmt.parseInt(u32, skew, 10) catch return error.InvalidJwtConfiguration;
     return arena.dupe(Written, &.{written});
 }
 
@@ -1099,7 +1105,14 @@ pub const Server = struct {
             for (written[0..index]) |earlier| {
                 if (std.mem.eql(u8, earlier.issuer, given.issuer)) return error.InvalidJwtConfiguration;
             }
-            config.* = .{ .key = given.hs256_key orelse "", .issuer = given.issuer, .audience = given.audience };
+            if (given.allowed_skew > jwt.max_skew_seconds) return error.InvalidJwtConfiguration;
+            config.* = .{
+                .key = given.hs256_key orelse "",
+                .issuer = given.issuer,
+                .audience = given.audience,
+                .source = try jwt.Source.parse(given.header),
+                .skew_seconds = given.allowed_skew,
+            };
             if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try std.json.Stringify.valueAlloc(a, claims, .{}));
             if (given.hs256_key != null) continue;
             // Keys fetched in the clear could be replaced on the way.

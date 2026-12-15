@@ -222,7 +222,9 @@ and the anonymous role (`PG_GQL_UNAUTHORIZED_ROLE`).
 `sub`. The Hasura claims stay as they are: a `HASURA_GRAPHQL_JWT_SECRET`
 with `claims_namespace`, `claims_namespace_path`, `claims_format` or
 `claims_map` becomes [`PG_GQL_JWT_CLAIMS`](applications.md), and
-`HASURA_GRAPHQL_JWT_SECRETS` becomes `PG_GQL_JWT_PROVIDERS`. A token without them is refused, so
+`HASURA_GRAPHQL_JWT_SECRETS` becomes `PG_GQL_JWT_PROVIDERS`. Its `header` and
+`allowed_skew` carry over; a cookie client must send an allowed `Origin` to
+write. A token without them is refused, so
 tokens signed before the cutover stop working. An application with open sign-up
 also names its user table as the member list
 ([Tenants](applications.md#tenants)).

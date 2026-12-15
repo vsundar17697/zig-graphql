@@ -2814,6 +2814,14 @@ const project = {
    "lesson": "Not closed: G6.08 needs the agent trials, and earlier phases are open.",
    "link": "parity.md",
    "id": "G6.10"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B1, token sources: `auth_e2e.py` takes a token from a cookie or a named header, refuses two, a cleared cookie counts as none, and `allowed_skew` moves expiry and `nbf` by no more than it says; seven bad settings stop startup. A cookie request other than `GET` or `HEAD` needs an allowed `Origin`, and `GET` cannot write on any surface. It failed before the change.",
+   "lesson": "A cookie is ambient, so v2's behaviour without the `Origin` rule would let another site act as the user. Data responses are `no-store` or `private`, so a shared cache does not hold a cookie caller's rows.",
+   "link": "../../test/http/auth_e2e.py",
+   "id": "G3.08"
   }
  ],
  "reference": [

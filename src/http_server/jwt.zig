@@ -6,6 +6,89 @@ const Decoder = std.base64.url_safe_no_pad.Decoder;
 pub const layout = @import("claims.zig");
 pub const jwks = @import("jwks.zig");
 
+/// Where a request carries a provider's token.
+pub const Source = union(enum) {
+    /// `Authorization: Bearer <token>`.
+    authorization,
+    /// The value of this cookie.
+    cookie: []const u8,
+    /// The whole value of this header.
+    header: []const u8,
+
+    fn same(self: Source, other: Source) bool {
+        return switch (self) {
+            .authorization => other == .authorization,
+            .cookie => |name| other == .cookie and std.mem.eql(u8, name, other.cookie),
+            .header => |name| other == .header and std.ascii.eqlIgnoreCase(name, other.header),
+        };
+    }
+
+    /// From v2's `header`: `{"type": "Authorization"}`, or `"Cookie"` or
+    /// `"CustomHeader"` with the `name` to read.
+    pub fn parse(written: ?WrittenSource) error{InvalidJwtConfiguration}!Source {
+        const given = written orelse return .authorization;
+        if (std.mem.eql(u8, given.type, "Authorization"))
+            return if (given.name == null) .authorization else error.InvalidJwtConfiguration;
+        const name = given.name orelse return error.InvalidJwtConfiguration;
+        if (name.len == 0 or name.len > 64) return error.InvalidJwtConfiguration;
+        for (name) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", byte) == null)
+                return error.InvalidJwtConfiguration;
+        }
+        if (std.mem.eql(u8, given.type, "Cookie")) return .{ .cookie = name };
+        if (!std.mem.eql(u8, given.type, "CustomHeader")) return error.InvalidJwtConfiguration;
+        // Headers that already mean something here.
+        for ([_][]const u8{ "authorization", "cookie", "host", "origin", "content-type", "content-length", "idempotency-key" }) |taken| {
+            if (std.ascii.eqlIgnoreCase(name, taken)) return error.InvalidJwtConfiguration;
+        }
+        for ([_][]const u8{ "x-hasura-", "x-pg-gql-" }) |taken| {
+            if (std.ascii.startsWithIgnoreCase(name, taken)) return error.InvalidJwtConfiguration;
+        }
+        return .{ .header = name };
+    }
+};
+
+pub const WrittenSource = struct { type: []const u8, name: ?[]const u8 = null };
+
+/// The token a request carries, wherever a provider looks for one.
+pub const Carried = struct {
+    token: ?[]const u8 = null,
+    source: Source = .authorization,
+    /// More than one, so none is chosen.
+    conflict: bool = false,
+
+    pub fn add(self: *Carried, providers: []const Config, header: std.http.Header) void {
+        for (providers, 0..) |config, index| {
+            // Providers that look in one place see one token.
+            for (providers[0..index]) |earlier| {
+                if (earlier.source.same(config.source)) break;
+            } else switch (config.source) {
+                .authorization => if (std.ascii.eqlIgnoreCase(header.name, "authorization") and header.value.len > 7 and
+                    std.ascii.eqlIgnoreCase(header.value[0..7], "Bearer ")) self.take(config.source, header.value[7..]),
+                .header => |name| if (std.ascii.eqlIgnoreCase(header.name, name)) self.take(config.source, header.value),
+                .cookie => |name| if (std.ascii.eqlIgnoreCase(header.name, "cookie")) {
+                    var pairs = std.mem.splitScalar(u8, header.value, ';');
+                    while (pairs.next()) |written| {
+                        const pair = std.mem.trim(u8, written, " \t");
+                        const equals = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+                        if (!std.mem.eql(u8, pair[0..equals], name)) continue;
+                        var value = pair[equals + 1 ..];
+                        if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') value = value[1 .. value.len - 1];
+                        // A cleared cookie is no token.
+                        if (value.len != 0) self.take(config.source, value);
+                    }
+                },
+            }
+        }
+    }
+
+    fn take(self: *Carried, source: Source, token: []const u8) void {
+        if (self.token != null) self.conflict = true;
+        self.token = token;
+        self.source = source;
+    }
+};
+
 pub const Config = struct {
     /// The shared key, for HS256.
     key: []const u8 = "",
@@ -15,6 +98,9 @@ pub const Config = struct {
     audience: []const u8,
     /// Where the session is in the payload.
     claims: layout.Layout = .{ .block = .{} },
+    source: Source = .authorization,
+    /// How far the issuer's clock may differ from this one.
+    skew_seconds: u32 = 0,
 };
 
 /// The most issuers one server takes tokens from.
@@ -30,19 +116,31 @@ pub const Written = struct {
     jwks_file: ?[]const u8 = null,
     /// As `PG_GQL_JWT_CLAIMS`.
     claims: ?std.json.Value = null,
+    header: ?WrittenSource = null,
+    allowed_skew: u32 = 0,
 };
 
-/// The provider whose issuer the token names, not yet verified: only that
-/// provider's keys, audience and layout then judge it.
-pub fn provider(arena: std.mem.Allocator, providers: []const Config, token: []const u8) Error!*const Config {
-    if (providers.len == 1) return &providers[0];
+/// A wider skew would outlast a token's purpose.
+pub const max_skew_seconds = 600;
+
+/// Of the providers reading where the token was found, the one whose issuer it
+/// names, not yet verified: only that provider then judges it.
+pub fn provider(arena: std.mem.Allocator, providers: []const Config, source: Source, token: []const u8) Error!*const Config {
+    var only: ?*const Config = null;
+    var count: usize = 0;
+    for (providers) |*config| if (config.source.same(source)) {
+        only = config;
+        count += 1;
+    };
+    if (count == 1) return only.?;
+    if (count == 0) return error.InvalidToken;
     if (token.len > 8192) return error.InvalidToken;
     var parts = std.mem.splitScalar(u8, token, '.');
     _ = parts.next();
     const payload = try decodeObject(arena, parts.next() orelse return error.InvalidToken);
     const issuer = try stringField(payload, "iss");
     for (providers) |*config| {
-        if (std.mem.eql(u8, config.issuer, issuer)) return config;
+        if (config.source.same(source) and std.mem.eql(u8, config.issuer, issuer)) return config;
     }
     return error.InvalidToken;
 }
@@ -91,9 +189,9 @@ pub fn claims(arena: std.mem.Allocator, config: Config, token: []const u8, now: 
     if (!matchesAudience(payload.get("aud") orelse return error.InvalidToken, config.audience))
         return error.InvalidToken;
     const expiration = payload.get("exp") orelse return error.InvalidToken;
-    if (expiration != .integer or expiration.integer <= now) return error.InvalidToken;
+    if (expiration != .integer or expiration.integer <= now - config.skew_seconds) return error.InvalidToken;
     if (payload.get("nbf")) |nbf| {
-        if (nbf != .integer or nbf.integer > now) return error.InvalidToken;
+        if (nbf != .integer or nbf.integer > now + config.skew_seconds) return error.InvalidToken;
     }
     return payload;
 }

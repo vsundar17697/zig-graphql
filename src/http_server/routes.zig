@@ -141,6 +141,10 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
         // Copied: header memory is invalid once the body has been read.
         @memcpy(cors_buffer[0..value.len], value);
         cors_origin = cors_buffer[0..value.len];
+        // A browser sends a cookie across origins only where this says so.
+        for (ctx.jwt) |config| {
+            if (config.source == .cookie) cors_credentials = true;
+        }
     }
 
     if (method == .OPTIONS) {
@@ -151,12 +155,18 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
         const own: ?[]const u8 = if (ctx.commands.bound(.OPTIONS, path) != null)
             ctx.commands.allow(path, &buffer)
         else if (pageTable(ctx, path) != null or objectId(path) != null) "GET, HEAD, OPTIONS" else nativeMethods(ctx, path, &buffer);
+        var headers_buffer: [1024]u8 = undefined;
+        var allowed_headers: std.Io.Writer = .fixed(&headers_buffer);
+        try allowed_headers.writeAll("content-type, authorization, idempotency-key, x-pg-gql-consistency, if-match, if-none-match, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions");
+        for (ctx.jwt) |config| {
+            if (config.source == .header) try allowed_headers.print(", {s}", .{config.source.header});
+        }
         try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
                 .{ .name = "allow", .value = own orelse "GET, POST, OPTIONS" },
                 .{ .name = "access-control-allow-methods", .value = own orelse if (ctx.endpoints.len == 0) "GET, POST, OPTIONS" else "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
-                .{ .name = "access-control-allow-headers", .value = "content-type, authorization, idempotency-key, x-pg-gql-consistency, if-match, if-none-match, x-hasura-admin-secret, x-hasura-role, x-hasura-use-backend-only-permissions" },
+                .{ .name = "access-control-allow-headers", .value = allowed_headers.buffered() },
             },
         });
         return true;
@@ -237,8 +247,12 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     const named_target: Target = .{ .command = bound, .endpoint = endpoint, .page = page, .object = object };
     if ((page != null or object != null) and method != .GET and method != .HEAD) return rest_route.notAllowed(request, "GET, HEAD, OPTIONS");
     var credentials: admin_auth.Credentials = .{};
+    var carried: jwt.Carried = .{};
     var headers = request.iterateHeaders();
-    while (headers.next()) |header| credentials.add(header);
+    while (headers.next()) |header| {
+        credentials.add(header);
+        carried.add(ctx.jwt, header);
+    }
     if (bound) |published| {
         const takes = published.command.rest.?.method;
         if (method != takes and !(method == .HEAD and takes == .GET)) {
@@ -268,9 +282,12 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         if (std.mem.eql(u8, target, "/capabilities")) return respondJson(request, capabilities_json, .ok);
         return respondSchema(allocator, request, ctx);
     };
-    if (credentials.authorization) |authorization| {
+    // A cookie travels by itself, so beside the admin secret it is not a credential.
+    const by_token = credentials.authorization != null or
+        (api and carried.token != null and (carried.source != .cookie or credentials.secret == null));
+    if (by_token) {
         if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
-        return handleBearer(allocator, io, request, ctx, credentials, authorization, named_target);
+        return handleBearer(allocator, io, request, ctx, credentials, carried, named_target);
     }
     // With tenants, an admin secret names no member, and a caller with no identity is served only
     // as the unauthenticated role the operator configured, in the one tenant this process holds.
@@ -553,25 +570,31 @@ fn handleBearer(
     request: *std.http.Server.Request,
     ctx: *const ServerContext,
     credentials: admin_auth.Credentials,
-    authorization: []const u8,
+    carried: jwt.Carried,
     named: Target,
 ) !void {
     const rest = named.command != null or named.endpoint != null;
     const unauthorized = "{\"errors\":[{\"message\":\"invalid bearer credentials\"}]}";
     const forbidden = "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}";
-    if (ctx.jwt.len == 0) return respondJson(request, unauthorized, .unauthorized);
-    if (credentials.duplicate or credentials.secret != null or authorization.len <= 7 or
-        !std.ascii.eqlIgnoreCase(authorization[0..7], "Bearer "))
+    const token = carried.token orelse return respondJson(request, unauthorized, .unauthorized);
+    // One credential: an `Authorization` header no provider read is a second.
+    if (credentials.duplicate or credentials.secret != null or carried.conflict or
+        (credentials.authorization != null and carried.source != .authorization))
         return respondJson(request, unauthorized, .unauthorized);
+    // Another site can make a browser send a cookie, but not with an origin allowed here.
+    if (carried.source == .cookie and request.head.method != .GET and request.head.method != .HEAD and cors_origin == null) {
+        if (rest) return rest_route.problem(request, .forbidden, "origin_required");
+        return respondJson(request, "{\"errors\":[{\"message\":\"a cookie token writes and posts only with an allowed Origin\"}]}", .forbidden);
+    }
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const now = std.Io.Clock.real.now(io).toSeconds();
-    const config = jwt.provider(arena.allocator(), ctx.jwt, authorization[7..]) catch |err| switch (err) {
+    const config = jwt.provider(arena.allocator(), ctx.jwt, carried.source, token) catch |err| switch (err) {
         error.InvalidToken, error.InvalidRole => return respondJson(request, unauthorized, .unauthorized),
         error.OutOfMemory => return err,
     };
-    const session = jwt.verify(arena.allocator(), config.*, authorization[7..], credentials.role, now) catch |err| switch (err) {
+    const session = jwt.verify(arena.allocator(), config.*, token, credentials.role, now) catch |err| switch (err) {
         error.InvalidToken => return respondJson(request, unauthorized, .unauthorized),
         error.InvalidRole => return respondJson(request, forbidden, .forbidden),
         error.OutOfMemory => return err,
@@ -725,6 +748,7 @@ fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.S
 
 /// The allowed origin of the request this thread is serving.
 threadlocal var cors_origin: ?[]const u8 = null;
+threadlocal var cors_credentials = false;
 threadlocal var cors_buffer: [startup_policy.max_origin]u8 = undefined;
 
 threadlocal var request_id: [32]u8 = undefined;
@@ -773,6 +797,7 @@ threadlocal var key_buffer: [255]u8 = undefined;
 
 pub fn beginRequest(io: std.Io, head: []const u8) void {
     cors_origin = null;
+    cors_credentials = false;
     observed = .{};
     idempotency_key = null;
     invalid_key = false;
@@ -841,9 +866,9 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         request.head.expect = null;
     }
     var annotated = options;
-    var headers: [12]std.http.Header = undefined;
+    var headers: [13]std.http.Header = undefined;
     var count = options.extra_headers.len;
-    std.debug.assert(count + 4 <= headers.len);
+    std.debug.assert(count + 5 <= headers.len);
     @memcpy(headers[0..count], options.extra_headers);
     headers[count] = .{ .name = "x-request-id", .value = pg_gql.pg_wire.trace.id() };
     count += 1;
@@ -852,6 +877,10 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         headers[count + 1] = .{ .name = "vary", .value = "Origin" };
         headers[count + 2] = .{ .name = "access-control-expose-headers", .value = "etag, location, x-request-id" };
         count += 3;
+        if (cors_credentials) {
+            headers[count] = .{ .name = "access-control-allow-credentials", .value = "true" };
+            count += 1;
+        }
     }
     annotated.extra_headers = headers[0..count];
     observed.status = @intCast(@backingInt(options.status));

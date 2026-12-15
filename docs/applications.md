@@ -218,16 +218,31 @@ A map names the default and allowed roles, and only mapped variables are set. A
 path that finds nothing, with no default, leaves its variable unset, so a rule
 that needs it refuses the request.
 
+**Where the token is.** A token arrives as `Authorization: Bearer`.
+`PG_GQL_JWT_HEADER` says otherwise, as v2's `header` does:
+`{"type": "Cookie", "name": "session"}` or
+`{"type": "CustomHeader", "name": "X-App-Token"}`. A request carries one token;
+two, in one place or two, are refused. `PG_GQL_JWT_ALLOWED_SKEW_SECONDS`
+(0, at most 600) allows for an issuer whose clock differs.
+
+A browser sends a cookie whichever site asked it to, so a request that proves
+who it is by cookie needs an `Origin` listed in `PG_GQL_CORS_ORIGINS` unless it
+is a `GET` or `HEAD`, which cannot write. A program that is not a browser sends
+the header itself. Listed origins are told they may send credentials. A cookie
+beside the admin secret is ignored.
+
 **Several issuers.** `PG_GQL_JWT_PROVIDERS` replaces the variables above with a
 list of up to eight, each with its own `issuer`, `audience`, one of
-`hs256_key`, `jwks_url` or `jwks_file`, and optionally `claims`:
+`hs256_key`, `jwks_url` or `jwks_file`, and optionally `claims`, `header` and
+`allowed_skew`:
 
 ```json
 [{"issuer": "https://a.example", "audience": "app", "jwks_url": "https://a.example/jwks.json"},
  {"issuer": "https://b.example", "audience": "app", "hs256_key": "...", "claims": {"namespace": "claims"}}]
 ```
 
-The token's `iss` picks the provider, and only that provider's keys judge it.
+Where the token was found and its `iss` pick the provider, and only that
+provider's keys judge it.
 Tenant membership is a pair of issuer and subject, so the same subject from
 another issuer is another person.
 
@@ -239,9 +254,9 @@ five seconds. A request with no admin secret always goes to the hook, so it
 cannot be combined with tokens, tenants or `PG_GQL_UNAUTHORIZED_ROLE`.
 
 Provider and hook URLs must be `https`, or `http` to the same machine. Unlike
-v2, neither tokens nor the hook can make an administrator, `audience` and
-`issuer` are required, and a token is not read from a cookie. A hook's answer
-is reused only for the `max-age` it gives, up to an hour.
+v2, neither tokens nor the hook can make an administrator, and `audience` and
+`issuer` are required. A hook's answer is reused only for the `max-age` it
+gives, up to an hour.
 
 ## Role composition
 

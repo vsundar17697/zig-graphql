@@ -264,6 +264,120 @@ def several(directory, base, rsa):
             process.wait(timeout=10)
 
 
+def carried(directory, base, rsa, secret):
+    """A token in a cookie or another header, as v2's `header`, and `allowed_skew`."""
+    other_issuer = "https://second.test"
+    shared = Shared("h1", secrets.token_hex(32))
+    published = directory / "carried.json"
+    published.write_text(json.dumps({"keys": [rsa.jwk]}))
+    first = {"issuer": ISSUER, "audience": AUDIENCE, "jwks_file": str(published)}
+    second = {"issuer": other_issuer, "audience": "second", "hs256_key": shared.key}
+    server = str(ROOT / "zig-out/bin/pg-gql-server")
+    env = {k: v for k, v in base.items() if not k.startswith("PG_GQL_JWT")}
+    origin = "https://app.example.com"
+    env["PG_GQL_CORS_ORIGINS"] = origin
+
+    for wrong in ({"header": {"type": "Query", "name": "t"}}, {"header": {"type": "Cookie"}},
+                  {"header": {"type": "Authorization", "name": "x"}}, {"header": {"type": "Cookie", "name": "a;b"}},
+                  {"header": {"type": "CustomHeader", "name": "Authorization"}},
+                  {"header": {"type": "CustomHeader", "name": "X-Hasura-Admin-Secret"}}, {"allowed_skew": 601}):
+        refused = subprocess.run([server], capture_output=True, text=True, timeout=60, env=dict(
+            env, PG_GQL_LISTEN_PORT=replay.free_port(), PG_GQL_JWT_PROVIDERS=json.dumps([{**first, **wrong}])))
+        assert refused.returncode != 0 and "InvalidJwtConfiguration" in refused.stderr, (wrong, refused.stderr[-600:])
+
+    @contextlib.contextmanager
+    def serving(settings):
+        chosen = replay.free_port()
+        with (directory / "carried.log").open("w") as log:
+            process = subprocess.Popen([server], stdout=subprocess.DEVNULL, stderr=log,
+                                       env=dict(env, PG_GQL_LISTEN_PORT=chosen, **settings))
+            try:
+                url = f"http://127.0.0.1:{chosen}"
+                replay.wait(lambda: process.poll() is None and replay.http_ok(url + "/readyz"), "pg-gql startup")
+
+                def ask(headers, method="POST"):
+                    found = url + "/v1/graphql"
+                    data = None
+                    if method == "POST":
+                        data = json.dumps({"query": QUERY}).encode()
+                        headers = {"Content-Type": "application/json", **headers}
+                    elif method == "GET":
+                        found += "?query=" + urllib.parse.quote(QUERY)
+                    asked = urllib.request.Request(found, data, headers, method=method)
+                    try:
+                        with urllib.request.urlopen(asked, timeout=15) as response:
+                            body = response.read()
+                            return response.status, json.loads(body) if body else None, response.headers
+                    except urllib.error.HTTPError as error:
+                        with error:
+                            return error.code, json.loads(error.read()), error.headers
+
+                yield ask
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+
+    def seen(answer):
+        return ids(answer[:2])
+
+    def refused(answer, *statuses):
+        status, body, _ = answer
+        assert status in (statuses or (401,)) and "data" not in (body or {}), (status, body)
+
+    # A cookie travels by itself, so it writes or posts only from an allowed origin.
+    with serving({"PG_GQL_JWT_PROVIDERS": json.dumps([{**first, "header": {"type": "Cookie", "name": "session"}}])}) as ask:
+        token = rsa.token()
+        jar = {"Cookie": f"theme=dark; session={token}; other=1"}
+        assert seen(ask(jar, "GET")) == [1]
+        refused(ask(jar), 403)
+        refused(ask({**jar, "Origin": "https://evil.test"}), 403)
+        refused(ask({**jar, "Origin": "https://evil.test"}, "GET"), 403)
+        answer = ask({**jar, "Origin": origin})
+        assert seen(answer) == [1], answer[:2]
+        assert answer[2]["access-control-allow-origin"] == origin and answer[2]["access-control-allow-credentials"] == "true"
+        status, _, headers = ask({"Origin": origin}, "OPTIONS")
+        assert status == 204 and headers["access-control-allow-credentials"] == "true", (status, dict(headers))
+        posted = {"Origin": origin}
+        refused(ask({**posted, "Cookie": f"session={rsa.token(exp=int(time.time()) - 1)}"}))
+        refused(ask({**posted, "Cookie": f"session={token}; session={token}"}))
+        refused(ask({**posted, **jar, "Authorization": "Bearer " + token}))
+        refused(ask({**posted, "Authorization": "Bearer " + token}))
+        # No session cookie is no credential; the admin secret outranks one.
+        assert seen(ask({**posted, "Cookie": "theme=dark"})) == [3]
+        assert seen(ask({**jar, "x-hasura-admin-secret": secret})) == [1, 2, 3]
+
+    with serving({"PG_GQL_JWT_PROVIDERS": json.dumps([{**first, "header": {"type": "CustomHeader", "name": "X-App-Token"}}])}) as ask:
+        sent = {"x-app-token": rsa.token()}
+        assert seen(ask(sent)) == [1]
+        status, _, headers = ask({"Origin": origin}, "OPTIONS")
+        assert "x-app-token" in headers["access-control-allow-headers"].lower() and headers["access-control-allow-credentials"] is None
+        refused(ask({**sent, "x-hasura-admin-secret": secret}))
+        refused(ask({"Authorization": "Bearer " + rsa.token()}))
+
+    # Two providers that look in different places; a request carries one token.
+    both = [first, {**second, "header": {"type": "Cookie", "name": "session"}}]
+    with serving({"PG_GQL_JWT_PROVIDERS": json.dumps(both)}) as ask:
+        claims = {"x-hasura-default-role": "user", "x-hasura-allowed-roles": ["user"], "x-hasura-user-id": "u2"}
+        theirs = shared.token(iss=other_issuer, aud="second", **{HASURA: claims})
+        bearer = {"Authorization": "Bearer " + rsa.token()}
+        assert seen(ask(bearer)) == [1]
+        assert seen(ask({"Cookie": f"session={theirs}"}, "GET")) == [2]
+        refused(ask({**bearer, "Cookie": f"session={theirs}"}, "GET"))
+        refused(ask({"Cookie": f"session={rsa.token()}"}, "GET"))
+        refused(ask({"Authorization": "Bearer " + theirs}))
+
+    single = {k: v for k, v in base.items() if k.startswith("PG_GQL_JWT")}
+    skewed = {**single, "PG_GQL_JWT_ALLOWED_SKEW_SECONDS": "30", "PG_GQL_JWT_HEADER": '{"type": "Cookie", "name": "t"}'}
+    with serving(skewed) as ask:
+        def held(**times):
+            return ask({"Cookie": "t=" + rsa.token(**times)}, "GET")
+
+        now = int(time.time())
+        assert seen(held(exp=now - 5)) == [1] and seen(held(nbf=now + 20)) == [1]
+        refused(held(exp=now - 120))
+        refused(held(nbf=now + 120))
+
+
 def hooked(scope, directory, base, secret):
     hook = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hook)
     hook.daemon_threads = True
@@ -414,6 +528,7 @@ def main():
 
         laid_out(scope, Path(directory), base, rsa, current)
         several(Path(directory), base, rsa)
+        carried(Path(directory), base, rsa, current)
 
         # The provider rotates: the new key works and the old one stops.
         publish(later, ec)
