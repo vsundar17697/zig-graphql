@@ -292,8 +292,8 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
                     try reader.expect(':');
                     const ref = try reader.typeRef();
                     const default = try reader.defaultValue();
-                    try reader.plainDirectives();
-                    try fields.append(arena, .{ .name = field, .type = ref, .default_value = default });
+                    try reader.directives();
+                    try fields.append(arena, .{ .name = field, .type = ref, .default_value = default, .preset = reader.preset });
                 }
                 break :inputs .{ .input_object = .{ .name = name, .fields = try fields.toOwnedSlice(arena) } };
             } else return error.InvalidSchema;

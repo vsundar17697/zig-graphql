@@ -32,7 +32,7 @@ says so.
 | Metadata (C1) | Per-object management calls and partial bulk changes; `/v1/metadata`, `/v1/query` and `/v2/query` |
 | Migrations (C2) | Squash |
 | Actions (C4) | Asynchronous actions on a project with tenants |
-| Remote schemas (C5) | Renamed fields below a remote's query and mutation types; remote relationships from a remote type, or from a table to a database source; `@preset` on a remote input |
+| Remote schemas (C5) | Renamed fields below a remote's query and mutation types; remote relationships from a remote type, or from a table to a database source |
 | Events (C6) | `response_transform` |
 | Types (A6) | Composite types; extension types other than `citext`, `ltree` and `hstore`, so no PostGIS |
 | Sources (C8) | Anything but one PostgreSQL database: Citus, CockroachDB, SQL Server and other connectors are not certified |

@@ -2854,6 +2854,14 @@ const project = {
    "lesson": "Retention is upkeep rather than a scheduled job, so it needs no scheduler. It runs in the delivery worker, over the placements that server serves.",
    "link": "../../test/event/delivery_e2e.py",
    "id": "G5.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C5: a remote permission may preset input object fields. `remote_compare.py` sends v2 and pg-gql omitted, empty, nested, listed and variable objects, wholly preset arguments and three refusals; both answer alike (the role's SDL was unread before).",
+   "lesson": "Behaviour was measured on v2 before it was written, since its docs do not say when an omitted object is filled. A list of a wholly preset type was not measured and is refused at startup.",
+   "link": "../../test/remote/remote_compare.py",
+   "id": "G5.02"
   }
  ],
  "reference": [

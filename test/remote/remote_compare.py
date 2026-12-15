@@ -58,8 +58,20 @@ BY_ID = """schema { query: query_root }
 type query_root { author_by_pk(id: Int!): author }
 type author { id: Int! }"""
 
+# Input fields preset: filled into every object of their type that is sent, and
+# where every field of a type is preset, arguments of it are always sent.
+FILLED = """schema { query: query_root mutation: mutation_root }
+type query_root { author(where: author_bool_exp): [author!]! }
+type mutation_root { update_author_by_pk(pk_columns: author_pk_columns_input!, _set: author_set_input): author }
+type author { id: Int! name: String! }
+input author_bool_exp { id: Int_comparison_exp name: String_comparison_exp @preset(value: {_neq: "ada"}) _or: [author_bool_exp!] }
+input Int_comparison_exp { _eq: Int }
+input String_comparison_exp { _neq: String }
+input author_pk_columns_input { id: Int! @preset(value: "x-hasura-user-id") }
+input author_set_input { name: String @preset(value: "bel") }"""
+
 REMOTES = [
-    ("plain", None, False, {}),
+    ("plain", None, False, {"filled": FILLED}),
     ("ns", {"root_fields_namespace": "ns", "type_names": {"prefix": "Ns_"}}, False, {"other": BY_ID}),
     ("px", {"type_names": {"prefix": "Px_"}, "field_names": [
         {"parent_type": "query_root", "prefix": "px_"}, {"parent_type": "mutation_root", "prefix": "px_"}]},
@@ -142,6 +154,15 @@ CASES = [
     case("preset", "{ px_author_by_pk { id name } }", "user", user_id="2", other="o"),
     case("inherited, agreeing", "{ px_author_by_pk { id } }", "alike", user_id="1"),
     case("inherited, only one has it", "{ ns { author_by_pk(id: 1) { id } } }", "both"),
+    case("input omitted", "{ author { id } }", "filled", user_id="2"),
+    case("input empty", "{ author(where: {}) { id } }", "filled", user_id="2"),
+    case("input nested", "{ author(where: {_or: [{id: {_eq: 1}}, {id: {_eq: 2}}]}) { id } }", "filled", user_id="2"),
+    case("input one for a list", "{ author(where: {_or: {}}) { id } }", "filled", user_id="2"),
+    case("input variable", "query($w: author_bool_exp) { author(where: $w) { id } }", "filled",
+         variables={"w": {"_or": [{"id": {"_eq": 1}}, {}]}}, user_id="2"),
+    case("input variable absent", "query($w: author_bool_exp) { author(where: $w) { id } }", "filled",
+         variables={}, user_id="2"),
+    case("wholly preset arguments", "mutation { update_author_by_pk { id name } }", "filled", user_id="2"),
     case("granted", "{ px_author_by_pk(id: 1) { id } ns { author_by_pk(id: 2) { id } } }", "other"),
 ]
 REFUSED = [
@@ -151,10 +172,14 @@ REFUSED = [
     case("ungranted column", "{ px_author_by_pk(id: 1) { name } }", "other"),
     case("ungranted mutation", "mutation { ns { update_author_by_pk(pk_columns: {id: 1}) { id } } }", "other"),
     case("inherited, disagreeing", "{ px_author_by_pk(id: 1) { id } }", "both", user_id="1"),
+    case("input preset field", '{ author(where: {name: {_neq: "x"}}) { id } }', "filled", user_id="2"),
+    case("input preset field by variable", "query($w: author_bool_exp) { author(where: $w) { id } }", "filled",
+         variables={"w": {"name": {"_neq": "x"}}}, user_id="2"),
+    case("wholly preset argument given", "mutation { update_author_by_pk(pk_columns: {id: 1}) { id } }", "filled", user_id="2"),
     case("nobody", "{ ns { author_by_pk(id: 1) { id } } }", "guest"),
 ]
 SHAPES = [case("roots " + (role or "admin"), ROOTS, role, user_id="1")
-          for role in (None, "user", "other", "both", "alike")]
+          for role in (None, "user", "other", "both", "alike", "filled")]
 # The service's own answers where it has nothing to give.
 FAILED = [case("service error", "{ author(limit: -1) { id } }"),
           case("service error beside a row", "{ author(limit: -1) { id } todo { title } }"),

@@ -1188,9 +1188,14 @@ needs its own, which [the importer](importing.md) writes as v2 would give it.
 a session variable where the string starts `x-hasura-`, unless `static: true`,
 and otherwise the value as written. A request without the variable is refused.
 A permission may only leave things out, and not a required argument or input
-field. Presets on input fields are refused, and an interface's field and its
-implementers' must be preset alike, since either way of selecting it must fill
-the same values.
+field. An interface's field and its implementers' must be preset alike, since
+either way of selecting it must fill the same values.
+
+A preset on an input object's field works as v2's does. The field leaves the
+role's schema and is put into every object of that type the call sends, at any
+depth; an argument the caller leaves out stays out. Where every field of a type
+is preset, arguments of that type leave the schema too and are always sent. A
+list of such a type is refused.
 
 ### A service's field on a table
 

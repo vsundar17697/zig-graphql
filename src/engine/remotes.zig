@@ -52,10 +52,13 @@ pub const Preset = struct {
         literal: std.json.Value,
         /// A session variable's name, in lower case.
         session: []const u8,
+        /// An object of a type whose every field is preset.
+        object,
     },
 };
 
-/// A role's presets for one service, by `Type.field` in the service's names.
+/// A role's presets for one service, by `Type.field` for arguments and by the
+/// type for the fields of an input object, in the service's names.
 pub const Presets = std.StringHashMapUnmanaged([]const Preset);
 
 pub const Remotes = struct {
@@ -425,8 +428,35 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                 return error.InvalidRemoteSchema;
             }
 
-            // A preset argument leaves the role's schema.
+            // A preset argument or input field leaves the role's schema.
             var presets: Presets = .empty;
+            // Input types with nothing left: as in v2, a value of one is always sent.
+            var whole: std.StringHashMapUnmanaged(void) = .empty;
+            var changed = true;
+            while (changed) {
+                changed = false;
+                for (permitted.types.keys(), permitted.types.values()) |name, *definition| {
+                    if (definition.* != .input_object or whole.contains(name)) continue;
+                    var kept: std.ArrayListUnmanaged(graphql_schema.InputField) = .empty;
+                    var filled: std.ArrayListUnmanaged(Preset) = .empty;
+                    try filled.appendSlice(arena, presets.get(name) orelse &.{});
+                    for (definition.input_object.fields) |field| {
+                        const full = for (remote.own.get(name).?.input_object.fields) |candidate| {
+                            if (std.mem.eql(u8, candidate.name, field.name)) break candidate;
+                        } else unreachable;
+                        if (field.preset) |preset| {
+                            try filled.append(arena, try makePreset(arena, &remote.own, .{ .name = field.name, .type = full.type, .preset = preset }));
+                        } else if (try isWhole(&whole, full.type)) {
+                            try filled.append(arena, .{ .argument = field.name, .type = full.type, .value = .object });
+                        } else try kept.append(arena, field);
+                    }
+                    if (kept.items.len == definition.input_object.fields.len) continue;
+                    definition.input_object.fields = kept.items;
+                    try presets.put(arena, name, filled.items);
+                    if (kept.items.len == 0) try whole.put(arena, name, {});
+                    changed = true;
+                }
+            }
             for (permitted.types.keys(), permitted.types.values()) |name, *definition| {
                 const object = switch (definition.*) {
                     .object, .interface => |*object| object,
@@ -438,7 +468,9 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                     var filled: std.ArrayListUnmanaged(Preset) = .empty;
                     for (field.arguments) |argument| {
                         if (argument.preset == null) {
-                            try kept.append(arena, argument);
+                            if (try isWhole(&whole, argument.type)) {
+                                try filled.append(arena, .{ .argument = argument.name, .type = argument.type, .value = .object });
+                            } else try kept.append(arena, argument);
                             continue;
                         }
                         const made = try makePreset(arena, &remote.own, argumentNamed(fieldNamed(remote.own.get(name).?.selectable().?, field.name).?.arguments, argument.name).?.withPreset(argument.preset.?));
@@ -449,6 +481,8 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                 }
                 object.fields = fields;
             }
+            var emptied = whole.keyIterator();
+            while (emptied.next()) |name| _ = permitted.types.orderedRemove(name.*);
 
             const view: Remote = .{ .declared = remote.declared, .own = permitted, .published = remote.published, .original = remote.original };
             var targets: [2]?*roles_mod.Role = .{ role, null };
@@ -471,6 +505,16 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
             entry.value_ptr.*[index] = presets;
         }
     }
+}
+
+/// Whether `ref` is of a wholly preset type. v2 was not measured on a list of
+/// one, so it is refused.
+fn isWhole(whole: *const std.StringHashMapUnmanaged(void), ref: TypeRef) Error!bool {
+    return switch (ref) {
+        .named => |name| whole.contains(name),
+        .non_null => |inner| isWhole(whole, inner.*),
+        .list => |inner| if (try isWhole(whole, inner.*)) error.InvalidRemoteSchema else false,
+    };
 }
 
 fn hasField(types: *const Types, type_name: []const u8, field: []const u8) bool {
@@ -640,6 +684,45 @@ const Writer = struct {
         }
     }
 
+    const FillError = Allocator.Error || SessionError || error{InvalidRemoteSchema};
+
+    /// `value` with the role's presets in every input object of it that has them.
+    fn fill(self: *Writer, ref: TypeRef, value: std.json.Value) FillError!std.json.Value {
+        const bound = self.bound orelse return value;
+        switch (ref) {
+            .non_null => |inner| return self.fill(inner.*, value),
+            .list => |inner| {
+                if (value != .array) return self.fill(inner.*, value);
+                var out: std.json.Array = .init(self.arena);
+                for (value.array.items) |item| try out.append(try self.fill(inner.*, item));
+                return .{ .array = out };
+            },
+            .named => |name| {
+                if (value != .object) return value;
+                const definition = self.remote.own.get(name) orelse return value;
+                if (definition != .input_object) return value;
+                var out = try value.object.clone(self.arena);
+                for (definition.input_object.fields) |field| {
+                    if (out.getPtr(field.name)) |given| given.* = try self.fill(field.type, given.*);
+                }
+                for (bound.presets.get(name) orelse &.{}) |preset| {
+                    // The role's schema has no such field.
+                    if (out.contains(preset.argument)) return error.InvalidRemoteSchema;
+                    try out.put(self.arena, preset.argument, try self.presetValue(preset));
+                }
+                return .{ .object = out };
+            },
+        }
+    }
+
+    fn presetValue(self: *Writer, preset: Preset) FillError!std.json.Value {
+        return switch (preset.value) {
+            .literal => |literal| literal,
+            .session => |name| try sessionValue(&self.remote.own, preset.type, self.bound.?.session.object.get(name) orelse return error.MissingSessionClaim),
+            .object => try self.fill(preset.type, .{ .object = .empty }),
+        };
+    }
+
     fn omitted(self: *const Writer, value: graphql_parser.Value) bool {
         if (value != .variable) return false;
         for (self.unset) |name| if (std.mem.eql(u8, name, value.variable)) return true;
@@ -658,15 +741,9 @@ const Writer = struct {
             } else return error.InvalidRemoteSchema;
             // The role's schema has no such argument, and this is why it may not.
             for (presets) |filled| if (std.mem.eql(u8, filled.argument, argument.name)) return error.InvalidRemoteSchema;
-            try self.pass(&written, argument.name, ref, try graphql_parser.toJson(self.arena, argument.value));
+            try self.pass(&written, argument.name, ref, try self.fill(ref, try graphql_parser.toJson(self.arena, argument.value)));
         }
-        for (presets) |filled| {
-            const value = switch (filled.value) {
-                .literal => |literal| literal,
-                .session => |name| try sessionValue(&self.remote.own, filled.type, self.bound.?.session.object.get(name) orelse return error.MissingSessionClaim),
-            };
-            try self.pass(&written, filled.argument, filled.type, value);
-        }
+        for (presets) |preset| try self.pass(&written, preset.argument, preset.type, try self.presetValue(preset));
         if (written != 0) try self.add(")");
     }
 

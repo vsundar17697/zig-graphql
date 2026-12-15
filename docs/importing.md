@@ -204,7 +204,6 @@ Rewrite these in the source, or move the operation into a
 | A remote schema's `url_from_env` or templated URL | State the URL |
 | Renamed fields below a remote's query and mutation types | Not supported |
 | Remote relationships from a remote type, or from a table to a database source | Not supported |
-| `@preset` on a remote's input field | Not supported |
 | Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
 

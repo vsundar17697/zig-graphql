@@ -62,6 +62,8 @@ pub const InputField = struct {
     name: []const u8,
     type: TypeRef,
     default_value: ?[]const u8 = null,
+    /// A remote schema permission's, which no published type keeps.
+    preset: ?FieldArgument.Preset = null,
     /// An array column's value: as in v2, its elements may be null although
     /// the published type says otherwise.
     null_elements: bool = false,

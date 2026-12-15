@@ -201,6 +201,33 @@ test "role schema, presets and the document they make" {
     try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = presets, .session = .{ .object = session } }));
 }
 
+test "preset input fields leave the role's schema and are sent with what holds them" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const graphql_parser = @import("graphql_parser");
+    var session: std.json.ObjectMap = .empty;
+    try session.put(a, "x-hasura-user-id", .{ .string = "u1" });
+    for ([_][4][]const u8{
+        // The object is filled only when it is sent.
+        .{ "input Where { id: ID! owner: String @preset(value: \"x-hasura-user-id\") }", "{ find(where: {id: 2}) { id } }", "query($v0: Where) { find(where: $v0) { id } }", "{\"v0\":{\"id\":2,\"owner\":\"u1\"}}" },
+        .{ "input Where { id: ID! owner: String @preset(value: \"x-hasura-user-id\") }", "{ find { id } }", "query { find { id } }", "{}" },
+        // With nothing left, the argument goes and is always sent.
+        .{ "input Where { id: ID! @preset(value: 7) owner: String @preset(value: \"x-hasura-user-id\") }", "{ find { id } }", "query($v0: Where) { find(where: $v0) { id } }", "{\"v0\":{\"id\":7,\"owner\":\"u1\"}}" },
+    }) |case| {
+        const project = try scoped(a, try std.mem.concat(a, u8, &.{ "type Query { find(where: Where): Note } type Note { id: ID! } ", case[0] }));
+        const role = project.roles.getPtr("user").?;
+        const text = try graphql_schema.renderSdl(a, &role.type_system);
+        try std.testing.expect(std.mem.indexOf(u8, text, "owner") == null);
+        const parsed = try graphql_parser.parse(a, case[1]);
+        const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &role.type_system);
+        const fields = (try graphql_schema.validateArguments(a, resolved, &role.type_system)).root_fields;
+        const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = &project.remotes.presets.get("user").?[0], .session = .{ .object = session } });
+        try std.testing.expectEqualStrings(case[2], std.mem.trimEnd(u8, call.query, " "));
+        try std.testing.expectEqualStrings(case[3], try std.json.Stringify.valueAlloc(a, call.variables, .{}));
+    }
+}
+
 test "a permission that adds, changes, or lets a preset be passed by is refused" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -216,7 +243,6 @@ test "a permission that adds, changes, or lets a preset be passed by is refused"
         "type Query { note(owner: String): [Note!]! } type Note { id: ID! }",
         "type Query { note(owner: String!, limit: Int = 9): [Note!]! } type Note { id: ID! }",
         "type Query { find(where: Where): Note } input Where { owner: String } type Note { id: ID! }",
-        "type Query { find(where: Where): Note } input Where { id: ID! owner: String @preset(value: \"x-hasura-user-id\") } type Note { id: ID! }",
         "type Query { note(owner: String!, limit: Int @preset(value: \"many\")): [Note!]! } type Note { id: ID! }",
         "type Query { note(owner: String!, limit: Int @preset(value: $v)): [Note!]! } type Note { id: ID! }",
         "type Query { note(owner: String!, mode: Mode @preset(value: \"x-hasura-mode\", static: true)): [Note!]! } type Note { id: ID! } enum Mode { FAST }",
