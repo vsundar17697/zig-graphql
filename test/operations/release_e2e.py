@@ -64,6 +64,12 @@ def main():
         BIN = installed / "bin"
         version = json.loads(shell(BIN / "pg-gql", "version"))["version"]
         assert version in archive.name and (installed / "docs/applications.md").exists()
+        # The archive says what it is, and which standard it holds projects to.
+        built = json.loads((installed / "release.json").read_text())
+        said = json.loads(shell(BIN / "pg-gql", "version"))
+        assert {k: built[k] for k in said} == said and built["standard"] == 1, (built, said)
+        assert built["postgres_tested"] == [16] and built["zig"] and any("libpq" in x for x in built["libraries"]), built
+        assert f"# Standard revision {built['standard']}" in (installed / "docs/standard.md").read_text()
 
         password, secret = secrets.token_hex(16), secrets.token_hex(32)
         db = replay.docker("run", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=pggql",

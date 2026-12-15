@@ -14,7 +14,7 @@ Open the [project dashboard](view.html) for status and the [app foundation](docs
 See the [production plan](docs/production/README.md) for the Hasura v2
 capability target, current limitations and validation results.
 
-[Agent mission](MISSION.md) · [Execution handoff](docs/production/handoff.md)
+[Agent mission](MISSION.md) · [Execution handoff](docs/production/handoff.md) · [What this build serves and lacks](docs/standard.md)
 
 ## Target architecture
 

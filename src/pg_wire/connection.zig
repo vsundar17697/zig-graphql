@@ -504,6 +504,11 @@ pub const Connection = struct {
     }
 };
 
+/// Of the library this process loaded, as `PQlibVersion` numbers it.
+pub fn libpqVersion() u32 {
+    return @intCast(c.PQlibVersion());
+}
+
 /// The statement as PostgreSQL logs it, naming the request that sent it. The
 /// id is 32 hex digits, so it cannot end the comment. It goes last, leaving
 /// the statement's start as written.

@@ -13,6 +13,11 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Grant = schema.metadata.SelectGrant;
 
+/// The project standard this build holds a project to (docs/standard.md). It is
+/// stamped on a manifest and not hashed: a rule that changes what a project
+/// means also changes `compiler`, which is.
+pub const standard = 1;
+
 /// Bump when the same inputs would produce a different digest.
 pub const format = 1;
 pub const compiler = "0.3.0";
@@ -24,6 +29,7 @@ pub const OperationDigest = struct { name: []const u8, contract: Digest };
 pub const EndpointDigest = struct { name: []const u8, contract: Digest };
 
 pub const Manifest = struct {
+    standard: u32 = standard,
     format: u32 = format,
     compiler: []const u8 = compiler,
     /// Tracked tables as the database describes them.

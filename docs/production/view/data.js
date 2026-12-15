@@ -2742,6 +2742,30 @@ const project = {
    "lesson": "Partial: the client change is written down, not made or run (the front end's packages are not installed). A difference recorded as known still has to be traced into the clients that read it. Keeping strings is the standard; answering numbers as v2 does, or casting UW Flow's aggregates to `float8` in its schema, are the alternatives if the client is not to change.",
    "link": "../../test/corpus/pilots/inventory.json",
    "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G0.04: first Linux build. At 5075c70, `pg-gql` and `pg-gql-server` cross-built for arm64 glibc 2.36 against the `libpq` of the pinned PostgreSQL image and ran in that image: `setup`, start, one write and one read over GraphQL, and SIGTERM to exit 0. The same sources compile and link for x86-64 against a stand-in `libpq`; that binary was not run. A server there refused a remote database without a root certificate and a database whose project was not set up, as it should.",
+   "lesson": "Partial stays: the clean checkout, console, C consumer and TLS suites have not run on Linux, x86-64 has not run at all, and CI needs a push. `PG_GQL_DB_PORT` defaults to 55432, the development fixture's port, not PostgreSQL's 5432.",
+   "link": "../../scripts/verify-clean.sh",
+   "id": "G0.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3 and G6 exits, publication: `pg-gql version` and every bundle manifest name standard revision 1, the release archive carries `release.json` (versions, compiler, libpq, linked libraries, PostgreSQL 16) and [standard.md](../standard.md), which lists what is out of scope and what of v2 is absent, after checking B1–C7 against the code (`release_e2e.py`). The audit found absences that were written nowhere: per-role time limits, squash, a console sign-in page, asynchronous actions with tenants.",
+   "lesson": "The revision is stamped and not hashed, so pinned digests do not change. `parity.md`'s status column had stayed at its starting state for items long since tested.",
+   "link": "../standard.md",
+   "id": "G3.15"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Going back one build: `release_e2e.py` with `PG_GQL_PREVIOUS_BIN` built from 50fcb3a serves the database the current build set up, reads and writes it, and the current build then reads that write. An earlier build refuses a manifest with a field it does not know, so a deployment using `registered` must drop it to go back, and new sign-ups are refused until it goes forward.",
+   "lesson": "The rollback covers data and reads and writes, not idempotency receipts or queued events across builds, whose tables have not changed since that build. CI does not set the variable: there is no published release to go back to.",
+   "link": "../../test/operations/release_e2e.py",
+   "id": "G6.07"
   }
  ],
  "reference": [

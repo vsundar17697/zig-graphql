@@ -111,8 +111,7 @@ An array relationship `books` also gives `books_aggregate`, both as a field and
 as a filter (`count`, `bool_and`, `bool_or` with `predicate`, `filter`,
 `distinct` and `arguments`). A role needs `allow_aggregates` on the target. Its
 row filter applies to both; its row limit caps the rows returned, not what is
-aggregated. A `jsonb` column takes a `path` argument. Array columns are not yet
-a supported type.
+aggregated. A `jsonb` column takes a `path` argument.
 
 ## Writes
 
@@ -710,7 +709,8 @@ tenant, in those roles only. The table is asked on every request, so a new row
 counts at once and a deleted one stops at once. `members` still decides for
 everyone it lists, so a suspension there holds. Startup fails if the server
 cannot read the column. Keep the table out of reach of roles that could add rows
-for someone else. A host that pins sessions itself supplies a `Directory`; this
+for someone else. A release from before this field refuses a manifest that has it:
+drop it to go back to one. A host that pins sessions itself supplies a `Directory`; this
 rule is the ready-made server's.
 
 A server serves one tenant, the manifest's `serves`. To serve another tenant,
@@ -1324,7 +1324,7 @@ refused. Plain HTTP is accepted only to the loopback host.
 
 ## Coming from Hasura v2
 
-[Import the metadata](importing.md).
+[Import the metadata](importing.md). [What is not provided](standard.md).
 
 ## Promoting a release
 
@@ -1352,4 +1352,4 @@ and boundary hold. These parts of the contract are not met:
 | Contract | Today | Gate |
 |---|---|---|
 | Fixtures live in the app | Seed data is in `dev/`; the example's database test is still in the engine's `test/app/` | Open |
-| Deploy and roll back an app with its bundle | A contract pin refuses the wrong build; no release manifest for the binary and no rehearsed binary rollback | G3 |
+| Deploy and roll back an app with its bundle | A contract pin refuses the wrong build, the archive carries `release.json`, and going back to an earlier build is rehearsed; the archive is not versioned with an app's bundle | G3 |

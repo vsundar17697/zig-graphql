@@ -292,7 +292,12 @@ const Cli = struct {
             return if (result.ok) 0 else 2;
         }
         if (eql(u8, command, "version") and args.len == 0) {
-            try self.print(.{ .version = pg_gql.version });
+            try self.print(.{
+                .version = pg_gql.version,
+                .standard = pg_gql.standard,
+                .compiler = pg_gql.engine.bundle.compiler,
+                .libpq = pg_gql.pg_wire.libpqVersion(),
+            });
             return 0;
         }
         if (eql(u8, command, "status") and args.len == 1)

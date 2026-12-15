@@ -4,6 +4,7 @@ pub const ndc_ir = @import("ndc_ir");
 pub const schema = @import("schema");
 /// The release, as `build.zig.zon` names it.
 pub const version: []const u8 = @import("release_info").version;
+pub const standard = engine.bundle.standard;
 pub const sql_gen = @import("sql_gen");
 pub const pg_wire = @import("pg_wire");
 pub const graphql_parser = @import("graphql_parser");

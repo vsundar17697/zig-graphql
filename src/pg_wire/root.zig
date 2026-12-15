@@ -14,6 +14,7 @@ pub const Error = connection.Error;
 pub const Pool = pool.Pool;
 pub const PoolOf = pool.PoolOf;
 pub const monotonicMs = connection.monotonicMs;
+pub const libpqVersion = connection.libpqVersion;
 
 test {
     @import("std").testing.refAllDecls(@This());
