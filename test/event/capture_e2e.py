@@ -201,11 +201,18 @@ def main():
         refused(metadata("third.json", trigger(delete={})), "EventTriggerMissing")
         # Nothing declared for it and still installed, beside one that is: it
         # would capture what nothing delivers.
-        other = dict(trigger(delete={}), name="other")
+        # As long, and as punctuated, as v2 lets a name be.
+        hyphenated = "send-email_" + "x" * 31
+        other = dict(trigger(delete={}), name=hyphenated)
         cli("event-triggers", metadata("both.json", trigger(insert={}), other), catalog, migrations, "0003_events",
             "--previous", second)
         cli("migrate", ROOT / "test/fixtures/project.json", targets, migrations)
         refused(second, "EventTriggerStale")
+        process, _ = serving(directory / "both.json")
+        events()
+        psql("INSERT INTO todo (title) VALUES ('three'); DELETE FROM todo")
+        assert [(e[1], e[3]) for e in events()] == [("changed", "INSERT"), (hyphenated, "DELETE")]
+        stop(process)
         cli("rollback", ROOT / "test/fixtures/project.json", targets, migrations, "0002_events.sql")
         process, _ = serving(second)
         stop(process)
@@ -222,7 +229,8 @@ def main():
 
         for broken in (trigger(), trigger(insert={"columns": ["title"]}), trigger(update={"columns": []}),
                        trigger(update={"columns": ["secret_note"]}), trigger(insert={"payload": ["nothing"]}),
-                       dict(trigger(insert={}), name="no spaces"), dict(trigger(insert={}), name="x" * 41),
+                       dict(trigger(insert={}), name="no spaces"), dict(trigger(insert={}), name="x" * 43),
+                       dict(trigger(insert={}), name="-leading"),
                        dict(trigger(insert={}), table="nothing")):
             cli("event-triggers", metadata("broken.json", broken), catalog, migrations, "0009_broken", fails="InvalidEventTrigger")
         assert not (migrations / "0009_broken.sql").exists()

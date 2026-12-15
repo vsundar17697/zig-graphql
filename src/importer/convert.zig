@@ -499,7 +499,7 @@ const Converter = struct {
         var object = try self.fields(value, path) orelse return;
         const name = try self.required(&object, "name") orelse return;
         const named = engine.events.isName(name);
-        try object.mark("name", if (named) .converted else .blocked, if (named) "" else "only up to 40 letters, digits and underscores name a database trigger here");
+        try object.mark("name", if (named) .converted else .blocked, if (named) "" else "a trigger name is up to 42 letters, digits, `_` and `-`, not starting with `-`");
         var out: schema.metadata.EventTrigger = .{ .name = name, .table = self.tables.items[table].collection };
 
         const definition_path = try object.at("definition");

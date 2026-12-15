@@ -33,7 +33,7 @@ says so.
 | Migrations (C2) | Squash; conversion of v2's migration layout (rename, then `baseline`) |
 | Actions (C4) | Asynchronous actions on a project with tenants |
 | Remote schemas (C5) | Renamed fields below a remote's query and mutation types; remote relationships from a remote type, or from a table to a database source; `@preset` on a remote input |
-| Events (C6) | Automatic cleanup (run `prune` from your scheduler); `response_transform`; a trigger name with `-` |
+| Events (C6) | Automatic cleanup (run `prune` from your scheduler); `response_transform` |
 | Types (A6) | Composite types; extension types other than `citext`, `ltree` and `hstore`, so no PostGIS |
 | Sources (C8) | Anything but one PostgreSQL database: Citus, CockroachDB, SQL Server and other connectors are not certified |
 

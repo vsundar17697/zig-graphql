@@ -18,7 +18,7 @@ pub const Error = Allocator.Error || error{InvalidEventTrigger};
 pub const prefix = "pggql_event_";
 
 /// As v2. With the prefix and the operation it stays a PostgreSQL identifier.
-const max_name = 40;
+const max_name = 42;
 
 pub const Op = enum { insert, update, delete };
 
@@ -44,7 +44,9 @@ pub const Trigger = struct {
 
 pub fn isName(name: []const u8) bool {
     if (name.len == 0 or name.len > max_name) return false;
-    for (name) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
+    // Every use as SQL quotes it, so `-` is safe; v2 does not start a name with one.
+    for (name) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;
+    if (name[0] == '-') return false;
     return true;
 }
 

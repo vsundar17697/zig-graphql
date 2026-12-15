@@ -2830,6 +2830,14 @@ const project = {
    "lesson": "The limits are an Enterprise feature the pinned open-source image does not enforce, so they are not replayed against v2. A role's digest includes the time limit only when set, so earlier digests stand.",
    "link": "../../src/importer/convert_test.zig",
    "id": "G3.10"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C6: a trigger name may use `-` and run to 42 characters, as in v2; `capture_e2e.py` installs one at that length, captures through it and reports it by name (failed before). A leading `-`, 43 characters and a space are still refused.",
+   "lesson": "Every place the name becomes SQL already quoted it.",
+   "link": "../../test/event/capture_e2e.py",
+   "id": "G5.04"
   }
  ],
  "reference": [

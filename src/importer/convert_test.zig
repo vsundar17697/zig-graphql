@@ -790,7 +790,7 @@ test "an event trigger converts whole, or stops the import" {
         .{ "https://hooks.internal/account", "http://elsewhere/account", ".webhook" },
         .{ "\"webhook\":", "\"webhook_from_env\":", ".webhook_from_env" },
         .{ "\"paused\":true", "\"clear_older_than\":24", ".cleanup_config" },
-        .{ "\"account_changed\"", "\"account-changed\"", ".name" },
+        .{ "\"account_changed\"", "\"account changed\"", ".name" },
         .{ "\"num_retries\":3", "\"num_retries\":1000", ".num_retries" },
         .{ "\"columns\":[\"id\"]", "\"columns\":7", ".columns" },
         .{ "\"cleanup_config\"", "\"future\"", ".future" },
