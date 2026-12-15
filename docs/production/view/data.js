@@ -2782,6 +2782,38 @@ const project = {
    "lesson": "The issuer read before verification only picks the provider, which then requires it. `applications.md` and `standard.md` had said webhook answers are not cached; they are, for their max-age (G6.03, ADR 0025).",
    "link": "../../test/http/auth_e2e.py",
    "id": "G3.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G1 exit, each clause: the in-process business feature is `examples/reservations` (`app-test.sh`); the five release blockers are closed by G1.01 (loopback and required credentials), G1.02 (session bound before a lease), G1.03 (uncertain leases discarded), G1.04 (end-to-end bounds) and G1.05 (redacted logs); C and Zig consumers and HTTP give the same outcomes and recover leases (`embedding-test.sh`, G1.06–G1.08); going back a build is rehearsed (`release_e2e.py`). The clean checkout running these passed at f35dc69.",
+   "lesson": "Proof is recorded; the gate stays open because G0 is open (G0.04, G0.05, G0.08).",
+   "link": "../../scripts/verify-clean.sh",
+   "id": "G1.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3 exit, each clause: one archive is installed and served (`release_e2e.py`); REST-only and combined builds are G1.12; the standard revision and exclusions ship with each release; replay and pilot fixtures have no unexplained difference (numeric values answering as strings is documented).",
+   "lesson": "Not closed: G3.06 needs a PostGIS image and G3.14 the soak result and an incident owner.",
+   "link": "../standard.md",
+   "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4 exit, each clause: both pilots pass on the service side (`todo_migration.py`, `uwflow_migration.py`); their clients and excluded dependencies are accounted for in `inventory.json`. One active writer is not shown: the old writer has not been fenced in a rehearsal with migrated clients.",
+   "lesson": "Not closed: G4.06 and G4.08 need the front ends and certified client packages.",
+   "link": "../../test/corpus/pilots/inventory.json",
+   "id": "G4.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6 exit, each clause: multi-replica recovery is G6.04, G6.09 and G6.10; B1–B6 and C1–C7 have their checks and what each lacks is in `parity.md`; unsupported behavior ships in `standard.md`.",
+   "lesson": "Not closed: G6.08 needs the agent trials, and earlier phases are open.",
+   "link": "parity.md",
+   "id": "G6.10"
   }
  ],
  "reference": [
