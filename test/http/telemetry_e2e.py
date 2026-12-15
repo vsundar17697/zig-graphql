@@ -33,12 +33,14 @@ PARENT = "00f067aa0ba902b7"
 
 
 class Collector(http.server.BaseHTTPRequestHandler):
-    batches, delay = [], 0.0
+    batches, delay, received = [], 0.0, {}
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["content-length"]))
         time.sleep(type(self).delay)
-        type(self).batches.append(body.decode())
+        type(self).received.setdefault(self.path, []).append((dict(self.headers), json.loads(body)))
+        if self.path == "/v1/traces":
+            type(self).batches.append(body.decode())
         self.send_response(200)
         self.send_header("content-length", "2")
         self.end_headers()
@@ -77,6 +79,75 @@ def metric(text, name):
         if line.startswith(name + " "):
             return float(line.rsplit(" ", 1)[1])
     raise AssertionError(f"no metric {name}")
+
+
+def signalled(base, scope, secret, log):
+    """Metrics and log lines sent to a collector as OTLP, beside `/metrics` and standard error."""
+    Collector.received.clear()
+    collector = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+    collector.daemon_threads = True
+    threading.Thread(target=collector.serve_forever, daemon=True).start()
+    scope.callback(collector.server_close)
+    scope.callback(collector.shutdown)
+    at = f"http://127.0.0.1:{collector.server_port}"
+    key = secrets.token_hex(16)
+    environment = dict(base, PG_GQL_OTLP_ENDPOINT=at + "/v1/traces", PG_GQL_OTLP_METRICS_ENDPOINT=at + "/v1/metrics",
+                       PG_GQL_OTLP_LOGS_ENDPOINT=at + "/v1/logs", PG_GQL_OTLP_METRICS_SECONDS="1",
+                       PG_GQL_OTLP_HEADERS=json.dumps([{"name": "x-collector-key", "value": key}]),
+                       PG_GQL_TELEMETRY_QUEUE="1024")
+    for name in ("PG_GQL_OTLP_METRICS_ENDPOINT", "PG_GQL_OTLP_LOGS_ENDPOINT"):
+        refused = subprocess.run([str(ROOT / "zig-out/bin/pg-gql-server")], capture_output=True, text=True, timeout=60,
+                                 env=dict(environment, PG_GQL_LISTEN_PORT=replay.free_port(),
+                                          **{name: "http://collector.example.test/v1"}))
+        assert refused.returncode != 0 and "InsecureOtlpEndpoint" in refused.stderr, refused.stderr[:600]
+
+    port = replay.free_port()
+    with log.open("w") as sink:
+        process = subprocess.Popen([str(ROOT / "zig-out/bin/pg-gql-server")],
+                                   env=dict(environment, PG_GQL_LISTEN_PORT=port), stdout=subprocess.DEVNULL, stderr=sink)
+    scope.callback(process.wait, timeout=10)
+    scope.callback(process.terminate)
+    url = f"http://127.0.0.1:{port}"
+    replay.wait(lambda: replay.http_ok(url + "/readyz"), "server")
+    trace = secrets.token_hex(16)
+    assert send(url + "/v1/graphql", {"x-hasura-admin-secret": secret, "traceparent": f"00-{trace}-{PARENT}-01"},
+                {"query": "mutation { delete_item(where: {id: {_eq: 99}}) { affected_rows } }"})[0] == 200
+
+    def records():
+        return [record for _, body in Collector.received.get("/v1/logs", []) for resource in body["resourceLogs"]
+                for part in resource["scopeLogs"] for record in part["logRecords"]]
+
+    def measured():
+        found = Collector.received.get("/v1/metrics", [])
+        if not found:
+            return {}
+        body = found[-1][1]
+        return {m["name"]: m for m in body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]}
+
+    def count(name, route):
+        points = measured().get(name, {}).get("histogram", {}).get("dataPoints", [])
+        for point in points:
+            if attributes(point).get("route") == route:
+                return point
+        return {"count": "0"}
+
+    # The audit record reaches the collector as it reaches standard error.
+    replay.wait(lambda: any(trace in record["body"]["stringValue"] for record in records()), "exported log")
+    audit = next(r for r in records() if trace in r["body"]["stringValue"])
+    assert audit["severityText"] == "INFO" and audit["severityNumber"] == 9 and int(audit["timeUnixNano"]) > 10**18, audit
+    assert audit["body"]["stringValue"] in log.read_text(), audit
+
+    replay.wait(lambda: int(count("pg_gql_request_duration_seconds", "graphql")["count"]) == 1, "exported metrics")
+    point = count("pg_gql_request_duration_seconds", "graphql")
+    assert sum(int(n) for n in point["bucketCounts"]) == 1, point
+    assert len(point["bucketCounts"]) == len(point["explicitBounds"]) + 1 and point["explicitBounds"][0] == 0.001, point
+    sent = measured()
+    total = sent["pg_gql_http_requests_total"]["sum"]
+    assert total["isMonotonic"] is True and total["aggregationTemporality"] == 2, total
+    assert sent["pg_gql_db_pool_capacity"]["gauge"]["dataPoints"][0]["asDouble"] > 0, sent["pg_gql_db_pool_capacity"]
+    for headers, _ in [entry for entries in Collector.received.values() for entry in entries]:
+        assert {k.lower(): v for k, v in headers.items()}.get("x-collector-key") == key, headers
+    assert key not in log.read_text()
 
 
 def main():
@@ -207,6 +278,8 @@ def main():
             assert ask("{ item { id } }")[0] == 200
         replay.wait(lambda: metric(send(metrics)[1],
                                    "pg_gql_telemetry_export_failures_total") > 0, "export failures")
+
+        signalled(base, scope, secret, Path(directory) / "signals.log")
 
         # No signal carries a secret, a row value or a query.
         signals = "".join(Collector.batches) + log.read_text() + send(metrics)[1]

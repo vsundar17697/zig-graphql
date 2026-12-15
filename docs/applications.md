@@ -1281,8 +1281,18 @@ buffer (`PG_GQL_TELEMETRY_QUEUE`, 1024) drops events, counted by
 `pg_gql_telemetry_events_dropped_total` and
 `pg_gql_telemetry_export_failures_total`.
 
-OpenTelemetry metrics and logs are not exported: scrape `/metrics` and collect
-standard error.
+**OTLP metrics and logs.** `PG_GQL_OTLP_METRICS_ENDPOINT` and
+`PG_GQL_OTLP_LOGS_ENDPOINT` are full URLs, held to the same rule as traces.
+Metrics are what `/metrics` answers, under the same names, as cumulative sums,
+gauges and histograms every `PG_GQL_OTLP_METRICS_SECONDS` (60) and once on
+stopping. Logs are the lines written to standard error, the audit record with
+its role, user and tenant among them, sent each second; up to
+`PG_GQL_TELEMETRY_QUEUE` wait, a longer line is cut at 2048 bytes, and what is
+lost is counted as dropped. Standard error keeps every line, so collect that
+where nothing may be lost. A failed send is counted, not logged.
+`PG_GQL_OTLP_HEADERS`, a JSON list of `{"name", "value"}`, is sent with all
+three. An application that embeds the server exports logs by setting
+`std_options.logFn` to the server's `logFn`.
 
 ## Routes and services
 

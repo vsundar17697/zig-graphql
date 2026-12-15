@@ -2862,6 +2862,14 @@ const project = {
    "lesson": "Behaviour was measured on v2 before it was written, since its docs do not say when an omitted object is filled. A list of a wholly preset type was not measured and is refused at startup.",
    "link": "../../test/remote/remote_compare.py",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B4: OTLP metrics and logs beside traces; `telemetry_e2e.py` receives the audit record and the request histogram at a stub collector, with its header, and refuses a plain-HTTP remote collector (both settings were unknown before).",
+   "lesson": "Metrics are converted from the `/metrics` text so the two cannot drift. A failed send is counted rather than logged, or a dead collector would feed itself.",
+   "link": "../../test/http/telemetry_e2e.py",
+   "id": "G3.11"
   }
  ],
  "reference": [

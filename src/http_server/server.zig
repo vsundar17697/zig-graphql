@@ -14,6 +14,9 @@ const startup_policy = @import("startup_policy.zig");
 const DeadlineReader = @import("deadline_reader.zig");
 const DeadlineWriter = @import("deadline_writer.zig");
 const telemetry = @import("telemetry.zig");
+const logs = @import("logs.zig");
+/// An application exports its logs by naming this in its `std_options`.
+pub const logFn = logs.logFn;
 
 const Dispatcher = @import("dispatcher.zig");
 const ConnectionQueue = Dispatcher.Queue;
@@ -78,8 +81,8 @@ pub const Config = struct {
         "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY",   "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",          "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",                  "DB_SSLMODE",                 "DB_SSLROOTCERT",
         "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                  "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",      "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
         "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_ALLOWED_SKEW_SECONDS", "JWT_AUDIENCE",        "JWT_CLAIMS",         "JWT_HEADER",            "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "JWT_PROVIDERS",
-        "LISTEN_HOST",                "LISTEN_PORT",              "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",      "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "TRACE_SAMPLE",             "POOL_SIZE",                  "POOL_WAIT_MS",
-        "RECEIPT_TTL_SECONDS",        "REQUEST_TIMEOUT_MS",       "SCHEMA_FILE",         "TELEMETRY_QUEUE",    "TENANCY_PATH",          "TRACKED_TABLES",     "UNAUTHORIZED_ROLE",
+        "LISTEN_HOST",                "LISTEN_PORT",              "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",      "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "OTLP_HEADERS",             "OTLP_LOGS_ENDPOINT",         "OTLP_METRICS_ENDPOINT",
+        "OTLP_METRICS_SECONDS",       "TRACE_SAMPLE",             "POOL_SIZE",           "POOL_WAIT_MS",       "RECEIPT_TTL_SECONDS",   "REQUEST_TIMEOUT_MS", "SCHEMA_FILE",               "TELEMETRY_QUEUE",                  "TENANCY_PATH",             "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -236,6 +239,8 @@ pub const Server = struct {
     events: telemetry.Buffer = undefined,
     collector: ?@import("otlp.zig").Collector = null,
     exporting: ?std.Thread = null,
+    /// Log lines and metrics for a collector.
+    signals: Signals = .{},
     /// Bounds each revision's cached results.
     cache_bytes: usize = 16 * 1024 * 1024,
     hook_cache: pg_gql.engine.cache.Cache = undefined,
@@ -593,12 +598,13 @@ pub const Server = struct {
             .{ .open = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
         );
         var observed_by = app.observer;
+        const collector_headers = try collectorHeaders(a, app.get("PG_GQL_OTLP_HEADERS"));
         if (app.get("PG_GQL_OTLP_ENDPOINT")) |url| {
             // Spans name operations and errors: not for the open network.
             if (!@import("outbound.zig").secure(url)) return error.InsecureOtlpEndpoint;
             const sample = std.fmt.parseFloat(f64, app.get("PG_GQL_TRACE_SAMPLE") orelse "1") catch return error.InvalidTraceSample;
             if (!(sample >= 0 and sample <= 1)) return error.InvalidTraceSample;
-            self.collector = .{ .allocator = self.allocator, .url = try a.dupe(u8, url), .next = app.observer, .sample = sample };
+            self.collector = .{ .allocator = self.allocator, .url = try a.dupe(u8, url), .next = app.observer, .sample = sample, .headers = collector_headers };
             observed_by = self.collector.?.observer();
         }
         if (observed_by) |observer| {
@@ -610,6 +616,22 @@ pub const Server = struct {
             };
             self.exporting = try std.Thread.spawn(.{}, exportWorker, .{self});
         }
+        self.signals.headers = collector_headers;
+        for ([_]struct { [:0]const u8, *[]const u8 }{
+            .{ "PG_GQL_OTLP_METRICS_ENDPOINT", &self.signals.metrics_url },
+            .{ "PG_GQL_OTLP_LOGS_ENDPOINT", &self.signals.logs_url },
+        }) |named| if (app.get(named[0])) |url| {
+            // Metrics and audit records are not for the open network either.
+            if (!@import("outbound.zig").secure(url)) return error.InsecureOtlpEndpoint;
+            named[1].* = try a.dupe(u8, url);
+        };
+        self.signals.metrics_seconds = try app.positive(u32, "PG_GQL_OTLP_METRICS_SECONDS", 60);
+        if (self.signals.logs_url.len != 0) {
+            self.signals.queue = .{ .lines = try a.alloc(logs.Line, try app.positive(u16, "PG_GQL_TELEMETRY_QUEUE", 1024)) };
+            logs.keep(&self.signals.queue);
+        }
+        if (self.signals.metrics_url.len != 0 or self.signals.logs_url.len != 0)
+            self.signals.thread = try std.Thread.spawn(.{}, signalWorker, .{self});
         self.workers = try a.alloc(std.Thread, worker_count);
         for (self.workers) |*worker| {
             worker.* = try std.Thread.spawn(.{}, connectionWorker, .{self});
@@ -1082,6 +1104,13 @@ pub const Server = struct {
             thread.join();
             self.exporting = null;
         }
+        // Last, so what was logged while stopping goes too.
+        if (self.signals.thread) |thread| {
+            self.signals.closed.store(true, .release);
+            thread.join();
+            self.signals.thread = null;
+        }
+        logs.keep(null);
     }
 
     fn stopServices(self: *Server) void {
@@ -1285,6 +1314,89 @@ fn exportWorker(self: *Server) void {
     self.events.run(threaded.io());
 }
 
+const Signals = struct {
+    metrics_url: []const u8 = "",
+    logs_url: []const u8 = "",
+    metrics_seconds: u32 = 60,
+    headers: []const std.http.Header = &.{},
+    queue: logs.Queue = undefined,
+    thread: ?std.Thread = null,
+    closed: std.atomic.Value(bool) = .init(false),
+};
+
+/// The content type, then `PG_GQL_OTLP_HEADERS`: a JSON list of names and values.
+fn collectorHeaders(a: std.mem.Allocator, given: ?[]const u8) ![]const std.http.Header {
+    var out: std.ArrayListUnmanaged(std.http.Header) = .empty;
+    try out.append(a, .{ .name = "content-type", .value = "application/json" });
+    if (given) |text| {
+        const listed = std.json.parseFromSliceLeaky([]const std.http.Header, a, text, .{ .allocate = .alloc_always }) catch return error.InvalidOtlpHeaders;
+        for (listed) |header| {
+            if (header.name.len == 0 or std.mem.indexOfAny(u8, header.value, "\r\n") != null) return error.InvalidOtlpHeaders;
+            for (header.name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return error.InvalidOtlpHeaders;
+            try out.append(a, header);
+        }
+    }
+    return out.items;
+}
+
+/// Sends log lines each second and metrics each interval, and both once more
+/// on the way out. A failure is counted, not logged: the log is what is sent.
+fn signalWorker(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const signals = &self.signals;
+    const started = unixNs();
+    var measured = pg_gql.pg_wire.monotonicMs();
+    while (true) {
+        const closing = signals.closed.load(.acquire);
+        if (signals.logs_url.len != 0) sendLogs(self, io) catch {
+            _ = self.metrics.telemetry_failures.fetchAdd(1, .monotonic);
+        };
+        const now = pg_gql.pg_wire.monotonicMs();
+        if (signals.metrics_url.len != 0 and (closing or now - measured >= @as(i64, signals.metrics_seconds) * std.time.ms_per_s)) {
+            measured = now;
+            sendMetrics(self, io, started) catch {
+                _ = self.metrics.telemetry_failures.fetchAdd(1, .monotonic);
+            };
+        }
+        if (closing) return;
+        var waited: u32 = 0;
+        while (waited < 5 and !signals.closed.load(.acquire)) : (waited += 1) io.sleep(.fromMilliseconds(200), .awake) catch return;
+    }
+}
+
+fn unixNs() u64 {
+    var now: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.REALTIME, &now);
+    return @as(u64, @intCast(now.sec)) * std.time.ns_per_s + @as(u64, @intCast(now.nsec));
+}
+
+fn sendLogs(self: *Server, io: std.Io) !void {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const batch = try arena.allocator().alloc(logs.Line, 64);
+    // No more than a queue's worth at once, however fast lines arrive.
+    var sent: usize = 0;
+    while (sent < self.signals.queue.lines.len) {
+        const taken = self.signals.queue.take(batch);
+        _ = self.metrics.telemetry_dropped.fetchAdd(taken.dropped, .monotonic);
+        if (taken.count == 0) return;
+        sent += taken.count;
+        const otlp = @import("otlp.zig");
+        try otlp.post(io, arena.allocator(), self.signals.logs_url, self.signals.headers, try otlp.encodeLogs(arena.allocator(), batch[0..taken.count]));
+    }
+}
+
+fn sendMetrics(self: *Server, io: std.Io, started: u64) !void {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const otlp = @import("otlp.zig");
+    const text = try routes.metricsText(a, io, &self.context);
+    try otlp.post(io, a, self.signals.metrics_url, self.signals.headers, try otlp.encodeMetrics(a, text, started, unixNs()));
+}
+
 /// Who asked for what, for every write, refusal and failed request. Written
 /// by the request's own thread, so unlike an event it cannot be dropped.
 fn audit(event: *const Event) void {
@@ -1483,4 +1595,6 @@ test {
     _ = Dispatcher;
     _ = routes;
     _ = startup_policy;
+    _ = logs;
+    _ = @import("otlp.zig");
 }

@@ -378,7 +378,14 @@ fn respondSchema(allocator: std.mem.Allocator, request: *std.http.Server.Request
 fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
-    const a = arena.allocator();
+    return respond(request, try metricsText(arena.allocator(), io, ctx), .{ .extra_headers = &.{
+        .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
+        .{ .name = "cache-control", .value = "no-store" },
+    } });
+}
+
+/// Every metric, as `/metrics` answers and a collector is sent.
+pub fn metricsText(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext) ![]const u8 {
     var rendered: std.Io.Writer.Allocating = .init(a);
     try rendered.writer.writeAll(try ctx.metrics.render(a, try ctx.pool.stats(io)));
     try backlogMetrics(a, io, ctx, &rendered.writer);
@@ -401,10 +408,7 @@ fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Se
             \\
         , .{ @intFromBool(replica.usable.load(.monotonic)), stats.capacity, stats.idle, stats.reserved, stats.waiting });
     }
-    return respond(request, rendered.written(), .{ .extra_headers = &.{
-        .{ .name = "content-type", .value = "text/plain; version=0.0.4; charset=utf-8" },
-        .{ .name = "cache-control", .value = "no-store" },
-    } });
+    return rendered.written();
 }
 
 /// What is waiting to be sent. A scrape never waits for a connection: what it
