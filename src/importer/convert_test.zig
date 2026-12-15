@@ -16,6 +16,7 @@ const catalog: schema.IntrospectionRows = .{
         .{ .table_name = "todo", .column_name = "user_id", .pg_type = "integer", .nullable = false },
         .{ .table_name = "todo", .column_name = "title", .pg_type = "text", .nullable = false },
         .{ .table_name = "todo", .column_name = "done", .pg_type = "boolean", .nullable = false, .has_default = true },
+        .{ .table_name = "todo", .column_name = "score", .pg_type = "numeric", .nullable = true },
     },
     .primary_keys = &.{ .{ .table_name = "account", .column_name = "id" }, .{ .table_name = "todo", .column_name = "id" } },
     .foreign_keys = &.{.{ .constraint_name = "todo_user_fk", .table_name = "todo", .column_name = "user_id", .foreign_table_name = "account", .foreign_column_name = "id" }},
@@ -130,6 +131,29 @@ test "a string literal is read as its column's type, as v2 reads it" {
     // Text that is not the column's type stays text, and the engine refuses it.
     const other = try convertText(arena, try (Parts{ .select = "{\"done\":{\"_eq\":\"maybe\"}}" }).text(arena));
     try std.testing.expect(other.blocked() == 1);
+}
+
+test "a numeric column a role can read is named in the report: clients get strings" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const warned = struct {
+        fn count(report: conversion.Report) usize {
+            var found: usize = 0;
+            for (report.entries) |entry| {
+                if (std.mem.indexOf(u8, entry.note, "answer as strings") == null) continue;
+                std.testing.expect(entry.class == .converted and std.mem.indexOf(u8, entry.note, "score") != null) catch return 100;
+                found += 1;
+            }
+            return found;
+        }
+    };
+    const plain = try (Parts{}).text(arena);
+    try std.testing.expectEqual(@as(usize, 0), warned.count(try convertText(arena, plain)));
+    const granted = try std.mem.replaceOwned(u8, arena, plain, "\"title\",\"done\"],\"filter\"", "\"title\",\"done\",\"score\"],\"filter\"");
+    const report = try convertText(arena, granted);
+    try std.testing.expectEqual(@as(usize, 0), report.blocked());
+    try std.testing.expectEqual(@as(usize, 1), warned.count(report));
 }
 
 test "a relationship that differs from the foreign key's of the same name is the API's" {

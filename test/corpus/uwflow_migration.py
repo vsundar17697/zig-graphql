@@ -126,6 +126,9 @@ def main():
         assert report["ok"] and not report["problems"], report
         assert {c["path"] for c in report["clients"]} == {f"{n}.graphql" for n in documents}, "every operation is converted"
         assert any("takes the name a foreign key would derive" in e["note"] for e in report["entries"]), "review.user"
+        # The rating columns the front end sorts change type; the report names them.
+        strings = [e["note"].split(": ")[-1] for e in report["entries"] if "answer as strings" in e["note"]]
+        assert {"easy", "liked", "useful", "clear", "engaging"} <= {c for note in strings for c in note.split(", ")}, strings
 
         targets = write("targets.json", {"main": {"host": "127.0.0.1", "port": int(base["PG_GQL_DB_PORT"]),
                                                   "user": "pggql", "database": "app"}})

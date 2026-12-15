@@ -132,7 +132,7 @@
    },
    "frontend/src/graphql/apollo.js": {
     "class": "client",
-    "cutover": "The browser application; its documents are the pilot corpus.",
+    "cutover": "The browser application; its documents are the pilot corpus. Rating aggregates arrive as strings: convert them where results are read. Unconverted, src/pages/explorePage/SearchResults.tsx sorts the rating columns in the opposite direction.",
     "marks": [
      "graphql-url"
     ]

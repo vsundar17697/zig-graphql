@@ -2193,8 +2193,34 @@ const Converter = struct {
             }
         };
         try self.inheritRemotes();
+        try self.numericStrings(roles);
         if (self.blocked != 0) return null;
         return self.assemble(roles);
+    }
+
+    /// Names the readable `numeric` columns of each table: v2 answers them as
+    /// JSON numbers and this engine as strings, which a client can mistake
+    /// without an error, such as by sorting them as text.
+    fn numericStrings(self: *Converter, roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant))) Allocator.Error!void {
+        for (self.tables.items) |*table| {
+            var named: std.StringArrayHashMapUnmanaged(void) = .empty;
+            for (roles.values()) |grants| {
+                for (grants.items) |grant| {
+                    if (!std.mem.eql(u8, grant.collection, table.collection)) continue;
+                    for (grant.columns) |column| {
+                        const pg_type = self.columnType(table, column) orelse continue;
+                        if (!std.mem.startsWith(u8, pg_type, "numeric")) continue;
+                        try named.put(self.arena, table.columns.map.get(column) orelse column, {});
+                    }
+                }
+            }
+            if (named.count() == 0) continue;
+            // Not a path of the input, so it classifies nothing else.
+            try self.mark(try self.print("{s}#numeric", .{table.path}), .converted, try self.print(
+                "numeric columns answer as strings, where v2 answers numbers; a client that compares or sorts them must convert them: {s}",
+                .{try std.mem.join(self.arena, ", ", named.keys())},
+            ));
+        }
     }
 
     fn assemble(self: *Converter, roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant))) Allocator.Error!?[]const u8 {

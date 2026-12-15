@@ -2734,6 +2734,14 @@ const project = {
    "lesson": "Todo's client has a WebSocket link and two subscriptions, which are out of scope: those screens change or go. UW Flow's Go service writes the database directly, so the one-writer rule at cutover has to include it. No traffic capture exists, so what only production sends is unknown, and the inventory says so.",
    "link": "../../test/corpus/inventory.py",
    "id": "G0.09"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4.06: the numeric-as-string difference breaks UW Flow's front end. Its explore table sorts numbers with one branch and strings with `localeCompare`, and the two run in opposite directions (`desc` gives `a - b` for numbers, `b.localeCompare(a)` for strings), so `easy`, `useful`, `liked`, `clear` and `engaging` would sort backwards with no error; reproduced with a copy of that comparison. `pg-gql convert` now names every readable `numeric` column in its report, and the inventory lists the client change.",
+   "lesson": "Partial: the client change is written down, not made or run (the front end's packages are not installed). A difference recorded as known still has to be traced into the clients that read it. Keeping strings is the standard; answering numbers as v2 does, or casting UW Flow's aggregates to `float8` in its schema, are the alternatives if the client is not to change.",
+   "link": "../../test/corpus/pilots/inventory.json",
+   "id": "G4.06"
   }
  ],
  "reference": [

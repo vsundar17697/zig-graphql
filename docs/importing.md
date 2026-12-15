@@ -107,7 +107,9 @@ application modules: to include commands, call `engine.bundle.manifest` from
 the application.
 
 Numeric values answer as strings, keeping their precision, where v2 answers
-JSON numbers. So do the sum of a `bigint` column and the statistics of a
+JSON numbers. The report names every readable `numeric` column: a client that
+compares or sorts one must convert it first, since text order and text
+comparison give no error, only a wrong order. So do the sum of a `bigint` column and the statistics of a
 `numeric` one, which are typed `numeric`. A `count` filter on related rows honours `distinct` and several
 `arguments`; v2 ignores the first and fails on the second.
 
