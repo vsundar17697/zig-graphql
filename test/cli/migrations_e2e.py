@@ -168,6 +168,59 @@ def main():
         assert report["current"] and report["targets"][0]["applied"] == ["0001_orders.sql", "0002_note.sql", "0003_more.sql"], report
         assert psql("SELECT count(*) FROM orders", "restored") == "3"
         assert applied(cli("seed", restored, release("same_seed", **{"0001_rows": "INSERT INTO orders (id, sku) VALUES (10, 'c');\n"}))) == [[]]
+
+        # v2's layout, a directory for each version, becomes this one. Versions
+        # of different widths keep their numeric order.
+        hasura = directory / "hasura"
+        for name, up, down in (("9_orders", ORDERS, UNDO_ORDERS), ("1700000000000_note", NOTE, UNDO_NOTE),
+                               ("10_more", "ALTER TABLE orders ADD COLUMN more text;\n", None)):
+            (hasura / name).mkdir(parents=True)
+            (hasura / name / "up.sql").write_text(up)
+            if down:
+                (hasura / name / "down.sql").write_text(down)
+        (hasura / ".DS_Store").write_text("")
+
+        def converted(source, into, code=0):
+            done = subprocess.run([str(BIN / "pg-gql"), "convert-migrations", str(source), str(into)], capture_output=True,
+                                  text=True, timeout=60, env=clean)
+            assert done.returncode == code, (done.returncode, done.stdout, done.stderr[-800:])
+            return json.loads(done.stdout)
+
+        out = directory / "converted"
+        report = converted(hasura, out)
+        names = ["0000000000009_orders.sql", "0000000000010_more.sql", "1700000000000_note.sql"]
+        assert report["migrations"] == names and report["newest"] == names[-1] and not report["problems"], report
+        assert sorted(f.name for f in out.iterdir()) == sorted(names + [names[0][:-4] + ".down.sql", names[2][:-4] + ".down.sql"])
+        assert (out / names[0]).read_text() == ORDERS and (out / (names[2][:-4] + ".down.sql")).read_text() == UNDO_NOTE
+
+        adopted = project("adopted")
+        psql(ORDERS + "ALTER TABLE orders ADD COLUMN more text;\n" + NOTE, "adopted")
+        cli("setup", adopted)
+        assert applied(cli("baseline", adopted, out, report["newest"])) == [names]
+        assert cli("migrations", adopted, out)["current"]
+        assert applied(cli("rollback", adopted, out, names[1])) == [[names[2]]] and columns("adopted") == "id,sku,more"
+        assert applied(cli("migrate", adopted, out)) == [[names[2]]]
+        fresh_copy = project("copied")
+        cli("setup", fresh_copy)
+        assert applied(cli("migrate", fresh_copy, out)) == [names]
+
+        # Anything it would have to guess at stops it, and nothing is written.
+        for label, files, problem in (
+                ("yaml", {"1_a/up.sql": ORDERS, "1_a/up.yaml": "- type: run_sql\n"}, "up.yaml"),
+                ("no_up", {"1_a/down.sql": UNDO_ORDERS}, "no up.sql"),
+                ("twice", {"1_a/up.sql": ORDERS, "01_b/up.sql": NOTE}, "same version"),
+                ("unnumbered", {"first/up.sql": ORDERS}, "first"),
+                ("loose", {"1_a/up.sql": ORDERS, "notes.txt": "x"}, "notes.txt")):
+            for file, text in files.items():
+                (directory / label / file).parent.mkdir(parents=True, exist_ok=True)
+                (directory / label / file).write_text(text)
+            refused = converted(directory / label, directory / (label + "-out"), code=2)
+            assert problem in json.dumps(refused["problems"]) and not (directory / (label + "-out")).exists(), (label, refused)
+        assert "not empty" in json.dumps(converted(hasura, out, code=2)["problems"])
+        # Hasura's own catalog is not in a new database.
+        (directory / "catalogued" / "1_a").mkdir(parents=True)
+        (directory / "catalogued" / "1_a" / "up.sql").write_text("SELECT * FROM hdb_catalog.event_log;\n")
+        assert "hdb_catalog" in json.dumps(converted(directory / "catalogued", directory / "catalogued-out")["warnings"])
     print("migrations and seeds passed")
 
 

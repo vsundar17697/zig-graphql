@@ -2838,6 +2838,14 @@ const project = {
    "lesson": "Every place the name becomes SQL already quoted it.",
    "link": "../../test/event/capture_e2e.py",
    "id": "G5.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C2: `pg-gql convert-migrations` turns v2's directory per version into this layout; `migrations_e2e.py` converts versions of different widths, baselines a populated database at the newest, rolls back and reapplies, and sees five malformed inputs and a used output refused with nothing written (failed before).",
+   "lesson": "Name order stands in for v2's numeric order only at one width, so versions are padded.",
+   "link": "../../test/cli/migrations_e2e.py",
+   "id": "G3.12"
   }
  ],
  "reference": [

@@ -30,7 +30,7 @@ says so.
 | Caching and routing (B5) | A shared cache service such as Redis; connection templates over headers or operation names (routes are declared by role and session variable); mutations on anything but the primary |
 | Operator access (B6) | A sign-in page in the console: it takes a bearer token obtained from your provider |
 | Metadata (C1) | Per-object management calls and partial bulk changes; `/v1/metadata`, `/v1/query` and `/v2/query` |
-| Migrations (C2) | Squash; conversion of v2's migration layout (rename, then `baseline`) |
+| Migrations (C2) | Squash |
 | Actions (C4) | Asynchronous actions on a project with tenants |
 | Remote schemas (C5) | Renamed fields below a remote's query and mutation types; remote relationships from a remote type, or from a table to a database source; `@preset` on a remote input |
 | Events (C6) | Automatic cleanup (run `prune` from your scheduler); `response_transform` |

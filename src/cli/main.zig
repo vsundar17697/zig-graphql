@@ -10,6 +10,7 @@
 //!   test     <metadata> <catalog> <cases.json>
 //!   convert  <metadata> <catalog> <output dir> --project id --isolation m
 //!            --clients <dir> [--names names.json]
+//!   convert-migrations <v2 migrations/<database>> <output dir>
 //! Against the project's databases, with PGPASSWORD:
 //!   setup    <tenancy.json> <targets.json>
 //!   migrate  <tenancy.json> <targets.json> <migrations dir>
@@ -46,11 +47,13 @@ const dev = @import("dev.zig");
 const setup = @import("setup.zig");
 const sql = @import("sql.zig");
 const convert = @import("convert.zig");
+const v2_migrations = @import("v2_migrations.zig");
 const Remote = @import("remote.zig").Remote;
 
 const usage =
     \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json> [--names names.json] [--remote-sdls <dir>]
     \\       pg-gql convert <metadata> <catalog> <dir> --project id --isolation m --clients <dir> [--names names.json] [--remote-sdls <dir>]
+    \\       pg-gql convert-migrations <v2 migrations dir> <output dir>
     \\       pg-gql remote-sdls <metadata dir or .json> <dir>
     \\       pg-gql tenants <metadata> <catalog> <tenancy.json>
     \\       pg-gql bundle <metadata> <catalog>
@@ -183,6 +186,15 @@ const Cli = struct {
             });
             try self.print(report);
             return if (report.ok) 0 else 2;
+        }
+        if (eql(u8, command, "convert-migrations") and args.len == 2) {
+            const planned = try v2_migrations.plan(self.arena, self.io, args[0], args[1]);
+            if (planned.report.ok) {
+                try std.Io.Dir.cwd().createDirPath(self.io, args[1]);
+                for (planned.files) |file| try self.create(args[1], file.name, file.data);
+            }
+            try self.print(planned.report);
+            return if (planned.report.ok) 0 else 2;
         }
         if (eql(u8, command, "tenants") and args.len == 3) {
             const manifest = try pg_gql.engine.tenancy.Manifest.decode(self.arena, try self.read(args[2]));
