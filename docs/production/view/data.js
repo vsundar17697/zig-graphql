@@ -2894,6 +2894,14 @@ const project = {
    "lesson": "Counted in the table already there, under a digest of the key, so no schema change and no stored address. v2's limits are Enterprise-only, so this follows their documented meaning, not a side-by-side run.",
    "link": "../../test/permission/controls_e2e.py",
    "id": "G3.10"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C5: fields of a remote's object and interface types can be renamed (`field_names`), and v2's customization of them imports. `remote_compare.py` and `join_compare.py` answer as v2 does, through fragments, mutations, a restricted role and a join that walks a renamed field (the import was blocked before).",
+   "lesson": "Only published names change; permissions, presets and join paths keep the service's own, as v2's metadata does.",
+   "link": "../../test/remote/remote_compare.py",
+   "id": "G5.02"
   }
  ],
  "reference": [

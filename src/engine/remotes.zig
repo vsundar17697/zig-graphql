@@ -29,6 +29,8 @@ pub const Remote = struct {
     /// Its type names to the published ones, where they differ, and back.
     published: Names = .empty,
     original: Names = .empty,
+    /// `Type.published` to the service's own name of the field, where renamed.
+    fields: Names = .empty,
 
     fn ownName(self: *const Remote, name: []const u8) []const u8 {
         return self.original.get(name) orelse name;
@@ -124,6 +126,51 @@ fn publishedFields(arena: Allocator, remote: *const Remote, fields: []const grap
     return out;
 }
 
+/// The published name of the field `name` of the service's type `type_name`.
+pub fn fieldName(arena: Allocator, declared: Declaration, type_name: []const u8, name: []const u8) Error![]const u8 {
+    const renaming = declared.field_names.map.get(type_name) orelse return name;
+    return renamed(arena, renaming, name);
+}
+
+fn renamedFields(arena: Allocator, remote: *const Remote, own_type: []const u8, fields: []const graphql_schema.ObjectField) Error![]const graphql_schema.ObjectField {
+    const out = @constCast(try publishedFields(arena, remote, fields));
+    for (out) |*field| field.name = try fieldName(arena, remote.declared, own_type, field.name);
+    return out;
+}
+
+/// Every name given must be of a field there is, no two fields of a type may be
+/// published alike, and a type must name an interface's fields as it does.
+fn renameFields(arena: Allocator, remote: *Remote) Error!void {
+    const own = &remote.own;
+    for (remote.declared.field_names.map.keys(), remote.declared.field_names.map.values()) |type_name, renaming| {
+        const definition = own.get(type_name) orelse return error.InvalidRemoteSchema;
+        if (isRoot(own, type_name) or definition.selectable() == null) return error.InvalidRemoteSchema;
+        for (renaming.mapping.map.keys()) |name| if (!hasField(own, type_name, name)) return error.InvalidRemoteSchema;
+    }
+    for (own.types.keys(), own.types.values()) |type_name, definition| {
+        if (isRoot(own, type_name)) continue;
+        const object = switch (definition) {
+            .object, .interface => |object| object,
+            else => continue,
+        };
+        var taken_names: std.StringHashMapUnmanaged(void) = .empty;
+        for (object.fields) |field| {
+            const name = try fieldName(arena, remote.declared, type_name, field.name);
+            if ((try taken_names.getOrPut(arena, name)).found_existing) return error.InvalidRemoteSchema;
+            if (std.mem.eql(u8, name, field.name)) continue;
+            try remote.fields.put(arena, try std.mem.concat(arena, u8, &.{ type_name, ".", name }), field.name);
+        }
+        for (object.interfaces) |interface| {
+            const promised = own.get(interface) orelse continue;
+            for (promised.selectable() orelse continue) |field| {
+                const one = try fieldName(arena, remote.declared, type_name, field.name);
+                const other = try fieldName(arena, remote.declared, interface, field.name);
+                if (!std.mem.eql(u8, one, other)) return error.InvalidRemoteSchema;
+            }
+        }
+    }
+}
+
 fn publishedNames(arena: Allocator, remote: *const Remote, names: []const []const u8) Error![]const []const u8 {
     const out = try arena.dupe([]const u8, names);
     for (out) |*name| name.* = mapped(remote, name.*);
@@ -134,8 +181,8 @@ fn publishedType(arena: Allocator, remote: *const Remote, name: []const u8, defi
     return switch (definition) {
         .scalar => .{ .scalar = name },
         .enum_ => |enumeration| .{ .enum_ = .{ .name = name, .values = enumeration.values } },
-        .object => |object| .{ .object = .{ .name = name, .fields = try publishedFields(arena, remote, object.fields), .interfaces = try publishedNames(arena, remote, object.interfaces) } },
-        .interface => |object| .{ .interface = .{ .name = name, .fields = try publishedFields(arena, remote, object.fields), .interfaces = try publishedNames(arena, remote, object.interfaces) } },
+        .object => |object| .{ .object = .{ .name = name, .fields = try renamedFields(arena, remote, remote.ownName(name), object.fields), .interfaces = try publishedNames(arena, remote, object.interfaces) } },
+        .interface => |object| .{ .interface = .{ .name = name, .fields = try renamedFields(arena, remote, remote.ownName(name), object.fields), .interfaces = try publishedNames(arena, remote, object.interfaces) } },
         .union_ => |union_| .{ .union_ = .{ .name = name, .members = try publishedNames(arena, remote, union_.members) } },
         .input_object => |input| input: {
             const fields = try arena.dupe(graphql_schema.InputField, input.fields);
@@ -199,6 +246,7 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
             back.value_ptr.* = name;
         }
 
+        try renameFields(arena, remote);
         try compose(arena, types, &composed.types, remote, index, &composed.query, &composed.mutation);
         // A name to be changed must be one there is.
         const mutations = own.mutation_type_name orelse own.query_type_name;
@@ -484,7 +532,7 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
             var emptied = whole.keyIterator();
             while (emptied.next()) |name| _ = permitted.types.orderedRemove(name.*);
 
-            const view: Remote = .{ .declared = remote.declared, .own = permitted, .published = remote.published, .original = remote.original };
+            const view: Remote = .{ .declared = remote.declared, .own = permitted, .published = remote.published, .original = remote.original, .fields = remote.fields };
             var targets: [2]?*roles_mod.Role = .{ role, null };
             if (role.backend) |backend| targets[1] = @constCast(backend);
             for (targets) |target| {
@@ -760,9 +808,10 @@ const Writer = struct {
         written.* += 1;
     }
 
-    /// `name` is the field's at the service; `parent` the service's name of the
-    /// type it is selected from.
-    fn field_(self: *Writer, selected: Field, name: []const u8, parent: []const u8) !void {
+    /// `published_name` is the field's as published, which for a root field is
+    /// its name at the service; `parent` the service's name of the type it is
+    /// selected from.
+    fn field_(self: *Writer, selected: Field, published_name: []const u8, parent: []const u8) !void {
         for (0..selected.fragment_types.len) |index| {
             try self.add("... on ");
             try self.add(self.remote.ownName(selected.fragment_types[selected.fragment_types.len - 1 - index]));
@@ -770,6 +819,8 @@ const Writer = struct {
         }
         const scope = if (selected.fragment_types.len != 0) self.remote.ownName(selected.fragment_types[0]) else parent;
         const key = selected.responseKey();
+        // As the service names it.
+        const name = self.remote.fields.get(try std.mem.concat(self.arena, u8, &.{ scope, ".", published_name })) orelse published_name;
         if (!std.mem.eql(u8, key, name)) {
             try self.add(key);
             try self.add(": ");

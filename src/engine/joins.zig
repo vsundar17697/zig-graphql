@@ -137,11 +137,27 @@ fn parsePath(arena: Allocator, given: std.json.Value) !Declared {
     return .{ .path = names.items, .arguments = arguments.items };
 }
 
-/// The published names of a path: only root fields are renamed.
+/// The published names of a path.
 fn published(arena: Allocator, remote: *const remotes.Remote, path: []const []const u8) ![]const []const u8 {
     const out = try arena.dupe([]const u8, path);
     const renaming = remote.declared.root_fields;
     out[0] = renaming.mapping.map.get(path[0]) orelse try std.mem.concat(arena, u8, &.{ renaming.prefix, path[0], renaming.suffix });
+    // Deeper fields are renamed by the type each is of. A path the service does
+    // not have is refused when it is added.
+    var type_name = remote.own.query_type_name;
+    for (path, 0..) |name, index| {
+        if (index > 0) out[index] = try remotes.fieldName(arena, remote.declared, type_name, name);
+        const definition = remote.own.get(type_name) orelse break;
+        const field = for (definition.selectable() orelse break) |candidate| {
+            if (std.mem.eql(u8, candidate.name, name)) break candidate;
+        } else break;
+        var inner = field.type;
+        while (inner != .named) inner = switch (inner) {
+            .list, .non_null => |deeper| deeper.*,
+            .named => unreachable,
+        };
+        type_name = inner.named;
+    }
     return out;
 }
 

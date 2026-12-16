@@ -1176,7 +1176,11 @@ which exits 2 and lists what differs. Only what changed in `sdl` is published.
 A root field or type name already published, by a table, a command, an action or
 an earlier service, stops compilation; `root_fields` and `type_names` rename
 with a `prefix`, `suffix` or `mapping`; `mutation_fields` renames mutations
-unlike queries. A `namespace` puts a service's root fields under one field of
+unlike queries. `field_names` renames the fields of the service's other object
+and interface types, by the type's own name
+(`{"Pet": {"mapping": {"name": "called"}}}`); a type must name an interface's
+fields as the interface does. Permissions and relationships still use the
+service's own names. A `namespace` puts a service's root fields under one field of
 that name, as v2's `root_fields_namespace` does. Scalars of one name are one
 scalar, and two services, or a table and a service's enum or input type, may
 declare the same type alike.

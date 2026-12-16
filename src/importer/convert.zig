@@ -682,14 +682,19 @@ const Converter = struct {
             var query: ?schema.metadata.RemoteSchema.Renaming = null;
             var mutation: ?schema.metadata.RemoteSchema.Renaming = null;
             for (entries) |entry| {
+                const given_names: schema.metadata.RemoteSchema.Renaming = .{ .prefix = entry.prefix orelse "", .suffix = entry.suffix orelse "", .mapping = entry.mapping orelse .{} };
                 const slot = if (std.mem.eql(u8, entry.parent_type, roots.query))
                     &query
                 else if (roots.mutation != null and std.mem.eql(u8, entry.parent_type, roots.mutation.?))
                     &mutation
-                else
-                    return self.mark(path, .blocked, "only query and mutation fields can be renamed");
+                else {
+                    if ((try declared.field_names.map.getOrPut(self.arena, entry.parent_type)).found_existing)
+                        return self.mark(path, .blocked, "a type is named twice");
+                    declared.field_names.map.getPtr(entry.parent_type).?.* = given_names;
+                    continue;
+                };
                 if (slot.* != null) return self.mark(path, .blocked, "a type is named twice");
-                slot.* = .{ .prefix = entry.prefix orelse "", .suffix = entry.suffix orelse "", .mapping = entry.mapping orelse .{} };
+                slot.* = given_names;
             }
             declared.root_fields = query orelse .{};
             declared.mutation_fields = mutation orelse .{};

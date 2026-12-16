@@ -76,6 +76,14 @@ REMOTES = [
     ("px", {"type_names": {"prefix": "Px_"}, "field_names": [
         {"parent_type": "query_root", "prefix": "px_"}, {"parent_type": "mutation_root", "prefix": "px_"}]},
      True, {"user": PX_USER, "again": PX_USER, "other": BY_ID}),
+    # Fields of the service's own types renamed, not its root fields alone.
+    ("ren", {"type_names": {"prefix": "R_"}, "field_names": [
+        {"parent_type": "query_root", "prefix": "r_"}, {"parent_type": "mutation_root", "prefix": "r_"},
+        {"parent_type": "author", "mapping": {"name": "title"}},
+        {"parent_type": "author_mutation_response", "prefix": "the_"}]},
+     False, {"renamed": """schema { query: query_root }
+type query_root { author_by_pk(id: Int!): author }
+type author { id: Int! name: String! }"""}),
 ]
 # `both` and `alike` are given by the parents that agree.
 INHERITED = {"both": ["user", "other"], "alike": ["user", "again"]}
@@ -163,6 +171,12 @@ CASES = [
     case("input variable absent", "query($w: author_bool_exp) { author(where: $w) { id } }", "filled",
          variables={}, user_id="2"),
     case("wholly preset arguments", "mutation { update_author_by_pk { id name } }", "filled", user_id="2"),
+    case("renamed field", "{ r_author_by_pk(id: 1) { __typename id title } }"),
+    case("renamed field aliased", "{ r_author_by_pk(id: 1) { name: title t: title } }"),
+    case("renamed field in a fragment", "{ r_author(order_by: {id: asc}) { ...f } } fragment f on R_author { title }"),
+    case("renamed under a write", 'mutation { r_update_author(where: {id: {_eq: 2}}, _set: {name: "bel"}) '
+         "{ the_affected_rows the_returning { title } } }"),
+    case("renamed for a role", "{ r_author_by_pk(id: 2) { title } }", "renamed"),
     case("granted", "{ px_author_by_pk(id: 1) { id } ns { author_by_pk(id: 2) { id } } }", "other"),
 ]
 REFUSED = [
@@ -176,16 +190,17 @@ REFUSED = [
     case("input preset field by variable", "query($w: author_bool_exp) { author(where: $w) { id } }", "filled",
          variables={"w": {"name": {"_neq": "x"}}}, user_id="2"),
     case("wholly preset argument given", "mutation { update_author_by_pk(pk_columns: {id: 1}) { id } }", "filled", user_id="2"),
+    case("name before renaming", "{ r_author_by_pk(id: 1) { name } }"),
     case("nobody", "{ ns { author_by_pk(id: 1) { id } } }", "guest"),
 ]
 SHAPES = [case("roots " + (role or "admin"), ROOTS, role, user_id="1")
-          for role in (None, "user", "other", "both", "alike", "filled")]
+          for role in (None, "user", "other", "both", "alike", "filled", "renamed")]
 # The service's own answers where it has nothing to give.
 FAILED = [case("service error", "{ author(limit: -1) { id } }"),
           case("service error beside a row", "{ author(limit: -1) { id } todo { title } }"),
           case("no row", "{ author_by_pk(id: 9) { id } todo { title } }"),
           case("no row, namespaced", "{ ns { author_by_pk(id: 9) { id } } }")]
-TYPES = case("types", '{ ns: __type(name: "Ns_author") { fields { name } } px: __type(name: "Px_author") '
+TYPES = case("types", '{ ren: __type(name: "R_author") { fields { name } } ns: __type(name: "Ns_author") { fields { name } } px: __type(name: "Px_author") '
              '{ fields { name } } space: __type(name: "nsquery_root") { fields { name } } }')
 
 
@@ -205,7 +220,7 @@ def calls(spec):
 def roots(body):
     """The remote root fields a caller is shown. v2 sorts their arguments."""
     return {f["name"]: dict(f, args=sorted(a["name"] for a in f["args"]))
-            for f in body["data"]["q"]["fields"] if f["name"].startswith(("px_", "ns", "author"))}
+            for f in body["data"]["q"]["fields"] if f["name"].startswith(("px_", "ns", "author", "r_"))}
 
 
 def main():

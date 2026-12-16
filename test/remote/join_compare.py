@@ -96,7 +96,9 @@ def imported(admin, environment, port):
         admin({"type": "add_remote_schema", "args": {"name": "people", "definition": {
             "url": f"http://host.docker.internal:{port}/hge/people", "timeout_seconds": 1,
             "headers": [{"name": "x-hasura-admin-secret", "value": SERVICE["key"]}],
-            "customization": {"root_fields_namespace": "people", "type_names": {"prefix": "P_"}}}}})
+            "customization": {"root_fields_namespace": "people", "type_names": {"prefix": "P_"}, "field_names": [
+                # The `books` join walks through a renamed field.
+                {"parent_type": "author", "mapping": {"book_by_author_id": "their_book"}}]}}}})
         for name, (field, columns) in JOINS.items():
             admin({"type": "pg_create_remote_relationship", "args": {"source": "default", "table": "todo", "name": name,
                    "definition": {"to_remote_schema": {"remote_schema": "people", "lhs_fields": columns,

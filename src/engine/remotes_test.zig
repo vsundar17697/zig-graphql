@@ -298,3 +298,34 @@ test "a namespace holds a service's root fields under its own name" {
     const call = try remotes.document(a, &project.remotes, 0, .query, "ns", fields[0].selection_set, &.{}, null);
     try std.testing.expectEqualStrings("query($v0: Int) { x: one(id: $v0) todo }", call.query[0..call.query.len]);
 }
+
+test "fields of a service's own types are renamed, an interface's and its types' alike" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const url = "https://pets.internal/graphql";
+    const Renaming = Declaration.Renaming;
+    var field_names: std.json.ArrayHashMap(Renaming) = .{};
+    for ([_][]const u8{ "Named", "Dog", "Cat" }) |type_name|
+        try field_names.map.put(a, type_name, .{ .mapping = .{ .map = try .init(a, &.{"name"}, &.{"called"}) } });
+    const project = try compiled(a, &.{.{ .name = "pets", .url = url, .sdl = pets, .root_fields = .{ .prefix = "pets_" }, .field_names = field_names }});
+    const graphql_parser = @import("graphql_parser");
+    const parsed = try graphql_parser.parse(a, "{ pets_pet(id: 1) { ... on Dog { called friend { ... on Cat { nick: called } } } } }");
+    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &project.types);
+    const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
+    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, null);
+    for ([_][]const u8{ "called: name", "nick: name" }) |expected|
+        try std.testing.expect(std.mem.indexOf(u8, call.query, expected) != null);
+
+    // Dog keeps a name its interface does not have; a clash; a field there is not.
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "Named", "name", "called" },
+        .{ "Dog", "id", "name" },
+        .{ "Dog", "age", "years" },
+        .{ "Query", "pet", "animal" },
+    }) |case| {
+        var wrong: std.json.ArrayHashMap(Renaming) = .{};
+        try wrong.map.put(a, case[0], .{ .mapping = .{ .map = try .init(a, &.{case[1]}, &.{case[2]}) } });
+        try std.testing.expectError(error.InvalidRemoteSchema, compiled(a, &.{.{ .name = "pets", .url = url, .sdl = pets, .root_fields = .{ .prefix = "pets_" }, .field_names = wrong }}));
+    }
+}

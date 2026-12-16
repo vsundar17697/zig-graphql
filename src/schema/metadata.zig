@@ -187,6 +187,9 @@ pub const RemoteSchema = struct {
     /// For mutation fields, where they are renamed unlike the query's.
     mutation_fields: ?Renaming = null,
     type_names: Renaming = .{},
+    /// New names for the fields of the service's other object and interface
+    /// types, by the type's own name.
+    field_names: std.json.ArrayHashMap(Renaming) = .{},
     /// Where given, the service's root fields sit under a field of this name,
     /// as v2's namespace does.
     namespace: []const u8 = "",

@@ -688,7 +688,7 @@ test "a remote schema converts whole, or stops the import" {
         .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"http://pets.example/graphql\"}}", "https or loopback" },
         .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"timeout_seconds\":0}}", "seconds" },
         .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"customization\":{\"other\":1}}}", "not a known customization" },
-        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"customization\":{\"field_names\":[{\"parent_type\":\"Pet\",\"prefix\":\"a\"}]}}}", "only query and mutation fields" },
+        .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\",\"customization\":{\"field_names\":[{\"parent_type\":\"Pet\",\"prefix\":\"a\"},{\"parent_type\":\"Pet\",\"prefix\":\"b\"}]}}}", "named twice" },
         .{ "{\"name\":\"pets\",\"definition\":{\"url\":\"https://p/g\"},\"remote_relationships\":[{\"type_name\":\"Pet\"}]}", "remote relationships" },
     }) |case| {
         const refused = try run.report(arena, base, case[0], "", sdl);
