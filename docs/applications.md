@@ -320,8 +320,9 @@ are ignored, while names, aliases, field order and fragments count. An entry
 without `roles` serves every role.
 
 `depth` counts nested fields, a root field being 1. `nodes` is the cost of a
-request: every selected field, with fragments spread and aliases counted. Neither
-counts introspection, which `introspection_disabled` refuses outright. `batch`
+request: every selected field, with fragments spread and aliases counted.
+`objects` counts only the fields with a selection, as v2's `node_limit` does.
+None counts introspection, which `introspection_disabled` refuses outright. `batch`
 caps the entries of one request, within the overall 10. `requests_per_minute`
 counts operations per role, in fixed minutes of the database's clock, and also
 covers typed commands. Replicas share the count, and each tenant has its own.
@@ -329,10 +330,20 @@ covers typed commands. Replicas share the count, and each tenant has its own.
 and never later: the database statement is cancelled and the answer says
 `DeadlineExceeded`. A role's value replaces the global one, key by key.
 
+`rate_key`, beside `requests_per_minute`, gives each value of the session
+variables it lists a budget of its own, as v2's `unique_params` does:
+`["x-hasura-user-id"]`. Requests without a value share one. `["ip"]` keys on the
+address the connection is from. Behind a proxy, name the header it appends the
+caller's address to in `PG_GQL_CLIENT_IP_HEADER` (`x-forwarded-for`): the last
+entry counts, so what a caller writes before it does not. Without a proxy leave
+it unset, or callers choose their own budget. Only a digest of the values is
+stored.
+
 When the count cannot be checked a limited role's request is refused with 503,
 or admitted with `"limits": {"outage": "admit"}`. The server's database role
-needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, which `pg-gql setup`
-creates ([0024](decisions/0024-one-budget-in-the-database.md)).
+needs `SELECT, INSERT, UPDATE` on `pggql_control.rate`, and `DELETE` with a
+`rate_key`, whose dead counters are removed. `pg-gql setup`
+creates it ([0024](decisions/0024-one-budget-in-the-database.md)).
 
 ## Managing what is served
 

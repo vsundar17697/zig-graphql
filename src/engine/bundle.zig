@@ -241,6 +241,8 @@ fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const
             .requests_per_minute = controls.limits.requests_per_minute,
         } }));
         if (controls.limits.timeout_seconds) |seconds| own = digest(try canonical(arena, .{ own, seconds }));
+        if (controls.limits.objects) |objects| own = digest(try canonical(arena, .{ own, .{ .objects = objects } }));
+        if (controls.limits.rate_key) |key| own = digest(try canonical(arena, .{ own, .{ .rate_key = key } }));
     }
     const backend = role.backend orelse return own;
     return digest(try canonical(arena, .{ own, try policyDigest(arena, model, backend) }));

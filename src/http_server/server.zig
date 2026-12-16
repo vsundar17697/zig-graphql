@@ -76,13 +76,13 @@ pub const Config = struct {
     /// Every setting the server reads. The prefix is reserved: a misspelled or
     /// retired name is refused rather than silently ignored.
     const settings = [_][]const u8{
-        "ADMIN_SECRET",               "ADMIN_SECRETS",            "AUTH_HOOK",           "AUTH_HOOK_MODE",     "CONSOLE_ORIGIN",        "CONTRACT",           "CURSOR_KEYS",               "CURSOR_TTL_SECONDS",               "CORS_ORIGINS",             "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                    "DB_PASSFILE",              "SYNC_SECONDS",        "DB_IDLE_SECONDS",    "EVENT_CLEANUP_SECONDS", "CONNECTIONS_PATH",   "OPERATORS_PATH",            "OPERATOR_NAME_CLAIM",              "OPERATOR_GROUPS_CLAIM",    "OPERATOR_GROUP_SCOPES",      "OPERATOR_JWKS_URL",
-        "OPERATOR_JWT_AUDIENCE",      "OPERATOR_JWT_HS256_KEY",   "OPERATOR_JWT_ISSUER", "REPLICA_HOST",       "REPLICA_PORT",          "REPLICA_POOL_SIZE",  "REPLICA_MAX_LAG_MS",        "DB_PASSWORD",                      "DB_PORT",                  "DB_SSLMODE",                 "DB_SSLROOTCERT",
-        "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",                  "DEV_MODE",            "EXPORT_ENUM_TABLES", "EXPORT_FUNCTIONS",      "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",      "HTTP_READ_TIMEOUT_SECONDS",  "HTTP_WORKERS",
-        "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_ALLOWED_SKEW_SECONDS", "JWT_AUDIENCE",        "JWT_CLAIMS",         "JWT_HEADER",            "JWT_HS256_KEY",      "JWT_ISSUER",                "JWT_JWKS_FILE",                    "JWT_JWKS_REFRESH_SECONDS", "JWT_JWKS_URL",               "JWT_PROVIDERS",
-        "LISTEN_HOST",                "LISTEN_PORT",              "MANAGEMENT_HOST",     "MANAGEMENT_PORT",    "MAX_RESULT_BYTES",      "MAX_ROWS",           "METADATA_FILE",             "OTLP_ENDPOINT",                    "OTLP_HEADERS",             "OTLP_LOGS_ENDPOINT",         "OTLP_METRICS_ENDPOINT",
-        "OTLP_METRICS_SECONDS",       "TRACE_SAMPLE",             "POOL_SIZE",           "POOL_WAIT_MS",       "RECEIPT_TTL_SECONDS",   "REQUEST_TIMEOUT_MS", "SCHEMA_FILE",               "TELEMETRY_QUEUE",                  "TENANCY_PATH",             "TRACKED_TABLES",             "UNAUTHORIZED_ROLE",
+        "ADMIN_SECRET",           "ADMIN_SECRETS",       "AUTH_HOOK",        "AUTH_HOOK_MODE",     "CLIENT_IP_HEADER",          "CONSOLE_ORIGIN",                   "CONTRACT",              "CURSOR_KEYS",               "CURSOR_TTL_SECONDS",    "CORS_ORIGINS",               "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
+        "DB_NAME",                "DB_PASSFILE",         "SYNC_SECONDS",     "DB_IDLE_SECONDS",    "EVENT_CLEANUP_SECONDS",     "CONNECTIONS_PATH",                 "OPERATORS_PATH",        "OPERATOR_NAME_CLAIM",       "OPERATOR_GROUPS_CLAIM", "OPERATOR_GROUP_SCOPES",      "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
+        "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",     "REPLICA_PORT",       "REPLICA_POOL_SIZE",         "REPLICA_MAX_LAG_MS",               "DB_PASSWORD",           "DB_PORT",                   "DB_SSLMODE",            "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",
+        "DEV_MODE",               "EXPORT_ENUM_TABLES",  "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",   "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",          "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_ALLOWED_SKEW_SECONDS",   "JWT_AUDIENCE",
+        "JWT_CLAIMS",             "JWT_HEADER",          "JWT_HS256_KEY",    "JWT_ISSUER",         "JWT_JWKS_FILE",             "JWT_JWKS_REFRESH_SECONDS",         "JWT_JWKS_URL",          "JWT_PROVIDERS",             "LISTEN_HOST",           "LISTEN_PORT",                "MANAGEMENT_HOST",            "MANAGEMENT_PORT",
+        "MAX_RESULT_BYTES",       "MAX_ROWS",            "METADATA_FILE",    "OTLP_ENDPOINT",      "OTLP_HEADERS",              "OTLP_LOGS_ENDPOINT",               "OTLP_METRICS_ENDPOINT", "OTLP_METRICS_SECONDS",      "TRACE_SAMPLE",          "POOL_SIZE",                  "POOL_WAIT_MS",               "RECEIPT_TTL_SECONDS",
+        "REQUEST_TIMEOUT_MS",     "SCHEMA_FILE",         "TELEMETRY_QUEUE",  "TENANCY_PATH",       "TRACKED_TABLES",            "UNAUTHORIZED_ROLE",
     };
 
     fn known(name: []const u8) bool {
@@ -545,6 +545,7 @@ pub const Server = struct {
             .jwt = jwt,
             .auth_hook = hook,
             .cors_origins = cors_origins,
+            .client_ip_header = try a.dupe(u8, app.get("PG_GQL_CLIENT_IP_HEADER") orelse ""),
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             // A batch answers no more than one request may, plus its last entry.
             .batch_response_limit = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
@@ -702,11 +703,11 @@ pub const Server = struct {
     }
 
     /// A request limit is counted where every replica sees it.
-    fn admitRateStore(self: *Server, io: std.Io) !void {
+    fn admitRateStore(self: *Server, io: std.Io, keyed: bool) !void {
         var lease = try self.pool.acquire(io);
         defer lease.release(io);
-        if (try pg_gql.engine.rate_store.ready(lease.conn)) return;
-        std.log.err("run `pg-gql setup`; the database role needs: GRANT SELECT, INSERT, UPDATE ON pggql_control.rate", .{});
+        if (try pg_gql.engine.rate_store.ready(lease.conn, keyed)) return;
+        std.log.err("run `pg-gql setup`; the database role needs: GRANT SELECT, INSERT, UPDATE{s} ON pggql_control.rate", .{if (keyed) ", DELETE" else ""});
         return error.RateStoreUnavailable;
     }
 
@@ -820,7 +821,9 @@ pub const Server = struct {
         if (config) |value| {
             var limited = value.limits.global.requests_per_minute != null;
             for (value.limits.roles.map.values()) |own| limited = limited or own.requests_per_minute != null;
-            if (limited) try self.admitRateStore(io);
+            var keyed = value.limits.global.rate_key != null;
+            for (value.limits.roles.map.values()) |own| keyed = keyed or own.rate_key != null;
+            if (limited) try self.admitRateStore(io, keyed);
         }
         // An event nothing captures is lost, and nothing would say so.
         if (generation.project.events.len != 0) {
@@ -1520,6 +1523,7 @@ fn handleConnection(
         };
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
         routes.beginRequest(io, request.head_buffer);
+        routes.client_peer = conn.stream.socket.address;
         const method = request.head.method;
         defer record(self, io, method);
         conn.served += 1;

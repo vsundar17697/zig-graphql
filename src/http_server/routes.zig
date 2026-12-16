@@ -794,6 +794,8 @@ pub threadlocal var idempotency_key: ?[]const u8 = null;
 pub threadlocal var invalid_key = false;
 /// `x-pg-gql-consistency: primary`: this request reads nothing from a replica.
 pub threadlocal var primary_reads = false;
+/// Where the connection being served is from.
+pub threadlocal var client_peer: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = 0 } };
 /// The request's head, copied while it is readable: a body overwrites it.
 pub threadlocal var client_head: []const u8 = "";
 threadlocal var head_buffer: [16 * 1024]u8 = undefined;

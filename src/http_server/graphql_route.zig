@@ -60,6 +60,8 @@ pub const ServerContext = struct {
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
     cors_origins: []const u8 = "",
+    /// The header a proxy in front puts the caller's address in; empty for none.
+    client_ip_header: []const u8 = "",
     /// Loopback-only, unauthenticated local development.
     dev_mode: bool = false,
     /// From arrival to the last database answer.
@@ -283,7 +285,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     const session = work.session;
     const media = reply.media;
 
-    if (session) |scoped| switch (rate.take(work.io, ctx, scoped.role)) {
+    if (session) |scoped| switch (rate.take(work.io, ctx, scoped)) {
         .admitted => {},
         .limited => return respondCodedError(reply, a, .too_many_requests, "rate-limit-exceeded", "rate limit exceeded"),
         .unavailable => return respondCodedError(reply, a, .service_unavailable, "rate-limit-unavailable", "the rate limit cannot be checked"),
@@ -440,6 +442,7 @@ fn refusalMessage(refusal: engine.controls.Controls.Refusal) []const u8 {
         .introspection => "introspection is disabled for this role",
         .depth => "the query is deeper than the role's limit",
         .nodes => "the query selects more fields than the role's limit",
+        .objects => "the query selects more objects than the role's limit",
     };
 }
 
@@ -1610,7 +1613,7 @@ pub fn handleEndpoint(
                 return rest_route.problem(request, .bad_request, "invalid_session_headers") },
     } else null;
     if (session) |scoped| {
-        switch (rate.take(io, ctx, scoped.role)) {
+        switch (rate.take(io, ctx, scoped)) {
             .admitted => {},
             .limited => return rest_route.problem(request, .too_many_requests, "rate_limit_exceeded"),
             .unavailable => return rest_route.problem(request, .service_unavailable, "rate_limit_unavailable"),

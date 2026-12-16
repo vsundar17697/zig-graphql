@@ -40,11 +40,19 @@ pub fn take(connection: *Connection, bucket: Bucket, limit: u32) !Taken {
     return .{ .admitted = std.mem.eql(u8, columns[0].?, "1"), .reset_ms = try std.fmt.parseInt(u32, columns[1].?, 10) };
 }
 
-/// Whether the connected role may count.
-pub fn ready(connection: *Connection) !bool {
+/// Removes counters of minutes gone by, which keys of their own would pile up.
+pub fn prune(connection: *Connection) !void {
+    var done = try connection.query("DELETE FROM pggql_control.rate WHERE minute < " ++
+        "pg_catalog.floor(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) / 60)::bigint - 1", &.{});
+    done.deinit();
+}
+
+/// Whether the connected role may count, and where `pruning`, remove.
+pub fn ready(connection: *Connection, pruning: bool) !bool {
     var found = try connection.query("SELECT CASE WHEN pg_catalog.to_regclass('pggql_control.rate') IS NULL THEN false ELSE " ++
         "pg_catalog.has_table_privilege('pggql_control.rate', 'SELECT') AND pg_catalog.has_table_privilege('pggql_control.rate', 'INSERT') " ++
-        "AND pg_catalog.has_table_privilege('pggql_control.rate', 'UPDATE') END", &.{});
+        "AND pg_catalog.has_table_privilege('pggql_control.rate', 'UPDATE') " ++
+        "AND (NOT $1::boolean OR pg_catalog.has_table_privilege('pggql_control.rate', 'DELETE')) END", &.{.{ .text = if (pruning) "t" else "f" }});
     defer found.deinit();
     return std.mem.eql(u8, found.rows[0].columns[0].?, "t");
 }

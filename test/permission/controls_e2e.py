@@ -101,6 +101,12 @@ LIMITED = {"version": 1, "tables": ["shelf", "item", "slow"], "roles": ROLES[1:]
            "limits": {"global": {"depth": 3, "nodes": 8, "batch": 3},
                       "roles": {"bounded": {"depth": 2}, "rated": {"requests_per_minute": 3},
                                 "hurried": {"timeout_seconds": 1}, "patient": {"timeout_seconds": 20}}}}
+# Budgets of their own for each user and each address, and v2's node count.
+KEYED = {"version": 1, "tables": ["shelf", "item"],
+         "roles": [{"name": name, "select": grant("id", "shelf_id", "name")} for name in ("keyed", "addressed", "counted")],
+         "limits": {"roles": {"keyed": {"requests_per_minute": 2, "rate_key": ["X-Hasura-User-Id"]},
+                              "addressed": {"requests_per_minute": 2, "rate_key": ["ip"]},
+                              "counted": {"objects": 2}}}}
 PLAIN, SHELVES, UNLISTED = "{ item { id } }", "query S { shelf { id } }", "{ item { shelf_id } }"
 LISTED = {"version": 1, "tables": ["shelf", "item"], "roles": ROLES,
           "allowlist": [{"query": PLAIN}, {"query": SHELVES, "roles": ["open"]}],
@@ -226,6 +232,49 @@ def controls():
             status, body = send(url + "/api/v1/unlisted", headers)
             assert status == 400 and "query_not_allowed" in json.dumps(body), (status, body)
             print("allow lists passed")
+
+        def psql(statement):
+            return subprocess.run(["docker", "exec", "-i", db, "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "pggql"],
+                                  input=statement, text=True, check=True, capture_output=True).stdout
+
+        psql("INSERT INTO pggql_control.rate VALUES ('', '', 'gone', 1, 1)")
+        with server(dict(environment, PG_GQL_CLIENT_IP_HEADER="x-forwarded-for"), KEYED, directory) as url:
+            def spent(role, **headers):
+                """Whether this caller has no budget left, having asked past it."""
+                return 429 in [asked(url, role, {"query": PLAIN}, **headers)[0] for _ in range(5)]
+
+            def allowed(role, **headers):
+                return asked(url, role, {"query": PLAIN}, **headers)[0] == 200
+
+            one, two = {"x-hasura-user-id": "1"}, {"x-hasura-user-id": "2"}
+            assert spent("keyed", **one)
+            assert allowed("keyed", **two), "each user has a budget of their own"
+            # Those who send no value share one.
+            assert spent("keyed") and allowed("keyed", **two)
+            # The proxy appends the caller's address, so only the last entry counts.
+            assert spent("addressed", **{"x-forwarded-for": "10.9.9.9, 10.0.0.1"})
+            assert spent("addressed", **{"x-forwarded-for": "10.8.8.8, 10.0.0.1"})
+            assert allowed("addressed", **{"x-forwarded-for": "10.0.0.2"}), "each address has a budget of its own"
+            assert psql("SELECT count(*) FROM pggql_control.rate WHERE role = 'gone'").strip() == "0"
+            stored = psql("SELECT role FROM pggql_control.rate")
+            assert "10.0.0" not in stored, "no address is stored"
+
+            runs(url, "counted", "{ item { id name shelf_id shelf { id } } }")
+            runs(url, "counted", "{ a: item { id } b: item { id } }")
+            refused(url, "counted", "{ a: item { id } b: item { id } c: item { id } }", "more objects")
+            refused(url, "counted", "{ item { shelf { id } } x: item { id } }", "more objects")
+
+        # Without the setting the header is the caller's to write: the connection counts.
+        with server(environment, KEYED, directory) as url:
+            psql("DELETE FROM pggql_control.rate")
+            taken = [asked(url, "addressed", {"query": PLAIN}, **{"x-forwarded-for": f"10.1.0.{n}"})[0] for n in range(6)]
+            assert 429 in taken, taken
+
+        # Dead counters are removed, so a keyed budget needs DELETE.
+        psql("CREATE ROLE counting LOGIN PASSWORD '" + password + "'; GRANT SELECT ON shelf, item TO counting; "
+             "GRANT USAGE ON SCHEMA pggql_control TO counting; GRANT SELECT, INSERT, UPDATE ON pggql_control.rate TO counting")
+        with server(dict(environment, PG_GQL_DB_USER="counting"), KEYED, directory, refusal="RateStoreUnavailable"):
+            pass
 
         mistaken = dict(LIMITED, introspection_disabled=["nobody"])
         with server(environment, mistaken, directory, refusal="InvalidApiControls"):

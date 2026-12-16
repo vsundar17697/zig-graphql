@@ -2886,6 +2886,14 @@ const project = {
    "lesson": "The full run is what shows the four hold together.",
    "link": "../../.github/workflows/ci.yml",
    "id": "G6.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B3: v2's node count (`limits.objects`) and `unique_params` (`limits.rate_key`: session variables or the client address) are enforced and imported. `controls_e2e.py` gives two users and two addresses budgets of their own, ignores a spoofed `X-Forwarded-For` prefix, and finds dead counters removed (the settings were unknown before).",
+   "lesson": "Counted in the table already there, under a digest of the key, so no schema change and no stored address. v2's limits are Enterprise-only, so this follows their documented meaning, not a side-by-side run.",
+   "link": "../../test/permission/controls_e2e.py",
+   "id": "G3.10"
   }
  ],
  "reference": [

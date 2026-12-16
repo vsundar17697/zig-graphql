@@ -16,8 +16,13 @@ pub const Rate = struct {
     role: []const u8,
     limit: u32,
     outage: Outage,
+    /// Session variables, or `ip`, whose values each have a budget; empty for
+    /// one the whole role shares.
+    key: []const []const u8 = &.{},
     /// The database said nothing is left before this, on the monotonic clock.
     spent_until_ms: std.atomic.Value(i64) = .init(0),
+    /// The last monotonic minute in which dead counters were removed.
+    pruned: std.atomic.Value(i64) = .init(-1),
 
     pub const Outage = @FieldType(@FieldType(schema.metadata.Metadata, "limits"), "outage");
 };
@@ -34,12 +39,13 @@ pub const Controls = struct {
         return allowed.contains(try canonical(arena, document));
     }
 
-    pub const Refusal = enum { introspection, depth, nodes };
+    pub const Refusal = enum { introspection, depth, nodes, objects };
 
     /// What the resolved operation breaks, if anything. Fragments are spread,
     /// so every alias and repeat counts.
     pub fn check(self: Controls, fields: []const ast.Field) ?Refusal {
         var nodes: u64 = 0;
+        var selected: u64 = 0;
         for (fields) |field| {
             if (std.mem.eql(u8, field.name, "__schema") or std.mem.eql(u8, field.name, "__type")) {
                 if (!self.introspection) return .introspection;
@@ -49,8 +55,10 @@ pub const Controls = struct {
             if (std.mem.eql(u8, field.name, "_service") and !self.introspection) return .introspection;
             if (self.limits.depth) |limit| if (depth(field) > limit) return .depth;
             nodes +|= count(field) *| batched(field);
+            selected +|= objects(field) *| batched(field);
         }
         if (self.limits.nodes) |limit| if (nodes > limit) return .nodes;
+        if (self.limits.objects) |limit| if (selected > limit) return .objects;
         return null;
     }
 };
@@ -71,6 +79,13 @@ fn depth(field: ast.Field) u32 {
 fn count(field: ast.Field) u64 {
     var total: u64 = 1;
     for (field.selection_set) |child| total += count(child);
+    return total;
+}
+
+/// Fields with a selection, which answer objects.
+fn objects(field: ast.Field) u64 {
+    var total: u64 = @intFromBool(field.selection_set.len != 0);
+    for (field.selection_set) |child| total += objects(child);
     return total;
 }
 
@@ -122,13 +137,19 @@ pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: sche
         }
         const own = metadata.limits.roles.map.get(name) orelse Limits{};
         inline for (comptime std.meta.fieldNames(Limits)) |name_| {
-            const value = @field(own, name_) orelse @field(metadata.limits.global, name_);
-            if (value == 0) return error.InvalidApiControls;
-            @field(controls.limits, name_) = value;
+            if (comptime !std.mem.eql(u8, name_, "rate_key")) {
+                const value = @field(own, name_) orelse @field(metadata.limits.global, name_);
+                if (value == 0) return error.InvalidApiControls;
+                @field(controls.limits, name_) = value;
+            }
         }
+        for ([_]Limits{ own, metadata.limits.global }) |given| if (given.rate_key != null and given.requests_per_minute == null)
+            return error.InvalidApiControls;
+        // The key is that of the number it stands beside.
+        controls.limits.rate_key = try rateKey(arena, if (own.requests_per_minute != null) own.rate_key else metadata.limits.global.rate_key);
         if (controls.limits.requests_per_minute) |limit| {
             controls.rate = try arena.create(Rate);
-            controls.rate.?.* = .{ .role = name, .limit = limit, .outage = metadata.limits.outage };
+            controls.rate.?.* = .{ .role = name, .limit = limit, .outage = metadata.limits.outage, .key = controls.limits.rate_key orelse &.{} };
         }
         if (metadata.allowlist != null) {
             controls.allowed = .empty;
@@ -147,6 +168,18 @@ pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: sche
             found.value_ptr.backend = copy;
         }
     }
+}
+
+/// In lower case, as session variables are read.
+fn rateKey(arena: std.mem.Allocator, declared: ?[]const []const u8) Error!?[]const []const u8 {
+    const names = declared orelse return null;
+    if (names.len == 0) return error.InvalidApiControls;
+    const out = try arena.alloc([]const u8, names.len);
+    for (names, out) |name, *lower| {
+        lower.* = try std.ascii.allocLowerString(arena, name);
+        if (!std.mem.eql(u8, lower.*, "ip") and !std.mem.startsWith(u8, lower.*, "x-hasura-")) return error.InvalidApiControls;
+    }
+    return out;
 }
 
 test "a document matches by structure, and __typename is not part of it" {

@@ -19,13 +19,18 @@ pub const InheritedRole = struct {
 pub const Allowed = struct { query: []const u8, roles: ?[]const []const u8 = null };
 
 /// What bounds a role's requests. `depth` counts nested fields, a root field
-/// being 1; `nodes` counts every selected field; `batch` the entries of one
-/// request; `timeout_seconds` shortens the server's request time limit.
+/// being 1; `nodes` counts every selected field, and `objects` those with a
+/// selection, as v2's node limit does; `batch` the entries of one request;
+/// `timeout_seconds` shortens the server's request time limit. `rate_key` gives
+/// each value of some session variables, or each client address (`ip`), a
+/// `requests_per_minute` budget of its own; it is read beside that number.
 pub const Limits = struct {
     depth: ?u32 = null,
     nodes: ?u32 = null,
+    objects: ?u32 = null,
     batch: ?u32 = null,
     requests_per_minute: ?u32 = null,
+    rate_key: ?[]const []const u8 = null,
     timeout_seconds: ?u32 = null,
 };
 

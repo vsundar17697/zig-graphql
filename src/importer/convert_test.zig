@@ -288,11 +288,24 @@ test "v2's api limits are restated in this build's measures, or block" {
     const off = try limited.with(arena, plain, "{\"disabled\":true,\"node_limit\":{\"global\":1}}");
     try std.testing.expect((try schema.metadata.parse(arena, off.metadata.?)).limits.global.nodes == null);
 
+    const keyed = try limited.with(arena, plain,
+        \\{"node_limit":{"global":50,"per_role":{"user":5}},
+        \\ "rate_limit":{"global":{"unique_params":"IP","max_reqs_per_min":100},
+        \\   "per_role":{"user":{"unique_params":["X-Hasura-User-Id","x-hasura-org"],"max_reqs_per_min":10}}}}
+    );
+    const counted = try schema.metadata.parse(arena, keyed.metadata orelse return error.Blocked);
+    try std.testing.expectEqual(@as(?u32, 50), counted.limits.global.objects);
+    try std.testing.expectEqualStrings("ip", counted.limits.global.rate_key.?[0]);
+    const own = counted.limits.roles.map.get("user").?;
+    try std.testing.expectEqual(@as(?u32, 5), own.objects);
+    try std.testing.expectEqualStrings("x-hasura-user-id", own.rate_key.?[0]);
+    try std.testing.expectEqualStrings("x-hasura-org", own.rate_key.?[1]);
     for ([_][2][]const u8{
-        .{ "{\"node_limit\":{\"global\":50}}", ".node_limit" },
+        .{ "{\"node_limit\":{\"global\":0}}", ".node_limit" },
         .{ "{\"depth_limit\":{\"global\":0}}", ".depth_limit" },
         .{ "{\"time_limit\":{\"per_role\":{\"user\":-1}}}", ".time_limit" },
-        .{ "{\"rate_limit\":{\"global\":{\"unique_params\":\"IP\",\"max_reqs_per_min\":5}}}", ".rate_limit" },
+        .{ "{\"rate_limit\":{\"global\":{\"unique_params\":\"user\",\"max_reqs_per_min\":5}}}", ".rate_limit" },
+        .{ "{\"rate_limit\":{\"global\":{\"unique_params\":[\"authorization\"],\"max_reqs_per_min\":5}}}", ".rate_limit" },
         .{ "{\"cost_limit\":{\"global\":1}}", ".cost_limit" },
     }) |case| try expectBlocked(try limited.with(arena, plain, case[0]), case[1]);
 }

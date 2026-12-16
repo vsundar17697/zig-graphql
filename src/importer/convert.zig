@@ -979,17 +979,17 @@ const Converter = struct {
         try self.apiLimit(&object, "depth_limit", "depth", 1, "one more than v2's: the fields count as a level");
         try self.apiLimit(&object, "time_limit", "timeout_seconds", 0, "within the server's own request time limit");
         try self.apiLimit(&object, "batch_limit", "batch", 0, "a batch never holds more than 10");
-        try object.unused("node_limit", "v2 counts fields with a selection set and `nodes` counts every field; declare limits.nodes");
+        try self.apiLimit(&object, "node_limit", "objects", 0, "counted as v2 does: the fields with a selection");
         if (try object.take("rate_limit")) |rate_value| if (!isEmpty(rate_value)) {
             const path = try object.at("rate_limit");
             var rate = try self.fields(rate_value, path) orelse return;
             if (try rate.take("global")) |entry| if (entry != .null) {
-                self.limits.requests_per_minute = try self.rateLimit(entry, path);
+                try self.rateLimit(&self.limits, entry, path);
             };
             if (try rate.take("per_role")) |per_role| if (per_role != .null) {
                 if (per_role != .object) return self.mark(path, .blocked, "expected an object");
                 for (per_role.object.keys(), per_role.object.values()) |role, entry|
-                    (try self.roleLimits(role)).requests_per_minute = try self.rateLimit(entry, path);
+                    try self.rateLimit(try self.roleLimits(role), entry, path);
             };
             try rate.finish();
             try self.mark(path, .converted, "counted in fixed minutes, not a sliding one");
@@ -1027,14 +1027,27 @@ const Converter = struct {
         return null;
     }
 
-    fn rateLimit(self: *Converter, value: Value, path: []const u8) Allocator.Error!?u32 {
-        var entry = try self.fields(value, path) orelse return null;
+    /// `unique_params` is `IP` or a list of session variables.
+    fn rateLimit(self: *Converter, limits: *schema.metadata.Limits, value: Value, path: []const u8) Allocator.Error!void {
+        var entry = try self.fields(value, path) orelse return;
         const unique = try entry.take("unique_params") orelse .null;
         const count = try entry.take("max_reqs_per_min") orelse .null;
         try entry.finish();
-        if (isEmpty(unique)) return self.atLeastOne(count, 0, path);
-        try self.mark(path, .blocked, "keyed on unique_params; requests_per_minute counts per role");
-        return null;
+        limits.requests_per_minute = try self.atLeastOne(count, 0, path);
+        if (isEmpty(unique)) return;
+        const refused = "unique_params is IP or a list of x-hasura- session variables";
+        if (unique == .string) {
+            if (!std.ascii.eqlIgnoreCase(unique.string, "ip")) return self.mark(path, .blocked, refused);
+            limits.rate_key = try self.arena.dupe([]const u8, &.{"ip"});
+            return;
+        }
+        if (unique != .array) return self.mark(path, .blocked, refused);
+        const variables = try self.arena.alloc([]const u8, unique.array.items.len);
+        for (unique.array.items, variables) |item, *variable| {
+            if (item != .string or !std.ascii.startsWithIgnoreCase(item.string, "x-hasura-")) return self.mark(path, .blocked, refused);
+            variable.* = try std.ascii.allocLowerString(self.arena, item.string);
+        }
+        limits.rate_key = variables;
     }
 
     /// One allow list entry: every query of a collection, for some roles.
