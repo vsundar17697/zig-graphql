@@ -221,6 +221,54 @@ def main():
         (directory / "catalogued" / "1_a").mkdir(parents=True)
         (directory / "catalogued" / "1_a" / "up.sql").write_text("SELECT * FROM hdb_catalog.event_log;\n")
         assert "hdb_catalog" in json.dumps(converted(directory / "catalogued", directory / "catalogued-out")["warnings"])
+        # Migrations squashed into one. A database that ran them runs nothing,
+        # a new one runs it once, and one part way through is refused.
+        def squash(source, first, last, into, error=None):
+            done = subprocess.run([str(BIN / "pg-gql"), "squash", str(source), first, last, str(into)],
+                                  capture_output=True, text=True, timeout=60, env=clean)
+            report = json.loads(done.stdout)
+            assert (done.returncode != 0 and report.get("error") == error) if error else done.returncode == 0, \
+                (done.returncode, report, done.stderr[-800:])
+            return report
+
+        long = release("long", **{"0001_orders": ORDERS, "0001_orders_down": UNDO_ORDERS,
+                                  "0002_note": NOTE, "0002_note_down": UNDO_NOTE,
+                                  "0003_more": "ALTER TABLE orders ADD COLUMN more text;\n",
+                                  "0003_more_down": "ALTER TABLE orders DROP COLUMN more;\n",
+                                  "0004_last": "ALTER TABLE orders ADD COLUMN last text;\n"})
+        ran, partway, empty = project("ran"), project("partway"), project("empty")
+        for database in (ran, partway, empty):
+            cli("setup", database)
+        cli("migrate", ran, long)
+        cli("migrate", partway, release("first", **{"0001_orders": ORDERS, "0001_orders_down": UNDO_ORDERS}))
+        squashed = directory / "squashed"
+        squash(long, "0003_more.sql", "0002_note.sql", directory / "backwards", error="InvalidRange")
+        report = squash(long, "0001_orders.sql", "0003_more.sql", squashed)
+        assert report["name"] == "0003_more.sql" and report["reversible"], report
+        assert sorted(f.name for f in squashed.iterdir()) == ["0003_more.down.sql", "0003_more.sql", "0004_last.sql"]
+        assert sorted(f.name for f in long.iterdir())[0] == "0001_orders.down.sql", "the source is left as it was"
+        squash(long, "0001_orders.sql", "0003_more.sql", squashed, error="DirectoryNotEmpty")
+        squash(squashed, "0003_more.sql", "0004_last.sql", directory / "again", error="AlreadySquashed")
+        assert cli("migrations", ran, squashed)["current"]
+        assert applied(cli("migrate", ran, squashed)) == [[]]
+        assert applied(cli("migrate", empty, squashed)) == [["0003_more.sql", "0004_last.sql"]]
+        assert columns("empty") == "id,sku,note,more,last"
+        assert {t["problem"] for t in cli("migrations", partway, squashed, code=2)["targets"]} == {"PartlySquashed"}
+        cli("migrate", partway, squashed, error="PartlySquashed")
+        assert columns("partway") == "id,sku"
+        # Undoing the combined step undoes all of them, however it was run.
+        (squashed / "0004_last.down.sql").write_text("ALTER TABLE orders DROP COLUMN last;\n")
+        for database, name in ((ran, "ran"), (empty, "empty")):
+            cli("rollback", database, squashed, "none")
+            assert columns(name) == "", name
+            assert cli("migrations", database, squashed, code=2)["targets"][0]["applied"] == []
+            assert applied(cli("migrate", database, squashed)) == [["0003_more.sql", "0004_last.sql"]]
+        # A file changed after it was squashed is found out.
+        changed = project("changed")
+        cli("setup", changed)
+        cli("migrate", changed, release("edited", **{"0001_orders": ORDERS + "-- edited\n", "0002_note": NOTE,
+                                                     "0003_more": "SELECT 1;\n"}))
+        cli("migrate", changed, squashed, error="ChecksumMismatch")
     print("migrations and seeds passed")
 
 

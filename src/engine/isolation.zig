@@ -262,9 +262,31 @@ pub const Migration = struct {
 
     /// A step for what every tenant schema of a database shares: it runs once
     /// there, and each tenant still records it.
-    fn once(self: Migration) bool {
+    pub fn once(self: Migration) bool {
         const first = self.sql[0 .. std.mem.indexOfScalar(u8, self.sql, '\n') orelse self.sql.len];
         return std.mem.eql(u8, std.mem.trimEnd(u8, first, " \r"), "-- pg-gql: once");
+    }
+
+    /// A file this one was squashed from, and its checksum then.
+    pub const Replaced = struct { name: []const u8, sha256: []const u8 };
+
+    const replaced_line = "-- pg-gql: replaces ";
+
+    /// What a squashed migration stands for, from the lines it begins with.
+    pub fn replaces(self: Migration, arena: std.mem.Allocator) ![]const Replaced {
+        var out: std.ArrayListUnmanaged(Replaced) = .empty;
+        var lines = std.mem.splitScalar(u8, self.sql, '\n');
+        while (lines.next()) |line| {
+            if (!std.mem.startsWith(u8, line, replaced_line)) break;
+            const said = std.mem.trimEnd(u8, line[replaced_line.len..], " \r");
+            const space = std.mem.lastIndexOfScalar(u8, said, ' ') orelse return error.InvalidSquash;
+            try out.append(arena, .{ .name = said[0..space], .sha256 = said[space + 1 ..] });
+        }
+        return out.items;
+    }
+
+    pub fn header(arena: std.mem.Allocator, replaced: Migration) ![]const u8 {
+        return std.fmt.allocPrint(arena, replaced_line ++ "{s} {s}\n", .{ replaced.name, &replaced.digest() });
     }
 
     fn digest(self: Migration) [64]u8 {
@@ -289,12 +311,25 @@ pub fn pending(arena: std.mem.Allocator, connection: *Connection, scope: []const
     var missing: std.ArrayListUnmanaged(Migration) = .empty;
     var known: usize = 0;
     for (wanted) |migration| {
-        if (recorded.get(migration.name)) |sha256| {
-            if (!std.mem.eql(u8, sha256, &migration.digest())) return error.ChecksumMismatch;
+        if (recorded.get(migration.name)) |sha256| if (std.mem.eql(u8, sha256, &migration.digest())) {
             known += 1;
-        } else if (std.mem.lessThan(u8, migration.name, last)) {
-            return error.OutOfOrderMigration;
-        } else try missing.append(arena, migration);
+            continue;
+        };
+        // A squash stands for the files it lists: all applied, or none.
+        const replaced = try migration.replaces(arena);
+        var held: usize = 0;
+        for (replaced) |old| if (recorded.get(old.name)) |sha256| {
+            if (!std.mem.eql(u8, sha256, old.sha256)) return error.ChecksumMismatch;
+            held += 1;
+        };
+        if (held != 0) {
+            if (held != replaced.len) return error.PartlySquashed;
+            known += held;
+            continue;
+        }
+        if (recorded.contains(migration.name)) return error.ChecksumMismatch;
+        if (std.mem.lessThan(u8, migration.name, last)) return error.OutOfOrderMigration;
+        try missing.append(arena, migration);
     }
     // The database has run something this release has never heard of.
     if (known != recorded.count()) return error.OlderRelease;
@@ -359,7 +394,9 @@ pub fn revert(arena: std.mem.Allocator, connection: *Connection, scope: []const 
         try enter(arena, connection, if (migration.once()) "" else scope);
         try execute(connection, migration.name, down);
     }
-    try run(connection, "DELETE FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name = $2", &.{ text(scope), text(migration.name) });
+    const forget = "DELETE FROM " ++ control_schema ++ ".ledger WHERE scope = $1 AND name = $2";
+    try run(connection, forget, &.{ text(scope), text(migration.name) });
+    for (try migration.replaces(arena)) |old| try run(connection, forget, &.{ text(scope), text(old.name) });
     try connection.commit();
 }
 

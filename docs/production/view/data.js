@@ -2918,6 +2918,14 @@ const project = {
    "lesson": "Same rule as events: the call carries its tenant and the database is asked at each claim. `pg-gql setup` must run before the new server starts; an older server still works against the new columns.",
    "link": "../../test/event/tenant_effects_e2e.py",
    "id": "G5.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C2: `pg-gql squash` combines a range of migrations into one, in a new directory. `migrations_e2e.py`: a database that ran the originals runs nothing, a new one runs it once, one part way through and one with a changed file are refused, and undoing it undoes all (the command did not exist).",
+   "lesson": "The combined file lists what it replaces with checksums, so no ledger rewrite is needed and the source directory is not touched.",
+   "link": "../../test/cli/migrations_e2e.py",
+   "id": "G3.12"
   }
  ],
  "reference": [

@@ -367,6 +367,22 @@ the administrator's view. Nothing runs, and it needs the admin secret. A call to
 `/v1/metadata`, `/v1/query`, `/v2/query` or another v2 management path is
 answered 404 with what does the same here.
 
+## Squashing migrations
+
+```sh
+pg-gql squash migrations 0001_orders.sql 0007_index.sql squashed
+```
+
+writes `squashed/`, a new migrations directory with that range as one file under
+the last one's name. The source is left as it was; replace it once you have run
+the new one against an empty database, since statements that cannot share a
+transaction (a new enum value and its first use) fail only then. A database that
+ran all the files runs nothing, a new one runs the combined file, and one part
+way through is refused (`PartlySquashed`): migrate it with the old directory
+first. The combined file can be undone only if each file could. A database first
+migrated from it cannot use the directory it replaced. A shared (`once`) step
+and an earlier squash are not squashed again.
+
 ## Releases, upgrades and restores
 
 `scripts/package.sh <dir> <ssh-signing-key>` builds `pg-gql-<version>-<os>-<arch>.tar.gz`

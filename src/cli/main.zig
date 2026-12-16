@@ -11,6 +11,7 @@
 //!   convert  <metadata> <catalog> <output dir> --project id --isolation m
 //!            --clients <dir> [--names names.json]
 //!   convert-migrations <v2 migrations/<database>> <output dir>
+//!   squash <migrations dir> <first> <last> <output dir>
 //! Against the project's databases, with PGPASSWORD:
 //!   setup    <tenancy.json> <targets.json>
 //!   migrate  <tenancy.json> <targets.json> <migrations dir>
@@ -54,6 +55,7 @@ const usage =
     \\usage: pg-gql import <metadata dir or .json> <catalog> <output.json> [--names names.json] [--remote-sdls <dir>]
     \\       pg-gql convert <metadata> <catalog> <dir> --project id --isolation m --clients <dir> [--names names.json] [--remote-sdls <dir>]
     \\       pg-gql convert-migrations <v2 migrations dir> <output dir>
+    \\       pg-gql squash <migrations dir> <first> <last> <output dir>
     \\       pg-gql remote-sdls <metadata dir or .json> <dir>
     \\       pg-gql tenants <metadata> <catalog> <tenancy.json>
     \\       pg-gql bundle <metadata> <catalog>
@@ -186,6 +188,10 @@ const Cli = struct {
             });
             try self.print(report);
             return if (report.ok) 0 else 2;
+        }
+        if (eql(u8, command, "squash") and args.len == 4) {
+            try self.print(try setup.squash(self.arena, self.io, args[0], args[1], args[2], args[3]));
+            return 0;
         }
         if (eql(u8, command, "convert-migrations") and args.len == 2) {
             const planned = try v2_migrations.plan(self.arena, self.io, args[0], args[1]);

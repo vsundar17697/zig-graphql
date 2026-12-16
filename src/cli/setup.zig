@@ -244,7 +244,7 @@ pub fn state(arena: Allocator, io: Io, manifest_json: []const u8, databases_json
         if (isolation.pending(arena, connection, target.schema, release)) |missing| {
             out.pending = try names(arena, missing);
         } else |err| switch (err) {
-            error.ChecksumMismatch, error.OutOfOrderMigration, error.OlderRelease => out.problem = @errorName(err),
+            error.ChecksumMismatch, error.OutOfOrderMigration, error.OlderRelease, error.PartlySquashed => out.problem = @errorName(err),
             else => return err,
         }
         current = current and out.problem == null and out.pending.len == 0;
@@ -256,6 +256,57 @@ fn names(arena: Allocator, list: []const isolation.Migration) ![]const []const u
     const out = try arena.alloc([]const u8, list.len);
     for (list, out) |migration, *name| name.* = migration.name;
     return out;
+}
+
+fn standingFor(arena: Allocator, release: []const isolation.Migration, name: []const u8) !?usize {
+    for (release, 0..) |migration, index| {
+        for (try migration.replaces(arena)) |old| if (std.mem.eql(u8, old.name, name)) return index;
+    }
+    return null;
+}
+
+pub const Squashed = struct { name: []const u8, replaces: []const []const u8, reversible: bool };
+
+/// Writes `source` into the new directory `into` with the migrations `first`
+/// through `last` as one, under the last one's name. `source` is not changed.
+pub fn squash(arena: Allocator, io: Io, source: []const u8, first: []const u8, last: []const u8, into: []const u8) !Squashed {
+    const release = try migrations(arena, io, Io.Dir.cwd(), source);
+    const from = position(release, first) orelse return error.UnknownMigration;
+    const to = position(release, last) orelse return error.UnknownMigration;
+    if (to <= from) return error.InvalidRange;
+    var sql: std.ArrayListUnmanaged(u8) = .empty;
+    var down: std.ArrayListUnmanaged(u8) = .empty;
+    var reversible = true;
+    const range = release[from .. to + 1];
+    for (range) |migration| {
+        if (migration.once()) return error.SharedStepNotSquashed;
+        if ((try migration.replaces(arena)).len != 0) return error.AlreadySquashed;
+        try sql.appendSlice(arena, try isolation.Migration.header(arena, migration));
+        reversible = reversible and migration.down != null;
+    }
+    // A lone `;` ends a file's last statement if the file did not.
+    for (range) |migration| try sql.print(arena, "\n-- {s}\n{s}\n;\n", .{ migration.name, migration.sql });
+    var newest = std.mem.reverseIterator(range);
+    while (newest.next()) |migration| {
+        if (reversible) try down.print(arena, "-- {s}\n{s}\n;\n", .{ migration.name, migration.down.? });
+    }
+
+    try Io.Dir.cwd().createDirPath(io, into);
+    var folder = try Io.Dir.cwd().openDir(io, into, .{ .iterate = true });
+    defer folder.close(io);
+    var held = folder.iterate();
+    if (try held.next(io) != null) return error.DirectoryNotEmpty;
+    for (release, 0..) |migration, index| {
+        if (index >= from and index < to) continue;
+        const combined = index == to;
+        try folder.writeFile(io, .{ .sub_path = migration.name, .data = if (combined) sql.items else migration.sql, .flags = .{ .exclusive = true } });
+        const undo: ?[]const u8 = if (!combined) migration.down else if (reversible) down.items else null;
+        if (undo) |script| {
+            const name = try std.fmt.allocPrint(arena, "{s}.down.sql", .{migration.name[0 .. migration.name.len - ".sql".len]});
+            try folder.writeFile(io, .{ .sub_path = name, .data = script, .flags = .{ .exclusive = true } });
+        }
+    }
+    return .{ .name = release[to].name, .replaces = try names(arena, range), .reversible = reversible };
 }
 
 fn position(release: []const isolation.Migration, name: []const u8) ?usize {
@@ -296,8 +347,11 @@ pub fn rollback(arena: Allocator, io: Io, manifest_json: []const u8, databases_j
         var list: std.ArrayListUnmanaged(isolation.Migration) = .empty;
         var applied = std.mem.reverseIterator(try isolation.history(arena, connection, target.schema));
         while (applied.next()) |name| {
-            const index = position(release, name).?;
+            // A file squashed since is undone with what stands for it.
+            const index = position(release, name) orelse (try standingFor(arena, release, name)).?;
             if (index < kept) break;
+            // The files of one squash are undone by one step.
+            if (list.items.len != 0 and std.mem.eql(u8, list.items[list.items.len - 1].name, release[index].name)) continue;
             if (release[index].down == null) return error.IrreversibleMigration;
             try list.append(arena, release[index]);
         }
