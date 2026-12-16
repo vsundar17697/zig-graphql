@@ -32,6 +32,7 @@ DEX = "dexidp/dex@sha256:ba713430980ed0eb88e025ff7393bbf73b32c6a48a281b700e8c156
 LDAP = "osixia/openldap@sha256:cfc9433cf68bfd14bc835fd60404d4d2df7c79eb43a3967258fb5cbe982d024e"
 BASE = "dc=example,dc=org"
 CLIENT = "pggql-operators"
+CONSOLE, ORIGIN = "pggql-console", "http://localhost:5173"
 LIFETIME = 30
 
 
@@ -86,11 +87,14 @@ def main():
         config.mkdir()
         config.chmod(0o755)
         (config / "config.yaml").write_text(json.dumps({
-            "issuer": issuer, "storage": {"type": "memory"}, "web": {"http": "0.0.0.0:5556"},
+            "issuer": issuer, "storage": {"type": "memory"},
+            "web": {"http": "0.0.0.0:5556", "allowedOrigins": [ORIGIN]},
             "oauth2": {"passwordConnector": "ldap", "skipApprovalScreen": True},
             "expiry": {"idTokens": f"{LIFETIME}s"},
             "staticClients": [{"id": CLIENT, "name": "pg-gql operators", "secret": client_secret,
-                               "redirectURIs": ["http://127.0.0.1/callback"]}],
+                               "redirectURIs": ["http://127.0.0.1/callback"]},
+                              # A browser keeps no secret: the console is a public client.
+                              {"id": CONSOLE, "name": "pg-gql console", "public": True, "redirectURIs": [ORIGIN + "/"]}],
             "connectors": [{"type": "ldap", "id": "ldap", "name": "Directory", "config": {
                 "host": "ldap:3890", "insecureNoSSL": True, "bindDN": f"cn=admin,{BASE}", "bindPW": admin_word,
                 "usernamePrompt": "Email",
@@ -158,10 +162,12 @@ def main():
             public, management = replay.free_port(), replay.free_port()
             log = open(directory / f"server-{public}.log", "w+")
             scope.callback(log.close)
-            process = subprocess.Popen([BIN / "pg-gql-server"], stdout=subprocess.DEVNULL, stderr=log, env=dict(
+            settings = dict(
                 environment, PG_GQL_METADATA_FILE=str(metadata), PG_GQL_LISTEN_PORT=public, PG_GQL_MANAGEMENT_PORT=management,
                 PG_GQL_MANAGEMENT_HOST="0.0.0.0", PG_GQL_OPERATOR_JWKS_URL=issuer + "/keys",
-                PG_GQL_OPERATOR_JWT_ISSUER=issuer, PG_GQL_OPERATOR_JWT_AUDIENCE=CLIENT, **more))
+                PG_GQL_OPERATOR_JWT_ISSUER=issuer, PG_GQL_OPERATOR_JWT_AUDIENCE=CLIENT)
+            settings.update(more)
+            process = subprocess.Popen([BIN / "pg-gql-server"], stdout=subprocess.DEVNULL, stderr=log, env=settings)
             scope.callback(process.wait, timeout=30)
             scope.callback(process.kill)
             replay.wait(lambda: process.poll() is None and replay.http_ok(f"http://127.0.0.1:{management}/healthz"), "server")
@@ -198,6 +204,36 @@ def main():
         assert can(carol) == {"read": False, "operate": False, "deploy": False, "scrape": False}
         assert call("/revision", carol)[0] == 403
         assert call("/revision")[0] == 401
+
+        # A person signs in to the console with the same directory: the code and
+        # PKCE flow the console runs, and its token on the listener it manages.
+        signed = subprocess.run(
+            ["node", "--experimental-strip-types", str(ROOT / "test/operations/console_signin.mjs")], capture_output=True,
+            text=True, timeout=60, env=dict(clean, ISSUER=issuer, CLIENT=CONSOLE, REDIRECT=ORIGIN + "/",
+                                            EMAIL="alice@example.org", PASSWORD=people["alice"]))
+        assert signed.returncode == 0, signed.stderr[-1500:]
+        session = json.loads(signed.stdout)
+        assert session["name"] == "alice@example.org", session["name"]
+        console = serve(PG_GQL_OPERATOR_GROUP_SCOPES="pggql-read=read,pggql-deploy=deploy", PG_GQL_OPERATOR_NAME_CLAIM="email",
+                        PG_GQL_OPERATOR_JWT_AUDIENCE=CONSOLE, PG_GQL_MANAGEMENT_HOST="127.0.0.1",
+                        PG_GQL_CONSOLE_ORIGIN=ORIGIN)
+
+        def browser(url, method="GET", **headers):
+            request = urllib.request.Request(url, method=method, headers=dict({"origin": ORIGIN}, **headers))
+            try:
+                with urllib.request.urlopen(request, timeout=20) as answer:
+                    return answer.status, answer.headers
+            except urllib.error.HTTPError as refused:
+                return refused.code, refused.headers
+
+        # The provider and the listener both answer the console's origin.
+        assert browser(issuer + "/token", "OPTIONS", **{"access-control-request-method": "POST"})[1]["access-control-allow-origin"] == ORIGIN
+        listener = f"http://127.0.0.1:{console}/revision"
+        allowed = browser(listener, "OPTIONS", **{"access-control-request-method": "GET",
+                                                  "access-control-request-headers": "authorization"})[1]
+        assert allowed["access-control-allow-origin"] == ORIGIN and "authorization" in allowed["access-control-allow-headers"]
+        status, headers = browser(listener, authorization="Bearer " + session["token"])
+        assert status == 200 and headers["access-control-allow-origin"] == ORIGIN, status
 
         # The directory refuses what it should before pg-gql is asked.
         for who, word in (("alice", "wrong"), ("nobody", "x")):

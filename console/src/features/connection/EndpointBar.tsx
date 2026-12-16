@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useConnection } from "./connection-context"
+import { SignIn } from "./SignIn"
 
 /**
  * Endpoint control + live connection status. The status dot is driven by the
@@ -13,6 +14,12 @@ export function EndpointBar() {
   const { endpoint, setEndpoint, identity, setIdentity, schemaState, refreshSchema } = useConnection()
   const [draft, setDraft] = useState(endpoint)
   const [as, setAs] = useState(identity)
+  // Signing in or out replaces what the fields hold.
+  const [shown, setShown] = useState(identity)
+  if (shown !== identity) {
+    setShown(identity)
+    setAs(identity)
+  }
   const reidentified =
     as.adminSecret !== identity.adminSecret || as.role !== identity.role || as.token !== identity.token
   const dirty = draft !== endpoint || reidentified
@@ -67,6 +74,7 @@ export function EndpointBar() {
           {dirty ? "Connect" : "Reload schema"}
         </Button>
       </form>
+      <SignIn />
     </div>
   )
 }

@@ -5,8 +5,18 @@ npm run dev
 ```
 
 Connect with the GraphQL URL and, as needed, the admin secret with a role, or a
-bearer token. Credentials stay in memory and are dropped on reload. The server
-must list this origin in `PG_GQL_CORS_ORIGINS`.
+bearer token, or **Sign in** at your identity provider. Credentials stay in
+memory and are dropped on reload. The server must list this origin in
+`PG_GQL_CORS_ORIGINS`.
+
+Sign in is OpenID Connect's authorization code flow with PKCE. Register the
+console as a public client whose redirect URI is the console's own address, and
+let the provider answer that origin (CORS). Enter the issuer URL, client ID and
+scopes once, or build them in: `VITE_OIDC_ISSUER`, `VITE_OIDC_CLIENT_ID`,
+`VITE_OIDC_SCOPE`. The ID token is then sent as the bearer token, so the server
+must accept that client as audience: `PG_GQL_OPERATOR_JWT_AUDIENCE` for the
+Access and Routes tabs, `PG_GQL_JWT_AUDIENCE` for data. The token is not
+refreshed; sign in again when it expires.
 
 - **GraphiQL** runs documents beside a schema explorer.
 - **Data** pages rows by their whole primary key and inserts, edits and deletes

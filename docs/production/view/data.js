@@ -2942,6 +2942,14 @@ const project = {
    "lesson": "Caller-chosen inputs only pick among standbys of one database with one set of permissions. Routing is not part of the bundle digest, so pinned digests are unchanged. v2 templates still do not import.",
    "link": "../../test/operations/replica_e2e.py",
    "id": "G6.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B6: the console signs operators in by authorization code with PKCE. Unit tests cover state, nonce, audience, issuer and unprotected providers; `directory_e2e.py` runs the console's own code against Dex over OpenLDAP and uses the token on the management listener with the console's origin. In the browser: sign in, load the active metadata, sign out; no token was left in storage.",
+   "lesson": "A public client, so the console holds no secret; the token stays in memory and is not refreshed. Checked against Dex only.",
+   "link": "../../test/operations/directory_e2e.py",
+   "id": "G6.05"
   }
  ],
  "reference": [

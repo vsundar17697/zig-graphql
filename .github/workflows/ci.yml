@@ -152,6 +152,11 @@ jobs:
 
       - run: zig build
 
+      # The console's sign-in code runs against the test's provider.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - run: python3 test/replay/replay.py
 
       - run: python3 test/corpus/tenants.py

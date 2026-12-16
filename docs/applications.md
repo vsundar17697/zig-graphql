@@ -414,7 +414,8 @@ what had committed.
 
 ## Operator access
 
-The admin secret does everything. Give others only what they need on the
+The [console](../console/README.md) signs people in at your provider. The admin
+secret does everything. Give others only what they need on the
 management listener:
 
 | Scope | Allows |
