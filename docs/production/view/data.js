@@ -2926,6 +2926,14 @@ const project = {
    "lesson": "The combined file lists what it replaces with checksums, so no ledger rewrite is needed and the source directory is not touched.",
    "link": "../../test/cli/migrations_e2e.py",
    "id": "G3.12"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Full run at 3f1e392, after rate keys, remote field renaming, same-database joins, tenant asynchronous actions and squash: all 65 suites passed (with the earlier release for `recovery_e2e.py`) and `verify-clean.sh` passed.",
+   "lesson": "The soak was running on the same host. CI has not run: nothing is pushed.",
+   "link": "../../scripts/verify-clean.sh",
+   "id": "G6.01"
   }
  ],
  "reference": [
