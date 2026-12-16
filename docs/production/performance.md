@@ -65,8 +65,15 @@ generator shares the machine.
 One audit line per write and refusal goes to stderr, about 300 bytes each:
 under 1 GB a day at 100 req/s with this mix. Rotate it.
 
-**24-hour soak:** one run ended at 21.5 h when the host rebooted: 1,290 windows at 100 req/s with no failure, wrong answer or
-non-200, memory flat (14 to 26 MB) and descriptors 163 to 178. A second run began 15 December 11:59 IST.
+**24-hour soak:** passed, 16 to 17 December, on a release build of 150d1b2,
+after two runs that ended with the host. 8,625,295 requests at 100 req/s, all
+200, none wrong or dropped. Resident memory 26.6 MB falling to 22.9 (peak 42.8),
+163 to 178 descriptors, no lease left. Mean p99 22 ms in the first tenth and 18
+in the last; 19 of 1,438 one-minute windows passed 100 ms (worst 3.6 s) while
+test suites and a browser shared the host. The drills before it passed: 3,417
+req/s sustained, a burst at 6,834 served at 5,194 with p99 14 s and recovery in
+31 s, 200 slow clients, a 20 s database outage clean in 10 s, schema drift, and
+a restore with equal rows and answers.
 
-**Not yet shown:** a completed 24-hour soak, a dedicated host, Linux, and more
+**Not yet shown:** a soak of the current build, a dedicated host, Linux, and more
 connections than the held limit under load. **Incident owner: not named.**

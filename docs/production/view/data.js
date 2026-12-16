@@ -2958,6 +2958,14 @@ const project = {
    "lesson": "The soak was running on the same host. CI has not run: nothing is pushed.",
    "link": "../../scripts/verify-clean.sh",
    "id": "G6.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3.14: the 24-hour soak passed (release build of 150d1b2, 16 Dec 02:01 to 17 Dec 02:09 IST): every drill, then 8,625,295 requests at 100 req/s, all 200, no growth in memory or descriptors (`zig-out/soak/report.json`, `passed: true`).",
+   "lesson": "Not Verified: no incident owner is named, and the server has changed in 18 commits since that build, so a soak of the current build follows.",
+   "link": "performance.md",
+   "id": "G3.14"
   }
  ],
  "reference": [
