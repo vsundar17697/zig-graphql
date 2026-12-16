@@ -619,6 +619,23 @@ test "every excluded dependency is named by path and blocks the cutover" {
     try std.testing.expectEqual(1, listed.blocked());
     try std.testing.expectEqual(.blocked, try Probe.class(listed, "query_collections[0].definition.queries[1]"));
 
+    // A join between sources which stays in this one is a mapping of its own.
+    const local = try std.mem.replaceOwned(u8, arena, base,
+        \\"object_relationships":[{"name":"user",
+    ,
+        \\"remote_relationships":[{"name":"mine","definition":{"to_source":{"source":"default","table":{"schema":"public","name":"todo"},"relationship_type":"array","field_mapping":{"id":"id"}}}}],
+        \\ "object_relationships":[{"name":"user",
+    );
+    const mapped = try convertText(arena, local);
+    const relationships = (try schema.metadata.parse(arena, mapped.metadata orelse return error.Blocked)).relationships;
+    for (relationships) |relationship| {
+        if (std.mem.eql(u8, relationship.name, "mine")) break;
+    } else return error.NotConverted;
+
+    // Over a nullable column a list would answer [] where v2 answers null.
+    const nullable = try std.mem.replaceOwned(u8, arena, local, "\"field_mapping\":{\"id\":\"id\"}", "\"field_mapping\":{\"score\":\"id\"}");
+    try std.testing.expectEqual(.blocked, try Probe.class(try convertText(arena, nullable), "sources[0].tables[1].remote_relationships[0].definition.to_source"));
+
     // A join into a warehouse, and the warehouse itself.
     const joined = try std.mem.replaceOwned(u8, arena, base,
         \\"object_relationships":[{"name":"user",
@@ -632,7 +649,7 @@ test "every excluded dependency is named by path and blocks the cutover" {
     const report = try convertText(arena, both);
     try std.testing.expect(report.metadata == null);
     try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[1]"));
-    try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[0].tables[1].remote_relationships[0].definition"));
+    try std.testing.expectEqual(.blocked, try Probe.class(report, "sources[0].tables[1].remote_relationships[0].definition.to_source"));
 }
 
 test "a remote schema converts whole, or stops the import" {
@@ -752,7 +769,8 @@ test "a remote relationship converts to a join, or stops the import" {
     try std.testing.expectEqualStrings("fixed", arguments.get("tag").?.string);
 
     for ([_]struct { []const u8, []const u8 }{
-        .{ "{\"to_source\":{}}", "to_remote_schema" },
+        .{ "{\"to_source\":{\"source\":\"warehouse\",\"table\":{\"schema\":\"public\",\"name\":\"todo\"},\"relationship_type\":\"object\",\"field_mapping\":{}}}", "another database" },
+        .{ "{\"to_elsewhere\":{}}", "to_source" },
         .{ "{\"to_remote_schema\":{\"remote_schema\":\"gone\",\"lhs_fields\":[\"id\"],\"remote_field\":{}}}", "not converted" },
         .{ "{\"to_remote_schema\":{\"remote_schema\":\"pets\",\"lhs_fields\":[\"id\"],\"remote_field\":{\"pet\":{\"arguments\":{\"id\":\"$name\"}}}}}", "lhs_fields" },
     }) |case| {

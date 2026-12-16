@@ -2902,6 +2902,14 @@ const project = {
    "lesson": "Only published names change; permissions, presets and join paths keep the service's own, as v2's metadata does.",
    "link": "../../test/remote/remote_compare.py",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C5: v2's `to_source` remote relationships into the same source convert to relationships by column mapping. `import_e2e.py` answers both kinds as v2 does (70 GraphQL requests); v2 answers `null` for a to-many join over a null column where a relationship answers `[]` (found by the run), so that shape is blocked.",
+   "lesson": "One server serves one database, so only the same source can be joined. The converted relationship offers filters, ordering and nested inserts v2's did not, under the same permissions.",
+   "link": "../../test/import/import_e2e.py",
+   "id": "G5.02"
   }
  ],
  "reference": [

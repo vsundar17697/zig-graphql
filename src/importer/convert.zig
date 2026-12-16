@@ -175,6 +175,8 @@ const Converter = struct {
     /// Converted REST endpoints, each with its source path.
     endpoints: std.ArrayListUnmanaged(struct { []const u8, schema.metadata.Endpoint }) = .empty,
     has_allowlist: bool = false,
+    /// What the export calls its database.
+    source_name: []const u8 = "",
     limits: schema.metadata.Limits = .{},
     role_limits: std.StringArrayHashMapUnmanaged(schema.metadata.Limits) = .empty,
     allowed: std.ArrayListUnmanaged(schema.metadata.Allowed) = .empty,
@@ -730,8 +732,12 @@ const Converter = struct {
         try object.ignore("comment", "comments are not published");
         var definition = try self.fields(try object.take("definition") orelse .null, try object.at("definition")) orelse return;
         try object.finish();
+        if (try definition.take("to_source")) |into| {
+            try definition.finish();
+            return self.sourceJoin(table, name, into, try definition.at("to_source"));
+        }
         const given = try definition.take("to_remote_schema") orelse {
-            try self.mark(definition.path, .blocked, "only a relationship to a remote schema, as to_remote_schema");
+            try self.mark(definition.path, .blocked, "a relationship to a remote schema or to a table, as to_remote_schema or to_source");
             return;
         };
         try definition.finish();
@@ -1149,7 +1155,10 @@ const Converter = struct {
 
     fn source(self: *Converter, value: Value, path: []const u8) Allocator.Error!void {
         var object = try self.fields(value, path) orelse return;
-        try object.ignore("name", "the server has one database");
+        if (try object.take("name")) |named| if (named == .string) {
+            self.source_name = named.string;
+        };
+        try object.mark("name", .ignored, "the server has one database");
         const kind = try object.take("kind") orelse .null;
         const postgres = kind == .string and (std.mem.eql(u8, kind.string, "postgres") or std.mem.eql(u8, kind.string, "pg"));
         try self.mark(try object.at("kind"), if (postgres) .converted else .blocked, if (postgres) "" else "only PostgreSQL sources are imported");
@@ -1656,6 +1665,45 @@ const Converter = struct {
                 try self.mark(try object.at("using"), .converted, "");
             }
         }
+        if (try table.fields.take("remote_relationships")) |given| {
+            const listed = try table.fields.at("remote_relationships");
+            if (isEmpty(given)) try table.fields.mark("remote_relationships", .ignored, "empty");
+            for (try self.items(given, listed), 0..) |item, at|
+                try self.remoteJoin(index, item, try self.print("{s}[{d}]", .{ listed, at }));
+        }
+    }
+
+    /// v2's join between sources whose other side is this database: the same
+    /// as a relationship by column mapping.
+    fn sourceJoin(self: *Converter, index: usize, name: []const u8, value: Value, path: []const u8) Allocator.Error!void {
+        var target = try self.fields(value, path) orelse return;
+        const database = try self.required(&target, "source") orelse return;
+        if (!std.mem.eql(u8, database, self.source_name)) return self.mark(path, .blocked, "another database, and there is one per server");
+        const named = try target.take("table") orelse .null;
+        const kind = try self.required(&target, "relationship_type") orelse return;
+        const mapping = try target.take("field_mapping") orelse .null;
+        try target.finish();
+        var using: ObjectMap = .empty;
+        var manual: ObjectMap = .empty;
+        try manual.put(self.arena, "remote_table", named);
+        try manual.put(self.arena, "column_mapping", mapping);
+        try using.put(self.arena, "manual_configuration", .{ .object = manual });
+        const array = std.mem.eql(u8, kind, "array");
+        if (!array and !std.mem.eql(u8, kind, "object")) return self.mark(path, .blocked, "expected object or array");
+        const resolved = try self.join(index, if (array) .array else .object, .{ .object = using }) orelse
+            return self.mark(path, .blocked, "the mapping does not resolve between tracked tables");
+        const table = &self.tables.items[index];
+        // v2 answers a join over a null column with null, a list with [].
+        if (array) for (resolved.columns) |pair| {
+            for (self.catalog.columns) |row| {
+                if (std.mem.eql(u8, row.schema_name, table.schema_name) and std.mem.eql(u8, row.table_name, table.name) and
+                    std.mem.eql(u8, row.column_name, pair.source) and row.nullable)
+                    return self.mark(path, .blocked, "to many over a nullable column: v2 answers null where it is null, a relationship []");
+            }
+        };
+        if (table.relationships.contains(name)) return self.mark(path, .blocked, "expected a unique name");
+        try table.relationships.put(self.arena, name, resolved);
+        try self.mark(path, .converted, "as a relationship by column mapping");
     }
 
     fn join(self: *Converter, index: usize, kind: @import("ndc_ir").RelationshipType, using: Value) Allocator.Error!?Relationship {
@@ -2254,12 +2302,6 @@ const Converter = struct {
                 if (isEmpty(given)) try table.fields.mark("event_triggers", .ignored, "empty");
                 for (try self.items(given, listed), 0..) |item, at|
                     try self.eventTrigger(index, item, try self.print("{s}[{d}]", .{ listed, at }));
-            }
-            if (try table.fields.take("remote_relationships")) |given| {
-                const listed = try table.fields.at("remote_relationships");
-                if (isEmpty(given)) try table.fields.mark("remote_relationships", .ignored, "empty");
-                for (try self.items(given, listed), 0..) |item, at|
-                    try self.remoteJoin(index, item, try self.print("{s}[{d}]", .{ listed, at }));
             }
             if (try table.fields.take("apollo_federation_config")) |given| {
                 const enabled = if (given == .object and given.object.count() == 1) given.object.get("enable") else null;

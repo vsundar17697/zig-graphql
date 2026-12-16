@@ -160,6 +160,9 @@ SOURCE = {"version": 3, "query_collections": [{"name": "app", "definition": {"qu
                                                     "filter": {"id": {"_eq": "X-Hasura-User-Id"}}})]},
         {"table": {"schema": "public", "name": "todo"},
          "object_relationships": [{"name": "owner", "using": {"foreign_key_constraint_on": "user_id"}}],
+         "remote_relationships": [{"name": "joined_notes", "definition": {"to_source": {
+             "source": "default", "table": {"schema": "public", "name": "note"},
+             "relationship_type": "array", "field_mapping": {"id": "todo_id"}}}}],
          "select_permissions": [permission("user", {"columns": ["id", "user_id", "title", "done"], "filter": OWN,
                                                     "allow_aggregations": True})],
          "insert_permissions": [permission("user", {"columns": ["id", "title"], "check": {},
@@ -169,6 +172,11 @@ SOURCE = {"version": 3, "query_collections": [{"name": "app", "definition": {"qu
         {"table": {"schema": "public", "name": "note"},
          "object_relationships": [{"name": "todo", "using": {"manual_configuration": {
              "remote_table": {"schema": "public", "name": "todo"}, "column_mapping": {"todo_id": "id"}}}}],
+         # v2's join between sources, into this one.
+         "remote_relationships": [
+             {"name": "joined", "definition": {"to_source": {
+                 "source": "default", "table": {"schema": "public", "name": "todo"},
+                 "relationship_type": "object", "field_mapping": {"todo_id": "id"}}}}],
          # A filter through a relationship, with every boolean operator.
          "select_permissions": [permission("user", {"columns": ["id", "todo_id", "body"], "limit": 2,
                                                     "filter": {"_or": [
@@ -207,6 +215,8 @@ CASES = [
     "{ note(order_by: {id: asc}) { id body } }",
     "{ todo_aggregate(where: {done: {_eq: false}}) { aggregate { count max { id } } nodes { id } } }",
     "{ note(order_by: {id: desc}, limit: 5) { id todo { title } } }",
+    "{ note(order_by: {id: asc}) { id joined { id title } } }",
+    "{ todo(order_by: {id: asc}) { id joined_notes(order_by: {id: desc}, limit: 2) { id } } }",
     "mutation { insert_shared_one(object: {id: ID, body: \"new\"}) { id body } }",
     "mutation { update_shared(where: {}, _set: {body: \"all\"}) { affected_rows } }",
     "{ shared(order_by: {id: asc}) { id body } }",
@@ -524,7 +534,7 @@ def main():
             sys.exit(f"import e2e failed: {len(differences)} differences in {run} requests")
         # Agreement means little if both refuse everything: only the forged owner is refused.
         # Refused: the forged owner, and writes a check rejects.
-        if refusals != [(user, case) for user in (1, 2) for case in (6, 8, 20, 21)]:
+        if refusals != [(user, case) for user in (1, 2) for case in (6, 8, 22, 23)]:
             sys.exit(f"import e2e failed: unexpected refusals {refusals}")
         print(f"import e2e passed: {run} GraphQL and {calls} REST requests and final rows agree")
 
