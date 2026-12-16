@@ -197,3 +197,5 @@
 | Evidence | B4: OTLP metrics and logs beside traces; `telemetry_e2e.py` receives the audit record and the request histogram at a stub collector, with its header, and refuses a plain-HTTP remote collector (both settings were unknown before). | Metrics are converted from the `/metrics` text so the two cannot drift. A failed send is counted rather than logged, or a dead collector would feed itself. | ../../test/http/telemetry_e2e.py | G3.11 |
 
 | Evidence | A6: composite, range and other extension types are published as v2's opaque scalars. `opaque_compare.py` has both engines read, order, filter, write and apply permissions alike (startup failed before). | Comparisons with a composite column cast the bound value, since PostgreSQL cannot infer a record. PostGIS stays refused: v2 exchanges GeoJSON, which text would silently differ from. | ../../test/types/opaque_compare.py | G3.06 |
+
+| Evidence | All 65 suites and `verify-clean.sh` passed at ca02d79, with event retention, remote input presets, OTLP metrics and logs, and the column types. | The full run is what shows the four hold together. | ../../.github/workflows/ci.yml | G6.02 |

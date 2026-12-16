@@ -2878,6 +2878,14 @@ const project = {
    "lesson": "Comparisons with a composite column cast the bound value, since PostgreSQL cannot infer a record. PostGIS stays refused: v2 exchanges GeoJSON, which text would silently differ from.",
    "link": "../../test/types/opaque_compare.py",
    "id": "G3.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "All 65 suites and `verify-clean.sh` passed at ca02d79, with event retention, remote input presets, OTLP metrics and logs, and the column types.",
+   "lesson": "The full run is what shows the four hold together.",
+   "link": "../../.github/workflows/ci.yml",
+   "id": "G6.02"
   }
  ],
  "reference": [
