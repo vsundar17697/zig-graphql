@@ -23,6 +23,12 @@ const lease_margin = 10;
 /// What a call ends in when nobody can say whether the handler acted.
 const unknown_outcome = "{\"code\":\"unexpected\",\"error\":\"delivery outcome unknown\",\"path\":\"$\"}";
 
+/// Whose calls this instance serves, as its writes are fenced.
+fn holding(model: *const pg_gql.schema.SchemaModel) store.Holder {
+    const fence = model.fence orelse return .{};
+    return .{ .scope = fence.scope, .tenant = fence.tenant, .epoch = fence.epoch };
+}
+
 /// Who may read a call back: the operator, or the same role and session.
 fn owner(a: Allocator, session: ?engine.Session) !?store.Owner {
     const bound = session orelse return null;
@@ -39,6 +45,7 @@ pub fn submit(
     a: Allocator,
     io: std.Io,
     pool: *pg_gql.pg_wire.Pool,
+    model: *const pg_gql.schema.SchemaModel,
     session: ?engine.Session,
     declared: *const engine.actions.Action,
     field: pg_gql.graphql_parser.Field,
@@ -59,7 +66,7 @@ pub fn submit(
     var lease = try pool.acquire(io);
     defer lease.release(io);
     lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
-    return store.submit(a, lease.conn, call);
+    return store.submit(a, lease.conn, holding(model), call);
 }
 
 /// The call the field asks for, or null where the caller has none of that ID.
@@ -79,7 +86,7 @@ pub fn read(
         var lease = try pool.acquire(io);
         defer lease.release(io);
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
-        break :blk try store.find(a, lease.conn, declared.declared.name, id, try owner(a, session)) orelse return .{ .value = .null };
+        break :blk try store.find(a, lease.conn, holding(tables.model), declared.declared.name, id, try owner(a, session)) orelse return .{ .value = .null };
     };
     const output = if (found.output) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null;
     var judged = try engine.actions.result(a, types, declared, field.selection_set, .{
@@ -140,10 +147,11 @@ pub const Worker = struct {
             var lease = try self.pool.acquire(io);
             defer lease.release(io);
             lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
-            try store.recover(lease.conn, definition.name, definition.idempotent, unknown_outcome);
+            const holder = holding(&generation.project.model);
+            try store.recover(lease.conn, holder, definition.name, definition.idempotent, unknown_outcome);
             const room = max_in_flight - self.in_flight.load(.acquire);
             if (room == 0) continue;
-            const claimed = try store.claim(scratch.allocator(), lease.conn, definition.name, definition.timeout_seconds + lease_margin, room);
+            const claimed = try store.claim(scratch.allocator(), lease.conn, holder, definition.name, definition.timeout_seconds + lease_margin, room);
             for (claimed) |call| {
                 const job = Job.create(self.allocator, definition.name, call) catch |err| {
                     try store.unclaim(lease.conn, call.id, call.lease);

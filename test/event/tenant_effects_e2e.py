@@ -40,7 +40,7 @@ class Hook(BaseHTTPRequestHandler):
         with LOCK:
             GOT.append((self.path, [(k.lower(), v) for k, v in self.headers.items()], body))
         status, answer = 500 if self.path in FAILING else 200, {}
-        if self.path == "/handler":
+        if self.path in ("/handler", "/later"):
             answer = {"ok": True}
         elif self.path == "/pets":
             answer = {"data": {name: "Rex" for name in ("pet", "f0", "f1")}}
@@ -119,7 +119,9 @@ def main():
                                     "retries": 50, "retry_interval_seconds": 1}],
                 "action_types": [{"name": "Done", "kind": "object", "fields": [{"name": "ok", "type": "Boolean!"}]}],
                 "actions": [{"name": "touch", "operation": "mutation", "output": "Done", "url": hook + "/handler",
-                             "forward_client_headers": True, "roles": ["member"]}],
+                             "forward_client_headers": True, "roles": ["member"]},
+                            {"name": "later", "operation": "mutation", "kind": "asynchronous", "output": "Done",
+                             "url": hook + "/later", "roles": ["member"]}],
                 "remote_schemas": [{"name": "pets", "url": hook + "/pets", "sdl": SDL, "forward_client_headers": True,
                                     "roles": [{"role": "member", "sdl": SDL}]}],
                 "remote_relationships": [{"source": "todo", "name": "pet", "remote_schema": "pets",
@@ -188,6 +190,13 @@ def main():
         def events(column="status", tenant="north"):
             return psql(f"SELECT {column} FROM pggql_control.event WHERE tenant = '{tenant}' ORDER BY sequence").splitlines()
 
+        def stored(column):
+            return psql(f"SELECT {column} FROM pggql_control.action_call ORDER BY created_at").splitlines()
+
+        def queued(action="later"):
+            psql("INSERT INTO pggql_control.action_call (action, role, session, payload, scope, tenant) "
+                 f"VALUES ('{action}', 'member', '{{}}', '{{}}', 'north', 'north')")
+
         def insert(schema="north"):
             psql(f"INSERT INTO {schema}.todo (title) VALUES ('x')")
 
@@ -214,6 +223,16 @@ def main():
         assert named(sent("/handler")[0][0], "x-trace") == ["kept"]
         assert sent("/handler")[0][1]["session_variables"]["x-hasura-tenant-id"] == "north"
         assert sent("/events")[0][1]["event"]["session_variables"]["x-hasura-tenant-id"] == "north"
+        # An asynchronous action's call is its tenant's: stored, sent and read
+        # as that tenant alone.
+        first_call = ask("north", "mutation { later }")["later"]
+        answered = f'{{ later(id: "{first_call}") {{ output {{ ok }} errors }} }}'
+        replay.wait(lambda: ask("north", answered)["later"]["output"] == {"ok": True}, "north's call")
+        assert [named(h, "x-pggql-tenant") for h, _ in sent("/later")] == [["north"]], sent("/later")
+        assert stored("scope || '/' || tenant") == ["north/north"]
+        other = serve(manifest("south", north, south))
+        assert other[0]("south", answered) == {"later": None}
+        other[2]()
         insert("south")
         quiet("/events")
         assert events(tenant="south") == ["pending"]
@@ -239,18 +258,33 @@ def main():
         except AssertionError as error:
             assert "StalePlacement" in str(error), error
         assert len(sent("/handler")) == before
+        # Nor store a call, send one, or show one.
+        try:
+            ask("north", "mutation { later }")
+            raise AssertionError("a stale instance stored a call")
+        except AssertionError as error:
+            assert "a stale instance stored" not in str(error), error
+        assert ask("north", answered) == {"later": None}
+        queued()
+        quiet("/later")
+        assert stored("status")[-1] == "pending"
         cli("setup", manifest("", north, south), targets, fails="StalePlacement")
         stop()
         ask, operator, stop = serve(manifest("north", moved, south))
         replay.wait(lambda: events() == ["delivered", "delivered"], "the event after failover")
         assert sent("/events")[-1][1]["id"] == waiting
+        replay.wait(lambda: stored("status")[-1] == "done", "the queued call after failover")
 
         # A disabled tenant's events wait.
         cli("setup", manifest("", dict(moved, state="disabled"), south), targets)
         insert()
         quiet("/events")
         assert events()[-1] == "pending"
+        queued()
+        quiet("/later")
+        assert stored("status")[-1] == "pending"
         cli("setup", manifest("", moved, south), targets)
+        replay.wait(lambda: stored("status")[-1] == "done", "the call after enabling")
         replay.wait(lambda: events()[-1] == "delivered", "the tenant enabled again")
 
         # A moved endpoint gets what is still to be sent, and each attempt says
@@ -272,12 +306,15 @@ def main():
         insert()
         replay.wait(lambda: events("tries")[-1] != "0", "a failed attempt")
         unsent = events("id")[-1]
+        queued("undeclared")
         west = {"id": "west", "schema": "north", "epoch": 1}
         cli("setup", manifest("", west, south), targets)
         FAILING.clear()
         assert events()[-1] == "error"
         assert psql(f"SELECT response FROM pggql_control.event_invocation WHERE event_id = '{unsent}' ORDER BY id DESC LIMIT 1") \
             == "the tenant was removed"
+        assert psql("SELECT status || ' ' || (errors ->> 'error') FROM pggql_control.action_call WHERE action = 'undeclared'") \
+            == "error the tenant was removed"
         insert()
         quiet("/moved")
         assert events(tenant="west") == ["pending"]
@@ -287,13 +324,16 @@ def main():
         assert [named(h, "x-pggql-tenant") for h, _ in sent("/west")] == [["west"]], sent("/west")
         operator(f"/events/{unsent}", status=404)
         operator(f"/events/{unsent}/redeliver", {}, status=404)
+        # The schema's new tenant does not read the old one's calls.
+        assert ask("west", answered) == {"later": None}
         stop()
 
         # The database keeps a tenant's role to its own schema's events.
         psql("""CREATE ROLE south_app LOGIN PASSWORD 'south_app';
             GRANT USAGE ON SCHEMA south, pggql_control TO south_app;
             GRANT SELECT, UPDATE, DELETE ON pggql_control.event TO south_app;
-            GRANT SELECT ON pggql_control.event_invocation TO south_app;""")
+            GRANT SELECT ON pggql_control.event_invocation, pggql_control.action_call TO south_app;""")
+        assert psql("SELECT count(*) FROM pggql_control.action_call", role="south_app") == "0"
         assert psql("SELECT DISTINCT scope FROM pggql_control.event", role="south_app") == "south"
         assert psql("SELECT count(*) FROM pggql_control.event_invocation", role="south_app") == "0"
         assert psql("WITH gone AS (DELETE FROM pggql_control.event RETURNING scope) SELECT DISTINCT scope FROM gone",

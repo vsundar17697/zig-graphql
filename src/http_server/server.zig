@@ -694,7 +694,6 @@ pub const Server = struct {
 
     /// An asynchronous action needs somewhere to keep its calls.
     fn admitStore(self: *Server, io: std.Io) !void {
-        if (self.has_tenancy) return error.AsynchronousActionsNeedOneDatabase;
         var lease = try self.pool.acquire(io);
         defer lease.release(io);
         if (try pg_gql.engine.action_store.ready(lease.conn)) return;

@@ -990,8 +990,12 @@ Calls are kept in `pggql_control.action_call`. Run `pg-gql setup` again on an
 existing database, and grant the server's role
 `SELECT, INSERT, UPDATE ON pggql_control.action_call`, or it does not start.
 What is sent to the handler, including forwarded client headers, is stored until
-the call ends and then erased. Results are kept until you delete them. Multi-
-tenant deployments refuse asynchronous actions.
+the call ends and then erased. Results are kept until you delete them.
+
+With tenants, a call carries its schema and tenant: only that tenant's instance
+sends or reads it, and only while setup places the tenant there at the
+instance's epoch. A disabled tenant's calls wait, and removing a tenant ends its
+unsent ones. Row security keeps a tenant's role to its own schema's calls.
 
 Any instance delivers, eight calls at a time, with the call's ID as
 `Idempotency-Key`. A call that fails or times out is not retried. A stop waits

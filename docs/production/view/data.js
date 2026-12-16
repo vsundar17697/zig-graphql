@@ -2910,6 +2910,14 @@ const project = {
    "lesson": "One server serves one database, so only the same source can be joined. The converted relationship offers filters, ordering and nested inserts v2's did not, under the same permissions.",
    "link": "../../test/import/import_e2e.py",
    "id": "G5.02"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "C4: asynchronous actions run on a project with tenants (refused before: `AsynchronousActionsNeedOneDatabase`). `tenant_effects_e2e.py` has a tenant's call sent with its name, unreadable to another tenant and to the schema's next one, held while disabled, refused to and not sent by a stale instance, ended on removal, and hidden from another tenant's role.",
+   "lesson": "Same rule as events: the call carries its tenant and the database is asked at each claim. `pg-gql setup` must run before the new server starts; an older server still works against the new columns.",
+   "link": "../../test/event/tenant_effects_e2e.py",
+   "id": "G5.06"
   }
  ],
  "reference": [

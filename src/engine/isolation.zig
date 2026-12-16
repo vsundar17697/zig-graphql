@@ -101,6 +101,12 @@ const create_control =
     \\  claimed_until timestamptz, output json, errors json, created_at timestamptz NOT NULL DEFAULT now());
     \\CREATE INDEX IF NOT EXISTS action_call_open ON pggql_control.action_call (action, created_at)
     \\  WHERE status IN ('pending', 'sending');
+    \\ALTER TABLE pggql_control.action_call
+    \\  ADD COLUMN IF NOT EXISTS scope text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS tenant text;
+    \\ALTER TABLE pggql_control.action_call ENABLE ROW LEVEL SECURITY;
+    \\DROP POLICY IF EXISTS scoped ON pggql_control.action_call;
+    \\CREATE POLICY scoped ON pggql_control.action_call USING (CASE WHEN scope = '' THEN true
+    \\  ELSE pg_catalog.has_schema_privilege(pg_catalog.to_regnamespace(pg_catalog.quote_ident(scope))::oid, 'USAGE') END);
     \\CREATE TABLE IF NOT EXISTS pggql_control.event (
     \\  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), sequence bigint GENERATED ALWAYS AS IDENTITY,
     \\  scope text NOT NULL, trigger_name text NOT NULL, table_schema text NOT NULL, table_name text NOT NULL,
@@ -230,6 +236,10 @@ pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []co
         "WHERE e.status IN ('pending', 'sending') AND e.tenant IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pggql_control.placement p " ++
         "WHERE p.scope IN (e.scope, '') AND p.tenant = e.tenant AND p.state <> 'removed') RETURNING e.id) " ++
         "INSERT INTO pggql_control.event_invocation (event_id, response) SELECT id, 'the tenant was removed' FROM gone", &.{});
+    try run(connection, "UPDATE pggql_control.action_call c SET status = 'error', payload = NULL, headers = NULL, claimed_until = NULL, " ++
+        "errors = '{\"code\":\"unexpected\",\"error\":\"the tenant was removed\",\"path\":\"$\"}' " ++
+        "WHERE c.status IN ('pending', 'sending') AND c.tenant IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pggql_control.placement p " ++
+        "WHERE p.scope IN (c.scope, '') AND p.tenant = c.tenant AND p.state <> 'removed')", &.{});
     try connection.commit();
 }
 

@@ -9,9 +9,8 @@ persisted with each intent and rechecked on retry, that old workers are fenced,
 and that queued effects are never silently retargeted. A server checked its
 placement epoch against its own manifest only, which a stale server passes.
 
-Events are the only effect that outlives its request: asynchronous actions are
-refused under tenancy, and synchronous actions and joins end with the request
-that was pinned.
+Events and asynchronous action calls are the effects that outlive their request;
+synchronous actions and joins end with the request that was pinned.
 
 ## Decisions
 
@@ -26,6 +25,10 @@ Its origin is the writer's `hasura.user`, or none for a write from outside.
 shows, redelivers, invokes and prunes only its own tenant's events, and only
 while the database places that tenant at the instance's epoch and ready. After
 a failover, running setup with the new epoch stops older instances.
+
+**An action call is stored the same way**, with its schema and tenant, and only
+if the database places the tenant there as it is stored. Sending, recovering and
+reading it are asked of the database alike, and row security covers it.
 
 **Removal ends what was queued.** Running setup without a tenant, or with its
 schema given to another, moves its unsent events to `error`. A disabled

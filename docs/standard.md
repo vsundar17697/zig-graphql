@@ -29,7 +29,6 @@ says so.
 | Operator access (B6) | A sign-in page in the console: it takes a bearer token obtained from your provider |
 | Metadata (C1) | Per-object management calls and partial bulk changes; `/v1/metadata`, `/v1/query` and `/v2/query` |
 | Migrations (C2) | Squash |
-| Actions (C4) | Asynchronous actions on a project with tenants |
 | Remote schemas (C5) | Remote relationships from a remote type; to another database; to many, over a nullable column, within this one |
 | Events (C6) | `response_transform` |
 | Types (A6) | PostGIS `geometry`, `geography` and `raster`; `max` and `min` of composite columns |
