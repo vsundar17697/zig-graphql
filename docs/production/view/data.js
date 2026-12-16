@@ -2950,6 +2950,14 @@ const project = {
    "lesson": "A public client, so the console holds no secret; the token stays in memory and is not refreshed. Checked against Dex only.",
    "link": "../../test/operations/directory_e2e.py",
    "id": "G6.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Full run at f1dc898, after header and operation-name routing and console sign-in: all 65 suites and `verify-clean.sh`, which tests, builds and lints the console, passed.",
+   "lesson": "The soak was running on the same host. CI has not run: nothing is pushed.",
+   "link": "../../scripts/verify-clean.sh",
+   "id": "G6.01"
   }
  ],
  "reference": [
