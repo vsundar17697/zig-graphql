@@ -132,7 +132,12 @@ Domains use their base type, arrays are lists of their element's type, and the
 string, and long decimals keep every digit both ways, including inside `jsonb`.
 An array element may be null.
 
-Composite types, PostGIS `geometry` and `geography`, and other extension types
+Any other type, extension and range types among them, is a scalar of its own
+name, as v2 publishes it: it reads as PostgreSQL writes it to JSON, is written
+and compared as the type's text (`"(1,2)"`), and takes `_eq`, `_neq`, `_gt`,
+`_gte`, `_lt`, `_lte`, `_in`, `_nin` and `_is_null`. A composite column is
+`<type>_scalar`. None has `max` or `min`, which v2 offers for composite ones.
+PostGIS `geometry`, `geography` and `raster`, which v2 exchanges as GeoJSON,
 are not supported: tracking such a column fails at startup and names it. Row
 filters can only test an array column for null, and session variables filter
 integer, text, `uuid`, boolean and enum columns.

@@ -200,7 +200,7 @@ Rewrite these in the source, or move the operation into a
 | API limits: `node_limit`, rate limits with `unique_params` | Blocked: `nodes` counts every field where v2 counts fields with a selection set, and `requests_per_minute` counts per role. Remove them from the export and declare `limits` |
 | An event trigger's `webhook_from_env` or templated URL | State the URL |
 | An event trigger's `cleanup_config`, unless paused | `retention_hours`, from `clear_older_than` (168 if unset). Events go as they reach that age rather than on a schedule, with their attempts |
-| An event trigger's `response_transform`, or a name with `-` | Not supported |
+| An event trigger's `response_transform` | Not supported |
 | A remote schema's `url_from_env` or templated URL | State the URL |
 | Renamed fields below a remote's query and mutation types | Not supported |
 | Remote relationships from a remote type, or from a table to a database source | Not supported |

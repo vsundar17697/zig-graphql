@@ -2870,6 +2870,14 @@ const project = {
    "lesson": "Metrics are converted from the `/metrics` text so the two cannot drift. A failed send is counted rather than logged, or a dead collector would feed itself.",
    "link": "../../test/http/telemetry_e2e.py",
    "id": "G3.11"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "A6: composite, range and other extension types are published as v2's opaque scalars. `opaque_compare.py` has both engines read, order, filter, write and apply permissions alike (startup failed before).",
+   "lesson": "Comparisons with a composite column cast the bound value, since PostgreSQL cannot infer a record. PostGIS stays refused: v2 exchanges GeoJSON, which text would silently differ from.",
+   "link": "../../test/types/opaque_compare.py",
+   "id": "G3.06"
   }
  ],
  "reference": [

@@ -19,12 +19,16 @@ const tables_query =
 /// A column "has a default" if Postgres supplies a value when none is given,
 /// which includes identity columns (`is_identity`) as well as an explicit
 /// `DEFAULT` expression (`column_default IS NOT NULL`).
-/// An enum column reports as `enum:<type>`. A column PostgreSQL cannot write
+/// An enum column reports as `enum:<type>`, a composite one as
+/// `composite:<schema>.<type>` and a domain over one as `domain:...`. A column PostgreSQL cannot write
 /// through (a computed view column, or any of a materialized view) counts as
 /// generated, so nothing offers to write it.
 const columns_query =
     \\SELECT r.relname::text AS table_name, a.attname::text AS column_name,
     \\  CASE WHEN e.typtype = 'e' THEN 'enum:' || e.typname
+    \\       WHEN e.typtype = 'c' AND b.typcategory <> 'A' THEN
+    \\         CASE WHEN t.typtype = 'c' THEN 'composite:' ELSE 'domain:' END
+    \\         || (SELECT s.nspname FROM pg_catalog.pg_namespace s WHERE s.oid = e.typnamespace) || '.' || e.typname
     \\       WHEN e.typnamespace = 'pg_catalog'::pg_catalog.regnamespace THEN pg_catalog.format_type(e.oid, NULL)
     \\       ELSE e.typname::text END || CASE WHEN b.typcategory = 'A' THEN '[]' ELSE '' END,
     \\  coalesce(c.is_nullable::text, CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END),

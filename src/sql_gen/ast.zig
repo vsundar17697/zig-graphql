@@ -34,6 +34,8 @@ pub const ColumnRef = struct {
     table_alias: []const u8,
     column: []const u8,
     as_text: bool = false,
+    /// What a value compared with it is cast to.
+    cast: []const u8 = "",
     /// Not a column but this function of the aliased row, where no source
     /// computes it: the table a mutation writes.
     call: ?struct { schema: []const u8, name: []const u8 } = null,

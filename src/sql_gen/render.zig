@@ -92,6 +92,10 @@ fn writePlaceholder(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Val
     try bufs.sql.print(allocator, "${d}", .{n});
 }
 
+fn writeCast(bufs: *Buffers, allocator: std.mem.Allocator, cast: []const u8, suffix: []const u8) Error!void {
+    if (cast.len != 0) try bufs.sql.print(allocator, "::{s}{s}", .{ cast, suffix });
+}
+
 fn binaryOpText(op: ast.BinaryOp) []const u8 {
     return switch (op) {
         .eq => "=",
@@ -164,6 +168,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
             try bufs.sql.appendSlice(allocator, " ");
             try renderBinaryRhs(bufs, allocator, b.rhs);
+            if (b.rhs == .value) try writeCast(bufs, allocator, b.column.cast, "");
             // The operand's type differs from the column's.
             try bufs.sql.appendSlice(allocator, switch (b.op) {
                 .matches => "::lquery",
@@ -183,6 +188,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             for (in_expr.values, 0..) |value, i| {
                 if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
                 try writePlaceholder(bufs, allocator, value);
+                try writeCast(bufs, allocator, in_expr.column.cast, "");
             }
             try bufs.sql.appendSlice(allocator, ")");
         },
@@ -190,6 +196,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try writeColumnRef(&bufs.sql, allocator, any_expr.column);
             try bufs.sql.appendSlice(allocator, if (any_expr.negated) " <> ALL(" else " = ANY(");
             try writePlaceholder(bufs, allocator, any_expr.param);
+            try writeCast(bufs, allocator, any_expr.column.cast, "[]");
             try bufs.sql.appendSlice(allocator, ")");
         },
         .is_null => |col| {

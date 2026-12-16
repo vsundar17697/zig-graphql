@@ -66,6 +66,9 @@ pub fn isUuid(value: []const u8) bool {
 pub const ObjectField = struct {
     /// Key into SchemaModel.scalar_types.
     scalar_type: []const u8,
+    /// The SQL type a compared value must be told it is, where PostgreSQL does
+    /// not infer it: a composite's.
+    cast: []const u8 = "",
     nullable: bool,
     /// An array of `scalar_type`.
     array: bool = false,

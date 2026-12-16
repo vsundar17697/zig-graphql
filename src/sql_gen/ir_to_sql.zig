@@ -187,7 +187,7 @@ pub fn translateExpr(
             return .{ .not_ = inner };
         },
         .binary_op => |b| {
-            const column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text };
+            var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text };
             const stored: schema.ObjectField = blk: {
                 const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
                 const collection = schema_model.collections.get(current_collection) orelse break :blk unknown;
@@ -195,6 +195,7 @@ pub fn translateExpr(
                 break :blk object.fields.get(b.column.name) orelse unknown;
             };
             const stored_type = stored.scalar_type;
+            column.cast = stored.cast;
             if (b.column.as_text and !std.mem.eql(u8, stored_type, "jsonb")) return Error.UnsupportedComparisonValue;
             const scalar_type: []const u8 = if (b.column.as_text) "String" else stored_type;
             const jsonb = schema.isJsonScalar(scalar_type);

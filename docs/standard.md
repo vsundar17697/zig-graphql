@@ -33,7 +33,7 @@ says so.
 | Actions (C4) | Asynchronous actions on a project with tenants |
 | Remote schemas (C5) | Renamed fields below a remote's query and mutation types; remote relationships from a remote type, or from a table to a database source |
 | Events (C6) | `response_transform` |
-| Types (A6) | Composite types; extension types other than `citext`, `ltree` and `hstore`, so no PostGIS |
+| Types (A6) | PostGIS `geometry`, `geography` and `raster`; `max` and `min` of composite columns |
 | Sources (C8) | Anything but one PostgreSQL database: Citus, CockroachDB, SQL Server and other connectors are not certified |
 
 Numbers: `numeric` answers as a string. See [importing.md](importing.md).

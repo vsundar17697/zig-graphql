@@ -156,6 +156,38 @@ fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Types v2 reads and writes as GeoJSON, which text would not match.
+const geographic = std.StaticStringMap(void).initComptime(.{ .{ "geometry", {} }, .{ "geography", {} }, .{ "raster", {} } });
+
+/// Any other type, as v2 publishes it: a scalar of its name, read as JSON and
+/// written as its text.
+fn opaqueScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, name: []const u8) Error!?[]const u8 {
+    if (!isName(name) or geographic.has(name)) return null;
+    try schema.scalar_types.put(allocator, name, .{ .name = name, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
+    return name;
+}
+
+/// A composite column, or one of a domain over a composite, as
+/// `columns_query` reports it: its scalar's name, as v2 names it, and the type
+/// a compared value is cast to.
+fn rowType(allocator: std.mem.Allocator, pg_type: []const u8) Error!?struct { name: []const u8, cast: []const u8 } {
+    const composite = std.mem.startsWith(u8, pg_type, "composite:");
+    if (!composite and !std.mem.startsWith(u8, pg_type, "domain:")) return null;
+    const qualified = pg_type[std.mem.indexOfScalar(u8, pg_type, ':').? + 1 ..];
+    const dot = std.mem.lastIndexOfScalar(u8, qualified, '.') orelse return null;
+    const bare = qualified[dot + 1 ..];
+    var cast: std.ArrayListUnmanaged(u8) = .empty;
+    for ([_][]const u8{ qualified[0..dot], bare }, 0..) |part, index| {
+        try cast.appendSlice(allocator, if (index == 0) "\"" else ".\"");
+        for (part) |byte| {
+            if (byte == '"') try cast.append(allocator, '"');
+            try cast.append(allocator, byte);
+        }
+        try cast.append(allocator, '"');
+    }
+    return .{ .name = if (composite) try std.mem.concat(allocator, u8, &.{ bare, "_scalar" }) else bare, .cast = cast.items };
+}
+
 /// Builds a SchemaModel from already-fetched introspection rows. `allocator` is
 /// expected to be an arena allocator (or another allocator the caller is happy
 /// to free wholesale) since SchemaModel does not provide fine-grained `deinit`
@@ -587,7 +619,9 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         const element = if (array) col.pg_type[0 .. col.pg_type.len - 2] else col.pg_type;
         const enumeration = enumScalarName(element);
         if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
-        const scalar_name = enumeration orelse pgTypeToScalarName(element) orelse {
+        const row = try rowType(allocator, element);
+        const scalar_name = enumeration orelse pgTypeToScalarName(element) orelse
+            try opaqueScalar(allocator, &schema, if (row) |found| found.name else element) orelse {
             if (tracking.report_unsupported) |report| {
                 const collection = schema.collections.get(name).?;
                 report(.{ .schema_name = collection.db_schema, .table_name = collection.db_table }, col);
@@ -597,6 +631,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         };
         try object_type.fields.put(allocator, schema.collections.get(name).?.apiColumn(col.column_name), .{
             .scalar_type = scalar_name,
+            .cast = if (row) |found| found.cast else "",
             .array = array,
             .nullable = col.nullable,
             .has_default = col.has_default,
@@ -1156,7 +1191,7 @@ test "build rejects an unrecognized Postgres type" {
     const result = build(arena.allocator(), .{
         .tables = &.{.{ .schema_name = "public", .table_name = "widget" }},
         .columns = &.{
-            .{ .table_name = "widget", .column_name = "payload", .pg_type = "postal_address", .nullable = true },
+            .{ .table_name = "widget", .column_name = "payload", .pg_type = "geometry", .nullable = true },
         },
     });
 
@@ -1173,7 +1208,7 @@ test "unsupported columns only fail discovery when their table is tracked" {
         },
         .columns = &.{
             .{ .table_name = "course", .column_name = "code", .pg_type = "text", .nullable = false },
-            .{ .table_name = "search_index", .column_name = "document", .pg_type = "postal_address", .nullable = false },
+            .{ .table_name = "search_index", .column_name = "document", .pg_type = "geometry", .nullable = false },
         },
     };
     const tracked = try buildTracked(arena.allocator(), rows, .{ .tables = &.{"course"} });
@@ -1284,4 +1319,23 @@ test "a native query must bind its placeholders and match its logical model" {
     var injected = query;
     injected.arguments = &.{.{ .name = "q", .type = "int); DROP TABLE item; --" }};
     try std.testing.expectError(Error.InvalidNativeQuery, parseTemplate(a, injected));
+}
+
+test "another type is a scalar of its name, and a composite one carries its cast" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const built = try build(arena.allocator(), .{
+        .tables = &.{.{ .schema_name = "public", .table_name = "t" }},
+        .columns = &.{
+            .{ .table_name = "t", .column_name = "box", .pg_type = "cube", .nullable = true },
+            .{ .table_name = "t", .column_name = "pair", .pg_type = "composite:geo.spot", .nullable = true },
+            .{ .table_name = "t", .column_name = "home", .pg_type = "domain:public.address", .nullable = true },
+        },
+    });
+    const fields = built.object_types.get("t").?.fields;
+    try std.testing.expectEqualStrings("cube", fields.get("box").?.scalar_type);
+    try std.testing.expectEqualStrings("", fields.get("box").?.cast);
+    try std.testing.expectEqualStrings("spot_scalar", fields.get("pair").?.scalar_type);
+    try std.testing.expectEqualStrings("\"geo\".\"spot\"", fields.get("pair").?.cast);
+    try std.testing.expectEqualStrings("address", fields.get("home").?.scalar_type);
 }
