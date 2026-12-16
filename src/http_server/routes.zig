@@ -794,6 +794,8 @@ pub threadlocal var idempotency_key: ?[]const u8 = null;
 pub threadlocal var invalid_key = false;
 /// `x-pg-gql-consistency: primary`: this request reads nothing from a replica.
 pub threadlocal var primary_reads = false;
+/// The name of the operation being run, empty if it has none.
+pub threadlocal var operation_name: []const u8 = "";
 /// Where the connection being served is from.
 pub threadlocal var client_peer: std.Io.net.IpAddress = .{ .ip4 = .{ .bytes = .{ 0, 0, 0, 0 }, .port = 0 } };
 /// The request's head, copied while it is readable: a body overwrites it.
@@ -808,6 +810,7 @@ pub fn beginRequest(io: std.Io, head: []const u8) void {
     idempotency_key = null;
     invalid_key = false;
     primary_reads = false;
+    operation_name = "";
     var asked = std.http.HeaderIterator.init(head);
     while (asked.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "x-pg-gql-consistency") and std.ascii.eqlIgnoreCase(header.value, "primary"))

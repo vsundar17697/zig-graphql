@@ -465,8 +465,17 @@ without one:
 
 ```json
 "routing": [{"role": "editor", "to": "primary"},
-            {"session": {"x-hasura-region": "eu"}, "to": "eu"}]
+            {"session": {"x-hasura-region": "eu"}, "to": "eu"},
+            {"headers": {"x-read-from": "reports"}, "to": "reports"},
+            {"operation": "Report", "to": "reports"}]
 ```
+
+A rule matches when everything it names does: the role, the session variables,
+request headers (names in any case, values exactly) and the name of the
+operation being run, which for a REST endpoint is its saved query's. Callers
+choose their headers and operation names, so these only choose among standbys of
+the one database, under the same permissions. A cached answer is kept per
+destination.
 
 A name such as `eu` is a further standby listed in
 `PG_GQL_CONNECTIONS_PATH`:

@@ -2934,6 +2934,14 @@ const project = {
    "lesson": "The soak was running on the same host. CI has not run: nothing is pushed.",
    "link": "../../scripts/verify-clean.sh",
    "id": "G6.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "B5: routes can match request headers and the operation name, over GraphQL and REST. `replica_e2e.py` sends a header's and a name's queries to a slower standby, and a cached answer does not cross destinations (the metadata was accepted and ignored before).",
+   "lesson": "Caller-chosen inputs only pick among standbys of one database with one set of permissions. Routing is not part of the bundle digest, so pinned digests are unchanged. v2 templates still do not import.",
+   "link": "../../test/operations/replica_e2e.py",
+   "id": "G6.04"
   }
  ],
  "reference": [

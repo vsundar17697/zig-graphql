@@ -318,6 +318,10 @@ pub const Metadata = struct {
         role: ?[]const u8 = null,
         /// Session variables the caller must carry, with these values.
         session: std.json.ArrayHashMap([]const u8) = .{},
+        /// Headers the request must carry, with these values; names in any case.
+        headers: std.json.ArrayHashMap([]const u8) = .{},
+        /// The name of the operation being run.
+        operation: ?[]const u8 = null,
         /// `primary`, `replica`, or a connection the server is given.
         to: []const u8,
     };

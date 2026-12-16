@@ -332,6 +332,9 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             return routes.methodNotAllowed(reply.request, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
         }
     }
+    if (pg_gql.graphql_parser.selectOperation(&document, operation_name)) |operation| {
+        routes.operation_name = operation.name orelse "";
+    } else |_| {}
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const coerced = pg_gql.graphql_schema.resolveOperation(a, &document, operation_name, variables, inputs) catch |err| {
         // GraphQL over HTTP asks for 400 when variables cannot be coerced.
@@ -419,7 +422,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         if (wanted.cached) |arguments| {
             const options = cache.options(arguments) orelse
                 return respondCodedError(reply, a, refused, "validation-failed", "@cached takes a ttl of 1 to 300 seconds and a boolean refresh");
-            const key = try cache.key(a, &document, operation_name, variables, session);
+            const key = try cache.key(a, &document, operation_name, variables, session, routedTo(ctx, session));
             const now = pg_gql.pg_wire.monotonicMs();
             // A kept answer may be older than the primary's.
             if (!options.refresh and !routes.primary_reads) if (try results.get(work.io, a, key, now)) |kept| {
@@ -552,12 +555,18 @@ fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
     return std.mem.startsWith(u8, field.name, "__");
 }
 
-/// The standby a caller's queries read: that of the first route to match,
-/// otherwise the replica. None is the primary.
+/// What a caller's queries read: that of the first route to match, otherwise
+/// the replica.
+fn routedTo(ctx: *const ServerContext, session: ?Session) []const u8 {
+    for (ctx.routing) |route| {
+        if (takes(route, session)) return route.to;
+    }
+    return "replica";
+}
+
+/// The standby of that name. None is the primary.
 fn destination(ctx: *const ServerContext, session: ?Session) ?*@import("replica.zig").Replica {
-    const name = for (ctx.routing) |route| {
-        if (takes(route, session)) break route.to;
-    } else "replica";
+    const name = routedTo(ctx, session);
     for (ctx.standbys) |standby| {
         if (std.mem.eql(u8, standby.name, name)) return standby;
     }
@@ -567,6 +576,14 @@ fn destination(ctx: *const ServerContext, session: ?Session) ?*@import("replica.
 fn takes(route: pg_gql.schema.metadata.Metadata.Route, session: ?Session) bool {
     if (route.role) |role| {
         if (!std.mem.eql(u8, role, if (session) |bound| bound.role.name else "admin")) return false;
+    }
+    if (route.operation) |name| if (!std.mem.eql(u8, name, routes.operation_name)) return false;
+    headers: for (route.headers.map.keys(), route.headers.map.values()) |name, wanted| {
+        var sent = std.http.HeaderIterator.init(routes.client_head);
+        while (sent.next()) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, name) and std.mem.eql(u8, header.value, wanted)) continue :headers;
+        }
+        return false;
     }
     for (route.session.map.keys(), route.session.map.values()) |name, wanted| {
         const held = (session orelse return false).claims.rawValue(name) catch return false;
@@ -1642,6 +1659,9 @@ pub fn handleEndpoint(
         else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
     };
 
+    if (pg_gql.graphql_parser.selectOperation(&endpoint.document, null)) |operation| {
+        routes.operation_name = operation.name orelse "";
+    } else |_| {}
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     const coerced = pg_gql.graphql_schema.resolveOperation(a, &endpoint.document, null, .{ .object = variables }, inputs) catch |err| switch (err) {
         error.OutOfMemory => return err,

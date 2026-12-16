@@ -27,8 +27,10 @@ password file, and `PG_GQL_DB_SSLROOTCERT` was already a file. Open connections
 keep what they authenticated with.
 
 **Connection templates are declared, not templated.** `routing` in the metadata
-sends a caller's queries to `primary`, `replica` or a named connection, by role
-and session variables; the first match wins. Named connections are further
+sends a caller's queries to `primary`, `replica` or a named connection, by role,
+session variables, request headers and operation name; the first match wins.
+Headers and names are the caller's choice, which is safe because every
+destination holds the same database under the same permissions. Named connections are further
 standbys of the same database (`PG_GQL_CONNECTIONS_PATH`), each with its own
 pool and lag bound. A route that names a connection the server lacks, or a role
 the metadata lacks, is refused.

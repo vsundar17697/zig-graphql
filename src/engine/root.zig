@@ -189,6 +189,8 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
         // A route that matches nobody would quietly read the wrong database.
         if (route.role) |name| if (!std.mem.eql(u8, name, "admin") and compiled.getPtr(name) == null) return error.UnknownRole;
         for (route.session.map.keys()) |name| if (!std.mem.startsWith(u8, name, "x-hasura-")) return error.InvalidRoute;
+        for (route.headers.map.keys()) |name| if (name.len == 0) return error.InvalidRoute;
+        if (route.operation) |name| if (name.len == 0) return error.InvalidRoute;
     }
     return .{
         .routing = routing,

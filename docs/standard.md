@@ -25,7 +25,7 @@ says so.
 
 | Area | Absent |
 |---|---|
-| Caching and routing (B5) | A shared cache service such as Redis; connection templates over headers or operation names (routes are declared by role and session variable); mutations on anything but the primary |
+| Caching and routing (B5) | A shared cache service such as Redis; connection templates as expressions (routes are declared, matching role, session variables, headers and operation name); mutations on anything but the primary |
 | Operator access (B6) | A sign-in page in the console: it takes a bearer token obtained from your provider |
 | Metadata (C1) | Per-object management calls and partial bulk changes; `/v1/metadata`, `/v1/query` and `/v2/query` |
 | Remote schemas (C5) | Remote relationships from a remote type; to another database; to many, over a nullable column, within this one |

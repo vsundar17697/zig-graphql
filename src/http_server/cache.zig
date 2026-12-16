@@ -30,7 +30,7 @@ pub fn options(arguments: []const ast.Argument) ?Options {
 
 /// The role as compiled, every session variable, the tenant, the document and
 /// its variables. The revision is not named: the cache is its own.
-pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: ?[]const u8, variables: ?std.json.Value, session: ?engine.Session) !engine.cache.Key {
+pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: ?[]const u8, variables: ?std.json.Value, session: ?engine.Session, read_from: []const u8) !engine.cache.Key {
     var claims: std.json.ObjectMap = .empty;
     if (session) |bound| {
         claims = (try bound.claims.document(a, bound.role.name)).object;
@@ -48,6 +48,8 @@ pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: 
         .claims = std.json.Value{ .object = claims },
         .tenant = if (session) |bound| if (bound.tenant) |pinned| pinned.id else "" else "",
         .operation = operation_name,
+        // A header can send the same query elsewhere.
+        .read_from = read_from,
         .variables = variables,
         .document = document.*,
     }, .{});

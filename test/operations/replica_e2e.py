@@ -98,6 +98,14 @@ def main():
                 return replay.post(f"http://127.0.0.1:{public}/v1/graphql", {"query": query},
                                    dict({"x-hasura-admin-secret": secret}, **headers))["body"]
 
+            def get(path, **headers):
+                request = urllib.request.Request(f"http://127.0.0.1:{public}{path}",
+                                                 headers=dict({"x-hasura-admin-secret": secret}, **headers))
+                with urllib.request.urlopen(request, timeout=20) as answer:
+                    return json.loads(answer.read())
+
+            ask.get = get
+
             def metric(name):
                 request = urllib.request.Request(f"http://127.0.0.1:{management}/metrics", headers={"x-hasura-admin-secret": secret})
                 with urllib.request.urlopen(request, timeout=20) as answer:
@@ -165,7 +173,9 @@ def main():
         routed = directory / "routed.json"
 
         def declare(*routing):
-            routed.write_text(json.dumps({"version": 1, "tables": ["todo"],
+            routed.write_text(json.dumps({"version": 1, "tables": ["todo"], "endpoints": [{
+                "name": "report", "method": "GET", "path": "/api/v1/report",
+                "query": "query Report { todo(order_by: {id: asc}) { title } }"}],
                                           "roles": [role("reporter"), role("editor"), role("viewer")], "routing": list(routing)}))
 
         connections = directory / "connections.json"
@@ -177,7 +187,12 @@ def main():
             declare(wrong)
             refused = serve(fails=True, **with_reports)
             assert said in refused, (said, refused[-1500:])
-        declare({"role": "editor", "to": "primary"}, {"role": "reporter", "to": "reports"},
+        for wrong in ({"headers": {"": "x"}, "to": "reports"}, {"operation": "", "to": "reports"}):
+            declare(wrong)
+            assert "InvalidRoute" in serve(fails=True, **with_reports), wrong
+        declare({"headers": {"x-read-from": "primary"}, "to": "primary"}, {"headers": {"X-Read-From": "reports"}, "to": "reports"},
+                {"operation": "Report", "to": "reports"},
+                {"role": "editor", "to": "primary"}, {"role": "reporter", "to": "reports"},
                 {"session": {"x-hasura-region": "eu"}, "to": "reports"})
         ask, metric = serve(**with_reports)
         replay.wait(lambda: metric("pg_gql_replica_usable") == 1
@@ -202,6 +217,21 @@ def main():
         assert time.monotonic() - began < 30
         assert as_role("viewer") == fresh and as_role("reporter") == stale
         assert as_role("viewer", **{"x-hasura-region": "eu"}) == stale
+        # By a header the caller sends, or the name of the operation.
+        assert as_role("viewer", **{"x-read-from": "reports"}) == stale
+        assert as_role("viewer", **{"x-read-from": "REPORTS"}) == fresh
+        named = "query Report { todo(order_by: {id: asc}) { title } }"
+        viewer = {"x-hasura-role": "viewer"}
+        assert [row["title"] for row in ask(named, **viewer)["data"]["todo"]] == stale
+        assert [row["title"] for row in ask(named.replace("Report", "Other"), **viewer)["data"]["todo"]] == fresh
+        assert [row["title"] for row in ask.get("/api/v1/report", **viewer)] == stale
+        # What one destination answered is not served to a caller sent elsewhere.
+        kept = "query @cached(ttl: 60) { todo(order_by: {id: desc}) { title } }"
+        def cached_titles(**more):
+            return [row["title"] for row in ask(kept, **{"x-hasura-role": "reporter"}, **more)["data"]["todo"]]
+        assert cached_titles() == stale[::-1]
+        assert cached_titles(**{"x-read-from": "primary"}) == fresh[::-1]
+        assert cached_titles() == stale[::-1]
         psql("SELECT pg_wal_replay_resume()", standby)
         replay.wait(lambda: as_role("reporter") == fresh, "replayed")
         psql("DELETE FROM todo WHERE id = 5")
