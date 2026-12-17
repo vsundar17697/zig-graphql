@@ -6,6 +6,7 @@ broken answer, an error, or no answer in time."""
 
 import json
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -200,7 +201,7 @@ def shape(body):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Failing)
+    server = ThreadingHTTPServer(("0.0.0.0" if sys.platform == "linux" else "127.0.0.1", 0), Failing)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     every = CASES + REFUSED + STRICTER + FAILING + COMMITTED + CAPPED + [MISSING, TYPE]

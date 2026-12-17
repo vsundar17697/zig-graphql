@@ -224,7 +224,7 @@ def roots(body):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    server = ThreadingHTTPServer(("0.0.0.0" if sys.platform == "linux" else "127.0.0.1", 0), Proxy)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
     marks, post = {}, replay.post
