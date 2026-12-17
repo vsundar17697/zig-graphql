@@ -52,7 +52,7 @@ pub const builtin_scalars = [_][]const u8{
     "int4range",      "int8range",      "numrange",      "daterange",      "tsrange",      "tstzrange",
     "int4multirange", "int8multirange", "nummultirange", "datemultirange", "tsmultirange", "tstzmultirange",
     "tsvector",       "tsquery",        "point",         "ltree",          "lquery",       "ltxtquery",
-    "hstore",          "geometry",       "geography",
+    "hstore",         "geometry",       "geography",
 };
 
 pub fn isEnumScalar(name: []const u8) bool {

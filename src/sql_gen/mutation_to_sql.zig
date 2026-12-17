@@ -508,7 +508,7 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
                 .path = c.path,
                 .alias = entry.key_ptr.*,
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
-                    .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
+                .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
                 .array = if (object.fields.get(c.column)) |field| field.array else false,
             },
             .relationship, .computed => return Error.UnsupportedReturningField,
