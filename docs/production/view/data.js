@@ -3038,6 +3038,14 @@ const project = {
    "lesson": "Partial still: Todo's client needs Auth0 and cannot run here; reviews and upgrades are served and compared but no client of theirs is run; the profs tab and the three prof columns share the patch but are not asserted. The decision (strings, as the standard says, or numbers as v2) is the user's; this is the client change if strings stay.",
    "link": "../../test/corpus/uwflow_client.py",
    "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4.08: the cutover on the real pilot. Hasura v2 runs on UW Flow's migrations and metadata as its own login and answers the first 29 steps of the saved scenario exactly as recorded; that login is then disabled and signed out, v2's next write is refused and no row moves; the metadata v2 holds is exported live and converted (the same semantic hash as the metadata directory gives); pg-gql answers the other 24 steps as v2 had, leaves the rows v2 left, refuses v2's other routes and a hash cached from v2; a dump restored on another server, with v2 and its database gone, answers the same reads and holds the same rows (`uwflow_cutover.py`, in CI).",
+   "lesson": "Not Verified yet: the client run behind this is the explore table only (G4.06); Todo's client needs Auth0. Restoring re-runs `REFRESH MATERIALIZED VIEW`, so rating aggregates read after a restore can differ from those the source showed before it, if the source's views were stale; reads of the tables are equal.",
+   "link": "../../test/corpus/uwflow_cutover.py",
+   "id": "G4.08"
   }
  ],
  "reference": [
