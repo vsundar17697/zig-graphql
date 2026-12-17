@@ -28,8 +28,8 @@ from bind import bind  # noqa: E402
 import replay  # noqa: E402
 
 BIN = ROOT / "zig-out/bin"
-DEX = "dexidp/dex@sha256:ba713430980ed0eb88e025ff7393bbf73b32c6a48a281b700e8c15643615d348"
-LDAP = "osixia/openldap@sha256:cfc9433cf68bfd14bc835fd60404d4d2df7c79eb43a3967258fb5cbe982d024e"
+DEX = "dexidp/dex@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab"
+LDAP = "osixia/openldap@sha256:b804ae8b3f3e50be7315916e929ad7b21897a2f7eb3a482096967f509c61d264"
 BASE = "dc=example,dc=org"
 CLIENT = "pggql-operators"
 CONSOLE, ORIGIN = "pggql-console", "http://localhost:5173"

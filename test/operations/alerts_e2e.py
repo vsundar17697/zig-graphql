@@ -31,8 +31,8 @@ from bind import bind  # noqa: E402
 import replay  # noqa: E402
 
 BIN = ROOT / "zig-out/bin"
-PROMETHEUS = "prom/prometheus@sha256:edf14390f821ce04e6544c7e32624348af1e366f896774009b22ca626f8fc6e7"
-GRAFANA = "grafana/grafana@sha256:29478ca8425f05ea44b0ddb1499d8fa856dcdbe272bf0ca2a225645d9436b1f9"
+PROMETHEUS = "prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
+GRAFANA = "grafana/grafana@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2"
 # Docker Desktop and OrbStack reach the host's loopback by this name; a Linux
 # engine shares the host's network instead.
 LINUX = sys.platform == "linux"

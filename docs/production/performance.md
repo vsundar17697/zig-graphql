@@ -65,15 +65,19 @@ generator shares the machine.
 One audit line per write and refusal goes to stderr, about 300 bytes each:
 under 1 GB a day at 100 req/s with this mix. Rotate it.
 
-**24-hour soak:** passed, 16 to 17 December, on a release build of 150d1b2,
-after two runs that ended with the host. 8,625,295 requests at 100 req/s, all
-200, none wrong or dropped. Resident memory 26.6 MB falling to 22.9 (peak 42.8),
-163 to 178 descriptors, no lease left. Mean p99 22 ms in the first tenth and 18
-in the last; 19 of 1,438 one-minute windows passed 100 ms (worst 3.6 s) while
-test suites and a browser shared the host. The drills before it passed: 3,417
-req/s sustained, a burst at 6,834 served at 5,194 with p99 14 s and recovery in
-31 s, 200 slow clients, a 20 s database outage clean in 10 s, schema drift, and
-a restore with equal rows and answers.
+**24-hour soak:** passed twice. The first, 16 to 17 December, ran a release
+build of 150d1b2. The second, 17 to 18 December, ran the current build (binary
+sha256 `aad84300905d`; `src` is unchanged since) and is the one that counts.
+8,624,942 requests at 100 req/s, all 200, none wrong or dropped. Resident
+memory 31 MB falling to 18 (peak 52), 160 to 178 descriptors, no lease left.
+Mean p99 17 ms in the first tenth and 21 in the last; 15 of 1,437 one-minute
+windows passed 100 ms (worst 0.85 s) while a browser, CI and image pulls shared
+the host. Drills on the same build: 5,126 req/s sustained; at the limit 5,400
+served, p99 4.4 s, server 86% of one CPU; a burst at 10,252 offered served at
+5,432 with p99 22 s, every answer 200, back to baseline in 31 s; 200 slow
+clients with no failure (5 s); a 20 s database outage clean in 10 s; schema
+drift in 5 s; a restore with equal rows and answers. The 14 December table
+above (3,417 req/s) was an earlier build under heavier host load.
 
-**Not yet shown:** a soak of the current build, a dedicated host, Linux, and more
+**Not yet shown:** a dedicated host, Linux, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.

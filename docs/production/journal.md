@@ -222,3 +222,7 @@
 
 | Decision | G3.14: the user named platform on-call as incident owner. | G3.14 stays Partial until the soak of the current build passes (`zig-out/soak-current`). | performance.md | G3.14 |
 | Finding | PostgreSQL 19 went GA on 19 Nov 2026 (supported: 19, 18, 17, 16, 15). The standard tests only 16. | Open: run the suites against 18 and 19 once the soak ends; pulling `postgres:19` needs approval (18.2 is already local). | ../standard.md | G3.06 |
+
+| Evidence | G3.14: the 24-hour soak passed on the current build (`aad84300905d`, 17 to 18 Dec): 8,624,942 requests, no failure, memory and descriptors flat; capacity 5,126 req/s sustained; burst, 200 slow clients, 20 s database outage, drift and restore all recovered (`zig-out/soak-current/report.json`). Replay 65/65 at f1dc898 with `src` unchanged since; incident owner platform on-call. | Every clause has passing evidence: Verified. The first soak used a build 18 commits older, so only a soak of the build to ship counts. | performance.md | G3.14 |
+
+| Finding | CI's replay job fails on x86 Linux: four images (Prometheus, Grafana, Dex, OpenLDAP) were pinned to the arm64 digest taken from this Mac. | Pin the multi-arch index digest, never a child. Dex moved to v2.46.1. `alerts_e2e` and `directory_e2e` pass locally with the new pins. | ../../test/operations/alerts_e2e.py | G0.04 |

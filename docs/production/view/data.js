@@ -1253,7 +1253,7 @@ const project = {
     },
     {
      "id": "G3.14",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Release rehearsal",
      "test": "Pass scoped replay, restore, overload and 24-hour soak. Record resource limits and incident owner.",
      "edge": "Slow client, burst traffic, schema drift, DB outage."
@@ -2982,6 +2982,22 @@ const project = {
    "lesson": "Open: run the suites against 18 and 19 once the soak ends; pulling `postgres:19` needs approval (18.2 is already local).",
    "link": "../standard.md",
    "id": "G3.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3.14: the 24-hour soak passed on the current build (`aad84300905d`, 17 to 18 Dec): 8,624,942 requests, no failure, memory and descriptors flat; capacity 5,126 req/s sustained; burst, 200 slow clients, 20 s database outage, drift and restore all recovered (`zig-out/soak-current/report.json`). Replay 65/65 at f1dc898 with `src` unchanged since; incident owner platform on-call.",
+   "lesson": "Every clause has passing evidence: Verified. The first soak used a build 18 commits older, so only a soak of the build to ship counts.",
+   "link": "performance.md",
+   "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "CI's replay job fails on x86 Linux: four images (Prometheus, Grafana, Dex, OpenLDAP) were pinned to the arm64 digest taken from this Mac.",
+   "lesson": "Pin the multi-arch index digest, never a child. Dex moved to v2.46.1. `alerts_e2e` and `directory_e2e` pass locally with the new pins.",
+   "link": "../../test/operations/alerts_e2e.py",
+   "id": "G0.04"
   }
  ],
  "reference": [
