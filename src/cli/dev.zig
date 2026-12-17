@@ -195,7 +195,8 @@ pub fn run(arena: Allocator, io: Io, environment: *const std.process.Environ.Map
         .{ "PG_GQL_DB_NAME", "pggql" },
         .{ "PG_GQL_DB_PASSWORD", state.password },
         .{ "PG_GQL_ADMIN_SECRET", state.admin_secret },
-        .{ "PG_GQL_METADATA_FILE", "project/metadata.json" },
+        // Absolute: `replace` starts the app in `absolute` on macOS only, not on Linux.
+        .{ "PG_GQL_METADATA_FILE", try std.fs.path.join(arena, &.{ absolute, "project/metadata.json" }) },
         .{ "PG_GQL_LISTEN_HOST", "127.0.0.1" },
         .{ "PG_GQL_LISTEN_PORT", try std.fmt.allocPrint(arena, "{d}", .{state.port}) },
         .{ "PG_GQL_MANAGEMENT_PORT", try std.fmt.allocPrint(arena, "{d}", .{state.management_port}) },
