@@ -2974,6 +2974,14 @@ const project = {
    "lesson": "G3.14 stays Partial until the soak of the current build passes (`zig-out/soak-current`).",
    "link": "performance.md",
    "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "PostgreSQL 19 went GA on 19 Nov 2026 (supported: 19, 18, 17, 16, 15). The standard tests only 16.",
+   "lesson": "Open: run the suites against 18 and 19 once the soak ends; pulling `postgres:19` needs approval (18.2 is already local).",
+   "link": "../standard.md",
+   "id": "G3.06"
   }
  ],
  "reference": [
