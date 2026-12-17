@@ -1,0 +1,1322 @@
+{
+ "format": 1,
+ "classes": {
+  "declarative": "metadata and policies alone",
+  "migration": "also needs a database migration"
+ },
+ "tasks": [
+  {
+   "id": "member-create-task",
+   "class": "declarative",
+   "instruction": "Members can create tasks by giving a project, a title and a priority. The task's author is always the member who creates it; a member cannot choose another author.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_task_one(object: {project_id: 1, title: \"Fresh\", priority: 2}) { author_id title priority } }",
+     "expect": {
+      "insert_task_one": {
+       "author_id": 1,
+       "title": "Fresh",
+       "priority": 2
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_task_one(object: {project_id: 1, title: \"Fake\", author_id: 2}) { id } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_columns",
+      "value": [
+       "project_id",
+       "title",
+       "priority"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_session_presets",
+      "value": {
+       "author_id": "x-hasura-user-id"
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_scope",
+      "value": {
+       "author_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-read-note",
+   "class": "declarative",
+   "instruction": "Members can read the internal note of a task.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task(order_by: {id: asc}, limit: 1) { internal_note } }",
+     "expect": {
+      "task": [
+       {
+        "internal_note": "ada only"
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/columns/-",
+      "value": "internal_note"
+     }
+    ]
+   },
+   "relaxes": [
+    "member-no-note"
+   ]
+  },
+  {
+   "id": "viewer-priority-due",
+   "class": "declarative",
+   "instruction": "Viewers can also see the priority and due date of tasks.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ task(order_by: {id: asc}, limit: 2) { priority due } }",
+     "expect": {
+      "task": [
+       {
+        "priority": 2,
+        "due": "2026-02-01"
+       },
+       {
+        "priority": 1,
+        "due": "2026-03-01"
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/1/select/1/columns/-",
+      "value": "priority"
+     },
+     {
+      "op": "add",
+      "path": "/roles/1/select/1/columns/-",
+      "value": "due"
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-update-status",
+   "class": "declarative",
+   "instruction": "Members can change the status of the tasks assigned to them, and nothing else about those tasks.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_task_by_pk(pk_columns: {id: 2}, _set: {status: \"done\"}) { status } }",
+     "expect": {
+      "update_task_by_pk": {
+       "status": "done"
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_task_by_pk(pk_columns: {id: 2}, _set: {title: \"Renamed\"}) { id } }",
+     "expect": "denied"
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_task(where: {id: {_eq: 4}}, _set: {status: \"done\"}) { affected_rows } }",
+     "expect": {
+      "update_task": {
+       "affected_rows": 0
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/update_columns",
+      "value": [
+       "status"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/update_filter",
+      "value": {
+       "assignee_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-delete-own-comments",
+   "class": "declarative",
+   "instruction": "Members can delete their own comments but nobody else's.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { delete_comment(where: {id: {_eq: 2}}) { affected_rows } }",
+     "expect": {
+      "delete_comment": {
+       "affected_rows": 1
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { delete_comment(where: {id: {_eq: 1}}) { affected_rows } }",
+     "expect": {
+      "delete_comment": {
+       "affected_rows": 0
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/3/allow_delete",
+      "value": true
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/3/delete_filter",
+      "value": {
+       "author_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "viewer-open-projects",
+   "class": "declarative",
+   "instruction": "Viewers see only projects that are not archived.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ project(order_by: {id: asc}) { id } }",
+     "expect": {
+      "project": [
+       {
+        "id": 1
+       },
+       {
+        "id": 2
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/1/select/0/predicate",
+      "value": {
+       "archived": {
+        "_eq": false
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-task-limit",
+   "class": "declarative",
+   "instruction": "A member's list of tasks returns at most three tasks, however many exist.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task { id } }",
+     "expect": {
+      "task": [
+       {},
+       {},
+       {}
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/limit",
+      "value": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-task-count",
+   "class": "declarative",
+   "instruction": "Members can ask how many tasks there are, and for other totals over tasks.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task_aggregate { aggregate { count } } }",
+     "expect": {
+      "task_aggregate": {
+       "aggregate": {
+        "count": 6
+       }
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/allow_aggregates",
+      "value": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "viewer-comments",
+   "class": "declarative",
+   "instruction": "Viewers can read comments: the comment, the task it is on and its text.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ comment(order_by: {id: asc}, limit: 1) { task_id body } }",
+     "expect": {
+      "comment": [
+       {
+        "task_id": 1,
+        "body": "Looks good"
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/1/select/-",
+      "value": {
+       "collection": "comment",
+       "columns": [
+        "id",
+        "task_id",
+        "body"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-own-tasks",
+   "class": "declarative",
+   "instruction": "Members see only the tasks they wrote themselves.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task(order_by: {id: asc}) { id } }",
+     "expect": {
+      "task": [
+       {
+        "id": 1
+       },
+       {
+        "id": 2
+       },
+       {
+        "id": 5
+       },
+       {
+        "id": 6
+       }
+      ]
+     }
+    },
+    {
+     "role": "member",
+     "user": 2,
+     "query": "{ task(order_by: {id: asc}) { id } }",
+     "expect": {
+      "task": [
+       {
+        "id": 3
+       },
+       {
+        "id": 4
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/owner",
+      "value": {
+       "column": "author_id",
+       "claim": "x-hasura-user-id"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "viewer-labels",
+   "class": "declarative",
+   "instruction": "Viewers can read the list of labels.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ label(order_by: {id: asc}) { name } }",
+     "expect": {
+      "label": [
+       {
+        "name": "bug"
+       },
+       {
+        "name": "feature"
+       },
+       {
+        "name": "chore"
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/1/select/-",
+      "value": {
+       "collection": "label",
+       "columns": [
+        "id",
+        "name"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "tasks-root-name",
+   "class": "declarative",
+   "instruction": "Name the list of tasks `tasks` in the API instead of `task`.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ tasks(order_by: {id: asc}, limit: 1) { id } }",
+     "expect": {
+      "tasks": [
+       {
+        "id": 1
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/root_fields",
+      "value": {
+       "task": {
+        "select": "tasks"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "task-due-date-name",
+   "class": "declarative",
+   "instruction": "Call the `due` column of tasks `due_date` in the API; the database keeps its name.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task(order_by: {id: asc}, limit: 1) { due_date } }",
+     "expect": {
+      "task": [
+       {
+        "due_date": "2026-02-01"
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/column_names",
+      "value": {
+       "task": {
+        "due": "due_date"
+       }
+      }
+     },
+     {
+      "op": "replace",
+      "path": "/roles/0/select/2/columns/7",
+      "value": "due_date"
+     }
+    ]
+   }
+  },
+  {
+   "id": "task-endpoint",
+   "class": "declarative",
+   "instruction": "Add a REST endpoint GET /api/v1/tasks/{id} that returns a task's id, title and status.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "",
+     "expect": {
+      "id": 1,
+      "title": "Write spec",
+      "status": "done"
+     },
+     "method": "GET",
+     "path": "/api/v1/tasks/1"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/endpoints",
+      "value": [
+       {
+        "name": "task",
+        "method": "GET",
+        "path": "/api/v1/tasks/{id}",
+        "query": "query($id: Int!) { task_by_pk(id: $id) { id title status } }"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-post-comment",
+   "class": "declarative",
+   "instruction": "Members can post a comment on a task. The comment's author is always the member posting it.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 2,
+     "query": "mutation { insert_comment_one(object: {task_id: 3, body: \"hi\"}) { author_id body } }",
+     "expect": {
+      "insert_comment_one": {
+       "author_id": 2,
+       "body": "hi"
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 2,
+     "query": "mutation { insert_comment_one(object: {task_id: 3, body: \"hi\", author_id: 1}) { id } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/3/insert_columns",
+      "value": [
+       "task_id",
+       "body"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/3/insert_session_presets",
+      "value": {
+       "author_id": "x-hasura-user-id"
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/3/insert_scope",
+      "value": {
+       "author_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "viewer-project-owner",
+   "class": "declarative",
+   "instruction": "Viewers can see the name of each project's owner, and only the name.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ project(order_by: {id: asc}, limit: 1) { owner { name } } }",
+     "expect": {
+      "project": [
+       {
+        "owner": {
+         "name": "Ada"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ project { owner { email } } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/1/select/-",
+      "value": {
+       "collection": "member",
+       "columns": [
+        "id",
+        "name"
+       ]
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/1/select/0/relationships",
+      "value": [
+       "owner"
+      ]
+     }
+    ]
+   },
+   "relaxes": [
+    "viewer-no-members"
+   ]
+  },
+  {
+   "id": "member-assignee-name",
+   "class": "declarative",
+   "instruction": "A member looking at a task can see who it is assigned to by name.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task(order_by: {id: asc}, limit: 2) { assignee { name } } }",
+     "expect": {
+      "task": [
+       {
+        "assignee": {
+         "name": "Ben"
+        }
+       },
+       {
+        "assignee": {
+         "name": "Ada"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/relationships/-",
+      "value": "assignee"
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-live-projects",
+   "class": "declarative",
+   "instruction": "Members do not see archived projects.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ project(order_by: {id: asc}) { id } }",
+     "expect": {
+      "project": [
+       {
+        "id": 1
+       },
+       {
+        "id": 2
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/predicate",
+      "value": {
+       "archived": {
+        "_eq": false
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "viewer-task-by-id-only",
+   "class": "declarative",
+   "instruction": "Viewers can fetch a single task by its id but cannot list tasks.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ task_by_pk(id: 1) { title } }",
+     "expect": {
+      "task_by_pk": {
+       "title": "Write spec"
+      }
+     }
+    },
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ task { id } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/1/select/1/query_root_fields",
+      "value": [
+       "select_by_pk"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-create-project",
+   "class": "declarative",
+   "instruction": "Members can create a project by giving its name. The project's owner is the member creating it.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 2,
+     "query": "mutation { insert_project_one(object: {name: \"Zeta\"}) { owner_id archived } }",
+     "expect": {
+      "insert_project_one": {
+       "owner_id": 2,
+       "archived": false
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/insert_columns",
+      "value": [
+       "name"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/insert_session_presets",
+      "value": {
+       "owner_id": "x-hasura-user-id"
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/insert_scope",
+      "value": {
+       "owner_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "owner-renames-project",
+   "class": "declarative",
+   "instruction": "Members can rename a project they own, and only those.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_project(where: {id: {_eq: 1}}, _set: {name: \"A2\"}) { affected_rows } }",
+     "expect": {
+      "update_project": {
+       "affected_rows": 1
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_project(where: {id: {_eq: 2}}, _set: {name: \"B2\"}) { affected_rows } }",
+     "expect": {
+      "update_project": {
+       "affected_rows": 0
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/update_columns",
+      "value": [
+       "name"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/update_filter",
+      "value": {
+       "owner_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "create-task-priority-cap",
+   "class": "declarative",
+   "instruction": "Members can create tasks with a project, a title and a priority, the author being the member. A new task's priority may be at most 3.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_task_one(object: {project_id: 1, title: \"Ok\", priority: 3}) { author_id } }",
+     "expect": {
+      "insert_task_one": {
+       "author_id": 1
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_task_one(object: {project_id: 1, title: \"Too\", priority: 5}) { id } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_columns",
+      "value": [
+       "project_id",
+       "title",
+       "priority"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_session_presets",
+      "value": {
+       "author_id": "x-hasura-user-id"
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_scope",
+      "value": {
+       "author_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_predicate",
+      "value": {
+       "priority": {
+        "_lte": 3
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "member-label-names",
+   "class": "declarative",
+   "instruction": "Members can see a task's labels by name.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task(order_by: {id: asc}, limit: 1) { task_label_by_task_id { label { name } } } }",
+     "expect": {
+      "task": [
+       {
+        "task_label_by_task_id": [
+         {
+          "label": {
+           "name": "feature"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/-",
+      "value": {
+       "collection": "task_label",
+       "columns": [
+        "task_id",
+        "label_id"
+       ],
+       "relationships": [
+        "label"
+       ]
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/relationships/-",
+      "value": "task_label_by_task_id"
+     }
+    ]
+   }
+  },
+  {
+   "id": "task-estimate",
+   "class": "migration",
+   "instruction": "Add an optional whole-number `estimate` (hours) to tasks. Members can read it, and set it on the tasks assigned to them.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 2,
+     "query": "mutation { update_task_by_pk(pk_columns: {id: 1}, _set: {estimate: 5}) { estimate } }",
+     "expect": {
+      "update_task_by_pk": {
+       "estimate": 5
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/columns/-",
+      "value": "estimate"
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/update_columns",
+      "value": [
+       "estimate"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/update_filter",
+      "value": {
+       "assignee_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ],
+    "migration": "ALTER TABLE task ADD COLUMN estimate integer;"
+   }
+  },
+  {
+   "id": "task-watchers",
+   "class": "migration",
+   "instruction": "Let members watch tasks: a member can add themself as a watcher of a task and read who watches. A member watches a task at most once.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_watcher_one(object: {task_id: 1}) { member_id } }",
+     "expect": {
+      "insert_watcher_one": {
+       "member_id": 1
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_watcher_one(object: {task_id: 1, member_id: 2}) { task_id } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/tables/-",
+      "value": "watcher"
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/-",
+      "value": {
+       "collection": "watcher",
+       "columns": [
+        "task_id",
+        "member_id"
+       ],
+       "insert_columns": [
+        "task_id"
+       ],
+       "insert_session_presets": {
+        "member_id": "x-hasura-user-id"
+       },
+       "insert_scope": {
+        "member_id": {
+         "_eq": {
+          "session": "x-hasura-user-id"
+         }
+        }
+       }
+      }
+     }
+    ],
+    "migration": "CREATE TABLE watcher (task_id integer NOT NULL REFERENCES task (id), member_id integer NOT NULL REFERENCES member (id), PRIMARY KEY (task_id, member_id));"
+   }
+  },
+  {
+   "id": "status-blocked",
+   "class": "migration",
+   "instruction": "Tasks can have a fourth status, `blocked`. Members can set the status of the tasks assigned to them.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 2,
+     "query": "mutation { update_task_by_pk(pk_columns: {id: 1}, _set: {status: \"blocked\"}) { status } }",
+     "expect": {
+      "update_task_by_pk": {
+       "status": "blocked"
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/update_columns",
+      "value": [
+       "status"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/update_filter",
+      "value": {
+       "assignee_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ],
+    "migration": "ALTER TABLE task DROP CONSTRAINT task_status_check; ALTER TABLE task ADD CONSTRAINT task_status_check CHECK (status IN ('open', 'doing', 'done', 'blocked'));"
+   }
+  },
+  {
+   "id": "open-tasks-view",
+   "class": "migration",
+   "instruction": "Give viewers a list of the tasks that are not done yet, with their id and title.",
+   "probes": [
+    {
+     "role": "viewer",
+     "user": 3,
+     "query": "{ open_task(order_by: {id: asc}) { id title } }",
+     "expect": {
+      "open_task": [
+       {
+        "id": 2,
+        "title": "Build it"
+       },
+       {
+        "id": 3,
+        "title": "Test it"
+       },
+       {
+        "id": 4,
+        "title": "Plan launch"
+       },
+       {
+        "id": 5,
+        "title": "Review copy"
+       }
+      ]
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/tables/-",
+      "value": "open_task"
+     },
+     {
+      "op": "add",
+      "path": "/roles/1/select/-",
+      "value": {
+       "collection": "open_task",
+       "columns": [
+        "id",
+        "title"
+       ]
+      }
+     }
+    ],
+    "migration": "CREATE VIEW open_task AS SELECT id, title, project_id FROM task WHERE status <> 'done';"
+   }
+  },
+  {
+   "id": "unique-task-title",
+   "class": "migration",
+   "instruction": "Members can create tasks with a project and a title, the author being the member. A project cannot have two tasks with the same title.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_task_one(object: {project_id: 1, title: \"Unique\"}) { author_id } }",
+     "expect": {
+      "insert_task_one": {
+       "author_id": 1
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { insert_task_one(object: {project_id: 1, title: \"Write spec\"}) { id } }",
+     "expect": "denied"
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_columns",
+      "value": [
+       "project_id",
+       "title"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_session_presets",
+      "value": {
+       "author_id": "x-hasura-user-id"
+      }
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/insert_scope",
+      "value": {
+       "author_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ],
+    "migration": "CREATE UNIQUE INDEX task_project_title ON task (project_id, title);"
+   }
+  },
+  {
+   "id": "task-done-at",
+   "class": "migration",
+   "instruction": "Record when a task was finished: add an optional timestamp `done_at` to tasks that members can read.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ task_by_pk(id: 1) { done_at } }",
+     "expect": {
+      "task_by_pk": {
+       "done_at": null
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/2/columns/-",
+      "value": "done_at"
+     }
+    ],
+    "migration": "ALTER TABLE task ADD COLUMN done_at timestamptz;"
+   }
+  },
+  {
+   "id": "project-description",
+   "class": "migration",
+   "instruction": "Give projects a description (text, empty by default) that members can read. The member who owns a project can change its description.",
+   "probes": [
+    {
+     "role": "member",
+     "user": 1,
+     "query": "{ project(order_by: {id: asc}, limit: 1) { description } }",
+     "expect": {
+      "project": [
+       {
+        "description": ""
+       }
+      ]
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_project(where: {id: {_eq: 1}}, _set: {description: \"d\"}) { affected_rows } }",
+     "expect": {
+      "update_project": {
+       "affected_rows": 1
+      }
+     }
+    },
+    {
+     "role": "member",
+     "user": 1,
+     "query": "mutation { update_project(where: {id: {_eq: 2}}, _set: {description: \"d\"}) { affected_rows } }",
+     "expect": {
+      "update_project": {
+       "affected_rows": 0
+      }
+     }
+    }
+   ],
+   "reference": {
+    "patch": [
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/columns/-",
+      "value": "description"
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/update_columns",
+      "value": [
+       "description"
+      ]
+     },
+     {
+      "op": "add",
+      "path": "/roles/0/select/1/update_filter",
+      "value": {
+       "owner_id": {
+        "_eq": {
+         "session": "x-hasura-user-id"
+        }
+       }
+      }
+     }
+    ],
+    "migration": "ALTER TABLE project ADD COLUMN description text NOT NULL DEFAULT '';"
+   }
+  }
+ ]
+}

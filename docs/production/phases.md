@@ -150,7 +150,7 @@ Close self-hosted Enterprise and management gaps.
 | G6.05 | Verified | Operator access · B6 | Validate SSO, directory bridge, scoped service users and durable administrative audit. | Provider outage, revoked permission, expired scraper identity. |
 | G6.06 | Verified | Control APIs · C1–C3 | Cover metadata bulk modes, reload, inconsistencies, schema/query APIs, saved operations and native tooling equivalents. | Resource conflict, partial bulk, unsupported legacy calls. |
 | G6.07 | Verified | Deployment · C7 | Signed packages, health, config, version, dump and explain controls pass upgrade, failover and restore drills. | Lost notification, incompatible downgrade, maintenance, active requests. |
-| G6.08 | Planned | Agent efficiency | Run 30 tasks × 3 trials per arm. Target ≥90% success, no regression, ≥50% lower median tokens. | Failed retries, new schema, oversized output, permission changes. |
+| G6.08 | Partial | Agent efficiency | Run 30 tasks × 3 trials per arm. Target ≥90% success, no regression, ≥50% lower median tokens. | Failed retries, new schema, oversized output, permission changes. |
 | G6.09 | Verified | REST across replicas | Replay a command on another replica. One durable effect. Revoke grants during rollout. Verify versioned docs, quotas, tracing and rollback. | Stale cache, replica lag, incompatible handler, late retry. |
 | G6.10 | Verified | Migration recovery | Resume a partial rollout under load. Verify ledger and isolation on failover. Fence stale writers. Reconcile receipts and prove rollback. Bound pools across idle tenants. | Network partition, lost commit, failed migration, old primary, stale directory. |
 

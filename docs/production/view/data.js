@@ -1482,7 +1482,7 @@ const project = {
     },
     {
      "id": "G6.08",
-     "state": "Planned",
+     "state": "Partial",
      "name": "Agent efficiency",
      "test": "Run 30 tasks × 3 trials per arm. Target ≥90% success, no regression, ≥50% lower median tokens.",
      "edge": "Failed retries, new schema, oversized output, permission changes."
@@ -3046,6 +3046,14 @@ const project = {
    "lesson": "Not Verified yet: the client run behind this is the explore table only (G4.06); Todo's client needs Auth0. Restoring re-runs `REFRESH MATERIALIZED VIEW`, so rating aggregates read after a restore can differ from those the source showed before it, if the source's views were stale; reads of the tables are equal.",
    "link": "../../test/corpus/uwflow_cutover.py",
    "id": "G4.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6.08, before any trial: 30 tasks are frozen in `test/agent/tasks.json` on a small work-board project (23 need metadata and policies alone, 7 also a migration: 77% declarative against the two-thirds target; custom SQL counted apart). Each has probes written first and a reference solution; `grade.py --reference` serves each reference and shows it passes, shows the unchanged project fails it, and shows a candidate that also widens access (members reading salary) trips the guards that run after every task (8 guards: columns, roles, writes, deletes). `run_trials.py` runs each arm (`native`: describe, plan and test; `control`: full files and edits only) as a `claude -p` run with the same model, prompt and files; `report.py` applies the four targets to the results.",
+   "lesson": "Not run: no trial has run, so no token or success figure exists. Whether 30 tasks on one project are 'across the proof projects' is a judgment the delivery plan makes; the tasks are the frozen set. The spend needs the user's go-ahead and a cap.",
+   "link": "../../test/agent/grade.py",
+   "id": "G6.08"
   }
  ],
  "reference": [
