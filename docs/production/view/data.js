@@ -2998,6 +2998,14 @@ const project = {
    "lesson": "Pin the multi-arch index digest, never a child. Dex moved to v2.46.1. `alerts_e2e` and `directory_e2e` pass locally with the new pins.",
    "link": "../../test/operations/alerts_e2e.py",
    "id": "G0.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4.06: UW Flow's own code generator, with its packages installed from its lockfile (scripts off), reads the converted project's schema from pg-gql and checks every GraphQL document in `src/` against it: all validate, and the 775 lines of types it writes equal the ones v2 generated (`uwflow_client.py`; the run uses the admin secret, since an admin names no member of a tenanted project).",
+   "lesson": "Partial still: the sort of the explore table is not run, and the rating columns still answer strings (the generator types them `any`). Todo's Next.js client has no generator; its documents run in `todo_migration.py`.",
+   "link": "../../test/corpus/uwflow_client.py",
+   "id": "G4.06"
   }
  ],
  "reference": [

@@ -171,6 +171,10 @@ jobs:
       - run: python3 test/corpus/todo_migration.py --sources zig-out/pilots
       - run: python3 test/corpus/uwflow_migration.py --sources zig-out/pilots
       - run: python3 test/corpus/inventory.py --sources zig-out/pilots
+      - uses: oven-sh/setup-bun@v2
+      # The pilot's own packages, as its lockfile names them, without their install scripts.
+      - run: cd zig-out/pilots/uwflow/frontend && bun install --frozen-lockfile --ignore-scripts
+      - run: python3 test/corpus/uwflow_client.py --sources zig-out/pilots
 
       - run: python3 test/import/import_e2e.py
 
