@@ -102,7 +102,7 @@ test "graphql_parser and query_builder produce equivalent queries: identical ren
             .text => try std.testing.expectEqualStrings(gp.text, bp.text),
             .boolean => try std.testing.expectEqual(gp.boolean, bp.boolean),
             .float => try std.testing.expectEqual(gp.float, bp.float),
-            .null_, .written_rows => {},
+            .null_, .written_rows, .geo => {},
             .variable_ref => try std.testing.expectEqualStrings(gp.variable_ref, bp.variable_ref),
             .array_variable_ref => try std.testing.expectEqualStrings(gp.array_variable_ref, bp.array_variable_ref),
             .typed_variable_ref => try std.testing.expectEqualDeep(gp.typed_variable_ref, bp.typed_variable_ref),

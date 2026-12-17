@@ -28,12 +28,17 @@ pub const Value = union(enum) {
     array_variable_ref: []const u8,
     /// The rows a mutation returned, as JSON text, bound when it has run.
     written_rows,
+    /// A GeoJSON value `inner` binds, which `ST_GeomFromGeoJSON` reads. Only
+    /// `render` sees it: `inner` is what reaches the parameter list.
+    geo: struct { inner: *const Value, geography: bool },
 };
 
 pub const ColumnRef = struct {
     table_alias: []const u8,
     column: []const u8,
     as_text: bool = false,
+    /// Read as this type: a `geometry` as a `geography`, or the reverse.
+    as_type: []const u8 = "",
     /// What a value compared with it is cast to.
     cast: []const u8 = "",
     /// Not a column but this function of the aliased row, where no source
@@ -43,7 +48,7 @@ pub const ColumnRef = struct {
     identity: ?*const @import("schema").Identity = null,
 };
 
-pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext };
+pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext, st_contains, st_crosses, st_equals, st_intersects, st_overlaps, st_touches, st_within, st_d_within, st_3d_d_within, st_3d_intersects };
 
 /// A binary comparison's right-hand side is either a bindable value (the common
 /// case: a WHERE-clause literal from GraphQL/query-builder input) or another
@@ -51,6 +56,8 @@ pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilik
 /// and carry no user-supplied value at all).
 pub const BinaryRhs = union(enum) {
     text_array: []const Value,
+    /// The rest of a spatial function's arguments, after the column.
+    arguments: []const Value,
     value: Value,
     column: ColumnRef,
 };
@@ -173,6 +180,8 @@ pub const FunctionArgument = struct { name: []const u8, value: Value };
 
 pub const ColumnItem = struct {
     stringify: bool = false,
+    /// `geometry` or `geography`, read as GeoJSON.
+    geojson: bool = false,
     /// `stringify` applies to each element of an array.
     array: bool = false,
     /// Read from within a `jsonb` column, bound as parameters.

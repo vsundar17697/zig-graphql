@@ -25,6 +25,7 @@ pub const NativeProbe = introspect.NativeProbe;
 pub const NativeColumnRow = introspect.NativeColumnRow;
 pub const isFloatScalar = model.isFloatScalar;
 pub const isJsonScalar = model.isJsonScalar;
+pub const isGeoScalar = model.isGeoScalar;
 pub const isNumberScalar = model.isNumberScalar;
 pub const isTextScalar = model.isTextScalar;
 pub const ObjectType = model.ObjectType;

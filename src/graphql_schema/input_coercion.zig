@@ -246,7 +246,7 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
                     if (std.mem.eql(u8, scalar, "oid") and value != .string) return Error.InvalidVariableValue;
                     // PostgreSQL parses the value and reports what it cannot.
                     // `_int4` and the like take a list as well as their text form.
-                    if (!std.mem.eql(u8, scalar, "json") and !std.mem.eql(u8, scalar, "jsonb") and !types.open_scalars.contains(scalar) and
+                    if (!std.mem.eql(u8, scalar, "json") and !std.mem.eql(u8, scalar, "jsonb") and !std.mem.eql(u8, scalar, "geometry") and !std.mem.eql(u8, scalar, "geography") and !types.open_scalars.contains(scalar) and
                         (value == .object or (value == .list and !std.mem.startsWith(u8, scalar, "_")))) return Error.InvalidVariableValue;
                     return value;
                 },

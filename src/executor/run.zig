@@ -21,7 +21,7 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
         .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
         .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
         .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref, .typed_variable_ref, .written_rows => Error.UnboundVariable,
+        .variable_ref, .array_variable_ref, .typed_variable_ref, .written_rows, .geo => Error.UnboundVariable,
     };
 }
 

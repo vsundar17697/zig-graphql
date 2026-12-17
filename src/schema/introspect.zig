@@ -120,6 +120,8 @@ fn operatorsFor(scalar: []const u8) []const ndc_ir.BinaryOperator {
     if (model.isTextScalar(scalar)) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.text_patterns);
     if (std.mem.eql(u8, scalar, "jsonb")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.jsonb_operators);
     if (std.mem.eql(u8, scalar, "ltree")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.ltree_operators);
+    if (std.mem.eql(u8, scalar, "geometry")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.geometry_operators);
+    if (std.mem.eql(u8, scalar, "geography")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.geography_operators);
     return &ALL_OPERATORS;
 }
 
@@ -156,8 +158,8 @@ fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Types v2 reads and writes as GeoJSON, which text would not match.
-const geographic = std.StaticStringMap(void).initComptime(.{ .{ "geometry", {} }, .{ "geography", {} }, .{ "raster", {} } });
+/// A type v2 reads and writes as GeoJSON, which text would not match, and this does not yet.
+const geographic = std.StaticStringMap(void).initComptime(.{.{ "raster", {} }});
 
 /// Any other type, as v2 publishes it: a scalar of its name, read as JSON and
 /// written as its text.
@@ -1191,7 +1193,7 @@ test "build rejects an unrecognized Postgres type" {
     const result = build(arena.allocator(), .{
         .tables = &.{.{ .schema_name = "public", .table_name = "widget" }},
         .columns = &.{
-            .{ .table_name = "widget", .column_name = "payload", .pg_type = "geometry", .nullable = true },
+            .{ .table_name = "widget", .column_name = "payload", .pg_type = "raster", .nullable = true },
         },
     });
 
@@ -1208,7 +1210,7 @@ test "unsupported columns only fail discovery when their table is tracked" {
         },
         .columns = &.{
             .{ .table_name = "course", .column_name = "code", .pg_type = "text", .nullable = false },
-            .{ .table_name = "search_index", .column_name = "document", .pg_type = "geometry", .nullable = false },
+            .{ .table_name = "search_index", .column_name = "document", .pg_type = "raster", .nullable = false },
         },
     };
     const tracked = try buildTracked(arena.allocator(), rows, .{ .tables = &.{"course"} });

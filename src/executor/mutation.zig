@@ -104,7 +104,7 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
         .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
         .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
         .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref, .typed_variable_ref => unreachable,
+        .variable_ref, .array_variable_ref, .typed_variable_ref, .geo => unreachable,
         // Bound by `readWritten` once the write has run.
         .written_rows => .null_,
     };

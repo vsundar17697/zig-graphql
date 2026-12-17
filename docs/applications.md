@@ -137,9 +137,15 @@ name, as v2 publishes it: it reads as PostgreSQL writes it to JSON, is written
 and compared as the type's text (`"(1,2)"`), and takes `_eq`, `_neq`, `_gt`,
 `_gte`, `_lt`, `_lte`, `_in`, `_nin` and `_is_null`. A composite column is
 `<type>_scalar`. None has `max` or `min`, which v2 offers for composite ones.
-PostGIS `geometry`, `geography` and `raster`, which v2 exchanges as GeoJSON,
-are not supported: tracking such a column fails at startup and names it. Row
-filters can only test an array column for null, and session variables filter
+PostGIS `geometry` and `geography` are read and written as GeoJSON, with the
+CRS and 15 decimal digits, as v2 does. They take `_eq`, `_in`, `_nin` and
+`_is_null` (v2 fails `_in`; `_neq` fails in both, for PostgreSQL has no
+`<>` for them), and `_st_contains`,
+`_st_crosses`, `_st_equals`, `_st_intersects`, `_st_overlaps`, `_st_touches`,
+`_st_within`, `_st_d_within`, `_st_3d_d_within` and `_st_3d_intersects` on
+`geometry`, `_st_intersects` and `_st_d_within` on `geography`, and `_cast` from
+one to the other. PostGIS `raster` is not supported: tracking such a column
+fails at startup and names it. Row filters can only test an array column for null, and session variables filter
 integer, text, `uuid`, boolean and enum columns.
 
 ## Functions

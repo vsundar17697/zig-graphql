@@ -29,7 +29,7 @@ says so.
 | Metadata (C1) | Per-object management calls and partial bulk changes; `/v1/metadata`, `/v1/query` and `/v2/query` |
 | Remote schemas (C5) | Remote relationships from a remote type; to another database; to many, over a nullable column, within this one |
 | Events (C6) | `response_transform` |
-| Types (A6) | PostGIS `geometry`, `geography` and `raster`; `max` and `min` of composite columns |
+| Types (A6) | PostGIS `raster`; `max` and `min` of composite columns |
 | Sources (C8) | Anything but one PostgreSQL database: Citus, CockroachDB, SQL Server and other connectors are not certified |
 
 Numbers: `numeric` answers as a string. See [importing.md](importing.md).

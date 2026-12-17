@@ -95,7 +95,7 @@ fn databaseRef(ref: ast.ColumnRef, alias: []const u8, collection: schema.Collect
         return computed;
     };
     if (!std.mem.eql(u8, ref.table_alias, alias)) return ref;
-    return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column), .as_text = ref.as_text };
+    return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column), .as_text = ref.as_text, .as_type = ref.as_type };
 }
 
 fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const u8, collection: schema.Collection) Error!ast.SqlExpr {
@@ -447,6 +447,7 @@ fn writeFilterScalar(column: ndc_ir.ComparisonTarget, object: schema.ObjectType)
 
 fn validFilterScalar(value: std.json.Value, name: []const u8) bool {
     if (schema.isJsonScalar(name)) return value != .null;
+    if (schema.isGeoScalar(name)) return value == .object;
     return switch (value) {
         .integer => |n| if (std.mem.eql(u8, name, "Int"))
             std.math.cast(i32, n) != null
@@ -507,6 +508,7 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
                 .path = c.path,
                 .alias = entry.key_ptr.*,
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
+                    .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
                 .array = if (object.fields.get(c.column)) |field| field.array else false,
             },
             .relationship, .computed => return Error.UnsupportedReturningField,

@@ -48,6 +48,11 @@ fn functionArguments(allocator: std.mem.Allocator, call: ndc_ir.FunctionCall) Er
 pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
     if (value == .null) return .null_;
     const json = schema.isJsonScalar(field.scalar_type);
+    if (schema.isGeoScalar(field.scalar_type)) {
+        // GeoJSON, which no array of them has here.
+        if (field.array or value != .object) return Error.UnsupportedComparisonValue;
+        return geoValue(allocator, field.scalar_type, .{ .text = (try jsonbValue(allocator, value)).text });
+    }
     if (!field.array) {
         if (json) return jsonbValue(allocator, value);
         return toSqlValue(value);
@@ -67,6 +72,13 @@ pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, valu
         };
     }
     return .{ .text = try pg_array.encodeLiteral(allocator, elements) };
+}
+
+/// `inner` read as GeoJSON where a `geometry` or a `geography` is expected.
+fn geoValue(allocator: std.mem.Allocator, scalar_type: []const u8, inner: ast.Value) Error!ast.Value {
+    const owned = try allocator.create(ast.Value);
+    owned.* = inner;
+    return .{ .geo = .{ .inner = owned, .geography = std.mem.eql(u8, scalar_type, "geography") } };
 }
 
 /// Serialize a JSONB bind parameter. PostgreSQL infers its type from the
@@ -108,6 +120,16 @@ fn toBinaryOp(op: ndc_ir.BinaryOperator) ast.BinaryOp {
         .matches => .matches,
         .matches_any => .matches_any,
         .matches_fulltext => .matches_fulltext,
+        .st_contains => .st_contains,
+        .st_crosses => .st_crosses,
+        .st_equals => .st_equals,
+        .st_intersects => .st_intersects,
+        .st_overlaps => .st_overlaps,
+        .st_touches => .st_touches,
+        .st_within => .st_within,
+        .st_d_within => .st_d_within,
+        .st_3d_d_within => .st_3d_d_within,
+        .st_3d_intersects => .st_3d_intersects,
         .in, .nin => unreachable, // Lowered as membership expressions.
     };
 }
@@ -187,7 +209,7 @@ pub fn translateExpr(
             return .{ .not_ = inner };
         },
         .binary_op => |b| {
-            var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text };
+            var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text, .as_type = b.column.cast_to };
             const stored: schema.ObjectField = blk: {
                 const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
                 const collection = schema_model.collections.get(current_collection) orelse break :blk unknown;
@@ -197,7 +219,9 @@ pub fn translateExpr(
             const stored_type = stored.scalar_type;
             column.cast = stored.cast;
             if (b.column.as_text and !std.mem.eql(u8, stored_type, "jsonb")) return Error.UnsupportedComparisonValue;
-            const scalar_type: []const u8 = if (b.column.as_text) "String" else stored_type;
+            if (b.column.cast_to.len != 0 and (!schema.isGeoScalar(stored_type) or std.mem.eql(u8, stored_type, b.column.cast_to) or stored.array))
+                return Error.UnsupportedComparisonValue;
+            const scalar_type: []const u8 = if (b.column.as_text) "String" else if (b.column.cast_to.len != 0) b.column.cast_to else stored_type;
             const jsonb = schema.isJsonScalar(scalar_type);
             const jsonb_operator = std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.jsonb_operators, b.operator) != null;
             const containment = b.operator == .contains or b.operator == .contained_in;
@@ -243,6 +267,43 @@ pub fn translateExpr(
                     .variable => |name| .{ .typed_variable_ref = .{ .name = name, .encoding = .text } },
                 };
                 return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = path } } };
+            }
+            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.spatial_operators, b.operator) != null) {
+                if (stored.array or !schema.isGeoScalar(scalar_type)) return Error.UnsupportedComparisonValue;
+                const geography = std.mem.eql(u8, scalar_type, "geography");
+                const target: schema.ObjectField = .{ .scalar_type = scalar_type, .nullable = true };
+                const distance = b.operator == .st_d_within or b.operator == .st_3d_d_within;
+                if (geography and b.operator != .st_intersects and b.operator != .st_d_within) return Error.UnsupportedComparisonValue;
+                const operand = switch (b.value) {
+                    .scalar => |s| s,
+                    .variable => |name| {
+                        // A variable holds the whole operand, which only a plain one can use as it is.
+                        if (distance) return Error.UnsupportedComparisonValue;
+                        const arguments = try allocator.alloc(ast.Value, 1);
+                        arguments[0] = try geoValue(allocator, scalar_type, .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } });
+                        return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
+                    },
+                };
+                if (!distance) {
+                    const arguments = try allocator.alloc(ast.Value, 1);
+                    arguments[0] = try columnValue(allocator, target, operand);
+                    return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
+                }
+                if (operand != .object) return Error.UnsupportedComparisonValue;
+                const from = operand.object.get("from") orelse return Error.UnsupportedComparisonValue;
+                const far = operand.object.get("distance") orelse return Error.UnsupportedComparisonValue;
+                const meters: f64 = switch (far) {
+                    .integer => |n| @floatFromInt(n),
+                    .float => |n| n,
+                    .number_string => |text| std.fmt.parseFloat(f64, text) catch return Error.UnsupportedComparisonValue,
+                    else => return Error.UnsupportedComparisonValue,
+                };
+                const spheroid = if (operand.object.get("use_spheroid")) |flag| (if (flag == .bool) flag.bool else return Error.UnsupportedComparisonValue) else true;
+                const arguments = try allocator.alloc(ast.Value, if (geography) 3 else 2);
+                arguments[0] = try columnValue(allocator, target, from);
+                arguments[1] = .{ .float = meters };
+                if (geography) arguments[2] = .{ .boolean = spheroid };
+                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
             }
             if (stored.array) {
                 const operand = switch (b.value) {
@@ -293,6 +354,8 @@ pub fn translateExpr(
                 .scalar => |s| try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, s),
                 .variable => |name| if (jsonb)
                     .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } }
+                else if (schema.isGeoScalar(scalar_type))
+                    try geoValue(allocator, scalar_type, .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } })
                 else
                     .{ .variable_ref = name },
             };
@@ -543,6 +606,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     .column = .{ .table_alias = alias, .column = c.column },
                     .alias = field_alias,
                     .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
+                    .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
                     .array = if (object.fields.get(c.column)) |field| field.array else false,
                 } });
             },
