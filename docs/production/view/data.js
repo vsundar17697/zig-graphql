@@ -898,14 +898,14 @@ const project = {
     },
     {
      "id": "G0.04",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Clean checkout",
      "test": "Fresh clone passes build, console, C link, TLS 1.2 and 1.3 on CI.",
      "edge": "Untracked sources, missing assets, Linux x86-64."
     },
     {
      "id": "G0.05",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Differential replay",
      "test": "Pin images, SQL, sessions and flags. CI fails on new schema, status or data drift.",
      "edge": "Unordered rows, generated IDs, coercion status warning."
@@ -3014,6 +3014,22 @@ const project = {
    "lesson": "`raster` is refused, as stated. Spatial is not tried under a role-filtered insert or array columns (refused). The 18 and 19 runs preceded the spatial merge.",
    "link": "../../test/types/spatial_compare.py",
    "id": "G3.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G0.04: a fresh checkout of b0bf38a on GitHub's ubuntu (x86-64) and macOS runners passes build and unit tests, the console build and lint, the C link, TLS 1.2 and 1.3, and the Postgres integration tests (run 50174601704).",
+   "lesson": "Reaching green took four Linux-only fixes (loopback stubs, arm64-only image pins, a relative path in dev, a racy test).",
+   "link": "../../.github/workflows/ci.yml",
+   "id": "G0.04"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G0.05: the differential replay job passes on the x86-64 runner against Hasura v2 with pinned images; replay refuses a changed image, schema, status or data (known differences are listed, not skipped).",
+   "lesson": "The job also runs the other Hasura-v2 suites; all pass (run 50174601704).",
+   "link": "../../.github/workflows/ci.yml",
+   "id": "G0.05"
   }
  ],
  "reference": [
