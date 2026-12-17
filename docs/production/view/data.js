@@ -2966,6 +2966,14 @@ const project = {
    "lesson": "Not Verified: no incident owner is named, and the server has changed in 18 commits since that build, so a soak of the current build follows.",
    "link": "performance.md",
    "id": "G3.14"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Decision",
+   "finding": "G3.14: the user named platform on-call as incident owner.",
+   "lesson": "G3.14 stays Partial until the soak of the current build passes (`zig-out/soak-current`).",
+   "link": "performance.md",
+   "id": "G3.14"
   }
  ],
  "reference": [

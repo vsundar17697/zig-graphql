@@ -219,3 +219,5 @@
 | Evidence | Full run at f1dc898, after header and operation-name routing and console sign-in: all 65 suites and `verify-clean.sh`, which tests, builds and lints the console, passed. | The soak was running on the same host. CI has not run: nothing is pushed. | ../../scripts/verify-clean.sh | G6.01 |
 
 | Evidence | G3.14: the 24-hour soak passed (release build of 150d1b2, 16 Dec 02:01 to 17 Dec 02:09 IST): every drill, then 8,625,295 requests at 100 req/s, all 200, no growth in memory or descriptors (`zig-out/soak/report.json`, `passed: true`). | Not Verified: no incident owner is named, and the server has changed in 18 commits since that build, so a soak of the current build follows. | performance.md | G3.14 |
+
+| Decision | G3.14: the user named platform on-call as incident owner. | G3.14 stays Partial until the soak of the current build passes (`zig-out/soak-current`). | performance.md | G3.14 |

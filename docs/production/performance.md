@@ -76,4 +76,4 @@ req/s sustained, a burst at 6,834 served at 5,194 with p99 14 s and recovery in
 a restore with equal rows and answers.
 
 **Not yet shown:** a soak of the current build, a dedicated host, Linux, and more
-connections than the held limit under load. **Incident owner: not named.**
+connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.
