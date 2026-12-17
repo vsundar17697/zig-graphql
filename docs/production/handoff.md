@@ -6,7 +6,7 @@
 
 **Blockers.** G0.08 needs a dedicated host. G6.08 awaits confirmation of 180 agent trials.
 
-**Next action.** G4.06: UW Flow's explore table is run on pg-gql's answer (backwards on strings, right with `numeric-ratings.patch`); it still needs the numeric decision (strings or numbers) and a Todo client run (Auth0); G4.08 needs the fenced-writer rehearsal with the pilots. G0.08 needs a dedicated host. G6.08 needs approval of 180 agent trials; G7 waits on G6.
+**Next action.** G4.06: UW Flow's explore table is run on pg-gql's answer (backwards on strings, right with `numeric-ratings.patch`); it still needs the numeric decision (strings or numbers) and a Todo client run (Auth0); G4.08: the fenced-writer cutover now runs on UW Flow itself (`uwflow_cutover.py`); it stays Partial until the numeric decision fixes what the migrated client is and Todo's client runs. G0.08 needs a dedicated host. G6.08 needs approval of 180 agent trials; G7 waits on G6.
 
 **Verify.** Commit first. `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; every `python3 test/…` line in `.github/workflows/ci.yml` (pilot sources in git-ignored `zig-out/pilots`); `npm --prefix console test`.
 
