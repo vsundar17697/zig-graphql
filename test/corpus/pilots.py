@@ -452,7 +452,7 @@ def main():
             if given.update:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
-            elif not path.exists() or path.read_text() != text:
+            elif not path.exists() or path.read_text() != text.replace(replay.POSTGRES, replay.PINNED_POSTGRES):
                 drift.append(f"{pilot}/{name}")
         if given.update:
             keep = set(artifacts)

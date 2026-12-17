@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16
+    image: ${PG_GQL_PG_IMAGE:-postgres:16}
     environment:
       POSTGRES_USER: pggql
       POSTGRES_PASSWORD: pggql

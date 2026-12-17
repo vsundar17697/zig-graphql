@@ -28,7 +28,9 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "test"))
 from bind import bind  # noqa: E402
 EXPECTED = HERE / "expected.json"
-POSTGRES = "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54"
+# PG_GQL_TEST_POSTGRES names another image, to run the suites against another major version.
+PINNED_POSTGRES = "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54"
+POSTGRES = os.environ.get("PG_GQL_TEST_POSTGRES", PINNED_POSTGRES)
 HASURA = "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168"
 FLAGS = {"HASURA_GRAPHQL_ENABLE_TELEMETRY": "false"}
 
@@ -220,7 +222,8 @@ def main():
         print(f"recorded {len(observed)} cases: {summary}")
         return
     expected = json.loads(EXPECTED.read_text())
-    drift = [f"input {key}" for key in inputs if inputs[key] != expected["inputs"].get(key)]
+    drift = [f"input {key}" for key in inputs if inputs[key] != expected["inputs"].get(key)
+             and not (key == "postgres" and POSTGRES != PINNED_POSTGRES)]  # another image is compared, not refused
     for name in sorted(set(observed) | set(expected["cases"])):
         want, got = expected["cases"].get(name), observed.get(name)
         if want != got:

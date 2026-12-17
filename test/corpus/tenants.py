@@ -23,7 +23,7 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "replay"))
-from replay import FLAGS, HASURA, POSTGRES, docker, http_ok, port, post, wait  # noqa: E402
+from replay import FLAGS, HASURA, PINNED_POSTGRES, POSTGRES, docker, http_ok, port, post, wait  # noqa: E402
 import tenants_stable  # noqa: E402
 
 CORPUS = HERE / "tenants"
@@ -114,7 +114,8 @@ def main():
         return
     frozen = json.loads(expected.read_text())
     drift = [name for name, result in observed["cases"].items() if frozen["cases"].get(name) != result]
-    drift += [part for part in ("rows", "inputs") if frozen[part] != observed[part]]
+    unpin = lambda inputs: {k: v for k, v in inputs.items() if k != "postgres" or POSTGRES == PINNED_POSTGRES}
+    drift += [part for part in ("rows", "inputs") if (unpin(frozen[part]) if part == "inputs" else frozen[part]) != (unpin(observed[part]) if part == "inputs" else observed[part])]
     if drift or set(frozen["cases"]) != set(observed["cases"]):
         sys.exit(f"tenant corpus drifted: {', '.join(drift) or 'case list'}")
     print(f"tenant corpus passed: {len(observed['cases'])} cases")
