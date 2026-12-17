@@ -256,6 +256,8 @@ def main():
         slow = ANSWERS["/slow"] = threading.Event()
         insert(40)
         replay.wait(lambda: events("quick").count("delivered") == 40, "the quick ones")
+        # The eight workers take their events at their own pace; wait for all of them, then see no ninth.
+        replay.wait(lambda: len(sent("/slow")) >= 8, "the slow receiver's workers")
         assert len(sent("/slow")) == 8 and events("slow").count("delivered") == 0
         slow.set()
         replay.wait(lambda: events("slow").count("delivered") == 40, "the slow ones")
