@@ -33,6 +33,21 @@ pub const BinaryOperator = enum {
     matches,
     matches_any,
     matches_fulltext,
+    st_contains,
+    st_crosses,
+    st_equals,
+    st_intersects,
+    st_overlaps,
+    st_touches,
+    st_within,
+    st_d_within,
+    st_3d_d_within,
+    st_3d_intersects,
+
+    /// v2's operators on `geometry`, and on `geography`, which has two.
+    pub const geometry_operators = [_]BinaryOperator{ .st_contains, .st_crosses, .st_equals, .st_intersects, .st_overlaps, .st_touches, .st_within, .st_d_within, .st_3d_d_within, .st_3d_intersects };
+    pub const geography_operators = [_]BinaryOperator{ .st_intersects, .st_d_within };
+    pub const spatial_operators = geometry_operators;
 
     pub const ltree_operators = [_]BinaryOperator{ .ancestor, .ancestor_any, .descendant, .descendant_any, .matches, .matches_any, .matches_fulltext };
 
@@ -60,6 +75,8 @@ pub const ComparisonTarget = struct {
     name: []const u8,
     /// Compare a `jsonb` column as its text, as v2's `_cast`.
     as_text: bool = false,
+    /// Compare a `geometry` as a `geography`, or the reverse, as v2's `_cast`.
+    cast_to: []const u8 = "",
     path: []const []const u8 = &.{},
 };
 

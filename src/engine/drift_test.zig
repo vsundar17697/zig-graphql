@@ -59,7 +59,7 @@ test "changes outside a grant leave the role's schema unchanged" {
             .{ .table_name = "todo", .column_name = "internal_note", .pg_type = "text", .nullable = true },
             .{ .table_name = "secret", .column_name = "todo_id", .pg_type = "integer", .nullable = false },
             // Untracked, so even a type the engine cannot read is ignored.
-            .{ .table_name = "secret", .column_name = "shape", .pg_type = "geometry", .nullable = true },
+            .{ .table_name = "secret", .column_name = "shape", .pg_type = "raster", .nullable = true },
         },
     });
     rows.foreign_keys = try std.mem.concat(arena, schema.ForeignKeyRow, &.{ base.foreign_keys, &.{
@@ -143,7 +143,7 @@ test "a catalog that no longer matches the project stops the start" {
     try std.testing.expectError(error.UnknownTrackedTable, sdl(arena, rows, project));
     // A tracked table gained a type the engine cannot read.
     rows = base;
-    rows.columns = try std.mem.concat(arena, schema.ColumnRow, &.{ base.columns, &.{.{ .table_name = "todo", .column_name = "shape", .pg_type = "geometry", .nullable = true }} });
+    rows.columns = try std.mem.concat(arena, schema.ColumnRow, &.{ base.columns, &.{.{ .table_name = "todo", .column_name = "shape", .pg_type = "raster", .nullable = true }} });
     try std.testing.expectError(error.UnknownPgType, sdl(arena, rows, project));
     // There is no wildcard: `*` is a column that does not exist.
     const wildcard = try std.mem.replaceOwned(u8, arena, project, "\"columns\":[\"id\"],\"relationships\"", "\"columns\":[\"*\"],\"relationships\"");

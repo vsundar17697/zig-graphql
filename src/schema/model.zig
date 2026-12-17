@@ -32,6 +32,11 @@ pub fn isTextScalar(name: []const u8) bool {
     return among(name, &.{ "String", "bpchar", "citext" });
 }
 
+/// `geometry` and `geography`, which travel as GeoJSON.
+pub fn isGeoScalar(name: []const u8) bool {
+    return among(name, &.{ "geometry", "geography" });
+}
+
 pub fn isJsonScalar(name: []const u8) bool {
     return among(name, &.{ "json", "jsonb" });
 }
@@ -47,7 +52,7 @@ pub const builtin_scalars = [_][]const u8{
     "int4range",      "int8range",      "numrange",      "daterange",      "tsrange",      "tstzrange",
     "int4multirange", "int8multirange", "nummultirange", "datemultirange", "tsmultirange", "tstzmultirange",
     "tsvector",       "tsquery",        "point",         "ltree",          "lquery",       "ltxtquery",
-    "hstore",
+    "hstore",          "geometry",       "geography",
 };
 
 pub fn isEnumScalar(name: []const u8) bool {

@@ -281,6 +281,10 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
         &ndc_ir.BinaryOperator.jsonb_operators
     else if (std.mem.eql(u8, scalar_name, "ltree"))
         &ndc_ir.BinaryOperator.ltree_operators
+    else if (std.mem.eql(u8, scalar_name, "geometry"))
+        &ndc_ir.BinaryOperator.geometry_operators
+    else if (std.mem.eql(u8, scalar_name, "geography"))
+        &ndc_ir.BinaryOperator.geography_operators
     else
         &.{};
     // Enum values have no order that a client may rely on.
@@ -294,7 +298,7 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
         });
         return ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = equality } });
     };
-    const casts = std.mem.eql(u8, scalar_name, "jsonb");
+    const casts = std.mem.eql(u8, scalar_name, "jsonb") or schema.isGeoScalar(scalar_name);
     const fields = try allocator.alloc(InputField, 9 + extra_operators.len + @intFromBool(casts));
     fields[0] = .{ .name = "_eq", .type = scalar_ref };
     fields[1] = .{ .name = "_neq", .type = scalar_ref };
@@ -312,9 +316,22 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
             .ancestor_any, .descendant_any => list_ref,
             .matches => try operandScalar(allocator, ts, "lquery"),
             .matches_fulltext => try operandScalar(allocator, ts, "ltxtquery"),
+            .st_d_within, .st_3d_d_within => try distanceInput(allocator, ts, scalar_name),
             else => scalar_ref,
         };
         field.* = .{ .name = try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), .type = operand };
+    }
+    if (casts and schema.isGeoScalar(scalar_name)) {
+        // One into the other, as v2's `_cast` on a spatial column.
+        const other: []const u8 = if (std.mem.eql(u8, scalar_name, "geometry")) "geography" else "geometry";
+        const cast_name = try concatName(allocator, "{s}_cast_exp", .{scalar_name});
+        fields[fields.len - 1] = .{ .name = "_cast", .type = named(cast_name) };
+        try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
+        _ = try operandScalar(allocator, ts, other);
+        const other_exp = try concatName(allocator, "{s}_comparison_exp", .{other});
+        if (!ts.types.contains(other_exp)) try ensureComparisonExpType(allocator, ts, other);
+        try ts.register(allocator, cast_name, .{ .input_object = .{ .name = cast_name, .fields = try allocator.dupe(InputField, &.{.{ .name = other, .type = named(other_exp) }}) } });
+        return;
     }
     if (casts) {
         try ensureComparisonExpType(allocator, ts, "String");
@@ -322,6 +339,22 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
         fields[fields.len - 1] = .{ .name = "_cast", .type = named("jsonb_cast_exp") };
     }
     try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
+}
+
+/// What `_st_d_within` takes: a distance and the value it is from, and for a
+/// `geography` whether to measure on the spheroid.
+fn distanceInput(allocator: std.mem.Allocator, ts: *TypeSystem, scalar_name: []const u8) Error!TypeRef {
+    const geography = std.mem.eql(u8, scalar_name, "geography");
+    const name: []const u8 = if (geography) "st_d_within_geography_input" else "st_d_within_input";
+    if (!ts.types.contains(name)) {
+        const spheroid: []const InputField = &.{.{ .name = "use_spheroid", .type = named("Boolean"), .default_value = "true" }};
+        const fields = try allocator.alloc(InputField, 2 + @as(usize, @intFromBool(geography)));
+        fields[0] = .{ .name = "distance", .type = try nonNull(allocator, named("Float")) };
+        fields[1] = .{ .name = "from", .type = try nonNull(allocator, try operandScalar(allocator, ts, scalar_name)) };
+        if (geography) fields[2] = spheroid[0];
+        try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = fields } });
+    }
+    return named(name);
 }
 
 fn operandScalar(allocator: std.mem.Allocator, ts: *TypeSystem, name: []const u8) Error!TypeRef {

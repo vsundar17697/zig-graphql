@@ -80,6 +80,7 @@ fn writeColumnRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator
         try writeIdent(buf, allocator, col.column);
     }
     if (col.as_text) try buf.appendSlice(allocator, "::pg_catalog.text");
+    if (col.as_type.len != 0) try buf.print(allocator, "::{s}", .{col.as_type});
 }
 
 fn pushParam(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Value) Error!usize {
@@ -88,6 +89,11 @@ fn pushParam(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Value) Err
 }
 
 fn writePlaceholder(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Value) Error!void {
+    if (value == .geo) {
+        const n = try pushParam(bufs, allocator, value.geo.inner.*);
+        try bufs.sql.print(allocator, "ST_GeomFromGeoJSON(${d}::pg_catalog.text){s}", .{ n, if (value.geo.geography) "::geography" else "" });
+        return;
+    }
     const n = try pushParam(bufs, allocator, value);
     try bufs.sql.print(allocator, "${d}", .{n});
 }
@@ -127,11 +133,29 @@ fn binaryOpText(op: ast.BinaryOp) []const u8 {
         .matches => "~",
         .matches_any => "?",
         .matches_fulltext => "@",
+        // Rendered as calls, not infix.
+        .st_contains => "ST_Contains",
+        .st_crosses => "ST_Crosses",
+        .st_equals => "ST_Equals",
+        .st_intersects => "ST_Intersects",
+        .st_overlaps => "ST_Overlaps",
+        .st_touches => "ST_Touches",
+        .st_within => "ST_Within",
+        .st_d_within => "ST_DWithin",
+        .st_3d_d_within => "ST_3DDWithin",
+        .st_3d_intersects => "ST_3DIntersects",
     };
 }
 
 fn renderBinaryRhs(bufs: *Buffers, allocator: std.mem.Allocator, rhs: ast.BinaryRhs) Error!void {
     switch (rhs) {
+        .arguments => |values| for (values) |value| {
+            try bufs.sql.appendSlice(allocator, ", ");
+            try writePlaceholder(bufs, allocator, value);
+            // A distance is a float and `use_spheroid` a boolean, and the parameter has no type of its own.
+            if (value == .float) try bufs.sql.appendSlice(allocator, "::float8");
+            if (value == .boolean) try bufs.sql.appendSlice(allocator, "::boolean");
+        },
         .text_array => |values| {
             try bufs.sql.appendSlice(allocator, "ARRAY[");
             for (values, 0..) |value, i| {
@@ -162,6 +186,13 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
                 try bufs.sql.appendSlice(allocator, ", ");
                 try renderBinaryRhs(bufs, allocator, b.rhs);
                 return bufs.sql.appendSlice(allocator, "::pg_catalog.jsonpath)");
+            }
+            if (b.rhs == .arguments) {
+                try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
+                try bufs.sql.append(allocator, '(');
+                try writeColumnRef(&bufs.sql, allocator, b.column);
+                try renderBinaryRhs(bufs, allocator, b.rhs);
+                return bufs.sql.append(allocator, ')');
             }
             try writeColumnRef(&bufs.sql, allocator, b.column);
             try bufs.sql.appendSlice(allocator, " ");
@@ -270,7 +301,10 @@ fn writeColumnValue(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.Colu
 fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.SelectItem) Error!void {
     switch (item) {
         .column => |c| {
+            // As v2 reads it: 15 decimal digits, and the CRS.
+            if (c.geojson) try bufs.sql.appendSlice(allocator, "ST_AsGeoJSON(");
             try writeColumnValue(bufs, allocator, c);
+            if (c.geojson) try bufs.sql.appendSlice(allocator, ", 15, 4)::json");
             if (c.stringify) try bufs.sql.appendSlice(allocator, if (c.array) "::text[]" else "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
@@ -896,7 +930,9 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
         try bufs.sql.appendSlice(allocator, ", 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\".*)), '[]'::json) FROM (SELECT ");
         for (columns, 0..) |c, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
+            if (c.geojson) try bufs.sql.appendSlice(allocator, "ST_AsGeoJSON(");
             try writeColumnValue(&bufs, allocator, c);
+            if (c.geojson) try bufs.sql.appendSlice(allocator, ", 15, 4)::json");
             if (c.stringify) try bufs.sql.appendSlice(allocator, if (c.array) "::text[]" else "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
