@@ -7,7 +7,7 @@ revision.
 One contract: no compatibility switches, no legacy routes. How to build on it is
 in [applications.md](applications.md); how to move from Hasura v2, and every
 stated difference, in [importing.md](importing.md). PostgreSQL 16 is the version
-tested.
+tested for each change; 18 and 19 passed every suite before the PostGIS merge.
 
 ## Out of scope
 

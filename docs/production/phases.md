@@ -84,7 +84,7 @@ Ship REST and GraphQL on one PostgreSQL engine.
 | G3.03 | Verified | Schema generation · A3 | Match tables, views, enums, naming, manual relationships and composite keys. | Read-only views, schema collisions, nullable joins. |
 | G3.04 | Verified | Query compiler · A4 | Match nested filters, ordering, distinct, search and aggregate results. DB calls independent of parent count. | Ties, empty aggregates, restricted targets, null ordering. |
 | G3.05 | Verified | Mutation compiler · A5 | Match nested inserts, upserts, update-many, JSONB operators, deletes and returning. Compare final DB state. | Split insert/update checks, zero matches, default omission, last-root failure. |
-| G3.06 | Partial | Scalar registry · A6 | Round-trip numeric, bigint, UUID, JSONB, arrays, enum, network, range, time and extension types. | DST, overflow, JS precision, null elements, missing PostGIS. |
+| G3.06 | Verified | Scalar registry · A6 | Round-trip numeric, bigint, UUID, JSONB, arrays, enum, network, range, time and extension types. | DST, overflow, JS precision, null elements, missing PostGIS. |
 | G3.07 | Verified | Database logic · A7 | Run UW Flow search, tracked functions, computed fields, native queries and logical models with grants. | Volatile functions, named arguments, validation timeout, changed output type. |
 | G3.08 | Verified | Authentication · B1 | Verify JWT/JWK, webhook, anonymous and rotating admin identities across supported transports. | Unknown key, wrong audience, expired token, conflicting headers. |
 | G3.09 | Verified | Role permissions · B2 | Independent grants, presets, inherited roles and row checks match across two tenants with least-privilege DB access. | Write-only role, masked columns, nested exists, RLS, upsert conflicts. |

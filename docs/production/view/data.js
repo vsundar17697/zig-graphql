@@ -1197,7 +1197,7 @@ const project = {
     },
     {
      "id": "G3.06",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Scalar registry · A6",
      "test": "Round-trip numeric, bigint, UUID, JSONB, arrays, enum, network, range, time and extension types.",
      "edge": "DST, overflow, JS precision, null elements, missing PostGIS."
@@ -3006,6 +3006,14 @@ const project = {
    "lesson": "Partial still: the sort of the explore table is not run, and the rating columns still answer strings (the generator types them `any`). Todo's Next.js client has no generator; its documents run in `todo_migration.py`.",
    "link": "../../test/corpus/uwflow_client.py",
    "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G3.06: PostGIS `geometry` and `geography` are read as GeoJSON (15 digits, CRS), written and compared through `ST_GeomFromGeoJSON`, and filtered by v2's ten `_st_*` operators (geography: two), with `_cast` between them. `spatial_compare.py` runs v2 and pg-gql on PostGIS 3.4: 27 cases answer alike, 7 are refused alike (a string, a number, malformed GeoJSON, `_neq`, a missing distance, a failed check); v2 fails `_in` where this answers. The suites also pass on a PostgreSQL 18 and 19 image beside 16 (PG_GQL_TEST_POSTGRES), and the same 67 on the merged build.",
+   "lesson": "`raster` is refused, as stated. Spatial is not tried under a role-filtered insert or array columns (refused). The 18 and 19 runs preceded the spatial merge.",
+   "link": "../../test/types/spatial_compare.py",
+   "id": "G3.06"
   }
  ],
  "reference": [
