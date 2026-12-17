@@ -221,3 +221,5 @@
 | Evidence | G3.14: the 24-hour soak passed (release build of 150d1b2, 16 Dec 02:01 to 17 Dec 02:09 IST): every drill, then 8,625,295 requests at 100 req/s, all 200, no growth in memory or descriptors (`zig-out/soak/report.json`, `passed: true`). | Not Verified: no incident owner is named, and the server has changed in 18 commits since that build, so a soak of the current build follows. | performance.md | G3.14 |
 
 | Decision | G3.14: the user named platform on-call as incident owner. | G3.14 stays Partial until the soak of the current build passes (`zig-out/soak-current`). | performance.md | G3.14 |
+
+| Finding | PostgreSQL 19 went GA on 19 Nov 2026 (supported: 19, 18, 17, 16, 15). The standard tests only 16. | Open: run the suites against 18 and 19 once the soak ends; pulling `postgres:19` needs approval (18.2 is already local). | docs/standard.md | A6, C8 |
