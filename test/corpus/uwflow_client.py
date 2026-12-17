@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import tempfile
 
@@ -176,6 +177,31 @@ def main():
             (ROOT / "zig-out/uwflow-codegen.diff").write_text("\n".join(changes) + "\n")
             print(f"{len(changes)} changed lines, in zig-out/uwflow-codegen.diff")
             raise SystemExit(1)
+
+        # The explore table, run on what pg-gql answers. Unchanged, it sorts the rating columns
+        # backwards (numeric answers as a string: the recorded difference); with the one
+        # change `pg-gql convert` names, it sorts as it does on v2's numbers.
+        explore = next(d["text"] for n, d in documents.items() if "course_search_index" in d["text"] and "prof_search_index" in d["text"])
+        answered = ask(explore, None, None, admin=True)["body"]
+        assert "errors" not in answered and answered["data"]["course_search_index"], answered
+        answer = write("explore-answer.json", answered)
+        probe = client / "src/pages/explorePage/__tests__"
+        test = probe / "SearchResults.pggql.test.tsx"
+        patch = ROOT / "test/corpus/pilots/uwflow-client/numeric-ratings.patch"
+        scope.callback(shutil.rmtree, probe, True)
+        probe.mkdir(exist_ok=True)
+        shutil.copy(patch.parent / "SearchResults.test.tsx", test)
+
+        def jest():
+            return subprocess.run(["bun", "scripts/test.js", "--env=jsdom", "--watchAll=false", str(test)], cwd=client, capture_output=True, text=True,
+                                  timeout=600, env=dict(clean, PATH=os.environ["PATH"], HOME=os.environ["HOME"], CI="true", PG_GQL_EXPLORE_ANSWER=str(answer)))
+        before = jest()
+        assert before.returncode != 0 and "sorts courses by" in before.stderr + before.stdout, "unchanged, the table is expected to sort backwards:\n" + (before.stdout + before.stderr)[-2500:]
+        subprocess.run(["git", "-C", str(repository), "apply", str(patch)], check=True)
+        scope.callback(subprocess.run, ["git", "-C", str(repository), "apply", "-R", str(patch)], check=True)
+        after = jest()
+        assert after.returncode == 0, (after.stdout + after.stderr)[-3000:]
+        print("UW Flow explore table: backwards on strings, in order with the rating columns converted to numbers")
         print(f"UW Flow client passed: every document validated and {len(saved.splitlines())} generated lines equal v2's")
 
 

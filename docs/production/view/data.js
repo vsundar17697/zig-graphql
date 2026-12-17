@@ -3030,6 +3030,14 @@ const project = {
    "lesson": "The job also runs the other Hasura-v2 suites; all pass (run 50174601704).",
    "link": "../../.github/workflows/ci.yml",
    "id": "G0.05"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G4.06: UW Flow's own `SearchResults` component, rendered in its jest setup with what pg-gql answered to its `exploreAll` document, sorts `easy`, `useful` and `liked` backwards while they are strings (the recorded difference, now shown on the real component, not a copy) and in order once those columns are read as numbers (`numeric-ratings.patch`, the change `pg-gql convert` names); the pilot tree is left as it was (`uwflow_client.py`, in CI).",
+   "lesson": "Partial still: Todo's client needs Auth0 and cannot run here; reviews and upgrades are served and compared but no client of theirs is run; the profs tab and the three prof columns share the patch but are not asserted. The decision (strings, as the standard says, or numbers as v2) is the user's; this is the client change if strings stay.",
+   "link": "../../test/corpus/uwflow_client.py",
+   "id": "G4.06"
   }
  ],
  "reference": [
