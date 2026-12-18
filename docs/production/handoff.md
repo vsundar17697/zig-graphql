@@ -6,7 +6,7 @@
 
 **Blockers.** G0.08 needs a dedicated host. G6.08 fails one target after two runs (below): a decision on the token claim is needed.
 
-**Next action.** G6.08: run 2 (`evidence/agent-trials-run2.jsonl`): completion native 95.6%, control 94.4%, no elevated access, but median tokens 2.4× the control (target: half). Run 1 was 3.2×. The claim is unsupported; no threshold changed, no further spend without approval. G4.06/G4.08: Partial; the numeric decision (strings or numbers) and a Todo client run (Auth0) remain. G7 waits on G6.
+**Next action.** G6.08: run 2 (`evidence/agent-trials-run2.jsonl`): completion native 95.6%, control 94.4%, no elevated access, but median tokens 2.4× the control (target: half). Run 1 was 3.2×. The claim is unsupported; no threshold changed, no further spend without approval. G4.06/G4.08: numeric answers settled as strings (client change tested); Todo's browser run needs an Auth0 tenant from you, and its subscriptions are out of scope. G7 waits on G6.
 
 **Verify.** Commit first. `docker compose -p pggql-verify up -d --wait && ./scripts/verify-clean.sh`; every `python3 test/…` line in `.github/workflows/ci.yml` (pilot sources in git-ignored `zig-out/pilots`); `npm --prefix console test`.
 
