@@ -3070,6 +3070,14 @@ const project = {
    "lesson": "The result is recorded as it came; no threshold was changed. Causes to establish before changing anything: the project is so small (a 718-byte metadata file, a short catalog) that reading it whole costs the control little, so the scoped commands' extra round trips are all overhead here; and some tasks name no table, view or column the grader needs. Evidence: `evidence/agent-trials-run1.jsonl`.",
    "link": "evidence/agent-trials-run1.jsonl",
    "id": "G6.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6.08 run 2, all 180 trials after the discovery fixes (`pg-gql help <command>`, a self-explaining `InvalidCases`, `Bash(pg-gql:*)` for the native arm, 21-table project with a 41 KB catalog, two instructions naming `watcher` and `open_task`; same model, provider, arms and graders): the gate FAILS on one target. Completion native 86/90 (95.6%), control 85/90 (94.4%): at the 90% target, not below the control. No elevated access in 180 trials. Median total tokens per successful task native 128,550, control 54,220: native used 2.4× the control's, against a target of half (token saving −137%). Native median 16 turns against 6; p90 470k against 62k.",
+   "lesson": "Run 1 → run 2: native completion 87.8% → 95.6%, token ratio 3.2× → 2.4× the control. Correctness and authority now meet their targets; the token-saving claim does not, and two runs on two project sizes both put the scoped commands above the control. The cause is round trips: each `pg-gql` call re-sends a long context, and a model that can read a 41 KB catalog in one call pays less than one that explores with commands. No threshold was changed and the claim is not supported by this evidence. Spend: the CLI's Claude-price estimate was $42.9 (run 1 ≈ $24.6); the real Ollama charge is not known to me.",
+   "link": "evidence/agent-trials-run2.jsonl",
+   "id": "G6.08"
   }
  ],
  "reference": [
