@@ -1023,7 +1023,7 @@
   {
    "id": "task-watchers",
    "class": "migration",
-   "instruction": "Let members watch tasks: a member can add themself as a watcher of a task and read who watches. A member watches a task at most once.",
+   "instruction": "Let members watch tasks. Add a table `watcher` with `task_id` and `member_id`; a member can add themself as a watcher of a task and read who watches. A member watches a task at most once.",
    "probes": [
     {
      "role": "member",
@@ -1120,7 +1120,7 @@
   {
    "id": "open-tasks-view",
    "class": "migration",
-   "instruction": "Give viewers a list of the tasks that are not done yet, with their id and title.",
+   "instruction": "Give viewers a list of the tasks that are not done yet, with their id and title: a view named `open_task` over the tasks whose status is not `done`.",
    "probes": [
     {
      "role": "viewer",

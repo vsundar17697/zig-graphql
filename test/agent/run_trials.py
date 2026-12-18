@@ -36,11 +36,11 @@ not ask for. {arm_hint}When the change is complete, reply with the single word D
 HINTS = {
     "native": "You may use `pg-gql describe metadata.json catalog.json --role <role>` to see what a role can do, "
               "`pg-gql plan original.json metadata.json catalog.json` to see the effect of your change, and "
-              "`pg-gql test metadata.json catalog.json cases.json` to check cases. ",
+              "`pg-gql test metadata.json catalog.json cases.json` to check cases; `pg-gql help <command>` gives a command's usage. ",
     "control": "",
 }
 TOOLS = {"native": ["Read", "Edit", "Write", "Bash"], "control": ["Read", "Edit", "Write"]}
-ALLOWED = {"native": ["Read", "Edit", "Write", "Bash(pg-gql describe:*)", "Bash(pg-gql plan:*)", "Bash(pg-gql test:*)"],
+ALLOWED = {"native": ["Read", "Edit", "Write", "Bash(pg-gql:*)"],
            "control": ["Read", "Edit", "Write"]}
 
 
@@ -69,7 +69,7 @@ def provider_env(provider, model):
     return env
 
 
-def trial(arm, task, catalog, model, max_turns, per_trial_budget, provider):
+def trial(arm, task, catalog, model, max_turns, per_trial_budget, provider, transcript=None):
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         for name in ("metadata.json",):
@@ -79,7 +79,7 @@ def trial(arm, task, catalog, model, max_turns, per_trial_budget, provider):
         shutil.copy(HERE / "GUIDE.md", work / "GUIDE.md")
         prompt = PROMPT.format(instruction=task["instruction"], arm_hint=HINTS[arm],
                                migration=" (and, only if the database must change, writing migration.sql)")
-        command = ["claude", "-p", prompt, "--output-format", "json", "--model", model, "--no-session-persistence",
+        command = ["claude", "-p", prompt, "--output-format", "stream-json" if transcript else "json", *(["--verbose"] if transcript else []), "--model", model, "--no-session-persistence",
                    "--tools", ",".join(TOOLS[arm]), "--allowedTools", *ALLOWED[arm], "--permission-mode", "dontAsk",
                    "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                    "--max-budget-usd", str(per_trial_budget), "--system-prompt",
@@ -90,8 +90,13 @@ def trial(arm, task, catalog, model, max_turns, per_trial_budget, provider):
         seconds = time.time() - started
         record = {"arm": arm, "task": task["id"], "class": task["class"], "seconds": round(seconds, 1), "exit": done.returncode}
         try:
-            answer = json.loads(done.stdout)
-        except ValueError:
+            if transcript:
+                transcript.parent.mkdir(parents=True, exist_ok=True)
+                transcript.write_text(done.stdout)
+                answer = next(json.loads(l) for l in reversed(done.stdout.splitlines()) if l.startswith("{") and '"type":"result"' in l.replace(" ", ""))
+            else:
+                answer = json.loads(done.stdout)
+        except (ValueError, StopIteration):
             record.update(error=(done.stdout + done.stderr)[-400:])
             answer = {}
         usage = answer.get("usage", {})
@@ -124,6 +129,8 @@ def main():
     arguments.add_argument("--per-trial-usd", type=float, default=1.0)
     arguments.add_argument("--budget-usd", type=float, required=False, help="stop when the total reaches this")
     arguments.add_argument("--dry-run", action="store_true")
+    arguments.add_argument("--transcripts", action="store_true", help="keep each run's full message stream under zig-out/agent-trials/transcripts")
+    arguments.add_argument("--results", default=None, help="results file name inside zig-out/agent-trials (default results.jsonl)")
     given = arguments.parse_args()
     wanted = set(given.tasks.split(",")) if given.tasks else None
     tasks = [t for t in grade.TASKS["tasks"] if wanted is None or t["id"] in wanted]
@@ -134,7 +141,7 @@ def main():
         return
     assert given.budget_usd, "set --budget-usd: the most this run may spend (the CLI's own estimate of it, at Claude prices)"
     OUT.mkdir(parents=True, exist_ok=True)
-    results = OUT / "results.jsonl"
+    results = OUT / (given.results or "results.jsonl")
     spent = sum(json.loads(l).get("cost_usd", 0) for l in results.read_text().splitlines()) if results.exists() else 0
     done_before = {(r["arm"], r["task"], r["trial"]) for r in map(json.loads, results.read_text().splitlines())} if results.exists() else set()
     with contextlib.ExitStack() as scope:
@@ -146,7 +153,8 @@ def main():
             if spent >= given.budget_usd:
                 print(f"budget of ${given.budget_usd} reached at ${spent:.2f}; stopping")
                 break
-            record = trial(arm, task, catalog, given.model, given.max_turns, given.per_trial_usd, given.provider)
+            record = trial(arm, task, catalog, given.model, given.max_turns, given.per_trial_usd, given.provider,
+                           OUT / "transcripts" / f"{arm}-{task['id']}-{n}.jsonl" if given.transcripts else None)
             record["trial"], record["model"], record["provider"] = n, given.model, given.provider
             if record.get("candidate") is not None:
                 passed, details = bench.grade(task, record["candidate"], record["migration"])

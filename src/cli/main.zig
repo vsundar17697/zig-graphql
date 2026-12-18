@@ -89,6 +89,35 @@ const usage =
     \\       pg-gql request <url> <path> [--role r] [--session json]
 ;
 
+/// The usage lines of one command, and what its arguments hold.
+fn helpFor(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, usage, '\n');
+    const prefix = try std.fmt.allocPrint(arena, "pg-gql {s} ", .{command});
+    const alternative = try std.fmt.allocPrint(arena, "pg-gql {s}|", .{command});
+    while (lines.next()) |line| {
+        var trimmed = std.mem.trimStart(u8, line, " ");
+        if (std.mem.startsWith(u8, trimmed, "usage: ")) trimmed = trimmed["usage: ".len..];
+        if (std.mem.startsWith(u8, trimmed, prefix) or std.mem.startsWith(u8, trimmed, alternative) or
+            std.mem.indexOf(u8, trimmed, try std.fmt.allocPrint(arena, "|{s} ", .{command})) != null)
+        {
+            try out.appendSlice(arena, trimmed);
+            try out.append(arena, '\n');
+        }
+    }
+    if (out.items.len == 0) return usage;
+    const detail: []const u8 = if (std.mem.eql(u8, command, "test"))
+        "cases.json is a list: [{\"name\": \"...\", \"role\": \"viewer\", \"session\": {\"x-hasura-user-id\": \"3\"}, \"query\": \"{ member { id } }\", \"expect\": \"allowed\" | \"denied\"}]. Each case is planned, not run. Exit 0: every case as expected; 2: one was not, or the list is empty."
+    else if (std.mem.eql(u8, command, "describe"))
+        "Lists the root fields a role can use, with their arguments, and a revision for the metadata. --role names the role (without it, the whole project); --limit and --after page the answer."
+    else if (std.mem.eql(u8, command, "plan"))
+        "Compares two metadata files over one catalog: which roles gain or lose which fields, routes and policies, and whether the change breaks an existing client."
+    else
+        "";
+    try out.appendSlice(arena, detail);
+    return out.items;
+}
+
 const Cli = struct {
     arena: std.mem.Allocator,
     io: std.Io,
@@ -265,9 +294,23 @@ const Cli = struct {
             try self.print(try project.plan(self.arena, try self.compile(args[0], rows), try self.compile(args[1], rows)));
             return 0;
         }
+        if (eql(u8, command, "help")) {
+            try self.out.writeAll(if (args.len == 1) try helpFor(self.arena, args[0]) else usage);
+            try self.out.writeByte('\n');
+            return 0;
+        }
         if (eql(u8, command, "test") and args.len == 3) {
             const compiled = try self.compile(args[0], try self.catalog(args[1]));
-            const cases = try std.json.parseFromSliceLeaky([]const project.Case, self.arena, try self.read(args[2]), .{ .allocate = .alloc_always });
+            const cases = std.json.parseFromSliceLeaky([]const project.Case, self.arena, try self.read(args[2]), .{ .allocate = .alloc_always }) catch |err| {
+                // The file is a list of cases; say what one looks like instead of only that it is wrong.
+                try self.print(.{
+                    .@"error" = "InvalidCases",
+                    .cause = @errorName(err),
+                    .expected = "a JSON list of cases",
+                    .case = .{ .name = "viewer cannot list members", .role = "viewer", .session = .{ .@"x-hasura-user-id" = "3" }, .query = "{ member { id } }", .expect = "allowed | denied" },
+                });
+                return 1;
+            };
             const outcomes = try project.check(self.arena, compiled, cases);
             var failed: usize = 0;
             for (outcomes) |outcome| failed += @intFromBool(!outcome.passed);
@@ -529,6 +572,15 @@ pub fn main(init: std.process.Init) !u8 {
     var index: usize = 2;
     while (index < arguments.len) : (index += 1) {
         const argument: []const u8 = arguments[index];
+        if (std.mem.eql(u8, argument, "--help")) {
+            // `pg-gql <command> --help` is `pg-gql help <command>`.
+            var shown: [4096]u8 = undefined;
+            var writer = std.Io.File.stdout().writerStreaming(init.io, &shown);
+            try writer.interface.writeAll(if (arguments.len > 1 and !std.mem.eql(u8, arguments[1], "--help")) try helpFor(a, arguments[1]) else usage);
+            try writer.interface.writeByte('\n');
+            try writer.interface.flush();
+            return 0;
+        }
         if (std.mem.startsWith(u8, argument, "--")) {
             if (std.mem.eql(u8, argument, "--reset") or std.mem.eql(u8, argument, "--allow-breaking")) {
                 try options.put(a, argument[2..], "");

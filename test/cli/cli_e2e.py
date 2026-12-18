@@ -115,6 +115,16 @@ def main():
         assert [case["name"] for case in report["cases"] if not case["passed"]] == ["reads done"], report
         cli("test", second, catalog, write("none.json", []), expect=2)
 
+        # A caller who gets the cases wrong is told what a case is, and each command can be asked for its own usage.
+        refused = cli("test", second, catalog, write("wrong.json", {}), expect=1)
+        assert refused["error"] == "InvalidCases" and refused["case"]["expect"] == "allowed | denied" and refused["cause"], refused
+        for command, mentions in (("test", "cases.json is a list"), ("describe", "--role"), ("plan", "candidate")):
+            done = subprocess.run([str(ROOT / "zig-out/bin/pg-gql"), command, "--help"], capture_output=True, text=True, timeout=30)
+            lines = done.stdout.splitlines()
+            assert done.returncode == 0 and lines[0].startswith(f"pg-gql {command} ") and mentions in done.stdout and len(lines) < 6, (command, done)
+            assert subprocess.run([str(ROOT / "zig-out/bin/pg-gql"), "help", command], capture_output=True, text=True,
+                                  timeout=30).stdout == done.stdout
+
         # apply, export and revert by revision.
         start = cli("status", url)
         assert start["drift"] == "none" and start["revision"] == cli("bundle", first, catalog)["bundle"], start
