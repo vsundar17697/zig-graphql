@@ -1,0 +1,41 @@
+diff --git a/frontend/src/pages/explorePage/SearchResults.tsx b/frontend/src/pages/explorePage/SearchResults.tsx
+index 9588a12..4c4c21c 100755
+--- a/frontend/src/pages/explorePage/SearchResults.tsx
++++ b/frontend/src/pages/explorePage/SearchResults.tsx
+@@ -47,6 +47,10 @@ const formatSortBy = (sortBy: TableSortBy[]): string => {
+   return desc ? `-${id}` : id;
+ };
+ 
++// pg-gql answers `numeric` as a string, keeping its precision; the table sorts numbers.
++const rating = (value: unknown): number | null =>
++  value === null || value === undefined ? null : Number(value);
++
+ type SortValue = string | number | null;
+ type SortValueGetter = (row: any) => SortValue;
+ 
+@@ -157,9 +161,9 @@ const SearchResults = ({
+         otherCodes: codes.filter((other) => other !== code),
+         name: result.name ?? '',
+         ratings: result.ratings,
+-        liked: result.liked,
+-        easy: result.easy,
+-        useful: result.useful,
++        liked: rating(result.liked),
++        easy: rating(result.easy),
++        useful: rating(result.useful),
+         terms: result.terms ?? [],
+         terms_with_seats: result.terms_with_seats ?? [],
+         has_prereqs: result.has_prereqs ? result.has_prereqs?.valueOf() : false,
+@@ -175,9 +179,9 @@ const SearchResults = ({
+         id: result.prof_id ?? 0,
+         code_name,
+         ratings: result.ratings,
+-        liked: result.liked,
+-        clear: result.clear,
+-        engaging: result.engaging,
++        liked: rating(result.liked),
++        clear: rating(result.clear),
++        engaging: rating(result.engaging),
+         courses: new Set<string>(result.course_codes),
+       })),
+     );

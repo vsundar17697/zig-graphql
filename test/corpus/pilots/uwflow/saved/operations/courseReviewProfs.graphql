@@ -1,0 +1,36 @@
+# frontend/src/graphql/queries/course/CourseReview.tsx
+query courseReviewProfs($courseIds: [Int!]) {
+    allProfs: prof(order_by: { name: asc }) {
+      ...ProfInfo
+    }
+    reviewProfs: review(
+      where: {
+        course_id: { _in: $courseIds }
+        prof_id: { _is_null: false }
+        prof_comment: { _is_null: false }
+      }
+      order_by: [{ course_id: asc }, { prof_id: asc }, { id: desc }]
+      distinct_on: [course_id, prof_id]
+    ) {
+      ...ReviewProfs
+    }
+  }
+
+fragment ProfInfo on prof {
+      id
+      name
+      code
+      aliases {
+        name
+      }
+    }
+
+fragment ReviewProfs on review {
+      id
+      prof {
+        id
+        name
+        code
+      }
+      course_id
+    }

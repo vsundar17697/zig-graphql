@@ -1,0 +1,441 @@
+surface	name	area	origin	families	reference_paths
+cli	hasura	tooling	docs		docs/docs/hasura-cli/commands/hasura.mdx
+cli	hasura actions	tooling	docs		docs/docs/hasura-cli/commands/hasura_actions.mdx
+cli	hasura actions codegen	tooling	docs		docs/docs/hasura-cli/commands/hasura_actions_codegen.mdx
+cli	hasura actions create	tooling	docs		docs/docs/hasura-cli/commands/hasura_actions_create.mdx
+cli	hasura actions use-codegen	tooling	docs		docs/docs/hasura-cli/commands/hasura_actions_use-codegen.mdx
+cli	hasura completion	tooling	docs		docs/docs/hasura-cli/commands/hasura_completion.mdx
+cli	hasura console	tooling	docs		docs/docs/hasura-cli/commands/hasura_console.mdx
+cli	hasura deploy	tooling	docs		docs/docs/hasura-cli/commands/hasura_deploy.mdx
+cli	hasura init	tooling	docs		docs/docs/hasura-cli/commands/hasura_init.mdx
+cli	hasura metadata	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata.mdx
+cli	hasura metadata apply	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_apply.mdx
+cli	hasura metadata clear	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_clear.mdx
+cli	hasura metadata diff	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_diff.mdx
+cli	hasura metadata export	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_export.mdx
+cli	hasura metadata inconsistency	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_inconsistency.mdx
+cli	hasura metadata inconsistency drop	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_inconsistency_drop.mdx
+cli	hasura metadata inconsistency list	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_inconsistency_list.mdx
+cli	hasura metadata inconsistency status	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_inconsistency_status.mdx
+cli	hasura metadata reload	tooling	docs		docs/docs/hasura-cli/commands/hasura_metadata_reload.mdx
+cli	hasura migrate	tooling	docs		docs/docs/hasura-cli/commands/hasura_migrate.mdx
+cli	hasura migrate apply	tooling	docs		docs/docs/hasura-cli/commands/hasura_migrate_apply.mdx
+cli	hasura migrate create	tooling	docs		docs/docs/hasura-cli/commands/hasura_migrate_create.mdx
+cli	hasura migrate delete	tooling	docs		docs/docs/hasura-cli/commands/hasura_migrate_delete.mdx
+cli	hasura migrate squash	tooling	docs		docs/docs/hasura-cli/commands/hasura_migrate_squash.mdx
+cli	hasura migrate status	tooling	docs		docs/docs/hasura-cli/commands/hasura_migrate_status.mdx
+cli	hasura plugins	tooling	docs		docs/docs/hasura-cli/commands/hasura_plugins.mdx
+cli	hasura plugins install	tooling	docs		docs/docs/hasura-cli/commands/hasura_plugins_install.mdx
+cli	hasura plugins list	tooling	docs		docs/docs/hasura-cli/commands/hasura_plugins_list.mdx
+cli	hasura plugins uninstall	tooling	docs		docs/docs/hasura-cli/commands/hasura_plugins_uninstall.mdx
+cli	hasura plugins upgrade	tooling	docs		docs/docs/hasura-cli/commands/hasura_plugins_upgrade.mdx
+cli	hasura scripts	tooling	docs		docs/docs/hasura-cli/commands/hasura_scripts.mdx
+cli	hasura scripts update-project-v2	tooling	docs		docs/docs/hasura-cli/commands/hasura_scripts_update-project-v2.mdx
+cli	hasura scripts update-project-v3	tooling	docs		docs/docs/hasura-cli/commands/hasura_scripts_update-project-v3.mdx
+cli	hasura seed	tooling	docs		docs/docs/hasura-cli/commands/hasura_seed.mdx
+cli	hasura seed apply	tooling	docs		docs/docs/hasura-cli/commands/hasura_seed_apply.mdx
+cli	hasura seed create	tooling	docs		docs/docs/hasura-cli/commands/hasura_seed_create.mdx
+cli	hasura update-cli	tooling	docs		docs/docs/hasura-cli/commands/hasura_update-cli.mdx
+cli	hasura version	tooling	docs		docs/docs/hasura-cli/commands/hasura_version.mdx
+metadata	add_collection_to_allowlist	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	add_host_to_tls_allowlist	policy	both	network	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/network.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	add_inherited_role	policy	both	inherited-roles	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/inherited-roles.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	add_query_to_collection	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	add_remote_schema	extensions	both	remote-schemas	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-schemas.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	add_remote_schema_permissions	extensions	both	remote-schema-permissions	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-schema-permissions.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	bigquery_add_computed_field	excluded-olap	both	computed-field,computedFieldCommands	docs/docs/api-reference/metadata-api/computed-field.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_add_source	excluded-olap	both	source,sourceCommands	docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_array_relationship	excluded-olap	source	relationshipCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_delete_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_insert_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_logical_model_select_permission	excluded-olap	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_object_relationship	excluded-olap	source	relationshipCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_remote_relationship	excluded-olap	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_select_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_create_update_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_delete_remote_relationship	excluded-olap	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_computed_field	excluded-olap	both	computed-field,computedFieldCommands	docs/docs/api-reference/metadata-api/computed-field.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_delete_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_insert_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_logical_model_select_permission	excluded-olap	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_relationship	excluded-olap	source	relationshipCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_select_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_source	excluded-olap	both	source,sourceCommands	docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_drop_update_permission	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_get_logical_model	excluded-olap	source	logicalModelsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_get_native_query	excluded-olap	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_get_source_tables	excluded-olap	source	tableCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_get_table_info	excluded-olap	source	tableCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_rename_relationship	excluded-olap	source	relationshipCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_set_apollo_federation_config	excluded-olap	both	sourceCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_set_permission_comment	excluded-olap	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_set_relationship_comment	excluded-olap	source	relationshipCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_set_table_customization	excluded-olap	both	sourceCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_suggest_relationships	excluded-olap	source	relationshipCommands	server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_track_logical_model	excluded-olap	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_track_native_query	excluded-olap	both	native-queries,nativeQueriesCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/native-queries.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_track_table	excluded-olap	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_track_tables	excluded-olap	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_untrack_logical_model	excluded-olap	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_untrack_native_query	excluded-olap	both	native-queries,nativeQueriesCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/native-queries.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_untrack_table	excluded-olap	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_untrack_tables	excluded-olap	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_update_remote_relationship	excluded-olap	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bigquery_update_source	excluded-olap	both	source,sourceCommands	docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/BigQuery/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	bulk	control	both		docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	bulk_atomic	control	both		docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	bulk_keep_going	control	both		docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	citus_add_source	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_array_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_delete_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_function_permission	backends	source	functionPermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_insert_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_logical_model_select_permission	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_object_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_remote_relationship	backends	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_select_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_create_update_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_delete_remote_relationship	backends	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_delete_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_function_permission	backends	source	functionPermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_insert_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_logical_model_select_permission	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_select_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_source	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_drop_update_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_get_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_get_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_get_source_tables	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_get_table_info	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_rename_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_set_apollo_federation_config	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_set_function_customization	backends	source	functionCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_set_permission_comment	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_set_relationship_comment	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_set_table_customization	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_suggest_relationships	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_test_connection_template	backends	source	connectionTemplateCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_track_function	backends	source	functionCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_track_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_track_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_track_table	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_track_tables	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_untrack_function	backends	source	functionCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_untrack_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_untrack_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_untrack_table	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_untrack_tables	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_update_remote_relationship	backends	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	citus_update_source	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cleanup_event_trigger_logs	events	both	event-triggers	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	clear_metadata	control	both	manage-metadata	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	cockroach_add_source	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_array_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_delete_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_insert_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_logical_model_select_permission	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_object_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_remote_relationship	backends	source	remoteRelationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_select_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_create_update_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_delete_remote_relationship	backends	source	remoteRelationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_delete_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_insert_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_logical_model_select_permission	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_select_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_source	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_drop_update_permission	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_get_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_get_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_get_source_tables	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_get_table_info	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_rename_relationship	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_set_apollo_federation_config	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_set_permission_comment	backends	source	tablePermissionsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_set_relationship_comment	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_set_table_customization	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_set_table_is_enum	backends	source	table-view	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs
+metadata	cockroach_suggest_relationships	backends	source	relationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_test_connection_template	backends	source	connectionTemplateCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_track_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_track_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_track_table	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_track_tables	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_untrack_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_untrack_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_untrack_table	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_untrack_tables	backends	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_update_remote_relationship	backends	source	remoteRelationshipCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	cockroach_update_source	backends	source	sourceCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	concurrent_bulk	control	docs		docs/docs/api-reference/metadata-api/index.mdx
+metadata	create_action	extensions	both	actions	docs/docs/api-reference/metadata-api/actions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	create_action_permission	extensions	both	actions	docs/docs/api-reference/metadata-api/actions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	create_cron_trigger	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	create_query_collection	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	create_remote_schema_remote_relationship	extensions	both	remote-relationships	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	create_rest_endpoint	operations	both	restified-endpoints	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/restified-endpoints.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	create_scheduled_event	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	dc_add_agent	backends	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	dc_delete_agent	backends	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	delete_cron_trigger	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	delete_remote_schema_remote_relationship	extensions	both	remote-relationships	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	delete_scheduled_event	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_action	extensions	both	actions	docs/docs/api-reference/metadata-api/actions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_action_permission	extensions	both	actions	docs/docs/api-reference/metadata-api/actions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_collection_from_allowlist	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_host_from_tls_allowlist	policy	both	network	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/network.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_inconsistent_metadata	control	both	manage-metadata	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_inherited_role	policy	both	inherited-roles	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/inherited-roles.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_query_collection	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_query_from_collection	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_remote_schema_permissions	extensions	both	remote-schema-permissions	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-schema-permissions.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	drop_rest_endpoint	operations	both	restified-endpoints	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/restified-endpoints.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	dump_internal_state	control	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	export_metadata	control	both	manage-metadata	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_catalog_state	control	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_cron_triggers	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_inconsistent_metadata	control	both	manage-metadata	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_scheduled_event_invocations	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_scheduled_events	excluded-scheduler	both	scheduled-triggers	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/scheduled-triggers.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_source_kind_capabilities	backends	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	get_table_info	control	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	introspect_remote_schema	extensions	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	list_source_kinds	backends	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	mssql_add_source	backends	both	source,sourceCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_array_relationship	backends	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_delete_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_event_trigger	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_insert_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_logical_model_select_permission	backends	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_object_relationship	backends	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_remote_relationship	backends	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_select_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_create_update_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_delete_event_trigger	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_delete_remote_relationship	backends	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_delete_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_insert_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_logical_model_select_permission	backends	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_relationship	backends	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_select_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_source	backends	both	source,sourceCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_drop_update_permission	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_event_by_id	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_event_invocation_logs	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_event_logs	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_logical_model	backends	source	logicalModelsCommands	server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_native_query	backends	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_source_tables	backends	both	source,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_stored_procedure	backends	source	storedProceduresCommands	server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_get_table_info	backends	source	tableCommands	server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_invoke_event_trigger	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_redeliver_event	backends	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_rename_relationship	backends	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_set_apollo_federation_config	backends	both	sourceCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_set_permission_comment	backends	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_set_relationship_comment	backends	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_set_table_customization	backends	both	sourceCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_suggest_relationships	backends	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_track_logical_model	backends	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_track_native_query	backends	both	native-queries,nativeQueriesCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/native-queries.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_track_stored_procedure	backends	both	stored-procedures,storedProceduresCommands	docs/docs/api-reference/metadata-api/stored-procedures.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_track_table	backends	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_track_tables	backends	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_untrack_logical_model	backends	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_untrack_native_query	backends	both	native-queries,nativeQueriesCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/native-queries.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_untrack_stored_procedure	backends	both	stored-procedures,storedProceduresCommands	docs/docs/api-reference/metadata-api/stored-procedures.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_untrack_table	backends	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_untrack_tables	backends	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_update_remote_relationship	backends	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	mssql_update_source	backends	both	source,sourceCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/MSSQL/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pause_event_trigger_cleanups	events	both	event-triggers	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	pg_add_computed_field	postgres	both	computed-field,computedFieldCommands	docs/docs/api-reference/metadata-api/computed-field.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_add_source	control	both	source,sourceCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_array_relationship	control	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_delete_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_event_trigger	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_function_permission	postgres	both	custom-functions,functionPermissionsCommands	docs/docs/api-reference/metadata-api/custom-functions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_insert_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_logical_model_select_permission	postgres	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_object_relationship	control	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_remote_relationship	extensions	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_select_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_create_update_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_delete_event_trigger	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_delete_remote_relationship	extensions	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_computed_field	postgres	both	computed-field,computedFieldCommands	docs/docs/api-reference/metadata-api/computed-field.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_delete_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_function_permission	postgres	both	custom-functions,functionPermissionsCommands	docs/docs/api-reference/metadata-api/custom-functions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_insert_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_logical_model_select_permission	postgres	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_relationship	control	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_select_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_source	control	both	source,sourceCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_drop_update_permission	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_event_by_id	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_event_invocation_logs	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_event_logs	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_logical_model	postgres	source	logicalModelsCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_native_query	postgres	source	nativeQueriesCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_source_tables	control	both	source,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_get_table_info	control	source	tableCommands	server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_invoke_event_trigger	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_redeliver_event	events	both	event-triggers,eventTriggerCommands	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_rename_relationship	control	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_set_apollo_federation_config	extensions	both	sourceCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_set_function_customization	postgres	both	custom-functions,functionCommands	docs/docs/api-reference/metadata-api/custom-functions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_set_permission_comment	policy	both	permission,tablePermissionsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/permission.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_set_relationship_comment	control	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_set_table_customization	control	both	sourceCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_set_table_is_enum	control	both	table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs
+metadata	pg_suggest_relationships	control	both	relationship,relationshipCommands	docs/docs/api-reference/metadata-api/relationship.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_test_connection_template	control	both	connectionTemplateCommands,table-view	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_track_function	postgres	both	custom-functions,functionCommands	docs/docs/api-reference/metadata-api/custom-functions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_track_logical_model	postgres	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_track_native_query	postgres	both	native-queries,nativeQueriesCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/native-queries.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_track_table	control	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_track_tables	control	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_untrack_function	postgres	both	custom-functions,functionCommands	docs/docs/api-reference/metadata-api/custom-functions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_untrack_logical_model	postgres	both	logical-models,logicalModelsCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/logical-models.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_untrack_native_query	postgres	both	native-queries,nativeQueriesCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/native-queries.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_untrack_table	control	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_untrack_tables	control	both	table-view,tableCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/table-view.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_update_remote_relationship	extensions	both	remote-relationships,remoteRelationshipCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	pg_update_source	control	both	source,sourceCommands	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Backends/Postgres/Instances/API.hs,server/src-lib/Hasura/Server/API/Backend.hs
+metadata	reload_metadata	control	both	manage-metadata	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	reload_remote_schema	extensions	both	remote-schemas	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-schemas.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	remove_api_limits	policy	both	api-limits	docs/docs/api-reference/metadata-api/api-limits.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	remove_metrics_config	observability	both	observability	docs/docs/api-reference/metadata-api/observability.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	remove_remote_schema	extensions	both	remote-schemas	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-schemas.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	rename_query_collection	operations	both	query-collections	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	rename_source	control	both	source	docs/docs/api-reference/metadata-api/source.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	replace_metadata	control	both	manage-metadata	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	resume_event_trigger_cleanups	events	both	event-triggers	docs/docs/api-reference/metadata-api/event-triggers.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_api_limits	policy	both	api-limits	docs/docs/api-reference/metadata-api/api-limits.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_catalog_state	control	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_custom_types	extensions	both	custom-types	docs/docs/api-reference/metadata-api/custom-types.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_graphql_introspection_options	policy	docs	introspection	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/introspection.mdx
+metadata	set_graphql_schema_introspection_options	policy	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_metrics_config	observability	both	observability	docs/docs/api-reference/metadata-api/observability.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_opentelemetry_config	observability	both	observability	docs/docs/api-reference/metadata-api/observability.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_opentelemetry_status	observability	both	observability	docs/docs/api-reference/metadata-api/observability.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	set_query_tags	observability	source		server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	snowflake_track_function	excluded-olap	docs	custom-functions	docs/docs/api-reference/metadata-api/custom-functions.mdx
+metadata	snowflake_untrack_function	excluded-olap	docs	custom-functions	docs/docs/api-reference/metadata-api/custom-functions.mdx
+metadata	test_webhook_transform	extensions	both	manage-metadata	docs/docs/api-reference/metadata-api/manage-metadata.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	update_action	extensions	both	actions	docs/docs/api-reference/metadata-api/actions.mdx,docs/docs/api-reference/metadata-api/index.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	update_remote_schema	extensions	both	remote-schemas	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-schemas.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	update_remote_schema_remote_relationship	extensions	both	remote-relationships	docs/docs/api-reference/metadata-api/index.mdx,docs/docs/api-reference/metadata-api/remote-relationships.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata	update_scope_of_collection_in_allowlist	operations	both	query-collections	docs/docs/api-reference/metadata-api/query-collections.mdx,server/src-lib/Hasura/Server/API/Metadata/Instances.hs
+metadata.v2	export_metadata	control	source	manage-metadata	server/src-lib/Hasura/Server/API/Metadata/Types.hs
+metadata.v2	replace_metadata	control	source	manage-metadata	server/src-lib/Hasura/Server/API/Metadata/Types.hs
+query.v2	<connector>_run_sql	backends	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	bigquery_database_inspection	excluded-olap	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	bigquery_run_sql	excluded-olap	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	bulk	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	citus_run_sql	backends	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	cockroach_run_sql	backends	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	concurrent_bulk	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	count	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	delete	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	insert	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	mssql_run_sql	backends	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	pg_run_sql	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	run_sql	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	select	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+query.v2	update	control	source		server/src-lib/Hasura/Server/API/V2Query.hs
+setting	HASURA_GRAPHQL_ADMIN_INTERNAL_ERRORS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ADMIN_SECRET	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ADMIN_SECRETS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ASYNC_ACTIONS_FETCH_BATCH_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ASYNC_ACTIONS_FETCH_INTERVAL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_AUTH_HOOK	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_AUTH_HOOK_MODE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_AUTH_HOOK_SEND_REQUEST_BODY	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_BACKWARDS_COMPAT_NULL_IN_NONNULLABLE_VARIABLES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_BIGQUERY_STRING_NUMERIC_INPUT	excluded-olap	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CACHE_MAX_ENTRY_TTL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CACHING_REDIS_POOL_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CLOSE_WEBSOCKETS_ON_METADATA_CHANGE	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CONFIGURED_HEADER_PRECEDENCE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CONNECTIONS_PER_READ_REPLICA	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CONNECTION_COMPRESSION	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CONSOLE_ASSETS_DIR	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_CORS_DOMAIN	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_DATABASE_URL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_DEFAULT_NAMING_CONVENTION	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_DEV_MODE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_DISABLE_CORS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_DISABLE_NATIVE_QUERY_VALIDATION	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_DYNAMIC_SECRETS_ALLOWED_PATH_PREFIX	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLED_APIS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLED_LOG_TYPES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_ALLOWLIST	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_APOLLO_FEDERATION	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_CONSOLE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_LOG_COMPRESSION	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_MAINTENANCE_MODE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_METADATA_QUERY_LOGGING	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_PERSISTED_QUERIES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_QUERY_TRACING	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_RELAY	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_REMOTE_SCHEMA_PERMISSIONS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_TELEMETRY	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_ENABLE_TRIGGERS_ERROR_LOG_LEVEL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_EVENTS_FETCH_BATCH_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_EVENTS_FETCH_INTERVAL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_EVENTS_HTTP_POOL_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_EXPERIMENTAL_FEATURES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_GRACEFUL_SHUTDOWN_TIMEOUT	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_INFER_FUNCTION_PERMISSIONS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_JWT_SECRET	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_JWT_SECRETS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_LIVE_QUERIES_MULTIPLEXED_BATCH_SIZE	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_LIVE_QUERIES_MULTIPLEXED_REFETCH_INTERVAL	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_LOG_LEVEL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_LOG_MASKED_VARIABLES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_MAX_CACHE_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_MAX_TOTAL_HEADER_LENGTH	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_METADATA_DATABASE_EXTENSIONS_SCHEMA	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_METADATA_DATABASE_URL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_METRICS_ENABLE_HIGH_CARDINALITY_LABELS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_NO_OF_RETRIES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PERSISTED_QUERIES_TTL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PG_CONNECTIONS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PG_CONN_LIFETIME	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PG_SSL_CERTIFICATE_PATH	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PG_STRIPES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PG_TIMEOUT	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_POOL_TIMEOUT	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_PRESERVE_401_ERRORS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_QUERY_PLAN_CACHE_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_RATE_LIMIT_REDIS_POOL_SIZE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_RATE_LIMIT_REDIS_TLS_HOSTNAME	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_RATE_LIMIT_REDIS_URL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_RATE_LIMIT_REDIS_USE_TLS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_READ_REPLICA_URL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REDIS_NO_FAIL_ON_STARTUP	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REDIS_TIMEOUT	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REDIS_TLS_HOSTNAME	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REDIS_TLS_SHARED_CA_STORE_PATH	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REDIS_URL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REMOTE_SCHEMA_PRIORITIZE_DATA	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_REMOTE_SCHEMA_SKIP_NULLS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_SCHEMA_SYNC_POLL_INTERVAL	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_SERVER_HOST	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_SERVER_PORT	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_SSO_PROVIDERS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_STREAMING_QUERIES_MULTIPLEXED_BATCH_SIZE	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_STREAMING_QUERIES_MULTIPLEXED_REFETCH_INTERVAL	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_STRINGIFY_NUMERIC_TYPES	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_STRIPES_PER_READ_REPLICA	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_TX_ISOLATION	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_UNAUTHORIZED_ROLE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_USE_PREPARED_STATEMENTS	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_V1_BOOLEAN_NULL_COLLAPSE	configuration	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_WEBSOCKET_CONNECTION_INIT_TIMEOUT	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_WEBSOCKET_KEEPALIVE	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_WEBSOCKET_QUEUE_SIZE	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx
+setting	HASURA_GRAPHQL_WS_READ_COOKIE	excluded-streaming	docs		docs/docs/deployment/graphql-engine-flags/reference.mdx

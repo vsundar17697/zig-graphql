@@ -1,0 +1,4 @@
+{"version":1,"tables":["embed_note"],"roles":[{"name":"owner","select":[
+ {"collection":"embed_note","columns":["embed_note_id"],
+  "owner":{"column":"owner_id","claim":"x-hasura-user-id"}}
+]}]}

@@ -3,10 +3,11 @@
 //! the two producers that must both target the exact same ndc_ir.Query shape.
 
 const lexer = @import("lexer.zig");
-const ast = @import("ast.zig");
+pub const ast = @import("ast.zig");
 const parser = @import("parser.zig");
 const to_ir = @import("to_ir.zig");
 const request_mod = @import("request.zig");
+pub const selectOperation = request_mod.selectOperation;
 
 pub const Lexer = lexer.Lexer;
 pub const Token = lexer.Token;
@@ -24,15 +25,22 @@ pub const Selection = ast.Selection;
 pub const FragmentDefinition = ast.FragmentDefinition;
 pub const VariableDefinition = ast.VariableDefinition;
 pub const parse = parser.parse;
+pub const toJson = to_ir.toJsonValue;
 pub const lower = to_ir.lower;
 pub const lowerAll = to_ir.lowerAll;
 pub const RootQuery = to_ir.RootQuery;
 pub const lowerMutation = to_ir.lowerMutation;
 pub const lowerMutationAll = to_ir.lowerMutationAll;
+pub const lowerMutationAllWithSchema = to_ir.lowerMutationAllWithSchema;
 pub const lowerRootField = to_ir.lowerRootField;
+pub const lowerReturning = to_ir.lowerReturning;
 pub const lowerMutationField = to_ir.lowerMutationField;
+pub const lowerMutationFieldWithSchema = to_ir.lowerMutationFieldWithSchema;
+pub const usesMutationResponse = to_ir.usesMutationResponse;
 pub const LowerError = to_ir.Error;
 pub const resolveOperation = request_mod.resolveOperation;
+pub const resolveOperationWithInputs = request_mod.resolveOperationWithInputs;
+pub const coerceBuiltinInput = request_mod.coerceBuiltinInput;
 pub const ResolvedOperation = request_mod.ResolvedOperation;
 pub const RequestError = request_mod.Error;
 
@@ -83,3 +91,5 @@ test {
     _ = to_ir;
     _ = request_mod;
 }
+
+pub const aggregateNodeKey = @import("to_ir.zig").aggregateNodeKey;

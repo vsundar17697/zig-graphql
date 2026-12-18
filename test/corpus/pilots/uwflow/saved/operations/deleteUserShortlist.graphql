@@ -1,0 +1,6 @@
+# frontend/src/graphql/mutations/Shortlist.tsx
+mutation deleteUserShortlist($course_id: Int) {
+    delete_user_shortlist(where: { course_id: { _eq: $course_id } }) {
+      affected_rows
+    }
+  }

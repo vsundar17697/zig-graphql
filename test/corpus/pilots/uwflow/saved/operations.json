@@ -1,0 +1,217 @@
+{
+ "DELETE_PROF_REVIEW_VOTE": {
+  "from": "frontend/src/graphql/mutations/Upvote.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "REFETCH_PROF_REVIEW_UPVOTE": {
+  "from": "frontend/src/graphql/queries/prof/ProfReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "acceptSharedGroupInvite": {
+  "from": "frontend/src/graphql/mutations/SharedClasses.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "clearScheduleSwaps": {
+  "from": "frontend/src/graphql/mutations/ScheduleSwap.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "courseDropdownByTerm": {
+  "from": "frontend/src/graphql/queries/course/SwapCourse.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "courseReviewProfs": {
+  "from": "frontend/src/graphql/queries/course/CourseReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "courseReviews": {
+  "from": "frontend/src/graphql/queries/course/CourseReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "courseReviewsWithUserData": {
+  "from": "frontend/src/graphql/queries/course/CourseReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "createSharedGroup": {
+  "from": "frontend/src/graphql/mutations/SharedClasses.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "deleteCourseReviewVote": {
+  "from": "frontend/src/graphql/mutations/Upvote.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "deleteReview": {
+  "from": "frontend/src/graphql/mutations/Review.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "deleteScheduleSwap": {
+  "from": "frontend/src/graphql/mutations/ScheduleSwap.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "deleteSectionSubscription": {
+  "from": "frontend/src/graphql/mutations/SectionSubscription.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "deleteSharedGroup": {
+  "from": "frontend/src/graphql/mutations/SharedClasses.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "deleteUserShortlist": {
+  "from": "frontend/src/graphql/mutations/Shortlist.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "explore": {
+  "from": "frontend/src/graphql/queries/explore/Explore.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "exploreAll": {
+  "from": "frontend/src/graphql/queries/explore/Explore.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getCourse": {
+  "from": "frontend/src/graphql/queries/course/Course.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getCourseForSwap": {
+  "from": "frontend/src/graphql/queries/course/SwapCourse.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getCourseWithUserData": {
+  "from": "frontend/src/graphql/queries/course/Course.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getProf": {
+  "from": "frontend/src/graphql/queries/prof/Prof.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getScheduleSwaps": {
+  "from": "frontend/src/graphql/queries/user/ScheduleSwap.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getSectionsByClassNumbers": {
+  "from": "frontend/src/graphql/queries/course/SwapCourse.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getSharedGroups": {
+  "from": "frontend/src/graphql/queries/user/SharedClasses.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "getUser": {
+  "from": "frontend/src/graphql/queries/user/User.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "insertCourseReviewVote": {
+  "from": "frontend/src/graphql/mutations/Upvote.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "insertProfReviewVote": {
+  "from": "frontend/src/graphql/mutations/Upvote.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "insertSectionSubscription": {
+  "from": "frontend/src/graphql/mutations/SectionSubscription.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "insertUserShortlist": {
+  "from": "frontend/src/graphql/mutations/Shortlist.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "profReviews": {
+  "from": "frontend/src/graphql/queries/prof/ProfReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "profReviewsWithUserData": {
+  "from": "frontend/src/graphql/queries/prof/ProfReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchCourseReviewUpvote": {
+  "from": "frontend/src/graphql/queries/course/CourseReview.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchCourseReviews": {
+  "from": "frontend/src/graphql/queries/course/Course.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchCourseShortlist": {
+  "from": "frontend/src/graphql/queries/course/Course.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchRatings": {
+  "from": "frontend/src/graphql/queries/course/Course.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchSectionSubscriptions": {
+  "from": "frontend/src/graphql/queries/course/Course.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchUserReview": {
+  "from": "frontend/src/graphql/queries/user/User.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "refetchUserShortlist": {
+  "from": "frontend/src/graphql/queries/user/User.tsx",
+  "kind": "query",
+  "run": true
+ },
+ "removeSharedGroupMembership": {
+  "from": "frontend/src/graphql/mutations/SharedClasses.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "updateUserEmail": {
+  "from": "frontend/src/graphql/mutations/Email.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "upsertLikedReview": {
+  "from": "frontend/src/graphql/mutations/Review.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "upsertReview": {
+  "from": "frontend/src/graphql/mutations/Review.tsx",
+  "kind": "mutation",
+  "run": true
+ },
+ "upsertScheduleSwap": {
+  "from": "frontend/src/graphql/mutations/ScheduleSwap.tsx",
+  "kind": "mutation",
+  "run": true
+ }
+}

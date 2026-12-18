@@ -57,3 +57,91 @@ test "live introspection populates has_default for a serial primary key and fals
     try std.testing.expect(!album_object_type.fields.get("title").?.has_default);
     try std.testing.expect(!album_object_type.fields.get("album_id").?.is_generated);
 }
+
+test "explicit tracking validates the allowlist and excludes foreign keys to untracked tables" {
+    const allocator = std.testing.allocator;
+    const conn = try fixture.connect(allocator);
+    defer conn.close();
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const tracked = try pg_gql.executor.introspectTrackedLive(a, conn, &.{"album"});
+    try std.testing.expectEqual(@as(usize, 1), tracked.collections.count());
+    try std.testing.expect(tracked.collections.get("album").?.primary_key.len == 1);
+    try std.testing.expect(!tracked.relationships.contains("album"));
+    try std.testing.expect(!tracked.relationships.contains("artist"));
+    try std.testing.expectError(error.UnknownTrackedTable, pg_gql.executor.introspectTrackedLive(a, conn, &.{"missing_table"}));
+    try std.testing.expectError(error.DuplicateTrackedTable, pg_gql.executor.introspectTrackedLive(a, conn, &.{ "album", "album" }));
+}
+
+test "metadata declares a relationship and executes it against Postgres" {
+    const allocator = std.testing.allocator;
+    const conn = try fixture.connect(allocator);
+    defer conn.close();
+
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const metadata = try pg_gql.schema.metadata.parse(a,
+        \\{
+        \\  "version": 1,
+        \\  "tables": ["album", "artist"],
+        \\  "relationships": [
+        \\    {"source":"artist","name":"recordings","target":"album","kind":"array",
+        \\     "columns":[{"source":"artist_id","target":"artist_id"}]}
+        \\  ]
+        \\}
+    );
+    var model = try pg_gql.executor.introspectTrackedLive(a, conn, metadata.tables);
+    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata);
+    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
+    _ = type_system;
+    const query = try pg_gql.graphql_parser.parseToIr(
+        a,
+        "{ artist(where:{name:{_eq:\"Accept\"}}) { recordings { title } } }",
+        &model,
+    );
+    var result = try pg_gql.executor.run(allocator, conn, &query, &model);
+    defer result.deinit();
+    const artists = result.value.array.items[0].object.get("rows").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), artists.len);
+    const recordings = artists[0].object.get("recordings").?.object.get("rows").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), recordings.len);
+    try std.testing.expectEqualStrings("Balls to the Wall", recordings[0].object.get("title").?.string);
+
+    const invalid = try pg_gql.schema.metadata.parse(a,
+        \\{"version":1,"tables":["album"],"relationships":[
+        \\  {"source":"album","name":"performer","target":"artist","kind":"object",
+        \\   "columns":[{"source":"artist_id","target":"artist_id"}]}]}
+    );
+    var invalid_model = try pg_gql.executor.introspectTrackedLive(a, conn, invalid.tables);
+    try std.testing.expectError(
+        error.UnknownRelationshipTarget,
+        pg_gql.schema.metadata.compileRelationships(a, &invalid_model, invalid),
+    );
+}
+
+test "saved catalog rows rebuild the same tracked GraphQL schema" {
+    const allocator = std.testing.allocator;
+    const conn = try fixture.connect(allocator);
+    defer conn.close();
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const catalog = try pg_gql.executor.introspectRows(a, conn);
+    const live = try pg_gql.schema.buildTrackedSchemaModel(a, catalog, .{ .tables = &.{ "album", "artist" } });
+    const serialized = try pg_gql.schema.snapshot.serialize(a, catalog, &live, &.{});
+    const stored = try pg_gql.schema.snapshot.parse(a, serialized);
+    try std.testing.expectEqual(@as(usize, 2), stored.tables.len);
+    const rebuilt = try pg_gql.schema.buildSchemaModel(a, stored);
+    const live_types = try pg_gql.graphql_schema.buildTypeSystem(a, &live);
+    const rebuilt_types = try pg_gql.graphql_schema.buildTypeSystem(a, &rebuilt);
+    try std.testing.expectEqualStrings(
+        try pg_gql.graphql_schema.renderSdl(a, &live_types),
+        try pg_gql.graphql_schema.renderSdl(a, &rebuilt_types),
+    );
+    try std.testing.expectError(error.UnsupportedSchemaSnapshotVersion, pg_gql.schema.snapshot.parse(a, "{\"version\":2,\"rows\":{\"tables\":[],\"columns\":[]}}"));
+}

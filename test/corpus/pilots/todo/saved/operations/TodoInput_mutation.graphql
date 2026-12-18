@@ -1,0 +1,12 @@
+# tutorials/frontend/nextjs/app-final/components/Todo/TodoInput.js
+mutation($todo: String!, $isPublic: Boolean!) {
+    insert_todos(objects: { title: $todo, is_public: $isPublic }) {
+      affected_rows
+      returning {
+        id
+        title
+        created_at
+        is_completed
+      }
+    }
+  }

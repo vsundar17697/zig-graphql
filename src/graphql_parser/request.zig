@@ -1,18 +1,36 @@
 const std = @import("std");
 const ast = @import("ast.zig");
+const field_merge = @import("field_merge.zig");
 
-pub const Error = std.mem.Allocator.Error || error{
+pub const Error = field_merge.Error || error{
     UnknownOperation,
+    UndefinedVariable,
+    DuplicateVariable,
+    InvalidVariablesObject,
+    InvalidVariableValue,
     AmbiguousOperation,
     UnknownFragment,
     FragmentCycle,
+    DuplicateFragment,
+    DuplicateOperation,
     MissingDirectiveArgument,
     InvalidDirectiveArgumentType,
+    DocumentTooComplex,
 };
+
+/// Selections after fragment expansion. Nested spreads grow exponentially, so
+/// the text size alone bounds nothing.
+pub const max_expanded_selections = 5000;
+/// Each root field costs at least one statement.
+pub const max_root_fields = 64;
 
 pub const ResolvedOperation = struct {
     operation_type: ast.OperationType,
     root_fields: []const ast.Field,
+    variable_definitions: []const ast.VariableDefinition = &.{},
+    validation_fields: ?[]const ast.Field = null,
+    /// Declared variables with neither a value nor a default.
+    unset_variables: []const []const u8 = &.{},
 };
 
 /// Selects one operation from `document` (by `operation_name`, or the sole
@@ -22,8 +40,7 @@ pub const ResolvedOperation = struct {
 /// fragment spreads are expanded in place (with cycle detection),
 /// `@skip`/`@include` are evaluated against `variables` and stripped, and
 /// every `$variable` reference in an argument value is substituted with its
-/// concrete value (from `variables`, falling back to the variable
-/// definition's default, falling back to `null`). This is what makes
+/// coerced value, using the declaration’s default for omitted variables. This is what makes
 /// `graphql_parser/to_ir.zig` need no awareness of fragments, directives, or
 /// variables at all -- see docs/decisions/0014-graphql-post-endpoint.md.
 pub fn resolveOperation(
@@ -32,20 +49,103 @@ pub fn resolveOperation(
     operation_name: ?[]const u8,
     variables: ?std.json.Value,
 ) Error!ResolvedOperation {
+    return resolveOperationWithInputs(allocator, document, operation_name, variables, null);
+}
+
+pub const InputCoercion = struct {
+    context: *const anyopaque,
+    coerceNamed: *const fn (*const anyopaque, std.mem.Allocator, []const u8, ast.Value) Error!ast.Value,
+    polymorphic: ?field_merge.Polymorphic = null,
+};
+
+pub fn resolveOperationWithInputs(
+    allocator: std.mem.Allocator,
+    document: *const ast.Document,
+    operation_name: ?[]const u8,
+    variables: ?std.json.Value,
+    inputs: ?InputCoercion,
+) Error!ResolvedOperation {
     const operation = try selectOperation(document, operation_name);
+
+    const supplied = if (variables) |value| switch (value) {
+        .object => |object| object,
+        .null => std.json.ObjectMap.empty,
+        else => return Error.InvalidVariablesObject,
+    } else std.json.ObjectMap.empty;
+    var coerced: std.StringHashMapUnmanaged(?ast.Value) = .{};
+    defer coerced.deinit(allocator);
+    for (operation.variable_definitions) |def| {
+        const entry = try coerced.getOrPut(allocator, def.name);
+        if (entry.found_existing) return Error.DuplicateVariable;
+        const value: ?ast.Value = if (supplied.get(def.name)) |json|
+            try jsonValueToAstValue(allocator, json)
+        else
+            def.default_value;
+        // Check the named type even when its value is omitted or its list is empty.
+        if (inputs) |schema_inputs| {
+            const name = std.mem.trim(u8, def.type_name, "[]!");
+            _ = try coerceNamed(allocator, name, .null_, schema_inputs);
+        }
+        const coerced_value = try coerceVariable(allocator, def.type_name, value orelse .null_, inputs);
+        entry.value_ptr.* = if (value == null) null else coerced_value;
+    }
+
+    var unset: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (operation.variable_definitions) |def| {
+        if (coerced.get(def.name).? == null) try unset.append(allocator, def.name);
+    }
 
     var resolver = Resolver{
         .allocator = allocator,
         .document = document,
-        .variables = variables,
-        .variable_definitions = operation.variable_definitions,
+        .variables = coerced,
+        .definitions = operation.variable_definitions,
     };
 
-    const root_fields = try resolver.resolveSelectionSet(operation.selection_set, &.{});
-    return .{ .operation_type = operation.operation_type, .root_fields = root_fields };
+    const fields = try resolver.resolveSelectionSet(operation.selection_set, &.{}, 0);
+    const polymorphic = if (inputs) |schema_inputs| schema_inputs.polymorphic else null;
+    const all_fields = try field_merge.merge(allocator, fields, 0, polymorphic);
+    const active = if (resolver.has_excluded_fields)
+        try field_merge.merge(allocator, try pruneSelections(allocator, fields), 0, polymorphic)
+    else
+        all_fields;
+    if (active.len > max_root_fields) return Error.DocumentTooComplex;
+    return .{
+        .operation_type = operation.operation_type,
+        .root_fields = active,
+        .variable_definitions = operation.variable_definitions,
+        .validation_fields = if ((resolver.has_excluded_fields or resolver.has_fragment_types) and inputs != null) fields else null,
+        .unset_variables = try unset.toOwnedSlice(allocator),
+    };
 }
 
-fn selectOperation(document: *const ast.Document, operation_name: ?[]const u8) Error!*const ast.Operation {
+fn pruneSelections(allocator: std.mem.Allocator, fields: []const ast.Field) Error![]const ast.Field {
+    var included: std.ArrayListUnmanaged(ast.Field) = .empty;
+    for (fields) |field| {
+        if (!field.included) continue;
+        var copy = field;
+        if (field.selection_set.len != 0) copy.selection_set = try pruneSelections(allocator, field.selection_set);
+        try included.append(allocator, copy);
+    }
+    return included.toOwnedSlice(allocator);
+}
+
+pub fn selectOperation(document: *const ast.Document, operation_name: ?[]const u8) Error!*const ast.Operation {
+    // Names are unique, and an anonymous operation is alone in its document.
+    for (document.operations, 0..) |op, index| {
+        const name = op.name orelse {
+            if (document.operations.len != 1) return Error.AmbiguousOperation;
+            continue;
+        };
+        for (document.operations[0..index]) |previous| {
+            if (previous.name != null and std.mem.eql(u8, previous.name.?, name)) return Error.DuplicateOperation;
+        }
+    }
+    for (document.fragments, 0..) |fragment, index| {
+        for (document.fragments[0..index]) |previous| {
+            if (std.mem.eql(u8, previous.name, fragment.name)) return Error.DuplicateFragment;
+        }
+    }
     if (operation_name) |name| {
         for (document.operations) |*op| {
             if (op.name != null and std.mem.eql(u8, op.name.?, name)) return op;
@@ -59,22 +159,29 @@ fn selectOperation(document: *const ast.Document, operation_name: ?[]const u8) E
 const Resolver = struct {
     allocator: std.mem.Allocator,
     document: *const ast.Document,
-    variables: ?std.json.Value,
-    variable_definitions: []const ast.VariableDefinition,
+    variables: std.StringHashMapUnmanaged(?ast.Value),
+    definitions: []const ast.VariableDefinition,
+    has_excluded_fields: bool = false,
+    has_fragment_types: bool = false,
+    remaining: usize = max_expanded_selections,
 
     /// `visiting` tracks fragment names being expanded on the current path,
     /// for cycle detection -- without it a self-referential fragment would
     /// recurse until stack overflow rather than a clean error.
-    fn resolveSelectionSet(self: *Resolver, selections: []const ast.Selection, visiting: []const []const u8) Error![]const ast.Field {
+    fn resolveSelectionSet(self: *Resolver, selections: []const ast.Selection, visiting: []const []const u8, depth: usize) Error![]ast.Field {
+        if (depth >= 64) return Error.SelectionTooDeep;
         var fields: std.ArrayListUnmanaged(ast.Field) = .empty;
         for (selections) |selection| {
+            if (self.remaining == 0) return Error.DocumentTooComplex;
+            self.remaining -= 1;
             switch (selection) {
                 .field => |raw| {
-                    if (!try self.directivesAllow(raw.directives)) continue;
-                    try fields.append(self.allocator, try self.resolveField(raw, visiting));
+                    const included = try self.directivesAllow(raw.directives);
+                    self.has_excluded_fields = self.has_excluded_fields or !included;
+                    try fields.append(self.allocator, try self.resolveField(raw, visiting, depth, included));
                 },
                 .fragment_spread => |spread| {
-                    if (!try self.directivesAllow(spread.directives)) continue;
+                    const included = try self.directivesAllow(spread.directives);
                     for (visiting) |name| {
                         if (std.mem.eql(u8, name, spread.name)) return Error.FragmentCycle;
                     }
@@ -84,20 +191,43 @@ const Resolver = struct {
                     @memcpy(next_visiting[0..visiting.len], visiting);
                     next_visiting[visiting.len] = spread.name;
 
-                    const expanded = try self.resolveSelectionSet(fragment.selection_set, next_visiting);
-                    try fields.appendSlice(self.allocator, expanded);
+                    const expanded = try self.resolveSelectionSet(fragment.selection_set, next_visiting, depth + 1);
+                    try self.appendFragment(&fields, expanded, fragment.type_condition, included);
+                },
+                .inline_fragment => |fragment| {
+                    const included = try self.directivesAllow(fragment.directives);
+                    const expanded = try self.resolveSelectionSet(fragment.selection_set, visiting, depth + 1);
+                    try self.appendFragment(&fields, expanded, fragment.type_condition, included);
                 },
             }
         }
         return fields.toOwnedSlice(self.allocator);
     }
 
-    fn resolveField(self: *Resolver, raw: ast.RawField, visiting: []const []const u8) Error!ast.Field {
+    fn appendFragment(self: *Resolver, fields: *std.ArrayListUnmanaged(ast.Field), expanded: []ast.Field, condition: ?[]const u8, included: bool) Error!void {
+        self.has_excluded_fields = self.has_excluded_fields or !included;
+        self.has_fragment_types = self.has_fragment_types or condition != null;
+        for (expanded) |*field| {
+            if (!included) field.included = false;
+            if (condition) |name| {
+                const types = try self.allocator.alloc([]const u8, field.fragment_types.len + 1);
+                @memcpy(types[0..field.fragment_types.len], field.fragment_types);
+                types[types.len - 1] = name;
+                field.fragment_types = types;
+            }
+        }
+        try fields.appendSlice(self.allocator, expanded);
+    }
+
+    fn resolveField(self: *Resolver, raw: ast.RawField, visiting: []const []const u8, depth: usize, included: bool) Error!ast.Field {
         return .{
             .alias = raw.alias,
             .name = raw.name,
             .arguments = try self.resolveArguments(raw.arguments),
-            .selection_set = try self.resolveSelectionSet(raw.selection_set, visiting),
+            .original_arguments = raw.arguments,
+            .selection_set = try self.resolveSelectionSet(raw.selection_set, visiting, depth + 1),
+            .included = included,
+            .selected_children = raw.selection_set.len != 0,
         };
     }
 
@@ -117,53 +247,56 @@ const Resolver = struct {
             },
             .object => |object_fields| blk: {
                 const out = try self.allocator.alloc(ast.ObjectField, object_fields.len);
-                for (object_fields, out) |f, *dst| dst.* = .{ .name = f.name, .value = try self.resolveValue(f.value) };
-                break :blk .{ .object = out };
+                var count: usize = 0;
+                for (object_fields) |f| {
+                    if (f.value == .variable) {
+                        const variable = self.variables.get(f.value.variable) orelse return Error.UndefinedVariable;
+                        if (variable == null) continue;
+                    }
+                    out[count] = .{ .name = f.name, .value = try self.resolveValue(f.value) };
+                    count += 1;
+                }
+                break :blk .{ .object = out[0..count] };
             },
             else => value,
         };
     }
 
     fn resolveVariable(self: *Resolver, name: []const u8) Error!ast.Value {
-        if (self.variables) |vars_value| {
-            if (vars_value == .object) {
-                if (vars_value.object.get(name)) |json_value| {
-                    return jsonValueToAstValue(self.allocator, json_value);
-                }
-            }
-        }
-        for (self.variable_definitions) |def| {
-            if (std.mem.eql(u8, def.name, name)) {
-                return def.default_value orelse .null_;
-            }
-        }
-        return .null_;
+        return (self.variables.get(name) orelse return Error.UndefinedVariable) orelse .null_;
     }
 
-    /// `false` means "skip this selection entirely." Unknown directives are
-    /// ignored (permissive) -- this engine has no directive registry to
-    /// validate against yet.
+    /// Evaluates the conditional directives accepted by the executable parser.
     fn directivesAllow(self: *Resolver, directives: []const ast.Directive) Error!bool {
+        var allowed = true;
         for (directives) |d| {
             if (std.mem.eql(u8, d.name, "skip")) {
-                if (try self.directiveIfArg(d)) return false;
+                if (try self.directiveIfArg(d)) allowed = false;
             } else if (std.mem.eql(u8, d.name, "include")) {
-                if (!try self.directiveIfArg(d)) return false;
+                if (!try self.directiveIfArg(d)) allowed = false;
             }
         }
-        return true;
+        return allowed;
     }
 
     fn directiveIfArg(self: *Resolver, directive: ast.Directive) Error!bool {
-        for (directive.arguments) |arg| {
-            if (std.mem.eql(u8, arg.name, "if")) {
-                return switch (try self.resolveValue(arg.value)) {
-                    .boolean => |b| b,
-                    else => Error.InvalidDirectiveArgumentType,
-                };
-            }
+        if (directive.arguments.len != 1 or !std.mem.eql(u8, directive.arguments[0].name, "if"))
+            return Error.MissingDirectiveArgument;
+        const argument = directive.arguments[0].value;
+        if (argument == .variable) {
+            for (self.definitions) |definition| {
+                if (!std.mem.eql(u8, definition.name, argument.variable)) continue;
+                const has_default = if (definition.default_value) |value| value == .boolean else false;
+                if (!std.mem.eql(u8, definition.type_name, "Boolean!") and
+                    !(has_default and std.mem.eql(u8, definition.type_name, "Boolean")))
+                    return Error.InvalidDirectiveArgumentType;
+                break;
+            } else return Error.UndefinedVariable;
         }
-        return Error.MissingDirectiveArgument;
+        return switch (try self.resolveValue(argument)) {
+            .boolean => |value| value,
+            else => Error.InvalidDirectiveArgumentType,
+        };
     }
 
     fn findFragment(self: *Resolver, name: []const u8) ?*const ast.FragmentDefinition {
@@ -174,13 +307,50 @@ const Resolver = struct {
     }
 };
 
+fn coerceVariable(allocator: std.mem.Allocator, declared_type: []const u8, value: ast.Value, inputs: ?InputCoercion) Error!ast.Value {
+    const required = std.mem.endsWith(u8, declared_type, "!");
+    if (value == .null_) return if (required) Error.InvalidVariableValue else value;
+    const type_name = if (required) declared_type[0 .. declared_type.len - 1] else declared_type;
+    if (type_name.len == 0) return Error.InvalidVariableValue;
+    if (type_name[0] == '[') {
+        if (type_name.len < 3 or type_name[type_name.len - 1] != ']') return Error.InvalidVariableValue;
+        const inner = type_name[1 .. type_name.len - 1];
+        const items = if (value == .list) value.list else &.{value};
+        const out = try allocator.alloc(ast.Value, items.len);
+        errdefer allocator.free(out);
+        for (items, out) |item, *dest| dest.* = try coerceVariable(allocator, inner, item, inputs);
+        return .{ .list = out };
+    }
+    return coerceNamed(allocator, type_name, value, inputs);
+}
+
+fn coerceNamed(allocator: std.mem.Allocator, type_name: []const u8, value: ast.Value, inputs: ?InputCoercion) Error!ast.Value {
+    if (try coerceBuiltinInput(type_name, value)) |builtin| return builtin;
+    if (inputs) |input| return input.coerceNamed(input.context, allocator, type_name, value);
+    return value;
+}
+
+pub fn coerceBuiltinInput(type_name: []const u8, value: ast.Value) Error!?ast.Value {
+    const builtin = std.meta.stringToEnum(enum { Int, Float, String, Boolean, ID }, type_name) orelse return null;
+    if (value == .null_) return value;
+    const valid = switch (builtin) {
+        .Int => value == .int and std.math.cast(i32, value.int) != null,
+        .Float => value == .int or (value == .float and std.math.isFinite(value.float)) or value == .decimal,
+        .String => value == .string,
+        .Boolean => value == .boolean,
+        .ID => value == .int or value == .string,
+    };
+    return if (valid) value else Error.InvalidVariableValue;
+}
+
 fn jsonValueToAstValue(allocator: std.mem.Allocator, value: std.json.Value) Error!ast.Value {
     return switch (value) {
         .null => .null_,
         .bool => |b| .{ .boolean = b },
         .integer => |i| .{ .int = i },
         .float => |f| .{ .float = f },
-        .number_string, .string => |s| .{ .string = s },
+        .number_string => |s| .{ .decimal = s },
+        .string => |s| .{ .string = s },
         .array => |arr| blk: {
             const out = try allocator.alloc(ast.Value, arr.items.len);
             for (arr.items, out) |item, *dst| dst.* = try jsonValueToAstValue(allocator, item);
@@ -338,4 +508,122 @@ test "an unknown operation name is an error" {
 
     const doc = try parser.parse(allocator, "query GetAlbums { album { Title } }");
     try std.testing.expectError(Error.UnknownOperation, resolveOperation(allocator, &doc, "Nonexistent", null));
+}
+
+test "variable coercion enforces built-ins and list nullability" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try parser.parse(a, "query($ids: [Int!]!) { album(where: {id: {_in: $ids}}) { id } }");
+    for ([_][]const u8{ "{}", "{\"ids\":null}", "{\"ids\":[null]}", "{\"ids\":\"2\"}", "{\"ids\":2147483648}" }) |json| {
+        const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+        try std.testing.expectError(Error.InvalidVariableValue, resolveOperation(a, &doc, null, vars));
+    }
+    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"ids\":2}", .{});
+    const resolved = try resolveOperation(a, &doc, null, vars);
+    const values = resolved.root_fields[0].arguments[0].value.object[0].value.object[0].value.list;
+    try std.testing.expectEqual(@as(usize, 1), values.len);
+    try std.testing.expectEqual(@as(i64, 2), values[0].int);
+
+    const undefined_variable = try parser.parse(a, "{ album(limit:$limit) { id } }");
+    try std.testing.expectError(Error.UndefinedVariable, resolveOperation(a, &undefined_variable, null, null));
+}
+
+test "field collection merges fragments and rejects response-key conflicts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try parser.parse(a,
+        \\query {
+        \\  items: album(limit:1,offset:0){title}
+        \\  ...More
+        \\}
+        \\fragment More on query_root {
+        \\  items: album(offset:0,limit:1){album_id title}
+        \\}
+    );
+    const merged = try resolveOperation(a, &doc, null, null);
+    try std.testing.expectEqual(@as(usize, 1), merged.root_fields.len);
+    try std.testing.expectEqual(@as(usize, 2), merged.root_fields[0].selection_set.len);
+    for ([_][]const u8{
+        "{item:album(limit:1){title} item:album(limit:2){title}}",
+        "{album{value:title value:album_id}}",
+        "query($a:Int=1,$b:Int=1){item:album(limit:$a){title} item:album(limit:$b){title}}",
+    }) |source| {
+        const conflict = try parser.parse(a, source);
+        try std.testing.expectError(error.ConflictingFields, resolveOperation(a, &conflict, null, null));
+    }
+}
+
+test "conditional selections are checked before they are pruned" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const valid = try parser.parse(a, "{album{title} album @skip(if:true){album_id}}");
+    const result = try resolveOperation(a, &valid, null, null);
+    try std.testing.expectEqual(@as(usize, 1), result.root_fields[0].selection_set.len);
+    try std.testing.expectEqualStrings("title", result.root_fields[0].selection_set[0].name);
+    const conflict = try parser.parse(a, "{item:album(limit:1){title} item:album(limit:2) @skip(if:true){title}}");
+    try std.testing.expectError(error.ConflictingFields, resolveOperation(a, &conflict, null, null));
+    const invalid = try parser.parse(a, "query($flag:Boolean){album @include(if:$flag){title}}");
+    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"flag\":true}", .{});
+    try std.testing.expectError(error.InvalidDirectiveArgumentType, resolveOperation(a, &invalid, null, vars));
+}
+
+test "omitted variables leave input fields unset while explicit null keeps the field" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try parser.parse(a, "mutation($label:String){update_album(where:{},_set:{title:$label,artist_id:1}){affected_rows}}");
+    const omitted = try resolveOperation(a, &doc, null, null);
+    const input = omitted.root_fields[0].arguments[1].value.object;
+    try std.testing.expectEqual(@as(usize, 1), input.len);
+    try std.testing.expectEqualStrings("artist_id", input[0].name);
+    const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"label\":null}", .{});
+    const explicit = try resolveOperation(a, &doc, null, variables);
+    try std.testing.expect(explicit.root_fields[0].arguments[1].value.object[0].value == .null_);
+}
+
+test "expansion budget rejects an exponential fragment chain" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var source: std.ArrayListUnmanaged(u8) = .empty;
+    try source.appendSlice(a, "{ album { ...F0 } }");
+    for (0..30) |i| try source.print(a, " fragment F{d} on album {{ ...F{d} ...F{d} }}", .{ i, i + 1, i + 1 });
+    try source.appendSlice(a, " fragment F30 on album { id }");
+    const document = try parser.parse(a, source.items);
+    try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &document, null, null));
+
+    var roots: std.ArrayListUnmanaged(u8) = .empty;
+    try roots.appendSlice(a, "{");
+    for (0..max_root_fields + 1) |i| try roots.print(a, " r{d}: album {{ id }}", .{i});
+    try roots.appendSlice(a, "}");
+    const wide = try parser.parse(a, roots.items);
+    try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &wide, null, null));
+}
+
+test "expansion and root-field budgets allow the limit and reject one more" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // The root field counts as one selection.
+    for ([_]usize{ max_expanded_selections - 1, max_expanded_selections }, [_]bool{ true, false }) |children, allowed| {
+        var source: std.ArrayListUnmanaged(u8) = .empty;
+        try source.appendSlice(a, "{ album {");
+        for (0..children) |_| try source.appendSlice(a, " title");
+        try source.appendSlice(a, " } }");
+        const document = try parser.parse(a, source.items);
+        if (allowed) {
+            _ = try resolveOperation(a, &document, null, null);
+        } else try std.testing.expectError(Error.DocumentTooComplex, resolveOperation(a, &document, null, null));
+    }
+
+    var roots: std.ArrayListUnmanaged(u8) = .empty;
+    try roots.appendSlice(a, "{");
+    for (0..max_root_fields) |i| try roots.print(a, " r{d}: album {{ id }}", .{i});
+    try roots.appendSlice(a, " }");
+    const widest = try parser.parse(a, roots.items);
+    _ = try resolveOperation(a, &widest, null, null);
 }

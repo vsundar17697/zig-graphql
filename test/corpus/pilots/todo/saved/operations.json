@@ -1,0 +1,54 @@
+{
+ "TodoInput_mutation": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoInput.js",
+  "kind": "mutation",
+  "run": true
+ },
+ "clearCompleted": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoPrivateList.js",
+  "kind": "mutation",
+  "run": true
+ },
+ "getMyTodos": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoPrivateList.js",
+  "kind": "query",
+  "run": true
+ },
+ "getNewPublicTodos": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoPublicList.js",
+  "kind": "query",
+  "run": true
+ },
+ "getOldPublicTodos": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoPublicList.js",
+  "kind": "query",
+  "run": true
+ },
+ "getOnlineUsers": {
+  "excluded": "a subscription: streaming is out of scope",
+  "from": "tutorials/frontend/nextjs/app-final/components/OnlineUsers/OnlineUsersWrapper.js",
+  "kind": "subscription",
+  "run": false
+ },
+ "notifyNewPublicTodos": {
+  "excluded": "a subscription: streaming is out of scope",
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoPublicList.js",
+  "kind": "subscription",
+  "run": false
+ },
+ "removeTodo": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoItem.js",
+  "kind": "mutation",
+  "run": true
+ },
+ "toggleTodo": {
+  "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoItem.js",
+  "kind": "mutation",
+  "run": true
+ },
+ "updateLastSeen": {
+  "from": "tutorials/frontend/nextjs/app-final/components/OnlineUsers/OnlineUsersWrapper.js",
+  "kind": "mutation",
+  "run": true
+ }
+}

@@ -9,7 +9,11 @@ const relationship = @import("relationship.zig");
 const aggregate = @import("aggregate.zig");
 const mutation = @import("mutation.zig");
 
+pub const numbers = @import("numbers.zig");
 pub const Query = query.Query;
+pub const FunctionCall = query.FunctionCall;
+pub const TemplatePart = query.TemplatePart;
+pub const ComputedSelection = query.ComputedSelection;
 pub const Field = query.Field;
 pub const ColumnField = query.ColumnField;
 pub const RelationshipField = query.RelationshipField;
@@ -31,8 +35,12 @@ pub const BinaryOperator = expression.BinaryOperator;
 pub const UnaryOperator = expression.UnaryOperator;
 pub const binaryOperatorFromName = expression.binaryOperatorFromName;
 pub const ExistsExpression = expression.ExistsExpression;
+pub const Mask = @import("query.zig").Mask;
+pub const AggregateExists = expression.AggregateExists;
+pub const aggregate_value = expression.aggregate_value;
 pub const ExistsInCollection = expression.ExistsInCollection;
 
+pub const OrderAggregate = order_by.OrderAggregate;
 pub const OrderByElement = order_by.OrderByElement;
 pub const OrderDirection = order_by.OrderDirection;
 
@@ -41,6 +49,9 @@ pub const RelationshipType = relationship.RelationshipType;
 pub const RelationshipColumnMapping = relationship.ColumnMapping;
 
 pub const MutationOperation = mutation.MutationOperation;
+pub const InsertRow = mutation.InsertRow;
+pub const InsertLink = mutation.InsertLink;
+pub const UpdateOperator = mutation.UpdateOperator;
 pub const MutationRequest = mutation.MutationRequest;
 pub const ArgumentMap = mutation.ArgumentMap;
 

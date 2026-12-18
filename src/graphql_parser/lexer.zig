@@ -43,7 +43,7 @@ pub const Lexer = struct {
         return .{ .src = src, .allocator = allocator };
     }
 
-    fn skipIgnored(self: *Lexer) void {
+    pub fn skipIgnored(self: *Lexer) void {
         while (self.pos < self.src.len) {
             const c = self.src[self.pos];
             switch (c) {

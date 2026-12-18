@@ -6,7 +6,6 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
-
 test "statement_timeout turns a runaway query into a reusable ServerError" {
     const allocator = std.testing.allocator;
 

@@ -1,0 +1,188 @@
+"""Connections that are not sending a request must not hold a worker (G3.14):
+idle keep-alive clients, half-sent heads and half-sent bodies, with two workers.
+
+    zig build && python3 test/http/connections_e2e.py
+"""
+import contextlib
+import json
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "test/replay"))
+from replay import POSTGRES, bind, docker, free_port, http_ok, port, wait  # noqa: E402
+
+
+def main():
+    password, secret = secrets.token_hex(24), secrets.token_hex(32)
+    with contextlib.ExitStack() as scope, tempfile.TemporaryDirectory() as directory:
+        db = docker("run", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + password, POSTGRES)
+        scope.callback(docker, "rm", "-f", "-v", db)
+        wait(lambda: subprocess.run(["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]).returncode == 0, "PostgreSQL")
+        subprocess.run(["docker", "exec", db, "psql", "-q", "-U", "pggql", "-c", "CREATE TABLE item (id int PRIMARY KEY)"], check=True)
+        database_port = port(db, 5432)
+        bind("pggql", "127.0.0.1", database_port, "pggql", password)
+
+        @contextlib.contextmanager
+        def serve(**settings):
+            listen, management = free_port(), free_port()
+            log = Path(directory) / (listen + ".log")
+            with log.open("w") as sink:
+                process = subprocess.Popen([str(ROOT / "zig-out/bin/pg-gql-server")], stdout=sink, stderr=sink, env={
+                    "PG_GQL_DB_PORT": database_port, "PG_GQL_DB_PASSWORD": password, "PG_GQL_ADMIN_SECRET": secret,
+                    "PG_GQL_TRACKED_TABLES": "item", "PG_GQL_LISTEN_PORT": listen, "PG_GQL_MANAGEMENT_PORT": management, **settings})
+            try:
+                wait(lambda: process.poll() is not None or http_ok("http://127.0.0.1:" + listen + "/readyz"), "server")
+                assert process.poll() is None, log.read_text()
+                yield int(listen), management
+                assert process.poll() is None, log.read_text()
+            finally:
+                process.terminate()
+                process.wait(timeout=20)
+
+        def connect(address):
+            return socket.create_connection(("127.0.0.1", address), timeout=20)
+
+        def request(body=None, close=False, **headers):
+            data = json.dumps(body).encode() if body is not None else b""
+            lines = ["POST /v1/graphql HTTP/1.1" if body is not None else "GET /healthz HTTP/1.1", "Host: x",
+                     "x-hasura-admin-secret: " + secret, *(f"{k.replace('_', '-')}: {v}" for k, v in headers.items())]
+            if body is not None:
+                lines += ["Content-Type: application/json", f"Content-Length: {len(data)}"]
+            if close:
+                lines.append("Connection: close")
+            return ("\r\n".join(lines) + "\r\n\r\n").encode() + data
+
+        def response(connection):
+            """One whole response's status, head and body."""
+            data = b""
+            while b"\r\n\r\n" not in data:
+                more = connection.recv(65536)
+                if not more:
+                    return None, data, b""
+                data += more
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n") if line.startswith(b"content-length:")), 0)
+            while len(body) < length:
+                more = connection.recv(65536)
+                assert more, data
+                body += more
+            return int(head.split()[1]), head, body
+
+        def metrics(management):
+            with urllib.request.urlopen("http://127.0.0.1:" + management + "/metrics", timeout=10) as answer:
+                return dict(line.split() for line in answer.read().decode().splitlines() if line and not line.startswith("#"))
+
+        def timed(address, limit=2.0):
+            started = time.monotonic()
+            with connect(address) as connection:
+                connection.sendall(request({"query": "{ item { id } }"}, close=True))
+                status, _, body = response(connection)
+            took = time.monotonic() - started
+            assert status == 200 and json.loads(body) == {"data": {"item": []}}, (status, body)
+            assert took < limit, f"a request waited {took:.1f}s behind quiet connections"
+
+        with serve(PG_GQL_HTTP_WORKERS="2", PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="8", PG_GQL_HTTP_READ_TIMEOUT_SECONDS="4") as (address, management):
+            with contextlib.ExitStack() as clients:
+                # Idle after one request each: the common keep-alive client.
+                idle = []
+                for _ in range(60):
+                    connection = clients.enter_context(connect(address))
+                    connection.sendall(request())
+                    assert response(connection)[0] == 200
+                    idle.append(connection)
+                # Never a byte, half a head, and a head with most of a body missing.
+                quiet = [clients.enter_context(connect(address)) for _ in range(30)]
+                heads = [clients.enter_context(connect(address)) for _ in range(30)]
+                for connection in heads:
+                    connection.sendall(b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\n")
+                bodies = [clients.enter_context(connect(address)) for _ in range(30)]
+                for connection in bodies:
+                    connection.sendall(request({"query": "{ item { id } }"})[:-10])
+                time.sleep(0.5)
+                for _ in range(10):
+                    timed(address)
+                assert int(metrics(management)["pg_gql_http_connections_active"]) >= 150
+
+                # A parked connection is still served, and may pipeline.
+                idle[0].sendall(request() + request())
+                assert response(idle[0])[0] == 200
+                # A request that arrives in pieces within the deadline is whole.
+                whole = request({"query": "{ item { id } }"})
+                with connect(address) as slow:
+                    for part in (whole[:20], whole[20:-5], whole[-5:]):
+                        slow.sendall(part)
+                        time.sleep(0.3)
+                    assert response(slow)[0] == 200
+                # A client that waits for 100 before its body is not kept waiting.
+                with connect(address) as polite:
+                    head, _, body = whole.partition(b"\r\n\r\n")
+                    polite.sendall(head + b"\r\nExpect: 100-continue\r\n\r\n")
+                    polite.settimeout(2)
+                    assert polite.recv(100).startswith(b"HTTP/1.1 100"), "no 100 Continue"
+                    polite.sendall(body)
+                    assert response(polite)[0] == 200
+                # Nor is one that sends both at once, as most do, and an
+                # expectation nobody can meet is refused and not fatal.
+                for value, status in (("100-continue", 200), ("something-else", 400)):
+                    with connect(address) as eager:
+                        head, _, body = whole.partition(b"\r\n\r\n")
+                        eager.sendall(head + b"\r\nExpect: " + value.encode() + b"\r\n\r\n" + body)
+                        found = response(eager)[0]
+                        while found == 100:
+                            found = response(eager)[0]
+                        assert found == status, (value, found)
+                # The operator's listener reads bodies too.
+                with connect(int(management)) as operator:
+                    payload = b'{"expected":"x","metadata":{}}'
+                    operator.sendall(b"POST /revision HTTP/1.1\r\nHost: x\r\nx-hasura-admin-secret: " + secret.encode() +
+                                     b"\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n" % len(payload) + payload)
+                    assert operator.recv(100).startswith(b"HTTP/1.1 "), "the operator was not answered"
+                timed(address)
+
+                # The read deadline: a stalled body is told, a stalled head is closed.
+                for connection in bodies:
+                    assert response(connection)[0] == 408
+                for connection in heads:
+                    assert response(connection)[0] is None
+                assert int(metrics(management)["pg_gql_http_read_timeouts_total"]) >= 60
+                # And the idle deadline ends the rest.
+                for connection in quiet + idle[1:]:
+                    assert connection.recv(1) == b""
+                wait(lambda: int(metrics(management)["pg_gql_http_connections_active"]) <= 1, "connections to close")
+                timed(address)
+
+        # Held connections are bounded: workers plus the queue.
+        with serve(PG_GQL_HTTP_WORKERS="1", PG_GQL_HTTP_QUEUE_CAPACITY="3", PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="30") as (address, management):
+            with contextlib.ExitStack() as clients:
+                # `/readyz` polls during startup are closed by now.
+                time.sleep(0.5)
+                held = [clients.enter_context(connect(address)) for _ in range(4)]
+                with connect(address) as over:
+                    try:
+                        assert over.recv(1) == b"", "over the limit, and kept"
+                    except ConnectionResetError:
+                        pass
+                assert int(metrics(management)["pg_gql_http_connections_rejected_total"]) == 1
+                held[3].sendall(request(close=True))
+                assert response(held[3])[0] == 200
+        # A stop ends idle connections at once.
+        started = time.monotonic()
+        with serve(PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="30") as (address, _):
+            lingering = connect(address)
+            lingering.sendall(request())
+            assert response(lingering)[0] == 200
+            started = time.monotonic()
+        assert time.monotonic() - started < 10 and lingering.recv(1) == b""
+        lingering.close()
+    print("connections e2e passed")
+
+
+if __name__ == "__main__":
+    main()

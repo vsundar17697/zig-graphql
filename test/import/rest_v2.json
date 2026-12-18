@@ -1,0 +1,386 @@
+[
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/1",
+  "response": {
+   "todo_by_pk": {
+    "done": true,
+    "id": 1,
+    "title": "ada first"
+   }
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/2",
+  "response": {
+   "todo_by_pk": null
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todos",
+  "response": {
+   "code": "validation-failed",
+   "error": "unexpected null value for type 'Boolean'",
+   "path": "$.selectionSet.todo.args.where.done._eq"
+  },
+  "status": 400,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todos?limit=1",
+  "response": {
+   "code": "validation-failed",
+   "error": "unexpected null value for type 'Boolean'",
+   "path": "$.selectionSet.todo.args.where.done._eq"
+  },
+  "status": 400,
+  "user": 1
+ },
+ {
+  "body": {
+   "done": false
+  },
+  "method": "POST",
+  "path": "todos",
+  "response": {
+   "todo": [
+    {
+     "id": 11,
+     "title": "added"
+    }
+   ]
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/one",
+  "response": {
+   "code": "data-exception",
+   "error": "invalid input syntax for type integer: \"one\"",
+   "path": "$"
+  },
+  "status": 400,
+  "user": 1
+ },
+ {
+  "body": {
+   "id": 21,
+   "title": "rest"
+  },
+  "method": "POST",
+  "path": "todo",
+  "response": {
+   "insert_todo_one": {
+    "id": 21,
+    "user_id": 1
+   }
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": {
+   "id": 21
+  },
+  "method": "POST",
+  "path": "todo",
+  "response": {
+   "code": "validation-failed",
+   "error": "expecting a value for non-nullable variable: \"title\"",
+   "path": "$"
+  },
+  "status": 400,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "PUT",
+  "path": "todo/1/done",
+  "response": {
+   "update_todo_by_pk": {
+    "done": true,
+    "id": 1
+   }
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "PATCH",
+  "path": "todo/2/done",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/1",
+  "response": {
+   "todo_by_pk": {
+    "done": true,
+    "id": 1,
+    "title": "ada first"
+   }
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "POST",
+  "path": "todo/1/undone",
+  "response": {
+   "update_todo_by_pk": {
+    "done": false,
+    "id": 1
+   }
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "POST",
+  "path": "todo/999/undone",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/999",
+  "response": {
+   "todo_by_pk": null
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "PUT",
+  "path": "todo/999/done",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "missing",
+  "response": {
+   "code": "not-found",
+   "error": "Endpoint not found",
+   "path": "$"
+  },
+  "status": 404,
+  "user": 1
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/1",
+  "response": {
+   "todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/2",
+  "response": {
+   "todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todos",
+  "response": {
+   "code": "validation-failed",
+   "error": "unexpected null value for type 'Boolean'",
+   "path": "$.selectionSet.todo.args.where.done._eq"
+  },
+  "status": 400,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todos?limit=1",
+  "response": {
+   "code": "validation-failed",
+   "error": "unexpected null value for type 'Boolean'",
+   "path": "$.selectionSet.todo.args.where.done._eq"
+  },
+  "status": 400,
+  "user": 2
+ },
+ {
+  "body": {
+   "done": false
+  },
+  "method": "POST",
+  "path": "todos",
+  "response": {
+   "todo": [
+    {
+     "id": 12,
+     "title": "added"
+    }
+   ]
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/one",
+  "response": {
+   "code": "data-exception",
+   "error": "invalid input syntax for type integer: \"one\"",
+   "path": "$"
+  },
+  "status": 400,
+  "user": 2
+ },
+ {
+  "body": {
+   "id": 22,
+   "title": "rest"
+  },
+  "method": "POST",
+  "path": "todo",
+  "response": {
+   "insert_todo_one": {
+    "id": 22,
+    "user_id": 2
+   }
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": {
+   "id": 22
+  },
+  "method": "POST",
+  "path": "todo",
+  "response": {
+   "code": "validation-failed",
+   "error": "expecting a value for non-nullable variable: \"title\"",
+   "path": "$"
+  },
+  "status": 400,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "PUT",
+  "path": "todo/1/done",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "PATCH",
+  "path": "todo/2/done",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/1",
+  "response": {
+   "todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "POST",
+  "path": "todo/1/undone",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "POST",
+  "path": "todo/999/undone",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "todo/999",
+  "response": {
+   "todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "PUT",
+  "path": "todo/999/done",
+  "response": {
+   "update_todo_by_pk": null
+  },
+  "status": 200,
+  "user": 2
+ },
+ {
+  "body": null,
+  "method": "GET",
+  "path": "missing",
+  "response": {
+   "code": "not-found",
+   "error": "Endpoint not found",
+   "path": "$"
+  },
+  "status": 404,
+  "user": 2
+ }
+]

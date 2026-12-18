@@ -1,0 +1,57 @@
+# frontend/src/graphql/queries/prof/Prof.tsx
+query getProf($code: String) {
+    prof(where: { code: { _eq: $code } }) {
+      ...ProfInfo
+      ...ProfCoursesTaught
+      ...ProfRating
+      ...ProfReviewDistribution
+      merged_into_prof {
+        ...ProfInfo
+        ...ProfCoursesTaught
+        ...ProfRating
+        ...ProfReviewDistribution
+      }
+    }
+  }
+
+fragment ProfInfo on prof {
+      id
+      name
+      code
+      aliases {
+        name
+      }
+    }
+
+fragment ProfCoursesTaught on prof {
+      id
+      prof_courses {
+        course {
+          id
+          code
+        }
+      }
+    }
+
+fragment ProfRating on prof {
+      id
+      rating {
+        liked
+        clear
+        engaging
+        filled_count
+        comment_count
+      }
+    }
+
+fragment ProfReviewDistribution on prof {
+      id
+      prof_engaging_buckets {
+        value
+        count
+      }
+      prof_clear_buckets {
+        value
+        count
+      }
+    }

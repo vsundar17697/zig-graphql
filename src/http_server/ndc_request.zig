@@ -43,9 +43,9 @@ fn asU32(v: std.json.Value) Error!u32 {
 }
 
 fn parseComparisonTarget(obj: std.json.ObjectMap) Error!ndc_ir.ComparisonTarget {
-    // "path" (cross-relationship comparisons) is accepted but ignored --
-    // unsupported in milestone 1 (see docs/roadmap.md); we don't reject it
-    // outright so a request with an empty path (the common case) still works.
+    if (obj.get("path")) |path| {
+        if ((try asArr(path)).items.len != 0) return Error.UnsupportedFeature;
+    }
     return .{ .name = try asStr(try field(obj, "name")) };
 }
 
@@ -110,7 +110,7 @@ fn parseExpression(
             const collection_relationships = schema_model.relationships.get(current_collection) orelse return Error.UnknownRelationship;
             const rel = collection_relationships.get(relationship_name) orelse return Error.UnknownRelationship;
             target_collection = rel.target_collection;
-            try query.relationships.put(allocator, relationship_name, rel);
+            if (std.mem.eql(u8, query.collection, current_collection)) try query.relationships.put(allocator, relationship_name, rel);
             break :blk .{ .related = .{ .relationship = relationship_name } };
         } else if (std.mem.eql(u8, in_collection_type, "unrelated")) blk: {
             const collection_name = try asStr(try field(in_collection_obj, "collection"));
@@ -131,21 +131,70 @@ fn parseExpression(
     return Error.UnsupportedFeature;
 }
 
-fn parseOrderBy(allocator: std.mem.Allocator, value: std.json.Value) Error![]ndc_ir.OrderByElement {
-    const obj = try asObj(value);
-    const elements = try asArr(try field(obj, "elements"));
+fn requireEmptyOrderOptions(obj: std.json.ObjectMap) Error!void {
+    if (obj.get("arguments")) |args| {
+        if ((try asObj(args)).count() != 0) return Error.UnsupportedFeature;
+    }
+    if (obj.get("field_path")) |path| {
+        if (path != .null and (try asArr(path)).items.len != 0) return Error.UnsupportedFeature;
+    }
+}
+
+fn parseOrderBy(allocator: std.mem.Allocator, value: std.json.Value, query: *ndc_ir.Query, model: *const schema.SchemaModel) Error![]ndc_ir.OrderByElement {
+    const elements = try asArr(try field(try asObj(value), "elements"));
     const out = try allocator.alloc(ndc_ir.OrderByElement, elements.items.len);
     for (elements.items, out) |item, *dst| {
         const item_obj = try asObj(item);
-        const dir_str = try asStr(try field(item_obj, "order_direction"));
-        const direction: ndc_ir.OrderDirection = if (std.mem.eql(u8, dir_str, "asc"))
-            .asc
-        else if (std.mem.eql(u8, dir_str, "desc"))
-            .desc
-        else
-            return Error.InvalidRequest;
-        const target = try parseComparisonTarget(try asObj(try field(item_obj, "target")));
-        dst.* = .{ .target = target, .direction = direction };
+        const direction = std.meta.stringToEnum(enum { asc, desc }, try asStr(try field(item_obj, "order_direction"))) orelse return Error.InvalidRequest;
+        const target = try asObj(try field(item_obj, "target"));
+        try requireEmptyOrderOptions(target);
+        const kind = try asStr(target.get("type") orelse .{ .string = "column" });
+        var name: []const u8 = "";
+        var aggregate: ?ndc_ir.OrderAggregate = null;
+        var distinct = false;
+        if (std.mem.eql(u8, kind, "column")) {
+            name = try asStr(try field(target, "name"));
+        } else if (std.mem.eql(u8, kind, "aggregate")) {
+            const spec = try asObj(try field(target, "aggregate"));
+            try requireEmptyOrderOptions(spec);
+            const aggregate_type = try asStr(try field(spec, "type"));
+            if (std.mem.eql(u8, aggregate_type, "star_count")) {
+                aggregate = .count;
+            } else if (std.mem.eql(u8, aggregate_type, "column_count")) {
+                name = try asStr(try field(spec, "column"));
+                const flag = try field(spec, "distinct");
+                if (flag != .bool) return Error.InvalidRequest;
+                distinct = flag.bool;
+                aggregate = .column_count;
+            } else if (std.mem.eql(u8, aggregate_type, "single_column")) {
+                name = try asStr(try field(spec, "column"));
+                aggregate = std.meta.stringToEnum(ndc_ir.OrderAggregate, try asStr(try field(spec, "function"))) orelse return Error.UnknownOperator;
+                if (aggregate == .count or aggregate == .column_count) return Error.UnsupportedFeature;
+            } else return Error.UnsupportedFeature;
+        } else return Error.UnsupportedFeature;
+
+        const steps = if (target.get("path")) |path_value| (try asArr(path_value)).items else &.{};
+        if (steps.len >= 64 or (aggregate != null and steps.len == 0)) return Error.InvalidRequest;
+        const path = try allocator.alloc([]const u8, steps.len);
+        const predicates = try allocator.alloc(?ndc_ir.Expression, steps.len);
+        var collection = query.collection;
+        for (steps, path, predicates) |step, *relationship, *predicate| {
+            const hop = try asObj(step);
+            try requireEmptyOrderOptions(hop);
+            relationship.* = try asStr(try field(hop, "relationship"));
+            const rels = model.relationships.get(collection) orelse return Error.UnsupportedFeature;
+            const rel = rels.get(relationship.*) orelse return Error.UnsupportedFeature;
+            collection = rel.target_collection;
+            const filter = hop.get("predicate") orelse .null;
+            predicate.* = if (filter != .null) try parseExpression(allocator, query, model, collection, filter) else null;
+        }
+        dst.* = .{
+            .target = .{ .name = name, .path = path },
+            .direction = if (direction == .asc) .asc else .desc,
+            .aggregate = aggregate,
+            .distinct = distinct,
+            .path_predicates = predicates,
+        };
     }
     return out;
 }
@@ -204,15 +253,7 @@ fn parseQueryObject(allocator: std.mem.Allocator, collection: []const u8, query_
                 } else if (std.mem.eql(u8, agg_type, "single_column")) {
                     const column_name = try asStr(try field(agg_obj, "column"));
                     const function_name = try asStr(try field(agg_obj, "function"));
-                    const function: ndc_ir.AggregateFunction = if (std.mem.eql(u8, function_name, "min"))
-                        .min
-                    else if (std.mem.eql(u8, function_name, "max"))
-                        .max
-                    else if (std.mem.eql(u8, function_name, "sum"))
-                        .sum
-                    else if (std.mem.eql(u8, function_name, "avg"))
-                        .avg
-                    else
+                    const function = std.meta.stringToEnum(ndc_ir.AggregateFunction, function_name) orelse
                         return Error.UnsupportedFeature;
                     try query.aggregates.put(allocator, alias, .{ .single_column = .{ .column = column_name, .function = function } });
                 } else {
@@ -226,7 +267,7 @@ fn parseQueryObject(allocator: std.mem.Allocator, collection: []const u8, query_
         if (pred_val != .null) query.predicate = try parseExpression(allocator, &query, schema_model, collection, pred_val);
     }
     if (query_obj.get("order_by")) |ob_val| {
-        if (ob_val != .null) query.order_by = try parseOrderBy(allocator, ob_val);
+        if (ob_val != .null) query.order_by = try parseOrderBy(allocator, ob_val, &query, schema_model);
     }
     if (query_obj.get("limit")) |limit_val| {
         if (limit_val != .null) query.limit = try asU32(limit_val);
@@ -652,4 +693,27 @@ fn fuzzDecoders(_: void, smith: *std.testing.Smith) anyerror!void {
     _ = parseQueryRequest(a, parsed, &schema_model) catch {};
     _ = parseVariableSets(a, parsed) catch {};
     _ = parseMutationRequest(a, parsed) catch {};
+}
+
+test "NDC order by parses a distinct column count" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var model = try testSchema(a);
+    var relationships: ndc_ir.RelationshipMap = .{};
+    try relationships.put(a, "albums", .{ .target_collection = "album", .relationship_type = .array });
+    try model.relationships.put(a, "artist", relationships);
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"collection":"artist","query":{"order_by":{"elements":[{
+        \\  "order_direction":"desc","target":{"type":"aggregate",
+        \\    "aggregate":{"type":"column_count","column":"title","distinct":true},
+        \\    "path":[{"relationship":"albums","arguments":{}}]}
+        \\}]}}}
+    , .{});
+    const query = try parseQueryRequest(a, value, &model);
+    const sort = query.order_by[0];
+    try std.testing.expectEqual(ndc_ir.OrderAggregate.column_count, sort.aggregate.?);
+    try std.testing.expect(sort.distinct);
+    try std.testing.expectEqualStrings("title", sort.target.name);
+    try std.testing.expectEqualStrings("albums", sort.target.path[0]);
 }

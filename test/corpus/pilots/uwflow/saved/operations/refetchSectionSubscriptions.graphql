@@ -1,0 +1,12 @@
+# frontend/src/graphql/queries/course/Course.tsx
+query refetchSectionSubscriptions($course_id: Int, $user_id: Int) {
+    queue_section_subscribed(
+      where: {
+        section: { course_id: { _eq: $course_id } }
+        user_id: { _eq: $user_id }
+      }
+    ) {
+      section_id
+      user_id
+    }
+  }

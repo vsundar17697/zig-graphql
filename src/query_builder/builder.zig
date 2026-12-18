@@ -73,7 +73,7 @@ pub const Column = struct {
         return .{ .target = .{ .name = self.name }, .direction = .desc };
     }
 
-    fn compare(self: Column, op: ndc_ir.BinaryOperator, value: anytype) ndc_ir.Expression {
+    pub fn compare(self: Column, op: ndc_ir.BinaryOperator, value: anytype) ndc_ir.Expression {
         return .{ .binary_op = .{
             .column = .{ .name = self.name },
             .operator = op,
@@ -81,7 +81,7 @@ pub const Column = struct {
         } };
     }
 
-    fn compareVar(self: Column, op: ndc_ir.BinaryOperator, variable_name: []const u8) ndc_ir.Expression {
+    pub fn compareVar(self: Column, op: ndc_ir.BinaryOperator, variable_name: []const u8) ndc_ir.Expression {
         return .{ .binary_op = .{
             .column = .{ .name = self.name },
             .operator = op,
@@ -184,6 +184,10 @@ pub const Builder = struct {
         self.query.order_by = try self.allocator.dupe(ndc_ir.OrderByElement, elements);
     }
 
+    pub fn distinctOn(self: *Builder, columns: []const []const u8) !void {
+        self.query.distinct_on = try self.allocator.dupe([]const u8, columns);
+    }
+
     /// Adds one entry to `query.aggregates`, keyed by `alias` (the response
     /// key) -- e.g. `builder.aggregate("count", .star_count)` or
     /// `builder.aggregate("max_id", .{.single_column = .{.column = "AlbumId", .function = .max}})`.
@@ -211,9 +215,8 @@ pub const Builder = struct {
 /// types), so it has the same type support as `Column.eq`.
 fn jsonObjectFromStruct(allocator: std.mem.Allocator, obj: anytype) !std.json.Value {
     var map: std.json.ObjectMap = .empty;
-    const info = @typeInfo(@TypeOf(obj)).@"struct";
-    inline for (info.fields) |field| {
-        try map.put(allocator, field.name, toJsonValue(@field(obj, field.name)));
+    inline for (comptime std.meta.fieldNames(@TypeOf(obj))) |name| {
+        try map.put(allocator, name, toJsonValue(@field(obj, name)));
     }
     return .{ .object = map };
 }

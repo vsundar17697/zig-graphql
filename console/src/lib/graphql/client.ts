@@ -1,3 +1,4 @@
+import { parseJsonExact } from "./json"
 import { TransportError, type ExecuteResult, type GraphQLResponse } from "./types"
 
 export interface ExecuteOptions {
@@ -11,16 +12,18 @@ export interface ExecuteOptions {
 }
 
 /**
- * Minimal GraphQL-over-HTTP client for the pg-gql `/graphql` endpoint.
+ * Minimal GraphQL-over-HTTP client for the pg-gql `/v1/graphql` endpoint.
  * Deliberately dependency-free: the console only ever POSTs a document and
  * reads back one envelope, so a fetch wrapper with honest error separation
  * (TransportError vs errors-in-envelope) beats a client library.
  */
 export class GraphQLClient {
   readonly endpoint: string
+  private readonly headers: Record<string, string>
 
-  constructor(endpoint: string) {
+  constructor(endpoint: string, headers: Record<string, string> = {}) {
     this.endpoint = endpoint
+    this.headers = headers
   }
 
   async execute<TData = unknown>(options: ExecuteOptions): Promise<ExecuteResult<TData>> {
@@ -30,7 +33,7 @@ export class GraphQLClient {
     try {
       res = await fetch(this.endpoint, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { ...this.headers, "content-type": "application/json" },
         body: JSON.stringify({
           query: options.query,
           ...(options.variables !== undefined && { variables: options.variables }),
@@ -47,7 +50,7 @@ export class GraphQLClient {
 
     let body: unknown
     try {
-      body = await res.json()
+      body = parseJsonExact(await res.text())
     } catch {
       throw new TransportError(
         `${this.endpoint} answered ${res.status} without a JSON body`,

@@ -1,0 +1,6 @@
+{"tenants": [
+ {"id": "north", "source": "default", "schema": "north",
+  "roles": {"north_seller": "seller"}, "collections": {"northLine": "order_line"}},
+ {"id": "south", "source": "south_source", "schema": "south",
+  "roles": {"south_seller": "seller"}}
+]}

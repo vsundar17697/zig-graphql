@@ -5,27 +5,62 @@
 const model = @import("model.zig");
 const introspect = @import("introspect.zig");
 const procedures = @import("procedures.zig");
+pub const snapshot = @import("snapshot.zig");
+pub const metadata = @import("metadata.zig");
 
 pub const SchemaModel = model.SchemaModel;
 pub const ScalarType = model.ScalarType;
 pub const ObjectField = model.ObjectField;
+pub const isIntegerScalar = @import("model.zig").isIntegerScalar;
+pub const isUuid = model.isUuid;
+pub const Function = model.Function;
+pub const TrackedFunction = model.TrackedFunction;
+pub const ComputedField = model.ComputedField;
+pub const Identity = model.Identity;
+pub const NativeQuery = model.NativeQuery;
+pub const LogicalModel = model.LogicalModel;
+pub const TrackedComputedField = model.TrackedComputedField;
+pub const FunctionRow = introspect.FunctionRow;
+pub const NativeProbe = introspect.NativeProbe;
+pub const NativeColumnRow = introspect.NativeColumnRow;
+pub const isFloatScalar = model.isFloatScalar;
+pub const isJsonScalar = model.isJsonScalar;
+pub const isGeoScalar = model.isGeoScalar;
+pub const isNumberScalar = model.isNumberScalar;
+pub const isTextScalar = model.isTextScalar;
 pub const ObjectType = model.ObjectType;
 pub const Collection = model.Collection;
+pub const by_pk_suffix = model.by_pk_suffix;
+pub const primaryKeyCollection = model.primaryKeyCollection;
 
 pub const TableRow = introspect.TableRow;
 pub const ColumnRow = introspect.ColumnRow;
 pub const ForeignKeyRow = introspect.ForeignKeyRow;
 pub const PrimaryKeyRow = introspect.PrimaryKeyRow;
+pub const ConflictConstraintRow = introspect.ConflictConstraintRow;
 pub const IntrospectionRows = introspect.IntrospectionRows;
+pub const EnumValueRow = introspect.EnumValueRow;
+pub const ColumnName = model.ColumnName;
+pub const max_enum_values = introspect.max_enum_values;
+pub const matchesTracking = introspect.matchesTracking;
 pub const buildSchemaModel = introspect.build;
+pub const collectionName = introspect.collectionName;
+pub const findCollection = introspect.findCollection;
+pub const buildTrackedSchemaModel = introspect.buildTracked;
+pub const Tracking = introspect.Tracking;
+pub const DeclaredRelationship = introspect.DeclaredRelationship;
 pub const Error = introspect.Error;
 
 pub const ProcedureKind = procedures.ProcedureKind;
 pub const Procedure = procedures.Procedure;
 pub const ProcedureError = procedures.Error;
 pub const resolveProcedure = procedures.resolveProcedure;
+pub const isEnumScalar = model.isEnumScalar;
+pub const builtin_scalars = model.builtin_scalars;
 pub const listProcedureNames = procedures.listProcedureNames;
 
 test {
     @import("std").testing.refAllDecls(@This());
 }
+pub const nativeProbes = introspect.nativeProbes;
+pub const matchesFunction = introspect.matchesFunction;

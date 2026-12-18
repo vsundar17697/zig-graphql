@@ -1,0 +1,202 @@
+[
+ {
+  "name": "list-north",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "{ north_orders(order_by: {id: asc}) { id sku quantity } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders(order_by: {id: asc}) { id sku quantity } }"
+  }
+ },
+ {
+  "name": "list-south",
+  "tenant": "south",
+  "v2": {
+   "role": "south_seller",
+   "query": "{ south { south_orders(order_by: {id: asc}) { id sku quantity } } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders(order_by: {id: asc}) { id sku quantity } }"
+  }
+ },
+ {
+  "name": "same-key-north",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "{ north_orders_by_pk(id: 1) { sku lines { label } } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders_by_pk(id: 1) { sku lines { label } } }"
+  }
+ },
+ {
+  "name": "same-key-south",
+  "tenant": "south",
+  "v2": {
+   "role": "south_seller",
+   "query": "{ south { south_orders_by_pk(id: 1) { sku lines { label } } } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders_by_pk(id: 1) { sku lines { label } } }"
+  }
+ },
+ {
+  "name": "custom-table-name",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "{ northLine(order_by: {id: asc}) { label } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ order_line(order_by: {id: asc}) { label } }"
+  }
+ },
+ {
+  "name": "aliases",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "{ first: north_orders_by_pk(id: 2) { code: sku } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ first: orders_by_pk(id: 2) { code: sku } }"
+  }
+ },
+ {
+  "name": "insert-prefixed-input-type",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "mutation($o: north_orders_insert_input!) { insert_north_orders_one(object: $o) { id sku quantity } }",
+   "variables": {
+    "o": {
+     "id": 3,
+     "sku": "N-PLUM",
+     "quantity": 2
+    }
+   }
+  },
+  "stable": {
+   "role": "seller",
+   "query": "mutation($o: orders_insert_input!) { insert_orders_one(object: $o) { id sku quantity } }",
+   "variables": {
+    "o": {
+     "id": 3,
+     "sku": "N-PLUM",
+     "quantity": 2
+    }
+   }
+  }
+ },
+ {
+  "name": "insert-namespaced-input-type",
+  "tenant": "south",
+  "v2": {
+   "role": "south_seller",
+   "query": "mutation($o: s_south_orders_insert_input!) { south { insert_south_orders_one(object: $o) { id sku quantity } } }",
+   "variables": {
+    "o": {
+     "id": 3,
+     "sku": "S-DATE",
+     "quantity": 4
+    }
+   }
+  },
+  "stable": {
+   "role": "seller",
+   "query": "mutation($o: orders_insert_input!) { insert_orders_one(object: $o) { id sku quantity } }",
+   "variables": {
+    "o": {
+     "id": 3,
+     "sku": "S-DATE",
+     "quantity": 4
+    }
+   }
+  }
+ },
+ {
+  "name": "update-filter-type",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "mutation($w: north_orders_bool_exp!) { update_north_orders(where: $w, _set: {quantity: 9}) { affected_rows } }",
+   "variables": {
+    "w": {
+     "id": {
+      "_eq": 2
+     }
+    }
+   }
+  },
+  "stable": {
+   "role": "seller",
+   "query": "mutation($w: orders_bool_exp!) { update_orders(where: $w, _set: {quantity: 9}) { affected_rows } }",
+   "variables": {
+    "w": {
+     "id": {
+      "_eq": 2
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "rejected-check",
+  "tenant": "south",
+  "v2": {
+   "role": "south_seller",
+   "query": "mutation { south { insert_south_orders_one(object: {id: 4, sku: \"S-NONE\", quantity: 0}) { id } } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "mutation { insert_orders_one(object: {id: 4, sku: \"S-NONE\", quantity: 0}) { id } }"
+  }
+ },
+ {
+  "name": "after-writes-south",
+  "tenant": "south",
+  "v2": {
+   "role": "south_seller",
+   "query": "{ south { south_orders(order_by: {id: asc}) { id sku quantity } } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders(order_by: {id: asc}) { id sku quantity } }"
+  }
+ },
+ {
+  "name": "other-tenants-root",
+  "tenant": "north",
+  "v2": {
+   "role": "north_seller",
+   "query": "{ south { south_orders { id } } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders { id } }",
+   "refusal": "tenant_denied"
+  }
+ },
+ {
+  "name": "missing-tenant",
+  "tenant": null,
+  "v2": {
+   "role": "seller",
+   "query": "{ north_orders { id } }"
+  },
+  "stable": {
+   "role": "seller",
+   "query": "{ orders { id } }",
+   "refusal": "identity_without_membership"
+  }
+ }
+]

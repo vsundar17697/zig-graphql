@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react"
 import { useConnection } from "@/features/connection/connection-context"
+import { parseJsonExact } from "@/lib/graphql/json"
 import { TransportError, type ExecuteResult } from "@/lib/graphql/types"
 
 export type ExecutionState =
@@ -24,7 +25,7 @@ export function useQueryExecution() {
       const trimmed = variablesJson.trim()
       if (trimmed.length > 0) {
         try {
-          variables = JSON.parse(trimmed)
+          variables = parseJsonExact(trimmed) as Record<string, unknown>
         } catch (err) {
           setState({
             status: "transport-error",

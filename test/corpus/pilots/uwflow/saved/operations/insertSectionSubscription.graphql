@@ -1,0 +1,8 @@
+# frontend/src/graphql/mutations/SectionSubscription.tsx
+mutation insertSectionSubscription($section_id: Int, $user_id: Int) {
+    insert_queue_section_subscribed(
+      objects: { section_id: $section_id, user_id: $user_id }
+    ) {
+      affected_rows
+    }
+  }

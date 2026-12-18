@@ -1,0 +1,11 @@
+.{
+    .name = .reservations,
+    .version = "0.0.0",
+    .fingerprint = 0x4da23969079553,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // The pinned engine. An installed app pins a release URL and hash.
+        .pg_gql = .{ .path = "../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "project", "migrations", "dev" },
+}

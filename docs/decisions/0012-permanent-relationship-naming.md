@@ -83,3 +83,11 @@ it only ever looks names up in maps, never assumes a name equals a collection na
   names instead of failing introspection — a real capability gain, not just a rename.
 - Relationship names are now frozen, safe to expose as public GraphQL SDL field names in
   milestone 4 — the hard gate ADR 0006 imposed is satisfied.
+
+## Amendment, 2026-12-13: a contested short name goes to no one
+
+Two foreign keys on the same column both want the short object name. Catalog
+order used to decide it, so adding a constraint could repoint a granted
+relationship or a row filter to another table. Now both take their qualified
+names. A role that used the short name fails to start; declare the relationship
+in metadata to pin it.

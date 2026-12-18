@@ -1,0 +1,8 @@
+# frontend/src/graphql/mutations/Upvote.tsx
+mutation DELETE_PROF_REVIEW_VOTE($user_id: Int, $review_id: Int) {
+    delete_prof_review_upvote(
+      where: { user_id: { _eq: $user_id }, review_id: { _eq: $review_id } }
+    ) {
+      affected_rows
+    }
+  }

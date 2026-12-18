@@ -1,0 +1,394 @@
+{
+ "cases": {
+  "after-writes-south": {
+   "stable_data": {
+    "orders": [
+     {
+      "id": 1,
+      "quantity": 7,
+      "sku": "S-KIWI"
+     },
+     {
+      "id": 2,
+      "quantity": 1,
+      "sku": "S-FIG"
+     },
+     {
+      "id": 3,
+      "quantity": 4,
+      "sku": "S-DATE"
+     }
+    ]
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "south": {
+       "south_orders": [
+        {
+         "id": 1,
+         "quantity": 7,
+         "sku": "S-KIWI"
+        },
+        {
+         "id": 2,
+         "quantity": 1,
+         "sku": "S-FIG"
+        },
+        {
+         "id": 3,
+         "quantity": 4,
+         "sku": "S-DATE"
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "aliases": {
+   "stable_data": {
+    "first": {
+     "code": "N-PEAR"
+    }
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "first": {
+       "code": "N-PEAR"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "custom-table-name": {
+   "stable_data": {
+    "order_line": [
+     {
+      "label": "north crate"
+     },
+     {
+      "label": "north box"
+     }
+    ]
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "northLine": [
+       {
+        "label": "north crate"
+       },
+       {
+        "label": "north box"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "insert-namespaced-input-type": {
+   "stable_data": {
+    "insert_orders_one": {
+     "id": 3,
+     "quantity": 4,
+     "sku": "S-DATE"
+    }
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "south": {
+       "insert_south_orders_one": {
+        "id": 3,
+        "quantity": 4,
+        "sku": "S-DATE"
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "insert-prefixed-input-type": {
+   "stable_data": {
+    "insert_orders_one": {
+     "id": 3,
+     "quantity": 2,
+     "sku": "N-PLUM"
+    }
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "insert_north_orders_one": {
+       "id": 3,
+       "quantity": 2,
+       "sku": "N-PLUM"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "list-north": {
+   "stable_data": {
+    "orders": [
+     {
+      "id": 1,
+      "quantity": 3,
+      "sku": "N-APPLE"
+     },
+     {
+      "id": 2,
+      "quantity": 5,
+      "sku": "N-PEAR"
+     }
+    ]
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "north_orders": [
+       {
+        "id": 1,
+        "quantity": 3,
+        "sku": "N-APPLE"
+       },
+       {
+        "id": 2,
+        "quantity": 5,
+        "sku": "N-PEAR"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "list-south": {
+   "stable_data": {
+    "orders": [
+     {
+      "id": 1,
+      "quantity": 7,
+      "sku": "S-KIWI"
+     },
+     {
+      "id": 2,
+      "quantity": 1,
+      "sku": "S-FIG"
+     }
+    ]
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "south": {
+       "south_orders": [
+        {
+         "id": 1,
+         "quantity": 7,
+         "sku": "S-KIWI"
+        },
+        {
+         "id": 2,
+         "quantity": 1,
+         "sku": "S-FIG"
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "missing-tenant": {
+   "v2": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.north_orders"
+       },
+       "message": "field 'north_orders' not found in type: 'query_root'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "other-tenants-root": {
+   "v2": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.south"
+       },
+       "message": "field 'south' not found in type: 'query_root'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "rejected-check": {
+   "stable_data": {},
+   "v2": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "permission-error",
+        "path": "$.selectionSet.insert_south_orders_one.args.object"
+       },
+       "message": "check constraint of an insert/update permission has failed"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "same-key-north": {
+   "stable_data": {
+    "orders_by_pk": {
+     "lines": [
+      {
+       "label": "north crate"
+      }
+     ],
+     "sku": "N-APPLE"
+    }
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "north_orders_by_pk": {
+       "lines": [
+        {
+         "label": "north crate"
+        }
+       ],
+       "sku": "N-APPLE"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "same-key-south": {
+   "stable_data": {
+    "orders_by_pk": {
+     "lines": [
+      {
+       "label": "south crate"
+      }
+     ],
+     "sku": "S-KIWI"
+    }
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "south": {
+       "south_orders_by_pk": {
+        "lines": [
+         {
+          "label": "south crate"
+         }
+        ],
+        "sku": "S-KIWI"
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "update-filter-type": {
+   "stable_data": {
+    "update_orders": {
+     "affected_rows": 1
+    }
+   },
+   "v2": {
+    "body": {
+     "data": {
+      "update_north_orders": {
+       "affected_rows": 1
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  }
+ },
+ "inputs": {
+  "flags": {
+   "HASURA_GRAPHQL_ENABLE_TELEMETRY": "false"
+  },
+  "hasura": "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168",
+  "postgres": "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",
+  "sha256": {
+   "cases.json": "711c5d67e806f6e1fb18f8d66e272ae6b210218f8e3f7a3db68bbbebc8b16d50",
+   "seed.sql": "c10d261ff8b42da1fe056da599ff0d1d90c81e52de09834f0eec14acea4c434c",
+   "v2-metadata.json": "e6794cc80e26aed2de7925c45cdeeb6c4bd8bc1117ea042af6e8ab5ed885d3c4"
+  }
+ },
+ "rows": {
+  "north": [
+   {
+    "id": 1,
+    "quantity": 3,
+    "sku": "N-APPLE"
+   },
+   {
+    "id": 2,
+    "quantity": 9,
+    "sku": "N-PEAR"
+   },
+   {
+    "id": 3,
+    "quantity": 2,
+    "sku": "N-PLUM"
+   }
+  ],
+  "south": [
+   {
+    "id": 1,
+    "quantity": 7,
+    "sku": "S-KIWI"
+   },
+   {
+    "id": 2,
+    "quantity": 1,
+    "sku": "S-FIG"
+   },
+   {
+    "id": 3,
+    "quantity": 4,
+    "sku": "S-DATE"
+   }
+  ]
+ }
+}

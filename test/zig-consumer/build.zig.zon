@@ -1,0 +1,10 @@
+.{
+    .name = .pg_gql_consumer,
+    .version = "0.0.0",
+    .fingerprint = 0x64a9445e313e2f5,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .pg_gql = .{ .path = "../.." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+}

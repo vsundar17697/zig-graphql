@@ -1,0 +1,41 @@
+# frontend/src/graphql/queries/explore/Explore.tsx
+query exploreAll {
+    course_search_index {
+      ...CourseSearch
+    }
+    prof_search_index {
+      ...ProfSearch
+    }
+  }
+
+fragment CourseSearch on course_search_index {
+      course_id
+      name
+      code
+      aliases
+      useful
+      terms
+      terms_with_seats
+      terms_with_online_sections
+      ratings
+      prof_ids
+      liked
+      easy
+      has_prereqs
+    }
+
+fragment ProfSearch on prof_search_index {
+      prof_id
+      name
+      code
+      clear
+      course_ids
+      course_codes
+      alias_links {
+        name
+        code
+      }
+      engaging
+      liked
+      ratings
+    }

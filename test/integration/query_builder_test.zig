@@ -303,6 +303,15 @@ test "runWithVariables binds an _in variable as one array parameter" {
 
     const third_rows = parsed.value.array.items[2].object.get("rows").?.array;
     try std.testing.expectEqual(@as(usize, 0), third_rows.items.len);
+
+    builder.where(pg_gql.query_builder.column("title").compareVar(.nin, "titles"));
+    const negated_query = builder.build();
+    try pg_gql.query_builder.validate(&negated_query, &schema_model);
+    var negated = try pg_gql.executor.runWithVariables(allocator, conn, &negated_query, &schema_model, &.{ set_1, set_2, set_3 });
+    defer negated.deinit();
+    for (negated.value.array.items, [_]usize{ 1, 0, 3 }) |set, expected_rows| {
+        try std.testing.expectEqual(expected_rows, set.object.get("rows").?.array.items.len);
+    }
 }
 
 // Same mechanism against an integer column: Postgres infers the parameter's

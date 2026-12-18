@@ -1,0 +1,48 @@
+{
+  "identities": {
+    "alice": {"id": "user-alice", "role": "user"},
+    "bob": {"id": "user-bob", "role": "user"}
+  },
+  "steps": [
+    {"id": "private-list-alice", "op": "getMyTodos", "as": "alice", "expect": "data"},
+    {"id": "private-list-bob", "op": "getMyTodos", "as": "bob", "expect": "data"},
+    {"id": "public-page-1", "op": "getOldPublicTodos", "as": "alice", "variables": {"oldestTodoId": 100}, "expect": "data"},
+    {"id": "public-page-2", "op": "getOldPublicTodos", "as": "alice", "variables": {"oldestTodoId": 5}, "expect": "data"},
+    {"id": "public-new", "op": "getNewPublicTodos", "as": "bob", "variables": {"latestVisibleId": 3}, "expect": "data"},
+    {"id": "insert-own", "op": "TodoInput_mutation", "as": "alice", "variables": {"todo": "alice: write report", "isPublic": false}, "expect": "data",
+     "sql": "SELECT jsonb_agg(to_jsonb(t)) FROM (SELECT id, title, user_id FROM todos WHERE title = 'alice: write report') t"},
+    {"id": "insert-spoofed-owner", "as": "alice", "expect": "error",
+     "query": "mutation { insert_todos(objects: {title: \"spoof\", is_public: false, user_id: \"user-bob\"}) { affected_rows } }"},
+    {"id": "toggle-own", "op": "toggleTodo", "as": "alice", "variables": {"id": 1, "isCompleted": true}, "expect": "data"},
+    {"id": "toggle-others", "op": "toggleTodo", "as": "alice", "variables": {"id": 4, "isCompleted": true}, "expect": "data"},
+    {"id": "clear-completed", "op": "clearCompleted", "as": "alice", "expect": "data"},
+    {"id": "remove-own", "op": "removeTodo", "as": "alice", "variables": {"id": 3}, "expect": "data"},
+    {"id": "remove-others", "op": "removeTodo", "as": "alice", "variables": {"id": 5}, "expect": "data"},
+    {"id": "last-seen", "op": "updateLastSeen", "as": "alice", "variables": {"now": "2026-01-03T00:00:00Z"}, "expect": "data",
+     "sql": "SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM (SELECT id, last_seen FROM users) t"},
+    {"id": "hidden-password", "as": "alice", "expect": "error", "query": "{ users { id password } }"},
+    {"id": "password-as-admin", "as": "alice", "admin": true, "expect": "data", "query": "{ users(order_by: {id: asc}) { id password } }"},
+    {"id": "wrong-role", "op": "getMyTodos", "as": "alice", "role": "admin", "expect": "error"},
+    {"id": "expired-identity", "op": "getMyTodos", "as": "alice", "expired": true, "expect": "error"},
+    {"id": "tampered-identity", "op": "getMyTodos", "as": "alice", "tampered": true, "expect": "error"},
+    {"id": "anonymous", "op": "getMyTodos", "as": null, "expect": "error"},
+    {"id": "after-all", "op": "getMyTodos", "as": "alice", "expect": "data"}
+  ],
+  "excluded": [
+    {"op": "getOnlineUsers", "why": "a subscription: streaming is out of scope"},
+    {"op": "notifyNewPublicTodos", "why": "a subscription: streaming is out of scope"}
+  ],
+  "hidden": [{"role": "user", "type": "users", "field": "password"}],
+  "tables": [
+    {"name": "public.users", "order": "id"},
+    {"name": "public.todos", "order": "id"}
+  ],
+  "roundtrip": {
+    "migration": "add_column_password",
+    "rows": {
+      "users": "SELECT coalesce(jsonb_agg(to_jsonb(t) - 'password' ORDER BY id), '[]') FROM users t",
+      "todos": "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY id), '[]') FROM todos t"
+    },
+    "replay": ["private-list-alice", "private-list-bob", "public-page-1", "hidden-password"]
+  }
+}

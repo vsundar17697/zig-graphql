@@ -1,0 +1,7 @@
+{"version":1,"tables":["seat","reservation","reservation_event"],"roles":[
+ {"name":"member","select":[
+  {"collection":"seat","columns":["seat_id","available"]},
+  {"collection":"reservation","columns":["reservation_id","seat_id","user_id","quantity"],
+   "owner":{"column":"user_id","claim":"x-hasura-user-id"}}]},
+ {"name":"viewer","select":[{"collection":"seat","columns":["seat_id","available"]}]}
+]}

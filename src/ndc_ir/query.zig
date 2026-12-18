@@ -31,6 +31,10 @@ pub const RelationshipMap = std.StringHashMapUnmanaged(Relationship);
 
 pub const ColumnField = struct {
     column: []const u8,
+    /// Keys and indexes to read out of a `jsonb` column; empty is all of it.
+    path: []const []const u8 = &.{},
+    /// Read to join on, and not shown: column permissions do not cover it.
+    join_key: bool = false,
 };
 
 pub const RelationshipField = struct {
@@ -43,14 +47,27 @@ pub const RelationshipField = struct {
     }
 };
 
+/// A computed field that is not read like a column: a value computed with
+/// arguments, or the rows `query` reads from the function of the parent row.
+pub const ComputedSelection = struct {
+    call: FunctionCall,
+    scalar_type: []const u8 = "",
+    query: ?*Query = null,
+};
+
 pub const Field = union(enum) {
     column: ColumnField,
     relationship: RelationshipField,
+    computed: ComputedSelection,
 
     pub fn deinit(self: *Field, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .column => {},
             .relationship => |*r| r.deinit(allocator),
+            .computed => |computed| if (computed.query) |query| {
+                query.deinit(allocator);
+                allocator.destroy(query);
+            },
         }
     }
 };
@@ -63,11 +80,54 @@ pub const Field = union(enum) {
 /// from an arena the caller controls; `deinit` only tears down containers and
 /// pointers this type itself allocates (the fields map, the order_by slice,
 /// the relationships map, and boxed nested Query/Expression values).
+/// Reads the collection's rows from a function's result.
+/// A piece of a native query's SQL: text, then optionally one argument.
+pub const TemplatePart = struct {
+    text: []const u8,
+    /// Index into the call's arguments.
+    argument: ?u32 = null,
+    /// The PostgreSQL type the argument is cast to.
+    cast: []const u8 = "",
+};
+
+pub const FunctionCall = struct {
+    schema: []const u8,
+    name: []const u8,
+    arguments: []const Argument = &.{},
+    /// Receives the session variables, filled in when the session is known.
+    session_argument: ?[]const u8 = null,
+    /// Set for a native query, which has no function: its SQL is the source.
+    template: ?[]const TemplatePart = null,
+
+    pub const Argument = struct {
+        name: []const u8,
+        value: std.json.Value,
+        scalar_type: []const u8,
+    };
+};
+
+pub const Mask = struct {
+    collection: []const u8,
+    /// Which rows exist at all for the reader; null is every row.
+    filter: ?Expression,
+    /// Columns that read as null except on the rows `when` admits.
+    cells: []const Cell,
+    /// Every column of the table.
+    columns: []const []const u8,
+
+    pub const Cell = struct { column: []const u8, when: Expression };
+};
+
 pub const Query = struct {
     collection: []const u8,
+    function: ?FunctionCall = null,
+    /// Reads rows a mutation just wrote, supplied at run time, instead of the
+    /// collection's table.
+    over_written_rows: bool = false,
     fields: FieldSelection = .{},
     predicate: ?Expression = null,
     order_by: []OrderByElement = &.{},
+    distinct_on: []const []const u8 = &.{},
     limit: ?u32 = null,
     offset: ?u32 = null,
     relationships: RelationshipMap = .{},
@@ -75,6 +135,32 @@ pub const Query = struct {
     /// aggregates only required this field plus a new sql_gen node kind, no
     /// change to Expression or the field-selection machinery.
     aggregates: AggregateSelection = .{},
+    requires_aggregate_permission: bool = false,
+    include_empty_rows: bool = false,
+    /// Set when a permission caps the rows returned: aggregates still cover
+    /// what the request asked for, as in v2.
+    aggregate_window: ?struct { limit: ?u32 } = null,
+    /// On a root query only: tables whose every read in this statement is
+    /// narrowed to what the role may see.
+    masks: []const Mask = &.{},
+
+    pub fn distinctOrderMatches(self: *const Query) bool {
+        if (self.distinct_on.len == 0 or self.order_by.len == 0) return true;
+        if (self.order_by.len < self.distinct_on.len) return false;
+        const prefix = self.order_by[0..self.distinct_on.len];
+        for (prefix) |order| {
+            if (order.target.path.len != 0) return false;
+            for (self.distinct_on) |column| {
+                if (std.mem.eql(u8, column, order.target.name)) break;
+            } else return false;
+        }
+        for (self.distinct_on) |column| {
+            for (prefix) |order| {
+                if (std.mem.eql(u8, column, order.target.name)) break;
+            } else return false;
+        }
+        return true;
+    }
 
     pub fn deinit(self: *Query, allocator: std.mem.Allocator) void {
         var field_it = self.fields.iterator();
@@ -86,6 +172,7 @@ pub const Query = struct {
         if (self.predicate) |*p| p.deinit(allocator);
 
         allocator.free(self.order_by);
+        allocator.free(self.distinct_on);
 
         var rel_it = self.relationships.valueIterator();
         while (rel_it.next()) |rel| {
@@ -93,6 +180,10 @@ pub const Query = struct {
         }
         self.relationships.deinit(allocator);
 
+        for (self.aggregates.values()) |metric| switch (metric) {
+            .composite_count => |count| allocator.free(count.columns),
+            else => {},
+        };
         self.aggregates.deinit(allocator);
 
         self.* = undefined;

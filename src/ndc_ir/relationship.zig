@@ -12,6 +12,8 @@ pub const Relationship = struct {
     target_collection: []const u8,
     relationship_type: RelationshipType,
     column_mapping: ColumnMapping = .{},
+    /// Declared in metadata, with no foreign key promising a row on the other side.
+    declared: bool = false,
 
     pub fn deinit(self: *Relationship, allocator: std.mem.Allocator) void {
         self.column_mapping.deinit(allocator);

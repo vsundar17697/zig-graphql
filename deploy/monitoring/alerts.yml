@@ -1,0 +1,34 @@
+# Prometheus rules for pg-gql. Scrape the management listener's /metrics.
+groups:
+  - name: pg-gql
+    rules:
+      - alert: PgGqlErrorsInResponses
+        # GraphQL answers 200 with errors: status codes alone miss them.
+        expr: sum by (instance) (rate(pg_gql_response_errors_total[5m])) / clamp_min(sum by (instance) (rate(pg_gql_request_duration_seconds_count{route=~"graphql|rest"}[5m])), 1) > 0.05
+        for: 5m
+        annotations: {summary: "Over 5% of requests report errors, whatever their status. Read the audit lines."}
+      - alert: PgGqlPoolWait
+        expr: histogram_quantile(0.99, sum by (instance, le) (rate(pg_gql_db_pool_wait_seconds_bucket[5m]))) > 0.1
+        for: 5m
+        annotations: {summary: "Requests wait over 100 ms for a database connection."}
+      - alert: PgGqlEventsLagging
+        expr: max by (instance, trigger) (pg_gql_event_lag_seconds) > 300
+        for: 5m
+        annotations: {summary: "An event has waited over five minutes to be delivered."}
+      - alert: PgGqlEventsFailed
+        expr: max by (instance, trigger) (pg_gql_events{status="error"}) > 0
+        annotations: {summary: "Events were given up on. See GET /events?status=error."}
+      - alert: PgGqlEventBacklogUnreadable
+        expr: pg_gql_event_backlog_readable == 0
+        for: 5m
+        annotations: {summary: "The event backlog cannot be read: the pool or database is unavailable."}
+      - alert: PgGqlTraceExportFailing
+        expr: increase(pg_gql_telemetry_export_failures_total[10m]) > 0 or increase(pg_gql_telemetry_events_dropped_total[10m]) > 0
+        annotations: {summary: "Traces are being lost. Check the collector."}
+      - alert: PgGqlRateLimiterUnavailable
+        expr: increase(pg_gql_rate_limit_outages_total[5m]) > 0
+        annotations: {summary: "Request limits cannot be checked."}
+      - alert: PgGqlDown
+        expr: up{job="pg-gql"} == 0
+        for: 2m
+        annotations: {summary: "The management listener cannot be scraped."}

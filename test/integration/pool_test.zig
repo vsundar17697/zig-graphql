@@ -2,7 +2,6 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
-
 // M4.7 checkpoint: N threads x M requests against a small pool, asserting
 // both correctness (every query gets the right answer) and that the pool
 // never opens more than `max` connections regardless of concurrent demand.
@@ -222,4 +221,43 @@ fn backendPid(conn: *pg_gql.pg_wire.Connection) !i64 {
     var result = try conn.query("SELECT pg_backend_pid()", &.{});
     defer result.deinit();
     return std.fmt.parseInt(i64, result.rows[0].columns[0].?, 10);
+}
+
+test "pool statistics report a reserved slot and a waiting caller" {
+    const Pool = pg_gql.pg_wire.Pool;
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var pool = Pool.init(std.testing.allocator, fixture.options(), 1);
+    defer pool.deinit();
+
+    const Worker = struct {
+        fn run(p: *Pool, worker_io: std.Io) void {
+            var lease = p.acquire(worker_io) catch return;
+            lease.release(worker_io);
+        }
+    };
+    {
+        var held = try pool.acquire(io);
+        const waiter = std.Thread.spawn(.{}, Worker.run, .{ &pool, io }) catch |err| {
+            held.release(io);
+            return err;
+        };
+        defer {
+            held.release(io);
+            waiter.join();
+        }
+        var observed = try pool.stats(io);
+        for (0..200) |_| {
+            if (observed.waiting == 1) break;
+            try std.Io.sleep(io, std.Io.Duration.fromMilliseconds(10), .awake);
+            observed = try pool.stats(io);
+        }
+        try std.testing.expectEqual(Pool.Stats{ .capacity = 1, .idle = 0, .reserved = 1, .waiting = 1 }, observed);
+        try std.testing.expect((try pool.acquireIfAvailable(io)) == null);
+    }
+    try std.testing.expectEqual(
+        Pool.Stats{ .capacity = 1, .idle = 1, .reserved = 0, .waiting = 0 },
+        try pool.stats(io),
+    );
 }

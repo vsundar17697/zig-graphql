@@ -36,18 +36,10 @@ fn populate() void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     const a = arena.allocator(); // never freed; see file doc comment
 
-    const ssl_mode: Options.SslMode = if (env(a, "PGGQL_TEST_SSLMODE")) |raw| mode: {
-        inline for (@typeInfo(Options.SslMode).@"enum".fields) |field| {
-            // Env spelling uses libpq's hyphens ("verify-full"); field names
-            // use underscores.
-            var buf: [16]u8 = undefined;
-            const libpq_name = buf[0..field.name.len];
-            _ = std.mem.replace(u8, field.name, "_", "-", libpq_name);
-            if (std.mem.eql(u8, raw, libpq_name))
-                break :mode @field(Options.SslMode, field.name);
-        }
-        std.debug.panic("PGGQL_TEST_SSLMODE has unknown value '{s}'", .{raw});
-    } else .prefer;
+    const ssl_mode: Options.SslMode = if (env(a, "PGGQL_TEST_SSLMODE")) |raw|
+        Options.SslMode.parse(raw) orelse std.debug.panic("PGGQL_TEST_SSLMODE has unknown value '{s}'", .{raw})
+    else
+        .prefer;
 
     cached = .{
         .host = env(a, "PGGQL_TEST_HOST") orelse "127.0.0.1",
@@ -92,4 +84,15 @@ pub fn connect(allocator: std.mem.Allocator) !*pg_gql.pg_wire.Connection {
         );
         return err;
     };
+}
+
+/// Sets the fixture database up as one project's, once. A server serves no
+/// database that is not.
+pub fn bind(allocator: std.mem.Allocator) !void {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const connection = try connect(allocator);
+    defer connection.close();
+    _ = try pg_gql.engine.isolation.lock(arena.allocator(), connection, .{ .project = "fixture", .model = .database, .target = "main" });
+    try pg_gql.engine.isolation.place(arena.allocator(), connection, &.{.{ .scope = "", .tenant = "north", .epoch = 1, .ready = true }});
 }
