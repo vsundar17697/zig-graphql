@@ -3086,6 +3086,14 @@ const project = {
    "lesson": "A client that sorts or adds numerics must convert them; the cost is a recorded, tested client change, and no response switch. What remains of G4.06 is the Todo client in a browser: it signs in through Auth0 (a tenant and its keys the user must supply) and its live lists use subscriptions, which are out of scope; its operations, ownership and paging pass at the service.",
    "link": "../../test/corpus/uwflow_client.py",
    "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "G6.08 run 2 by task: native's median tokens are never half the control's on any of 30 tasks (best ratios 1.0× on `member-task-limit`, `tasks-root-name`, `member-live-projects`; worst 11–12× on `create-task-priority-cap`, `task-estimate`, `task-watchers`). Per trial, native reads 114k cached tokens over 16 turns, the control 37k over 6.",
+   "lesson": "A turn re-sends the whole conversation, so tokens grow with turns, not with file size; the control's floor is about 4 turns (read two files, write one), roughly 37k tokens here. Native would need to finish in about 2 turns to be half of that, which one scoped command per step cannot do. The gate as written cannot pass on a project this size by improving discovery alone; it needs either a command that does the whole edit-check loop in one call, or a target that fits how agents are billed. Choosing that is the user's decision, and no threshold has been touched.",
+   "link": "evidence/agent-trials-run2.jsonl",
+   "id": "G6.08"
   }
  ],
  "reference": [
