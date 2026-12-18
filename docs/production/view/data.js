@@ -3078,6 +3078,14 @@ const project = {
    "lesson": "Run 1 → run 2: native completion 87.8% → 95.6%, token ratio 3.2× → 2.4× the control. Correctness and authority now meet their targets; the token-saving claim does not, and two runs on two project sizes both put the scoped commands above the control. The cause is round trips: each `pg-gql` call re-sends a long context, and a model that can read a 41 KB catalog in one call pays less than one that explores with commands. No threshold was changed and the claim is not supported by this evidence. Spend: the CLI's Claude-price estimate was $42.9 (run 1 ≈ $24.6); the real Ollama charge is not known to me.",
    "link": "evidence/agent-trials-run2.jsonl",
    "id": "G6.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Decision",
+   "finding": "G4.06/G4.08 numeric answers: the standard already fixes `numeric` as a string that keeps its precision (`docs/standard.md`, `docs/importing.md`; the import report names every readable `numeric` column). The UW Flow client change that follows from it is one wrapper, `numeric-ratings.patch`, run in the pilot's own jest setup: unpatched fails, patched passes. This closes the numbers-or-strings question; it is not reopened.",
+   "lesson": "A client that sorts or adds numerics must convert them; the cost is a recorded, tested client change, and no response switch. What remains of G4.06 is the Todo client in a browser: it signs in through Auth0 (a tenant and its keys the user must supply) and its live lists use subscriptions, which are out of scope; its operations, ownership and paging pass at the service.",
+   "link": "../../test/corpus/uwflow_client.py",
+   "id": "G4.06"
   }
  ],
  "reference": [
