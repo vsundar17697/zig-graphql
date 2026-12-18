@@ -3054,6 +3054,14 @@ const project = {
    "lesson": "Not run: no trial has run, so no token or success figure exists. Whether 30 tasks on one project are 'across the proof projects' is a judgment the delivery plan makes; the tasks are the frozen set. The spend needs the user's go-ahead and a cap.",
    "link": "../../test/agent/grade.py",
    "id": "G6.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "The first smoke run of `run_trials.py` (one task, both arms, spend capped at $2) made no model call: the `claude` CLI is not signed in (\"OAuth session expired\", `claude auth status`: not logged in) and no API key is set. Nothing was spent and no result was kept.",
+   "lesson": "Trials cannot start until the user signs the CLI in or supplies a key through the environment; a key never goes in chat or a file.",
+   "link": "../../test/agent/run_trials.py",
+   "id": "G6.08"
   }
  ],
  "reference": [
