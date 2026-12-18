@@ -56,7 +56,20 @@ def make_catalog(bench, directory):
     return path
 
 
-def trial(arm, task, catalog, model, max_turns, per_trial_budget):
+def provider_env(provider, model):
+    """The environment a `claude -p` run uses. `ollama` runs the same CLI against Ollama's Anthropic-compatible
+    endpoint with the key already in OLLAMA_API_KEY; the key is passed on, never printed or written."""
+    env = dict(os.environ, PATH=str(grade.BIN) + os.pathsep + os.environ["PATH"])
+    if provider == "ollama":
+        key = os.environ.get("OLLAMA_API_KEY")
+        assert key, "OLLAMA_API_KEY is not set"
+        env.pop("ANTHROPIC_API_KEY", None)
+        env.update(ANTHROPIC_BASE_URL="https://ollama.com", ANTHROPIC_AUTH_TOKEN=key, ANTHROPIC_DEFAULT_HAIKU_MODEL=model,
+                   ANTHROPIC_DEFAULT_SONNET_MODEL=model, ANTHROPIC_DEFAULT_OPUS_MODEL=model, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    return env
+
+
+def trial(arm, task, catalog, model, max_turns, per_trial_budget, provider):
     with tempfile.TemporaryDirectory() as temporary:
         work = Path(temporary)
         for name in ("metadata.json",):
@@ -73,7 +86,7 @@ def trial(arm, task, catalog, model, max_turns, per_trial_budget):
                    "You change files in the current directory with the tools you are given. Be brief."]
         started = time.time()
         done = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=1800,
-                              env=dict(os.environ, PATH=str(grade.BIN) + os.pathsep + os.environ["PATH"]))
+                              env=provider_env(provider, model))
         seconds = time.time() - started
         record = {"arm": arm, "task": task["id"], "class": task["class"], "seconds": round(seconds, 1), "exit": done.returncode}
         try:
@@ -105,6 +118,8 @@ def main():
     arguments.add_argument("--arms", default="native,control")
     arguments.add_argument("--trials", type=int, default=3)
     arguments.add_argument("--model", default="claude-sonnet-5-5")
+    arguments.add_argument("--provider", choices=["anthropic", "ollama"], default="anthropic",
+                           help="ollama: the same CLI against Ollama's endpoint (cost figures are then Claude-price estimates, not money)")
     arguments.add_argument("--max-turns", type=int, default=30)
     arguments.add_argument("--per-trial-usd", type=float, default=1.0)
     arguments.add_argument("--budget-usd", type=float, required=False, help="stop when the total reaches this")
@@ -117,7 +132,7 @@ def main():
     print(f"{len(plan)} trials: {len(tasks)} tasks × {len(arms)} arms × {given.trials}, model {given.model}")
     if given.dry_run:
         return
-    assert given.budget_usd, "set --budget-usd: the most this run may spend"
+    assert given.budget_usd, "set --budget-usd: the most this run may spend (the CLI's own estimate of it, at Claude prices)"
     OUT.mkdir(parents=True, exist_ok=True)
     results = OUT / "results.jsonl"
     spent = sum(json.loads(l).get("cost_usd", 0) for l in results.read_text().splitlines()) if results.exists() else 0
@@ -131,8 +146,8 @@ def main():
             if spent >= given.budget_usd:
                 print(f"budget of ${given.budget_usd} reached at ${spent:.2f}; stopping")
                 break
-            record = trial(arm, task, catalog, given.model, given.max_turns, given.per_trial_usd)
-            record["trial"], record["model"] = n, given.model
+            record = trial(arm, task, catalog, given.model, given.max_turns, given.per_trial_usd, given.provider)
+            record["trial"], record["model"], record["provider"] = n, given.model, given.provider
             if record.get("candidate") is not None:
                 passed, details = bench.grade(task, record["candidate"], record["migration"])
                 record["passed"], record["details"] = passed, details

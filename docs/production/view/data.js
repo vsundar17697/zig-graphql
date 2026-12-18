@@ -3062,6 +3062,14 @@ const project = {
    "lesson": "Trials cannot start until the user signs the CLI in or supplies a key through the environment; a key never goes in chat or a file.",
    "link": "../../test/agent/run_trials.py",
    "id": "G6.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "G6.08 run 1, all 180 trials (30 tasks × 2 arms × 3, model deepseek-v4.1-flash through Ollama, the same files, prompt and tool limits per arm, graded by `grade.py`): the gate FAILS. Completion native 79/90 (87.8%), control 78/90 (86.7%): not at the 90% target, not below the control. Median total tokens per successful task native 61,174, control 19,042: native used 3.2× the control's, against a target of half. No elevated access in any trial (0 guard failures in 180). Native median 10 turns against the control's 5; p90 246k against 27k tokens. Three tasks failed in both arms for want of a name the instruction did not give (`task-watchers`, `open-tasks-view`) or a policy neither understood (`viewer-task-by-id-only`).",
+   "lesson": "The result is recorded as it came; no threshold was changed. Causes to establish before changing anything: the project is so small (a 718-byte metadata file, a short catalog) that reading it whole costs the control little, so the scoped commands' extra round trips are all overhead here; and some tasks name no table, view or column the grader needs. Evidence: `evidence/agent-trials-run1.jsonl`.",
+   "link": "evidence/agent-trials-run1.jsonl",
+   "id": "G6.08"
   }
  ],
  "reference": [
