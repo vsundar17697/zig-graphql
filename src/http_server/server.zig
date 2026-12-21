@@ -73,22 +73,103 @@ pub const Config = struct {
         return std.mem.span(std.c.getenv(name) orelse return null);
     }
 
-    /// Every setting the server reads. The prefix is reserved: a misspelled or
-    /// retired name is refused rather than silently ignored.
-    const settings = [_][]const u8{
-        "ADMIN_SECRET",           "ADMIN_SECRETS",       "AUTH_HOOK",        "AUTH_HOOK_MODE",     "CLIENT_IP_HEADER",          "CONSOLE_ORIGIN",                   "CONTRACT",              "CURSOR_KEYS",               "CURSOR_TTL_SECONDS",    "CORS_ORIGINS",               "DB_CONNECT_TIMEOUT_SECONDS", "DB_HOST",
-        "DB_NAME",                "DB_PASSFILE",         "SYNC_SECONDS",     "DB_IDLE_SECONDS",    "EVENT_CLEANUP_SECONDS",     "CONNECTIONS_PATH",                 "OPERATORS_PATH",        "OPERATOR_NAME_CLAIM",       "OPERATOR_GROUPS_CLAIM", "OPERATOR_GROUP_SCOPES",      "OPERATOR_JWKS_URL",          "OPERATOR_JWT_AUDIENCE",
-        "OPERATOR_JWT_HS256_KEY", "OPERATOR_JWT_ISSUER", "REPLICA_HOST",     "REPLICA_PORT",       "REPLICA_POOL_SIZE",         "REPLICA_MAX_LAG_MS",               "DB_PASSWORD",           "DB_PORT",                   "DB_SSLMODE",            "DB_SSLROOTCERT",             "DB_STATEMENT_TIMEOUT_MS",    "DB_USER",
-        "DEV_MODE",               "EXPORT_ENUM_TABLES",  "EXPORT_FUNCTIONS", "EXPORT_SCHEMA_FILE", "HTTP_IDLE_TIMEOUT_SECONDS", "HTTP_MAX_REQUESTS_PER_CONNECTION", "HTTP_QUEUE_CAPACITY",   "HTTP_READ_TIMEOUT_SECONDS", "HTTP_WORKERS",          "HTTP_WRITE_TIMEOUT_SECONDS", "JWT_ALLOWED_SKEW_SECONDS",   "JWT_AUDIENCE",
-        "JWT_CLAIMS",             "JWT_HEADER",          "JWT_HS256_KEY",    "JWT_ISSUER",         "JWT_JWKS_FILE",             "JWT_JWKS_REFRESH_SECONDS",         "JWT_JWKS_URL",          "JWT_PROVIDERS",             "LISTEN_HOST",           "LISTEN_PORT",                "MANAGEMENT_HOST",            "MANAGEMENT_PORT",
-        "MAX_RESULT_BYTES",       "MAX_ROWS",            "METADATA_FILE",    "OTLP_ENDPOINT",      "OTLP_HEADERS",              "OTLP_LOGS_ENDPOINT",               "OTLP_METRICS_ENDPOINT", "OTLP_METRICS_SECONDS",      "TRACE_SAMPLE",          "POOL_SIZE",                  "POOL_WAIT_MS",               "RECEIPT_TTL_SECONDS",
-        "REQUEST_TIMEOUT_MS",     "SCHEMA_FILE",         "TELEMETRY_QUEUE",  "TENANCY_PATH",       "TRACKED_TABLES",            "UNAUTHORIZED_ROLE",
+    /// Every setting the server reads, with what `--help` says about it
+    /// (null text: a section heading). The prefix is reserved: a misspelled
+    /// or retired name is refused rather than silently ignored.
+    pub const settings = [_]Setting{
+        .{ .name = "Authentication", .help = null },
+        .{ .name = "ADMIN_SECRET", .help = "Admin secret for API and management routes. Required unless DEV_MODE" },
+        .{ .name = "ADMIN_SECRETS", .help = "Comma-separated admin secrets accepted during rotation (new first)" },
+        .{ .name = "UNAUTHORIZED_ROLE", .help = "Role served to callers that present no credentials" },
+        .{ .name = "JWT_HS256_KEY", .help = "HS256 signing key (>= 32 bytes); set with JWT_ISSUER and JWT_AUDIENCE" },
+        .{ .name = "JWT_ISSUER", .help = "Required `iss` claim" },
+        .{ .name = "JWT_AUDIENCE", .help = "Required `aud` claim" },
+        .{ .name = "JWT_JWKS_URL", .help = "JWKS URL for RS256/RS384/RS512/ES256 tokens" },
+        .{ .name = "JWT_JWKS_FILE", .help = "JWKS file, in place of JWT_JWKS_URL" },
+        .{ .name = "JWT_JWKS_REFRESH_SECONDS", .help = "JWKS refresh interval [60]" },
+        .{ .name = "JWT_CLAIMS", .help = "Claims namespace or JSON claims map (v2 claims_namespace/claims_map)" },
+        .{ .name = "JWT_HEADER", .help = "JSON as v2 `header`: {\"type\": \"Cookie\" or \"CustomHeader\", \"name\": ...} [Authorization: Bearer]" },
+        .{ .name = "JWT_ALLOWED_SKEW_SECONDS", .help = "Clock skew allowed on exp/nbf, at most 600 [0]" },
+        .{ .name = "JWT_PROVIDERS", .help = "JSON list of issuers; replaces the single-issuer JWT_* settings" },
+        .{ .name = "AUTH_HOOK", .help = "Webhook URL that resolves a session from request headers" },
+        .{ .name = "AUTH_HOOK_MODE", .help = "GET (forward headers) or POST ({\"headers\": ...}) [GET]" },
+        .{ .name = "Listeners", .help = null },
+        .{ .name = "LISTEN_HOST", .help = "Public listener address [127.0.0.1]" },
+        .{ .name = "LISTEN_PORT", .help = "Public listener port [8080]" },
+        .{ .name = "MANAGEMENT_HOST", .help = "Management listener address [127.0.0.1]" },
+        .{ .name = "MANAGEMENT_PORT", .help = "Management listener port (metrics, revisions, console API); unset: none" },
+        .{ .name = "CORS_ORIGINS", .help = "Exact comma-separated allowed origins; no wildcard" },
+        .{ .name = "CONSOLE_ORIGIN", .help = "Origin of the console allowed on the loopback management listener" },
+        .{ .name = "CLIENT_IP_HEADER", .help = "Header carrying the caller's address from a trusted proxy (last hop wins)" },
+        .{ .name = "DEV_MODE", .help = "true: development mode, loopback only, auto-introspects; never in production" },
+        .{ .name = "HTTP server", .help = null },
+        .{ .name = "HTTP_WORKERS", .help = "Worker threads serving connections [16]" },
+        .{ .name = "HTTP_QUEUE_CAPACITY", .help = "Accepted connections waiting for a worker [512]" },
+        .{ .name = "HTTP_IDLE_TIMEOUT_SECONDS", .help = "Keep-alive idle time before a connection closes [10]" },
+        .{ .name = "HTTP_READ_TIMEOUT_SECONDS", .help = "Time to read one request [10]" },
+        .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "Time to write one response [10]" },
+        .{ .name = "HTTP_MAX_REQUESTS_PER_CONNECTION", .help = "Requests served on one keep-alive connection [32]" },
+        .{ .name = "REQUEST_TIMEOUT_MS", .help = "End-to-end budget per request [30000]" },
+        .{ .name = "MAX_ROWS", .help = "Rows one request may read or write [100000]" },
+        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one statement may return [33554432]" },
+        .{ .name = "PostgreSQL", .help = null },
+        .{ .name = "DB_HOST", .help = "Primary host [127.0.0.1]" },
+        .{ .name = "DB_PORT", .help = "Primary port [55432] (development fixture default: set it in production)" },
+        .{ .name = "DB_USER", .help = "User [pggql]" },
+        .{ .name = "DB_PASSWORD", .help = "Password; prefer DB_PASSFILE" },
+        .{ .name = "DB_PASSFILE", .help = "libpq passfile path" },
+        .{ .name = "DB_NAME", .help = "Database [pggql]" },
+        .{ .name = "DB_SSLMODE", .help = "libpq sslmode; remote hosts require verify-full" },
+        .{ .name = "DB_SSLROOTCERT", .help = "CA bundle for verify-full" },
+        .{ .name = "DB_CONNECT_TIMEOUT_SECONDS", .help = "Connect timeout [10]" },
+        .{ .name = "DB_STATEMENT_TIMEOUT_MS", .help = "statement_timeout per statement [30000]" },
+        .{ .name = "DB_IDLE_SECONDS", .help = "Close pooled connections idle this long [60]" },
+        .{ .name = "POOL_SIZE", .help = "Primary pool size [5]" },
+        .{ .name = "POOL_WAIT_MS", .help = "Wait for a pooled connection before 503 [5000]" },
+        .{ .name = "REPLICA_HOST", .help = "Read replica host; unset: reads use the primary" },
+        .{ .name = "REPLICA_PORT", .help = "Read replica port [DB_PORT]" },
+        .{ .name = "REPLICA_POOL_SIZE", .help = "Read replica pool size [POOL_SIZE]" },
+        .{ .name = "REPLICA_MAX_LAG_MS", .help = "Replica lag above which reads go to the primary [5000]" },
+        .{ .name = "CONNECTIONS_PATH", .help = "JSON file of named connection templates" },
+        .{ .name = "Schema and metadata", .help = null },
+        .{ .name = "METADATA_FILE", .help = "Metadata (project) file to serve" },
+        .{ .name = "SCHEMA_FILE", .help = "Serve from this catalog snapshot instead of introspecting" },
+        .{ .name = "EXPORT_SCHEMA_FILE", .help = "Write a catalog snapshot here and exit" },
+        .{ .name = "EXPORT_ENUM_TABLES", .help = "Comma-separated tables exported as enums (with EXPORT_SCHEMA_FILE)" },
+        .{ .name = "EXPORT_FUNCTIONS", .help = "Comma-separated functions exported (with EXPORT_SCHEMA_FILE)" },
+        .{ .name = "TRACKED_TABLES", .help = "Comma-separated public tables to serve when no METADATA_FILE" },
+        .{ .name = "CONTRACT", .help = "Expected contract digest; startup fails on mismatch" },
+        .{ .name = "SYNC_SECONDS", .help = "Poll for activated revisions across replicas, 1-60" },
+        .{ .name = "TENANCY_PATH", .help = "Tenancy manifest; requires JWT" },
+        .{ .name = "CURSOR_KEYS", .help = "Comma-separated cursor signing keys (>= 32 bytes; first signs)" },
+        .{ .name = "CURSOR_TTL_SECONDS", .help = "Cursor lifetime [86400]" },
+        .{ .name = "RECEIPT_TTL_SECONDS", .help = "Idempotency receipt lifetime [86400]" },
+        .{ .name = "EVENT_CLEANUP_SECONDS", .help = "Delivered-event cleanup interval [60]" },
+        .{ .name = "Telemetry", .help = null },
+        .{ .name = "OTLP_ENDPOINT", .help = "OTLP/HTTP traces endpoint" },
+        .{ .name = "OTLP_LOGS_ENDPOINT", .help = "OTLP/HTTP logs endpoint" },
+        .{ .name = "OTLP_METRICS_ENDPOINT", .help = "OTLP/HTTP metrics endpoint" },
+        .{ .name = "OTLP_METRICS_SECONDS", .help = "Metrics export interval [60]" },
+        .{ .name = "OTLP_HEADERS", .help = "JSON list of {\"name\",\"value\"} sent to OTLP endpoints" },
+        .{ .name = "TRACE_SAMPLE", .help = "Trace sampling ratio 0-1 [1]" },
+        .{ .name = "TELEMETRY_QUEUE", .help = "Buffered telemetry events before dropping [1024]" },
+        .{ .name = "Operators (management access)", .help = null },
+        .{ .name = "OPERATORS_PATH", .help = "JSON file of service operators and their scopes" },
+        .{ .name = "OPERATOR_JWT_ISSUER", .help = "Operator SSO token issuer" },
+        .{ .name = "OPERATOR_JWT_AUDIENCE", .help = "Operator SSO token audience" },
+        .{ .name = "OPERATOR_JWT_HS256_KEY", .help = "Operator SSO HS256 key" },
+        .{ .name = "OPERATOR_JWKS_URL", .help = "Operator SSO JWKS URL" },
+        .{ .name = "OPERATOR_NAME_CLAIM", .help = "Claim naming the operator [sub]" },
+        .{ .name = "OPERATOR_GROUPS_CLAIM", .help = "Claim listing the operator's groups [groups]" },
+        .{ .name = "OPERATOR_GROUP_SCOPES", .help = "group=scope pairs, comma separated (readers=read,ops=deploy)" },
     };
+
+    pub const Setting = struct { name: []const u8, help: ?[]const u8 };
 
     fn known(name: []const u8) bool {
         const prefix = "PG_GQL_";
         if (!std.mem.startsWith(u8, name, prefix)) return true;
-        for (settings) |setting| if (std.mem.eql(u8, name[prefix.len..], setting)) return true;
+        for (settings) |setting| if (setting.help != null and std.mem.eql(u8, name[prefix.len..], setting.name)) return true;
         return false;
     }
 
@@ -1188,6 +1269,72 @@ pub const Server = struct {
     }
 };
 
+/// The stock entry point: `--help` lists every setting, `--version` prints
+/// the release, and a startup failure is one line on stderr and exit status 1
+/// rather than a stack trace. Applications call this from their own `main`.
+pub fn main(minimal: std.process.Init.Minimal, app: Config) u8 {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var buffer: [4096]u8 = undefined;
+    var arguments = minimal.args.iterate();
+    _ = arguments.skip();
+    if (arguments.next()) |argument| {
+        var out = std.Io.File.stdout().writerStreaming(io, &buffer);
+        const ok = if (std.mem.eql(u8, argument, "--help") or std.mem.eql(u8, argument, "-h"))
+            writeHelp(&out.interface)
+        else if (std.mem.eql(u8, argument, "--version"))
+            out.interface.print("pg-gql-server {s}\n", .{pg_gql.version})
+        else {
+            std.debug.print("pg-gql-server: unknown argument '{s}'; configuration is by PG_GQL_* environment variables (see --help)\n", .{argument});
+            return 2;
+        };
+        ok catch return 1;
+        out.interface.flush() catch return 1;
+        return 0;
+    }
+    run(app) catch |err| {
+        std.debug.print("pg-gql-server: cannot start: {t}{s}\n", .{ err, startupHint(err) });
+        return 1;
+    };
+    return 0;
+}
+
+pub fn writeHelp(out: *std.Io.Writer) std.Io.Writer.Error!void {
+    try out.print(
+        \\pg-gql-server {s}: GraphQL and REST over PostgreSQL.
+        \\
+        \\Usage: pg-gql-server [--help | --version]
+        \\
+        \\Configured entirely by environment variables; an unknown PG_GQL_*
+        \\variable is refused at startup. Defaults are in brackets.
+        \\
+    , .{pg_gql.version});
+    for (Config.settings) |setting| {
+        const help = setting.help orelse {
+            try out.print("\n{s}:\n", .{setting.name});
+            continue;
+        };
+        try out.print("  PG_GQL_{s}", .{setting.name});
+        const width = "PG_GQL_".len + setting.name.len;
+        if (width >= 38) {
+            try out.writeByte('\n');
+            try out.splatByteAll(' ', 42);
+        } else try out.splatByteAll(' ', 40 - width);
+        try out.print("{s}\n", .{help});
+    }
+}
+
+fn startupHint(err: anyerror) []const u8 {
+    return switch (err) {
+        error.UnconfiguredAuthentication => " (set PG_GQL_ADMIN_SECRET, or PG_GQL_DEV_MODE=true on a loopback listener)",
+        error.UnknownSetting => " (a PG_GQL_* variable is misspelled or retired; see --help)",
+        error.ConnectionFailed => " (PostgreSQL unreachable or refused the login; check PG_GQL_DB_*)",
+        error.InvalidPositiveConfiguration, error.InvalidCharacter, error.Overflow => " (a numeric PG_GQL_* setting is malformed or zero; see --help)",
+        error.AddressInUse => " (PG_GQL_LISTEN_PORT or PG_GQL_MANAGEMENT_PORT is taken)",
+        error.FileNotFound => " (a configured file path does not exist)",
+        else => "",
+    };
+}
+
 /// Serves until the process is stopped. Configuration comes from the
 /// `PG_GQL_*` environment variables.
 pub fn run(app: Config) !void {
@@ -1600,4 +1747,35 @@ test {
     _ = startup_policy;
     _ = logs;
     _ = @import("otlp.zig");
+}
+
+test "every PG_GQL_* name the server reads is a described setting, and --help lists each" {
+    const whole = @embedFile("server.zig");
+    // The server's own code, not the names the tests spell.
+    const source = whole[0 .. std.mem.indexOf(u8, whole, "\ntest \"") orelse whole.len];
+    var help: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer help.deinit();
+    try writeHelp(&help.writer);
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, source, at, "\"PG_GQL_")) |start| {
+        at = start + "\"PG_GQL_".len;
+        const end = std.mem.indexOfScalarPos(u8, source, at, '"') orelse break;
+        const name = source[at..end];
+        // The bare prefix, and names this test itself spells.
+        if (name.len == 0 or std.mem.indexOfAny(u8, name, " *") != null) continue;
+        if (!Config.known(source[start + 1 .. end])) {
+            std.debug.print("undescribed setting PG_GQL_{s}\n", .{name});
+            return error.UndescribedSetting;
+        }
+    }
+    for (Config.settings) |setting| if (setting.help != null) {
+        var line: [64]u8 = undefined;
+        const listed = try std.fmt.bufPrint(&line, "  PG_GQL_{s}", .{setting.name});
+        const found = std.mem.indexOf(u8, help.written(), listed) orelse return error.SettingNotListed;
+        // The whole name, not a prefix of a longer one.
+        try std.testing.expect(std.ascii.isWhitespace(help.written()[found + listed.len]));
+    };
+    try std.testing.expect(!Config.known("PG_GQL_POOLSIZE"));
+    // A section heading is not a setting.
+    try std.testing.expect(!Config.known("PG_GQL_Telemetry"));
 }
