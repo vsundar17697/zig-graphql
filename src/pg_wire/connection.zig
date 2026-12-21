@@ -6,6 +6,9 @@ const trace = @import("trace.zig");
 
 const c = @import("libpq");
 
+/// Session settings the generated SQL depends on; see `Connection.connect`.
+const pinned_settings = "-c standard_conforming_strings=on";
+
 /// Milliseconds on the system monotonic clock, via libc (this module links
 /// libc for libpq already). Zig 0.16 put clocks behind `std.Io`, which this
 /// module deliberately doesn't hold -- and a monotonic span is the right
@@ -170,10 +173,18 @@ pub const Connection = struct {
         try values.append(a, (try a.dupeSentinel(u8, options.database, 0)).ptr);
         try keywords.append(a, "connect_timeout");
         try values.append(a, (try std.fmt.allocPrintSentinel(a, "{d}", .{options.connect_timeout_s}, 0)).ptr);
-        if (options.statement_timeout_ms) |ms| {
-            try keywords.append(a, "options");
-            try values.append(a, (try std.fmt.allocPrintSentinel(a, "-c statement_timeout={d}", .{ms}, 0)).ptr);
-        }
+        // The SQL generator escapes the few literals it writes inline (JSON
+        // keys such as aggregate aliases) by doubling quotes only, and every
+        // result is decoded as UTF-8 JSON. Both are correct only with these
+        // two settings, which a role or database default could otherwise
+        // change underneath us: pin them for every session.
+        try keywords.append(a, "client_encoding");
+        try values.append(a, "UTF8");
+        try keywords.append(a, "options");
+        try values.append(a, if (options.statement_timeout_ms) |ms|
+            (try std.fmt.allocPrintSentinel(a, pinned_settings ++ " -c statement_timeout={d}", .{ms}, 0)).ptr
+        else
+            pinned_settings);
         if (options.passfile) |path| {
             try keywords.append(a, "passfile");
             try values.append(a, (try a.dupeSentinel(u8, path, 0)).ptr);
