@@ -1665,7 +1665,16 @@ fn handleConnection(
                 _ = ctx.metrics.read_timeouts.fetchAdd(1, .monotonic);
                 return false;
             }
-            return err;
+            // The client's mistake, answered and counted, not logged as ours.
+            const refusal: ?[]const u8 = switch (err) {
+                error.HttpHeadersInvalid => "400 Bad Request",
+                error.HttpHeadersOversize => "431 Request Header Fields Too Large",
+                else => null,
+            };
+            const status = refusal orelse return err;
+            _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
+            refuseHead(&stream_writer.interface, status);
+            return false;
         };
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
         routes.beginRequest(io, request.head_buffer);
@@ -1692,6 +1701,14 @@ fn handleConnection(
         if (stream_reader.interface.buffered().len == 0) return true;
     }
     return false;
+}
+
+/// Answers a request whose head could not be read, then the connection closes.
+fn refuseHead(out: *std.Io.Writer, status: []const u8) void {
+    const body = "{\"error\":\"malformed request head\"}";
+    out.print("HTTP/1.1 {s}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {d}\r\n\r\n", .{ status, body.len }) catch return;
+    out.writeAll(body) catch return;
+    out.flush() catch {};
 }
 
 /// One request sees one revision, from routing to the last byte.
