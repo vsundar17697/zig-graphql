@@ -31,7 +31,9 @@ from bind import bind  # noqa: E402
 import replay  # noqa: E402
 
 VERSION, DIGEST = "26.8.4", "2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd"
-RELEASE = f"https://repo1.maven.org/maven2/org/keycloak/keycloak-quarkus-dist/{VERSION}/keycloak-quarkus-dist-{VERSION}.tar.gz"
+RELEASE = f"org/keycloak/keycloak-quarkus-dist/{VERSION}/keycloak-quarkus-dist-{VERSION}.tar.gz"
+# Either may turn a shared build machine away for a while. The digest is what is trusted.
+MAVEN = ["https://repo1.maven.org/maven2/", "https://maven-central.storage-download.googleapis.com/maven2/"]
 DEX = "dexidp/dex@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab"
 # Of "alice", which Dex takes in place of the password.
 BCRYPT = "$2b$10$Rok/HMWmU0wXnMpA/f35VOWmMim8FgcTdtUwbBg1Gpfi.v2thOTPq"
@@ -77,7 +79,15 @@ def keycloak_home(directory):
     if not kept.exists():
         kept.parent.mkdir(parents=True, exist_ok=True)
         part = kept.with_suffix(".part")
-        urllib.request.urlretrieve(RELEASE, part)
+        for attempt in range(6):
+            try:
+                urllib.request.urlretrieve(MAVEN[attempt % 2] + RELEASE, part)
+                break
+            except OSError as error:
+                print(f"{MAVEN[attempt % 2]}: {error}", flush=True)
+                if attempt == 5:
+                    raise
+                time.sleep(5 * attempt)
         part.rename(kept)
     assert hashlib.sha256(kept.read_bytes()).hexdigest() == DIGEST, f"{kept} is not Keycloak {VERSION}"
     with tarfile.open(kept) as archive:
