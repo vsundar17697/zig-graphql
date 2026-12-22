@@ -715,8 +715,12 @@ fn handleQueryOperation(
     // One per failed field, in the order of the envelope's errors.
     var codes: std.ArrayListUnmanaged(?[]const u8) = .empty;
     var non_null_failed = false;
+    const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
+    // Rows that go straight to a client need not be read into a tree.
+    const written = reply.slot == null and reply.joined == null;
     for (queries, data_fields.items) |*query, field| {
-        const outcome = executeDataField(a, ctx, lease.?.conn, query, &parsed_results) catch |first| blk: {
+        const shaped = if (written) try pg_gql.graphql_schema.shape.plan(a, visible, field) else null;
+        const outcome = executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results) catch |first| blk: {
             var err = first;
             lease.?.markBrokenUnless(err);
             // A standby that went away mid-read: a read can be asked again, of
@@ -728,7 +732,7 @@ fn handleQueryOperation(
                 lease = ctx.pool.acquire(io) catch |refused| return respondConnectionError(reply, a, refused);
                 lease.?.conn.deadline_ms = deadline;
                 lease.?.conn.row_budget = lease.?.conn.max_result_rows;
-                if (executeDataField(a, ctx, lease.?.conn, query, &parsed_results)) |answered| {
+                if (executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results)) |answered| {
                     break :blk answered;
                 } else |again| {
                     err = again;
@@ -742,7 +746,6 @@ fn handleQueryOperation(
         try outcomes.append(a, outcome);
     }
 
-    const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
     var envelope_value = try pg_gql.graphql_schema.buildQueryEnvelope(a, visible, data_fields.items, outcomes.items);
 
     if (envelope_value.object.get("errors")) |errors| {
@@ -1191,9 +1194,15 @@ fn executeDataField(
     ctx: *const ServerContext,
     conn: *pg_gql.pg_wire.Connection,
     query: *const pg_gql.ndc_ir.Query,
+    shaped: ?pg_gql.graphql_schema.shape.Plan,
     parsed_results: *std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)),
 ) !pg_gql.graphql_schema.FieldOutcome {
-    var result = try pg_gql.executor.run(a, conn, query, ctx.schema_model);
+    var answer = try pg_gql.executor.ask(a, conn, query, ctx.schema_model);
+    defer answer.deinit();
+    if (shaped) |*planned| if (try pg_gql.graphql_schema.shape.write(a, planned, try answer.text())) |found| {
+        if (answer.charge(found.rows)) return .{ .shaped = found.text };
+    };
+    var result = try answer.decode(a);
     errdefer result.deinit();
     try parsed_results.append(a, result);
     // executor.run always returns a one-element response array for a single
@@ -1555,9 +1564,22 @@ fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, 
         if (keep) |kept| kept.results.put(kept.io, kept.key, try std.json.Stringify.valueAlloc(a, envelope, .{}), kept.expires_ms);
         return;
     }
-    const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
+    const text = try envelopeText(a, envelope);
     if (keep) |kept| kept.results.put(kept.io, kept.key, text, kept.expires_ms);
     return write(reply, a, status, reply.media.contentType(), text);
+}
+
+/// `envelope` as JSON, in a buffer that starts with room for the fields already
+/// written: growing to a large one copies it several times.
+fn envelopeText(a: std.mem.Allocator, envelope: std.json.Value) ![]const u8 {
+    var room: usize = 256;
+    if (envelope.object.get("data")) |data| if (data == .object) for (data.object.keys(), data.object.values()) |key, value| {
+        room += key.len + 8;
+        if (value == .number_string) room += value.number_string.len;
+    };
+    var out: std.Io.Writer.Allocating = try .initCapacity(a, room);
+    try std.json.Stringify.value(envelope, .{}, &out.writer);
+    return out.written();
 }
 
 /// Answers below this are not worth compressing.

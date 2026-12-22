@@ -108,11 +108,13 @@ fn executeAndDecodeOne(
 }
 
 fn decodeRowSet(allocator: std.mem.Allocator, result: *pg_wire.QueryResult) Error!std.json.Value {
+    return ndc_ir.numbers.parseStored(allocator, try rowSetText(result));
+}
+
+fn rowSetText(result: *const pg_wire.QueryResult) Error![]const u8 {
     if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
     // `sql_gen.bounded` answers NULL for an oversized result.
-    const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
-
-    return ndc_ir.numbers.parseStored(allocator, json_text);
+    return result.rows[0].columns[0] orelse Error.ResultTooLarge;
 }
 
 /// `run` inside a command's transaction. `arena` owns the returned row set.
@@ -171,6 +173,61 @@ pub fn run(
     query: *const ndc_ir.Query,
     schema_model: *const schema.SchemaModel,
 ) Error!std.json.Parsed(std.json.Value) {
+    var answer = try ask(allocator, connection, query, schema_model);
+    defer answer.deinit();
+    return answer.decode(allocator);
+}
+
+/// One query's answer as PostgreSQL wrote it, for a caller that may not need
+/// it decoded.
+pub const Answer = struct {
+    result: pg_wire.QueryResult,
+    connection: *pg_wire.Connection,
+    query: *const ndc_ir.Query,
+
+    pub fn deinit(self: *Answer) void {
+        self.result.deinit();
+    }
+
+    /// The row set. Valid until `deinit`.
+    pub fn text(self: *const Answer) Error![]const u8 {
+        return rowSetText(&self.result);
+    }
+
+    /// Counts rows read without `decode`. False, and nothing counted, if there
+    /// are more than may be returned.
+    pub fn charge(self: *Answer, rows: usize) bool {
+        const budget = if (self.connection.row_budget) |*shared| shared else return rows <= self.connection.max_result_rows;
+        if (rows > budget.*) return false;
+        budget.* -= rows;
+        return true;
+    }
+
+    /// As `run` returns it.
+    pub fn decode(self: *Answer, allocator: std.mem.Allocator) Error!std.json.Parsed(std.json.Value) {
+        const heap_arena = try allocator.create(std.heap.ArenaAllocator);
+        heap_arena.* = std.heap.ArenaAllocator.init(allocator);
+        errdefer {
+            heap_arena.deinit();
+            allocator.destroy(heap_arena);
+        }
+        const row_set = try decodeRowSet(heap_arena.allocator(), &self.result);
+        var own_budget = self.connection.max_result_rows;
+        try countRows(self.query, row_set, if (self.connection.row_budget) |*shared| shared else &own_budget);
+
+        var response_array = std.json.Array.init(heap_arena.allocator());
+        try response_array.append(row_set);
+        return .{ .arena = heap_arena, .value = .{ .array = response_array } };
+    }
+};
+
+/// Runs the statement `query` becomes and leaves its answer as text.
+pub fn ask(
+    allocator: std.mem.Allocator,
+    connection: *pg_wire.Connection,
+    query: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+) Error!Answer {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -180,20 +237,8 @@ pub fn run(
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
     for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
 
-    const heap_arena = try allocator.create(std.heap.ArenaAllocator);
-    heap_arena.* = std.heap.ArenaAllocator.init(allocator);
-    errdefer {
-        heap_arena.deinit();
-        allocator.destroy(heap_arena);
-    }
     const sql = try sql_gen.bounded(a, rendered, connection.max_result_bytes);
-    const row_set = try executeAndDecodeOne(heap_arena.allocator(), connection, sql, params);
-    var own_budget = connection.max_result_rows;
-    try countRows(query, row_set, if (connection.row_budget) |*shared| shared else &own_budget);
-
-    var response_array = std.json.Array.init(heap_arena.allocator());
-    try response_array.append(row_set);
-    return .{ .arena = heap_arena, .value = .{ .array = response_array } };
+    return .{ .result = try connection.query(sql, params), .connection = connection, .query = query };
 }
 
 pub const Explained = struct { sql: []const u8, plan: []const u8 };

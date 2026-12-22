@@ -14,6 +14,8 @@ pub const FieldOutcome = union(enum) {
     /// A decoded NDC RowSet (`{"rows": [...], "aggregates": {...}}`) for a
     /// query field, or a mutation's `{"affected_rows": N, "returning": [...]}`.
     ok: std.json.Value,
+    /// Already as the client is sent it: see `shape`.
+    shaped: []const u8,
     err: []const u8,
 };
 
@@ -44,6 +46,8 @@ pub fn buildQueryEnvelope(
                 const reshaped = try reshapeRootField(allocator, schema_model, field, value);
                 try data.put(allocator, field.responseKey(), reshaped);
             },
+            // The one JSON value that is written as it stands.
+            .shaped => |text| try data.put(allocator, field.responseKey(), .{ .number_string = text }),
             .err => |message| {
                 has_error = true;
                 try data.put(allocator, field.responseKey(), .null);
@@ -271,7 +275,7 @@ fn reshapeNested(
     return value;
 }
 
-fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
+pub fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
     return schema.buildSchemaModel(allocator, .{
         .tables = &.{
             .{ .schema_name = "public", .table_name = "artist" },
@@ -290,7 +294,7 @@ fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
     });
 }
 
-fn resolvedField(allocator: std.mem.Allocator, src: []const u8) !ast.Field {
+pub fn resolvedField(allocator: std.mem.Allocator, src: []const u8) !ast.Field {
     const document = try graphql_parser.parse(allocator, src);
     const resolved = try graphql_parser.resolveOperation(allocator, &document, null, null);
     return resolved.root_fields[0];

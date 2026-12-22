@@ -42,6 +42,7 @@ pub const executeIntrospection = introspection.execute;
 pub const IntrospectionError = introspection.Error;
 pub const FieldOutcome = envelope.FieldOutcome;
 pub const projectMutationRow = envelope.projectMutationRow;
+pub const shape = @import("shape.zig");
 pub const reshapeRootField = envelope.reshapeRootField;
 pub const returnedRows = envelope.returnedRows;
 pub const inSelectionOrder = envelope.inSelectionOrder;
