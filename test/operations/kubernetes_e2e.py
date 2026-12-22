@@ -93,8 +93,14 @@ def main(image):
             return {"apiVersion": "v1", "kind": kind, "metadata": {"name": name}, **rest}
 
         replay.wait(lambda: subprocess.run(["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1"]).returncode == 0, "database startup")
-        replay.wait(lambda: subprocess.run(["docker", "exec", node, "kubectl", "get", "serviceaccount", "default"],
-                                           capture_output=True).returncode == 0, "cluster startup")
+        # A shared machine may take minutes over a cluster.
+        up = lambda: subprocess.run(["docker", "exec", node, "kubectl", "get", "serviceaccount", "default"], capture_output=True).returncode == 0
+        ends = time.monotonic() + 240
+        while not up():
+            if time.monotonic() > ends:
+                log = subprocess.run(["docker", "logs", "--tail", "60", node], capture_output=True, text=True)
+                raise AssertionError("no cluster after 240 s\n" + log.stdout + log.stderr)
+            time.sleep(1)
         address = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", db)
         # As the manifest says: set up and migrated by a role that may change the
         # schema, then served by one that owns nothing.
