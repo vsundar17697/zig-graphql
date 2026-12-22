@@ -108,8 +108,10 @@ pub fn park(self: *Dispatcher, io: std.Io, conn: Conn) void {
 }
 
 pub fn close(self: *Dispatcher, io: std.Io, conn: Conn) void {
-    conn.stream.close(io);
+    // Its place first: a client that sees the end and connects again at once
+    // must not find it still taken.
     _ = self.outcome.open.fetchSub(1, .acq_rel);
+    conn.stream.close(io);
 }
 
 /// Bytes waiting, without taking them: null when the peer has gone.
