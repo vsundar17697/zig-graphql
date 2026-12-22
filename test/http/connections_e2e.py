@@ -146,6 +146,25 @@ def main():
                     assert operator.recv(100).startswith(b"HTTP/1.1 "), "the operator was not answered"
                 timed(address)
 
+                # A head the parser refuses is answered at once, not after a
+                # wait for a body framed by a guess, and is counted.
+                for malformed, status in ((b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nContent-Length: 30\r\n\r\n{}", 400),
+                                          (b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Length: two\r\n\r\n", 400),
+                                          # Each hides a body's framing: read leniently, the body is a second request.
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length : 35\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length 35\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nX: a\nContent-Length: 35\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nX: " + b"a" * 20000 + b"\r\n\r\n", 431)):
+                    started = time.monotonic()
+                    with connect(address) as connection:
+                        connection.sendall(malformed)
+                        found, head, _ = response(connection)
+                    assert found == status and b"connection: close" in head.lower(), (found, head)
+                    assert time.monotonic() - started < 1, "a malformed head waited for the read deadline"
+                assert int(metrics(management)["pg_gql_http_malformed_requests_total"]) == 7
+                timed(address)
+
                 # The read deadline: a stalled body is told, a stalled head is closed.
                 for connection in bodies:
                     assert response(connection)[0] == 408
