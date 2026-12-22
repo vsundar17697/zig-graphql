@@ -23,6 +23,10 @@ pub const Queue = std.Io.Queue(Conn);
 const peek_size = 16 * 1024;
 /// How often a half-arrived request is looked at again. Polling it would spin.
 const partial_ms = 20;
+/// A client that sends a byte at a time has them all read again for each, and
+/// one that closed its side ends every poll at once. After this many, a request
+/// is only looked at every `partial_ms`.
+const max_told = 8;
 const stop_check_ms = 200;
 /// How long the rest of an unread body is thrown away before closing. Closing
 /// on a client that is still sending resets it, and it may lose the answer.
@@ -34,6 +38,19 @@ const Parked = struct {
     /// When it was parked while idle or ending, or its first byte came while partial.
     since_ms: i64,
     head_complete: bool = false,
+    /// Whether the poll tells when a partial request has more. If not, it is
+    /// looked at every `partial_ms`.
+    waited_on: bool = false,
+    /// How often it told, for one request.
+    told: u8 = 0,
+
+    fn polled(self: *const Parked) bool {
+        return switch (self.state) {
+            .idle, .ending => true,
+            .partial => self.waited_on,
+            .ready => false,
+        };
+    }
 };
 
 pub const Dispatcher = @This();
@@ -150,7 +167,19 @@ fn peek(conn: Conn, buffer: []u8) ?[]u8 {
     return null;
 }
 
-const Arrived = struct { head: bool, whole: bool };
+/// Has the poll leave a connection alone until this many bytes wait on it, or
+/// its client has closed. False where the system cannot.
+fn wakeAt(conn: Conn, bytes: usize) bool {
+    const count: c_int = @intCast(bytes);
+    return std.c.setsockopt(conn.stream.socket.handle, std.c.SOL.SOCKET, std.c.SO.RCVLOWAT, &count, @sizeOf(c_int)) == 0;
+}
+
+const Arrived = struct {
+    head: bool,
+    whole: bool,
+    /// How many bytes make it whole, once the head has said so.
+    size: usize = 0,
+};
 
 /// How much of the first request in `bytes` is there. Framing is only guessed
 /// at, to know when to start work; the server parses it again.
@@ -176,11 +205,14 @@ fn arrived(bytes: []const u8) Arrived {
     }
     const head = end + 4;
     const body = length orelse 0;
-    return .{ .head = true, .whole = body > peek_size - head or bytes.len >= head + body };
+    if (body > peek_size - head or bytes.len >= head + body) return .{ .head = true, .whole = true };
+    return .{ .head = true, .whole = false, .size = head + body };
 }
 
 /// Looks at a connection with news. False when it is finished with.
 fn examine(self: *Dispatcher, entry: *Parked, buffer: []u8, now: i64) bool {
+    // This look, and the worker after it, read whatever there is.
+    if (entry.told != 0) _ = wakeAt(entry.conn, 1);
     const bytes = peek(entry.conn, buffer) orelse return false;
     if (bytes.len == 0) return true;
     if (entry.state == .idle) {
@@ -202,6 +234,10 @@ fn examine(self: *Dispatcher, entry: *Parked, buffer: []u8, now: i64) bool {
         }
         entry.state = .ready;
         entry.conn.spent_ms = self.read_ms;
+    } else {
+        entry.waited_on = entry.told < max_told and wakeAt(entry.conn, @max(found.size, bytes.len + 1));
+        entry.told +|= 1;
+        return true;
     }
     return true;
 }
@@ -244,14 +280,17 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
         self.fds.appendAssumeCapacity(.{ .fd = self.wake[0], .events = std.posix.POLL.IN, .revents = 0 });
         var wait_ms: i64 = stop_check_ms;
         var now = deadline.nowMs(io);
-        for (self.parked.items) |entry| switch (entry.state) {
-            .idle, .ending => {
-                self.fds.appendAssumeCapacity(.{ .fd = entry.conn.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 });
-                const allowed = if (entry.state == .idle) self.idle_ms else linger_ms;
-                wait_ms = @max(@min(wait_ms, entry.since_ms + allowed - now), 0);
-            },
-            .partial, .ready => wait_ms = @min(wait_ms, partial_ms),
-        };
+        for (self.parked.items) |*entry| {
+            if (entry.polled()) self.fds.appendAssumeCapacity(.{ .fd = entry.conn.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 });
+            switch (entry.state) {
+                .idle, .ending => {
+                    const allowed = if (entry.state == .idle) self.idle_ms else linger_ms;
+                    wait_ms = @max(@min(wait_ms, entry.since_ms + allowed - now), 0);
+                },
+                .partial => wait_ms = @max(@min(wait_ms, if (entry.waited_on) entry.since_ms + self.read_ms - now else partial_ms), 0),
+                .ready => wait_ms = @min(wait_ms, partial_ms),
+            }
+        }
         _ = std.posix.poll(self.fds.items, @intCast(wait_ms)) catch |err| {
             std.log.err("connection poll failed: {t}", .{err});
         };
@@ -260,19 +299,15 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
         var index: usize = 0;
         while (index < self.parked.items.len) {
             const entry = &self.parked.items[index];
+            const news = entry.polled() and self.fds.items[polled].revents != 0;
+            if (entry.polled()) polled += 1;
             const keep = switch (entry.state) {
                 .idle => blk: {
-                    const news = self.fds.items[polled].revents != 0;
-                    polled += 1;
                     if (news) break :blk self.examine(entry, &buffer, now);
                     break :blk now - entry.since_ms < self.idle_ms;
                 },
-                .ending => blk: {
-                    const news = self.fds.items[polled].revents != 0;
-                    polled += 1;
-                    break :blk now - entry.since_ms < linger_ms and (!news or discard(entry.conn, &buffer));
-                },
-                .partial => self.examine(entry, &buffer, now),
+                .ending => now - entry.since_ms < linger_ms and (!news or discard(entry.conn, &buffer)),
+                .partial => if (news or !entry.waited_on or now - entry.since_ms >= self.read_ms) self.examine(entry, &buffer, now) else true,
                 .ready => true,
             };
             if (keep) {
@@ -292,6 +327,7 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
     self.takeIncoming(io, deadline.nowMs(io));
     // A stop ends an idle connection; one with bytes waiting is served.
     for (self.parked.items) |entry| {
+        if (entry.told != 0) _ = wakeAt(entry.conn, 1);
         const waiting = if (entry.state == .ending) false else if (peek(entry.conn, &buffer)) |bytes| bytes.len != 0 else false;
         if (!waiting) {
             self.close(io, entry.conn);
@@ -305,7 +341,7 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
 test "a request is whole when its head and declared body are there" {
     try std.testing.expectEqual(Arrived{ .head = false, .whole = false }, arrived("GET / HTTP/1.1\r\nHost: x\r\n"));
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("GET / HTTP/1.1\r\nHost: x\r\n\r\n"));
-    try std.testing.expectEqual(Arrived{ .head = true, .whole = false }, arrived("POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nab"));
+    try std.testing.expectEqual(Arrived{ .head = true, .whole = false, .size = 43 }, arrived("POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nab"));
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\nab"));
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n"));
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n"));

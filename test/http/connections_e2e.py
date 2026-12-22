@@ -5,6 +5,7 @@ idle keep-alive clients, half-sent heads and half-sent bodies, with two workers.
 """
 import contextlib
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -30,6 +31,17 @@ def main():
         database_port = port(db, 5432)
         bind("pggql", "127.0.0.1", database_port, "pggql", password)
 
+        pids = {}
+
+        def cpu_seconds(address):
+            """Read from ps where there is no /proc, which counts more coarsely."""
+            stat = Path(f"/proc/{pids[address]}/stat")
+            if stat.exists():
+                fields = stat.read_text().rpartition(")")[2].split()
+                return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+            text = subprocess.check_output(["ps", "-o", "time=", "-p", str(pids[address])], text=True)
+            return sum(float(part) * 60 ** power for power, part in enumerate(reversed(text.strip().split(":"))))
+
         @contextlib.contextmanager
         def serve(**settings):
             listen, management = free_port(), free_port()
@@ -41,6 +53,7 @@ def main():
             try:
                 wait(lambda: process.poll() is not None or http_ok("http://127.0.0.1:" + listen + "/readyz"), "server")
                 assert process.poll() is None, log.read_text()
+                pids[int(listen)] = process.pid
                 yield int(listen), management
                 assert process.poll() is None, log.read_text()
             finally:
@@ -162,6 +175,33 @@ def main():
                         slow.sendall(part)
                         time.sleep(0.3)
                     assert response(slow)[0] == 200
+                # Many clients send the head and the body apart. The rest is
+                # noticed when it comes, not at the next look some 20 ms on.
+                head, _, body = whole.partition(b"\r\n\r\n")
+                with connect(address) as split:
+                    split.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    took = []
+                    for part in range(24):
+                        first, rest = (head + b"\r\n\r\n", body) if part % 2 else (whole[:20], whole[20:])
+                        split.sendall(first)
+                        time.sleep(0.003)
+                        began = time.perf_counter()
+                        split.sendall(rest)
+                        assert response(split)[0] == 200
+                        took.append((time.perf_counter() - began) * 1000)
+                    assert sorted(took)[12] < 8, took
+                # One byte at a time is still one request, and one that closes
+                # its side halfway costs no more than any other.
+                with connect(address) as dribble, connect(address) as gone:
+                    dribble.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    gone.sendall(whole[:-5])
+                    gone.shutdown(socket.SHUT_WR)
+                    before = cpu_seconds(address)
+                    for byte in whole:
+                        dribble.sendall(bytes([byte]))
+                        time.sleep(0.002)
+                    assert response(dribble)[0] == 200
+                    assert cpu_seconds(address) - before < 0.3, cpu_seconds(address) - before
                 # A client that waits for 100 before its body is not kept waiting.
                 with connect(address) as polite:
                     head, _, body = whole.partition(b"\r\n\r\n")
