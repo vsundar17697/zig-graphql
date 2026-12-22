@@ -23,4 +23,5 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   them, no longer waits up to 20 ms before it is noticed.
 - Large results cost the server about a quarter of the CPU they did.
 - A release server's memory no longer creeps up under steady load: it uses libc's
-  allocator, and about a third less memory.
+  allocator. Small requests take less memory with it (30 MB against 50), a run of
+  815 KB answers more (79 MB against 41).
