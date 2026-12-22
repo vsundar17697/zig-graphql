@@ -31,10 +31,37 @@ Sequential p50 (one connection): point 0.14 SQL, 0.59 v2, 0.32 pg-gql; large
 for large JSON). First request after restarting PostgreSQL and the engine: point
 4.3 v2, 1.8 pg-gql; large 95 v2, 91 pg-gql. The OS page cache stayed warm.
 
+## Linux, 22 December 2026
+
+The same workloads on a 4-CPU x86-64 Linux virtual machine, all three engines on
+one kernel ([raw report](../../test/perf/baseline-linux-x86_64.json)). Still not
+a dedicated host: the load generator shares it and the neighbours are unknown.
+
+| Workload, rate | Engine | p50 / p95 / p99 | Engine CPU ms | DB CPU ms | RSS MB |
+|---|---|---|---|---|---|
+| Point read, 200/s | v2 | 1.5 / 2.3 / 3.7 | 0.78 | 0.17 | 165 |
+| | pg-gql | 1.3 / 1.8 / 4.3 | 0.33 | 0.37 | 28 |
+| Hot tenant, 100/s | v2 | 2.4 / 3.6 / 4.9 | 1.27 | 0.43 | 163 |
+| | pg-gql | 1.7 / 2.5 / 5.5 | 0.49 | 0.54 | 28 |
+| Uneven join, 100/s | v2 | 2.8 / 3.9 / 5.2 | 1.55 | 0.58 | 162 |
+| | pg-gql | 2.0 / 2.9 / 4.9 | 0.55 | 0.85 | 28 |
+| Large JSON (815 KB), 5/s | v2 | 36 / 49 / 55 | 5.3 | 33.4 | 173 |
+| | pg-gql | 49 / 60 / 74 | 17.1 | 32.0 | 41 |
+
+Large results were profiled: two thirds of the server's work was parsing
+PostgreSQL's JSON and a sixth rebuilding rows already in order. A parser for
+ordinary documents and reshaping in place halved it: 31 ms of CPU for one such
+answer became 15, in runs that took turns. They still cost 3.2 times v2's CPU and
+p95 is 24% above it, so **the 10% target is not met for large results**. What is
+left is writing the tree out again and the memory it takes. The other
+three workloads meet the target. PostgreSQL still spends more on small reads
+than under v2, because statements are not prepared.
+
 ## Findings
 
 - **Large results cost pg-gql 4.6 times v2's CPU** and put p95 37% above it,
-  outside the 10% target in [delivery](delivery.md). Likely cause, not profiled:
+  outside the 10% target in [delivery](delivery.md). Cause, profiled since and
+  halved (above):
   the executor parses PostgreSQL's JSON into a value tree and serializes it
   again.
 - **pg-gql costs PostgreSQL about twice v2's CPU on small reads.** Likely cause:
@@ -43,7 +70,7 @@ for large JSON). First request after restarting PostgreSQL and the engine: point
   release builds to `smp_allocator` cut CPU on a point read from 0.58 to 0.33 ms
   in a 5 s run.
 
-Not measured here: writes and concurrency 64; no dedicated host. Targets stay
+Not measured in either run: writes and concurrency 64; no dedicated host. Targets stay
 uncalibrated until then. Mixed load and overload are below.
 
 ## Release rehearsal limits
@@ -79,5 +106,5 @@ clients with no failure (5 s); a 20 s database outage clean in 10 s; schema
 drift in 5 s; a restore with equal rows and answers. The 14 December table
 above (3,417 req/s) was an earlier build under heavier host load.
 
-**Not yet shown:** a dedicated host, Linux, and more
+**Not yet shown:** a dedicated host, this rehearsal on Linux, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.

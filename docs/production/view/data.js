@@ -1552,6 +1552,22 @@ const project = {
  ],
  "journal": [
   {
+   "date": "2026-12-22",
+   "kind": "Baseline",
+   "finding": "All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results: server CPU halved, still 3.2x v2 and p95 24% above, so that target is missed. Shared virtual machine.",
+   "lesson": "Profile before rewriting: the time was in general-purpose JSON parsing",
+   "link": "performance.md",
+   "id": "G0.08"
+  },
+  {
+   "date": "2026-12-22",
+   "kind": "Evidence",
+   "finding": "Release archives had used the builder's own CPU instructions. They now use the architecture's baseline. The image runs unprivileged on a read-only disk through a database outage and a clean stop. PostgreSQL 17 and 18 pass the integration suite and ten end-to-end suites in CI.",
+   "lesson": "Run the package as the host will, not as the builder does",
+   "link": "../applications.md",
+   "id": "G6.07"
+  },
+  {
    "date": "2026-12-13",
    "kind": "Baseline",
    "finding": "CPU, RSS, statements and p50/p95/p99 for SQL, v2 and pg-gql on 100k/1M rows, four workloads plus cold start. pg-gql: 4.6x v2 CPU and +37% p95 on 815 KB results; 2x DB CPU on small reads; lower engine CPU and RSS elsewhere. Release builds moved off the debug allocator. Partial: shared macOS host, not dedicated",
