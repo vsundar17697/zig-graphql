@@ -24,11 +24,23 @@ pub fn fitsDouble(text: []const u8) bool {
 /// double where that holds it, and otherwise stays as written.
 pub fn parse(allocator: std.mem.Allocator, text: []const u8) std.json.ParseError(std.json.Scanner)!std.json.Value {
     if (try Fast.document(allocator, text)) |value| return value;
-    return parseSlowly(allocator, text);
+    return parseSlowly(allocator, text, .@"error");
 }
 
-fn parseSlowly(allocator: std.mem.Allocator, text: []const u8) std.json.ParseError(std.json.Scanner)!std.json.Value {
-    var value = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{ .allocate = .alloc_always, .parse_numbers = false });
+/// `parse` for what PostgreSQL answers. A `json` column keeps a key given
+/// twice, and one such value must not fail the rows around it: the last one
+/// counts, as it does in `jsonb`.
+pub fn parseStored(allocator: std.mem.Allocator, text: []const u8) std.json.ParseError(std.json.Scanner)!std.json.Value {
+    if (try Fast.document(allocator, text)) |value| return value;
+    return parseSlowly(allocator, text, .use_last);
+}
+
+fn parseSlowly(allocator: std.mem.Allocator, text: []const u8, repeated: @FieldType(std.json.ParseOptions, "duplicate_field_behavior")) std.json.ParseError(std.json.Scanner)!std.json.Value {
+    var value = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{
+        .allocate = .alloc_always,
+        .parse_numbers = false,
+        .duplicate_field_behavior = repeated,
+    });
     restore(&value);
     return value;
 }
@@ -273,7 +285,7 @@ fn compareParsers(text: []const u8) !bool {
     defer arena.deinit();
     const a = arena.allocator();
     const fast = try Fast.document(a, text) orelse return false;
-    try expectSame(try parseSlowly(a, text), fast);
+    try expectSame(try parseSlowly(a, text, .@"error"), fast);
     return true;
 }
 
@@ -320,6 +332,15 @@ test "mistakes and oddities are left to the standard parser" {
         "+1",       ".5",     "tru",   "nullx", "[1 2]",             "1 1",           "\"a",    "\"\n\"",                                                "\"\\x\"", "\"\\ud800\"",
         "\"\xff\"", "[\x00]", "{a:1}", "[1}",   "{\"a\":1,\"a\":2}", "\xef\xbb\xbf1", "\"\\\"", &(@as([65]u8, @splat('[')) ++ @as([65]u8, @splat(']'))),
     }) |text| try std.testing.expect(!try compareParsers(text));
+}
+
+test "a key stored twice is refused from a client and read from the database" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = "[{\"j\":{\"a\":1,\"b\":3,\"a\":2}},{\"j\":1.5}]";
+    try std.testing.expectError(error.DuplicateField, parse(arena.allocator(), text));
+    const stored = try parseStored(arena.allocator(), text);
+    try std.testing.expectEqualStrings("[{\"j\":{\"a\":2,\"b\":3}},{\"j\":1.5}]", try std.json.Stringify.valueAlloc(arena.allocator(), stored, .{}));
 }
 
 test "fuzz: both parsers read every document alike" {

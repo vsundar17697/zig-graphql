@@ -112,7 +112,7 @@ fn decodeRowSet(allocator: std.mem.Allocator, result: *pg_wire.QueryResult) Erro
     // `sql_gen.bounded` answers NULL for an oversized result.
     const json_text = result.rows[0].columns[0] orelse return Error.ResultTooLarge;
 
-    return ndc_ir.numbers.parse(allocator, json_text);
+    return ndc_ir.numbers.parseStored(allocator, json_text);
 }
 
 /// `run` inside a command's transaction. `arena` owns the returned row set.

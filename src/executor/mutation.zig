@@ -174,7 +174,7 @@ pub fn runOverRows(
         param.* = if (value == .written_rows) .{ .text = rows } else try toQueryParam(a, value);
     var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_result_bytes), params);
     defer result.deinit();
-    return ndc_ir.numbers.parse(a, try resultText(&result));
+    return ndc_ir.numbers.parseStored(a, try resultText(&result));
 }
 
 /// Renders every operation before the transaction opens, so a request with one
@@ -211,7 +211,7 @@ fn resultText(result: *const pg_wire.QueryResult) Error![]const u8 {
 fn runWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, write: Write) Error!std.json.Value {
     var result = try connection.query(write.sql, write.params);
     defer result.deinit();
-    var decoded = try ndc_ir.numbers.parse(a, try resultText(&result));
+    var decoded = try ndc_ir.numbers.parseStored(a, try resultText(&result));
     if (operation.post_check != null) {
         if (decoded != .object) return Error.UnexpectedResultShape;
         const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
@@ -233,7 +233,7 @@ fn readWritten(a: std.mem.Allocator, connection: anytype, decoded: *std.json.Val
         for (read.rows) |position| params[position] = .{ .text = rows.value.string };
         var row_set = try connection.query(read.sql, params);
         defer row_set.deinit();
-        try returned.put(a, read.key, try ndc_ir.numbers.parse(a, try resultText(&row_set)));
+        try returned.put(a, read.key, try ndc_ir.numbers.parseStored(a, try resultText(&row_set)));
     }
     try decoded.object.put(a, "returned", .{ .object = returned });
 }
@@ -393,7 +393,7 @@ fn executeOperations(
             .call => |read| {
                 var row_set = try connection.query(read.sql, read.params);
                 defer row_set.deinit();
-                try results.append(try ndc_ir.numbers.parse(ha, try resultText(&row_set)));
+                try results.append(try ndc_ir.numbers.parseStored(ha, try resultText(&row_set)));
             },
             .procedure => |procedure| {
                 var transaction = transactionOn(@TypeOf(connection), connection);
