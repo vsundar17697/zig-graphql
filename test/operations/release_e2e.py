@@ -68,7 +68,7 @@ def main():
         built = json.loads((installed / "release.json").read_text())
         said = json.loads(shell(BIN / "pg-gql", "version"))
         assert {k: built[k] for k in said} == said and built["standard"] == 1, (built, said)
-        assert built["postgres_tested"] == [16] and built["zig"] and any("libpq" in x for x in built["libraries"]), built
+        assert built["cpu"] == "baseline" and built["postgres_tested"] == [16, 17, 18] and built["zig"] and any("libpq" in x for x in built["libraries"]), built
         assert f"# Standard revision {built['standard']}" in (installed / "docs/standard.md").read_text()
 
         password, secret = secrets.token_hex(16), secrets.token_hex(32)

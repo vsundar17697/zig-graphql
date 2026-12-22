@@ -8,8 +8,10 @@ The working implementation supports schema snapshots, role-aware GraphQL
 queries and mutations, and a separate NDC-style HTTP surface. PostgreSQL
 access uses libpq ([ADR 0016](docs/decisions/0016-adopt-libpq.md)).
 
-**Pre-production.** The default configuration permits unrestricted access.
-Use a disposable database and loopback listener for local development.
+**Not released yet.** The server starts only with authentication configured, or
+in development mode on loopback. [Running in production](docs/applications.md#running-in-production)
+has the image, a Kubernetes manifest and what to settle first.
+[Security policy](SECURITY.md) · [Changelog](CHANGELOG.md).
 Open the [project dashboard](view.html) for status and the [app foundation](docs/production/foundation.md) for the ownership model.
 See the [production plan](docs/production/README.md) for the Hasura v2
 capability target, current limitations and validation results.

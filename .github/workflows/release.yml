@@ -1,0 +1,124 @@
+# A tag `v<version>` builds, tests and publishes that version: archives with
+# checksums on a draft GitHub release, and an image on ghcr.io. Pull requests
+# that touch packaging run all of it but the publishing.
+#   git tag v0.1.0 && git push origin v0.1.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .dockerignore
+      - Dockerfile
+      - deploy/container/**
+      - scripts/package.sh
+      - test/operations/container_e2e.py
+      - build.zig
+      - build.zig.zon
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  archive:
+    name: archive (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu here, so that the archive runs on later systems.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04", "ubuntu-22.04-arm", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - name: The tag names the version being built
+        if: github.ref_type == 'tag'
+        run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon
+      - name: Install libpq
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y libpq-dev; else brew install libpq; fi
+      - name: Package, unpack and run
+        run: |
+          archive=$(scripts/package.sh dist | tail -1)
+          mkdir unpacked && tar -C unpacked -xzf "$archive"
+          unpacked/*/bin/pg-gql-server --version
+          unpacked/*/bin/pg-gql version
+          cat unpacked/*/release.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  image:
+    name: image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, os: ubuntu-latest}
+          - {arch: arm64, os: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: docker build --pull -t pg-gql .
+      # The test sets the database up with the image's own command.
+      - run: python3 test/operations/container_e2e.py pg-gql
+      - name: Push this architecture
+        if: github.ref_type == 'tag'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag pg-gql "$image"
+          docker push "$image"
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [archive, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
+      - run: cd dist && sha256sum *.tar.gz >SHA256SUMS && cat SHA256SUMS
+      # Says that this workflow built these bytes from this commit:
+      #   gh attestation verify <archive> --repo <owner>/<repository>
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/*.tar.gz
+      - name: One image for both architectures
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME#v}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
+      # A draft: read it, sign SHA256SUMS if you do, then publish it.
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md." dist/*

@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0 (not released)
+
+First version. What it serves and lacks: [docs/standard.md](docs/standard.md).
+
+Before you upgrade from a build of `main` made before 22 December 2026:
+
+- A request head that two HTTP parsers could frame differently is refused with
+  400, and one too large with 431.
+- Release archives run on any CPU of their architecture. They used the
+  builder's own instructions before, and stopped with an illegal instruction on
+  older machines.
