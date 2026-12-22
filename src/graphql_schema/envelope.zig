@@ -210,11 +210,7 @@ fn reshapeRowSet(
         try reshapeRow(allocator, schema_model, collection, selection_set, row);
     }
 
-    if (is_array) {
-        var arr = try std.json.Array.initCapacity(allocator, rows.len);
-        for (rows) |row| arr.appendAssumeCapacity(row);
-        return .{ .array = arr };
-    }
+    if (is_array) return .{ .array = if (row_set.object.get("rows")) |found| found.array else .init(allocator) };
     return if (rows.len > 0) rows[0] else .null;
 }
 
@@ -225,31 +221,54 @@ fn reshapeRow(
     selection_set: []const ast.Field,
     row: *std.json.Value,
 ) Error!void {
+    // Rows mostly arrive with their keys as selected, and then only the values
+    // that nest others change.
+    if (inOrder(selection_set, row.object)) {
+        for (selection_set, row.object.values()) |field, *value| {
+            if (field.hasSelection()) value.* = try reshapeNested(allocator, schema_model, collection, field, value.*);
+        }
+        return;
+    }
     // Rebuilt so that keys answer in the order they were selected.
     var ordered: std.json.ObjectMap = .empty;
+    try ordered.ensureTotalCapacity(allocator, selection_set.len);
     for (selection_set) |field| {
         const key = field.responseKey();
         if (std.mem.eql(u8, field.name, "__typename")) {
-            try ordered.put(allocator, key, .{ .string = collection });
+            ordered.putAssumeCapacity(key, .{ .string = collection });
             continue;
         }
-        var value = row.object.get(key) orelse continue;
-        if (field.hasSelection()) {
-            const computed = if (schema_model.collections.get(collection)) |found| found.computedField(field.name) else null;
-            if (computed) |entry| {
-                value = try reshapeRowSet(allocator, schema_model, entry.rows.?, field.selection_set, value, true);
-            } else if (schema_model.relationships.get(collection)) |relationships| {
-                if (relationships.get(field.name)) |rel| {
-                    value = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
-                } else if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
-                    if (relationships.get(field.name[0 .. field.name.len - aggregate_suffix.len])) |rel|
-                        value = try reshapeAggregate(allocator, schema_model, rel.target_collection, field, value);
-                }
-            }
-        }
-        try ordered.put(allocator, key, value);
+        const value = row.object.get(key) orelse continue;
+        ordered.putAssumeCapacity(key, if (field.hasSelection()) try reshapeNested(allocator, schema_model, collection, field, value) else value);
     }
     row.* = .{ .object = ordered };
+}
+
+fn inOrder(selection_set: []const ast.Field, row: std.json.ObjectMap) bool {
+    if (selection_set.len != row.count()) return false;
+    for (selection_set, row.keys()) |field, key| {
+        if (std.mem.eql(u8, field.name, "__typename") or !std.mem.eql(u8, field.responseKey(), key)) return false;
+    }
+    return true;
+}
+
+fn reshapeNested(
+    allocator: std.mem.Allocator,
+    schema_model: *const schema.SchemaModel,
+    collection: []const u8,
+    field: ast.Field,
+    value: std.json.Value,
+) Error!std.json.Value {
+    const computed = if (schema_model.collections.get(collection)) |found| found.computedField(field.name) else null;
+    if (computed) |entry| return reshapeRowSet(allocator, schema_model, entry.rows.?, field.selection_set, value, true);
+    const relationships = schema_model.relationships.get(collection) orelse return value;
+    if (relationships.get(field.name)) |rel|
+        return reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
+    if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
+        if (relationships.get(field.name[0 .. field.name.len - aggregate_suffix.len])) |rel|
+            return reshapeAggregate(allocator, schema_model, rel.target_collection, field, value);
+    }
+    return value;
 }
 
 fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
@@ -293,6 +312,26 @@ test "reshapes a collection RowSet into a plain array, injecting __typename" {
     try std.testing.expectEqualStrings("album", rows.items[0].object.get("__typename").?.string);
     try std.testing.expectEqualStrings("Highway to Hell", rows.items[0].object.get("title").?.string);
     try std.testing.expect(envelope.object.get("errors") == null);
+}
+
+test "keys answer as selected, whichever order the row had" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const schema_model = try testSchema(a);
+    for ([_][]const u8{
+        \\{"rows": [{"title": "T", "artist": {"rows": [{"name": "A"}]}}]}
+        ,
+        \\{"rows": [{"artist": {"rows": [{"name": "A"}]}, "title": "T"}]}
+        ,
+    }) |text| {
+        const row_set = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+        const field = try resolvedField(a, "{ album { title artist { name } } }");
+        const envelope = try buildQueryEnvelope(a, &schema_model, &.{field}, &.{.{ .ok = row_set }});
+        try std.testing.expectEqualStrings(
+            \\{"data":{"album":[{"title":"T","artist":{"name":"A"}}]}}
+        , try std.json.Stringify.valueAlloc(a, envelope, .{}));
+    }
 }
 
 test "reshapes a nested object relationship RowSet to a single object, not an array" {
