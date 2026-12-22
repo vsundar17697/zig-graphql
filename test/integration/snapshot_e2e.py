@@ -168,8 +168,28 @@ def expect(graphql, query, data):
     assert result == {"data": data}, result
 
 
+def settle(port):
+    """An answered client may be here before the server has closed its
+    connection, which still counts. Waits until only this request's is left."""
+    deadline = time.monotonic() + 5
+    while True:
+        with urlopen(f"http://127.0.0.1:{MANAGEMENT[port]}/metrics", timeout=4) as response:
+            if b"\npg_gql_http_connections_active 1\n" in response.read():
+                return
+        assert time.monotonic() < deadline, "Earlier connections stayed open"
+        time.sleep(0.01)
+
+
 def verify_worker_limit(port):
     address = ("127.0.0.1", port)
+    settle(port)
+    # An operator's connection takes no client's place.
+    with socket.create_connection(("127.0.0.1", MANAGEMENT[port]), timeout=5):
+        time.sleep(0.1)
+        hold_worker_limit(address)
+
+
+def hold_worker_limit(address):
     with socket.create_connection(address, timeout=5) as idle, \
             socket.create_connection(address, timeout=5) as queued, \
             socket.create_connection(address, timeout=5) as excess:
@@ -265,6 +285,7 @@ def verify_write_deadline(port):
 
 
 def verify_metrics(port):
+    settle(port)
     connection = HTTPConnection("127.0.0.1", MANAGEMENT[port], timeout=4)
     try:
         connection.request("GET", "/metrics")

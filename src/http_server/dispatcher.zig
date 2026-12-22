@@ -39,8 +39,8 @@ const Parked = struct {
 pub const Dispatcher = @This();
 
 pub const Outcome = struct {
-    /// Connections open, held here or with a worker.
-    open: *std.atomic.Value(u64),
+    /// Connections open on every listener, for the gauge only.
+    active: *std.atomic.Value(u64),
     read_timeouts: *std.atomic.Value(u64),
 };
 
@@ -50,6 +50,9 @@ limit: usize,
 idle_ms: i64,
 read_ms: i64,
 outcome: Outcome,
+/// Connections open, held here or with a worker. Not the management
+/// listener's: a scrape must not take a client's place.
+open: std.atomic.Value(usize) = .init(0),
 /// Written to wake the poll: a new or returned connection waits in `incoming`.
 wake: [2]std.c.fd_t,
 mutex: std.Io.Mutex = .init,
@@ -94,9 +97,10 @@ pub fn deinit(self: *Dispatcher) void {
 
 /// Takes a new connection, or says there is no room for it.
 pub fn admit(self: *Dispatcher, io: std.Io, stream: std.Io.net.Stream) bool {
-    if (self.outcome.open.load(.acquire) >= self.limit) return false;
+    if (self.open.load(.acquire) >= self.limit) return false;
     deadline.setNonblocking(stream.socket.handle) catch return false;
-    _ = self.outcome.open.fetchAdd(1, .acq_rel);
+    _ = self.open.fetchAdd(1, .acq_rel);
+    _ = self.outcome.active.fetchAdd(1, .monotonic);
     self.park(io, .{ .stream = stream });
     return true;
 }
@@ -115,7 +119,8 @@ pub fn park(self: *Dispatcher, io: std.Io, conn: Conn) void {
 pub fn close(self: *Dispatcher, io: std.Io, conn: Conn) void {
     // Its place first: a client that sees the end and connects again at once
     // must not find it still taken.
-    _ = self.outcome.open.fetchSub(1, .acq_rel);
+    _ = self.open.fetchSub(1, .acq_rel);
+    _ = self.outcome.active.fetchSub(1, .monotonic);
     conn.stream.close(io);
 }
 

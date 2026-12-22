@@ -17,3 +17,5 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   connection ends is no longer turned away.
 - A request refused before its body was read (401, 411, 413 and others) no longer
   resets a client that is still sending: it gets the answer.
+- Connections to the management listener no longer count against the public
+  connection limit.

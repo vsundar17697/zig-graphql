@@ -681,7 +681,7 @@ pub const Server = struct {
             connectionLimit(@as(usize, worker_count) + queue_capacity, @as(usize, pool_size) + 64, worker_count),
             self.timeouts.idle_ms,
             self.timeouts.read_ms,
-            .{ .open = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
+            .{ .active = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
         );
         var observed_by = app.observer;
         const collector_headers = try collectorHeaders(a, app.get("PG_GQL_OTLP_HEADERS"));
