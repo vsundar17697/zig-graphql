@@ -60,7 +60,7 @@ def main():
             return ("\r\n".join(lines) + "\r\n\r\n").encode() + data
 
         def response(connection):
-            """One whole response's status, head and body."""
+            """One whole final response's status, head and body."""
             data = b""
             while b"\r\n\r\n" not in data:
                 more = connection.recv(65536)
@@ -68,6 +68,14 @@ def main():
                     return None, data, b""
                 data += more
             head, _, body = data.partition(b"\r\n\r\n")
+            # One read may hold `100 Continue` and the response it precedes.
+            while head.split()[1] == b"100":
+                while b"\r\n\r\n" not in body:
+                    more = connection.recv(65536)
+                    if not more:
+                        return None, body, b""
+                    body += more
+                head, _, body = body.partition(b"\r\n\r\n")
             length = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n") if line.startswith(b"content-length:")), 0)
             while len(body) < length:
                 more = connection.recv(65536)
@@ -134,9 +142,9 @@ def main():
                     with connect(address) as eager:
                         head, _, body = whole.partition(b"\r\n\r\n")
                         eager.sendall(head + b"\r\nExpect: " + value.encode() + b"\r\n\r\n" + body)
+                        # Long enough for both to arrive together.
+                        time.sleep(0.2)
                         found = response(eager)[0]
-                        while found == 100:
-                            found = response(eager)[0]
                         assert found == status, (value, found)
                 # The operator's listener reads bodies too.
                 with connect(int(management)) as operator:

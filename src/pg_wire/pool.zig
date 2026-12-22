@@ -51,6 +51,16 @@ pub fn PoolOf(comptime Conn: type) type {
         check: ?struct { context: *anyopaque, run: *const fn (*anyopaque, *Conn) bool } = null,
         /// Longest a caller waits for a slot before `error.PoolTimeout`.
         acquire_timeout_ms: i64 = 5 * std.time.ms_per_s,
+        /// After two failed dials in a row and with no connection alive,
+        /// callers fail at once for this long: a database that is down or coming back is asked a few
+        /// times a second, not once per request. Zero dials every time.
+        redial_pause_ms: i64 = 250,
+        /// When dialing may resume, by `Conn.now`.
+        redial_at_ms: ?i64 = null,
+        /// Dials failed since one last succeeded.
+        failed_dials: usize = 0,
+        /// Slots of `open_count` still connecting.
+        dialing: usize = 0,
         mutex: std.Io.Mutex = .init,
         cond: std.Io.Condition = .init,
         idle: std.ArrayListUnmanaged(Idle) = .empty,
@@ -193,15 +203,32 @@ pub fn PoolOf(comptime Conn: type) type {
                     continue;
                 }
                 if (self.open_count < self.max) {
+                    if (self.redial_at_ms) |at| if (self.open_count == self.dialing and Conn.now() < at) {
+                        // Whoever waits for this slot is told the same.
+                        self.cond.signal(io);
+                        self.mutex.unlock(io);
+                        return error.ConnectionFailed;
+                    };
                     self.open_count += 1;
+                    self.dialing += 1;
                     self.mutex.unlock(io);
-                    const conn = self.dial() catch |err| {
-                        self.mutex.lockUncancelable(io);
+                    const dialed = self.dial();
+                    self.mutex.lockUncancelable(io);
+                    self.dialing -= 1;
+                    const conn = dialed catch |err| {
                         self.open_count -= 1;
+                        if (err == error.ConnectionFailed) {
+                            // One failure may be a blip, and holds nobody else back.
+                            self.failed_dials +|= 1;
+                            if (self.failed_dials > 1) self.redial_at_ms = Conn.now() + self.redial_pause_ms;
+                        }
                         self.cond.signal(io);
                         self.mutex.unlock(io);
                         return err;
                     };
+                    self.redial_at_ms = null;
+                    self.failed_dials = 0;
+                    self.mutex.unlock(io);
                     return Lease{ .pool = self, .conn = conn };
                 }
                 if (!wait) {
@@ -270,4 +297,64 @@ pub fn PoolOf(comptime Conn: type) type {
             self.cond.signal(io);
         }
     };
+}
+
+const FakeConn = struct {
+    var clock: i64 = 0;
+    var dials: usize = 0;
+    var up = true;
+
+    const Options = struct {};
+    allocator: std.mem.Allocator,
+    created_ms: i64,
+    deadline_ms: ?i64 = null,
+    row_budget: ?*u32 = null,
+
+    fn now() i64 {
+        return clock;
+    }
+    fn connect(allocator: std.mem.Allocator, _: Options) connection_mod.Error!*FakeConn {
+        dials += 1;
+        if (!up) return error.ConnectionFailed;
+        const self = try allocator.create(FakeConn);
+        self.* = .{ .allocator = allocator, .created_ms = clock };
+        return self;
+    }
+    fn close(self: *FakeConn) void {
+        self.allocator.destroy(self);
+    }
+    fn dropped(_: *FakeConn) bool {
+        return false;
+    }
+    fn ping(_: *FakeConn) bool {
+        return true;
+    }
+    fn isIdle(_: *FakeConn) bool {
+        return true;
+    }
+};
+
+test "an unreachable database is redialed after a pause, not by every caller" {
+    const io = std.testing.io;
+    var pool: PoolOf(FakeConn) = .init(std.testing.allocator, .{}, 2);
+    defer pool.deinit();
+    FakeConn.up = false;
+    for (0..50) |_| try std.testing.expectError(error.ConnectionFailed, pool.acquire(io));
+    // The second try finds out whether the first was a blip.
+    try std.testing.expectEqual(2, FakeConn.dials);
+    FakeConn.clock += pool.redial_pause_ms;
+    try std.testing.expectError(error.ConnectionFailed, pool.acquire(io));
+    try std.testing.expectEqual(3, FakeConn.dials);
+
+    // Back within one pause of the database's return, and no pause is left.
+    FakeConn.up = true;
+    FakeConn.clock += pool.redial_pause_ms;
+    var first = try pool.acquire(io);
+    // While a connection lives, a failure to add another holds nobody back.
+    FakeConn.up = false;
+    try std.testing.expectError(error.ConnectionFailed, pool.acquire(io));
+    FakeConn.up = true;
+    var second = try pool.acquire(io);
+    second.release(io);
+    first.release(io);
 }
