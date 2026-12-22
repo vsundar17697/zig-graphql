@@ -193,14 +193,16 @@ def hold_worker_limit(address):
     with socket.create_connection(address, timeout=5) as idle, \
             socket.create_connection(address, timeout=5) as queued, \
             socket.create_connection(address, timeout=5) as excess:
-        queued.sendall((
-            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
-            f"x-hasura-admin-secret: {ADMIN_HEADERS['x-hasura-admin-secret']}\r\n\r\n"
-        ).encode())
+        # Refused while the other two hold their places: one that had been
+        # answered would have left its own.
         try:
             assert excess.recv(1) == b"", "Overflow connection stayed open"
         except ConnectionResetError:
             pass
+        queued.sendall((
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+            f"x-hasura-admin-secret: {ADMIN_HEADERS['x-hasura-admin-secret']}\r\n\r\n"
+        ).encode())
         assert idle.recv(1) == b"", "Idle connection stayed open"
         with HTTPResponse(queued) as response:
             response.begin()
