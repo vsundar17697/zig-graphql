@@ -78,9 +78,9 @@ pub const Config = struct {
     /// or retired name is refused rather than silently ignored.
     pub const settings = [_]Setting{
         .{ .name = "Authentication", .help = null },
-        .{ .name = "ADMIN_SECRET", .help = "Admin secret for API and management routes. Required unless DEV_MODE" },
-        .{ .name = "ADMIN_SECRETS", .help = "Comma-separated admin secrets accepted during rotation (new first)" },
-        .{ .name = "UNAUTHORIZED_ROLE", .help = "Role served to callers that present no credentials" },
+        .{ .name = "ADMIN_SECRET", .help = "Admin secret for API and management routes. This or ADMIN_SECRETS is required unless DEV_MODE" },
+        .{ .name = "ADMIN_SECRETS", .help = "Up to four comma-separated admin secrets, all accepted, for rotation" },
+        .{ .name = "UNAUTHORIZED_ROLE", .help = "Role served to callers that present no credentials; needs an admin secret" },
         .{ .name = "JWT_HS256_KEY", .help = "HS256 signing key (>= 32 bytes); set with JWT_ISSUER and JWT_AUDIENCE" },
         .{ .name = "JWT_ISSUER", .help = "Required `iss` claim" },
         .{ .name = "JWT_AUDIENCE", .help = "Required `aud` claim" },
@@ -101,7 +101,7 @@ pub const Config = struct {
         .{ .name = "CORS_ORIGINS", .help = "Exact comma-separated allowed origins; no wildcard" },
         .{ .name = "CONSOLE_ORIGIN", .help = "Origin of the console allowed on the loopback management listener" },
         .{ .name = "CLIENT_IP_HEADER", .help = "Header carrying the caller's address from a trusted proxy (last hop wins)" },
-        .{ .name = "DEV_MODE", .help = "true: development mode, loopback only, auto-introspects; never in production" },
+        .{ .name = "DEV_MODE", .help = "true: serve without an admin secret, on loopback only; never in production" },
         .{ .name = "HTTP server", .help = null },
         .{ .name = "HTTP_WORKERS", .help = "Worker threads serving connections [16]" },
         .{ .name = "HTTP_QUEUE_CAPACITY", .help = "Accepted connections waiting for a worker [512]" },
@@ -123,14 +123,14 @@ pub const Config = struct {
         .{ .name = "DB_SSLROOTCERT", .help = "CA bundle for verify-full" },
         .{ .name = "DB_CONNECT_TIMEOUT_SECONDS", .help = "Connect timeout [10]" },
         .{ .name = "DB_STATEMENT_TIMEOUT_MS", .help = "statement_timeout per statement [30000]" },
-        .{ .name = "DB_IDLE_SECONDS", .help = "Close pooled connections idle this long [60]" },
+        .{ .name = "DB_IDLE_SECONDS", .help = "Close pooled connections idle this long; unset: kept until they age out" },
         .{ .name = "POOL_SIZE", .help = "Primary pool size [5]" },
         .{ .name = "POOL_WAIT_MS", .help = "Wait for a pooled connection before 503 [5000]" },
         .{ .name = "REPLICA_HOST", .help = "Read replica host; unset: reads use the primary" },
         .{ .name = "REPLICA_PORT", .help = "Read replica port [DB_PORT]" },
         .{ .name = "REPLICA_POOL_SIZE", .help = "Read replica pool size [POOL_SIZE]" },
         .{ .name = "REPLICA_MAX_LAG_MS", .help = "Replica lag above which reads go to the primary [5000]" },
-        .{ .name = "CONNECTIONS_PATH", .help = "JSON file of named connection templates" },
+        .{ .name = "CONNECTIONS_PATH", .help = "JSON file of further named read replicas" },
         .{ .name = "Schema and metadata", .help = null },
         .{ .name = "METADATA_FILE", .help = "Metadata (project) file to serve" },
         .{ .name = "SCHEMA_FILE", .help = "Serve from this catalog snapshot instead of introspecting" },
@@ -139,12 +139,12 @@ pub const Config = struct {
         .{ .name = "EXPORT_FUNCTIONS", .help = "Comma-separated functions exported (with EXPORT_SCHEMA_FILE)" },
         .{ .name = "TRACKED_TABLES", .help = "Comma-separated public tables to serve when no METADATA_FILE" },
         .{ .name = "CONTRACT", .help = "Expected contract digest; startup fails on mismatch" },
-        .{ .name = "SYNC_SECONDS", .help = "Poll for activated revisions across replicas, 1-60" },
+        .{ .name = "SYNC_SECONDS", .help = "Follow revisions activated on other replicas, polling every 1-60; unset: off" },
         .{ .name = "TENANCY_PATH", .help = "Tenancy manifest; requires JWT" },
         .{ .name = "CURSOR_KEYS", .help = "Comma-separated cursor signing keys (>= 32 bytes; first signs)" },
         .{ .name = "CURSOR_TTL_SECONDS", .help = "Cursor lifetime [86400]" },
         .{ .name = "RECEIPT_TTL_SECONDS", .help = "Idempotency receipt lifetime [86400]" },
-        .{ .name = "EVENT_CLEANUP_SECONDS", .help = "Delivered-event cleanup interval [60]" },
+        .{ .name = "EVENT_CLEANUP_SECONDS", .help = "How often events past their trigger's retention are removed [60]" },
         .{ .name = "Telemetry", .help = null },
         .{ .name = "OTLP_ENDPOINT", .help = "OTLP/HTTP traces endpoint" },
         .{ .name = "OTLP_LOGS_ENDPOINT", .help = "OTLP/HTTP logs endpoint" },
@@ -1676,6 +1676,11 @@ fn handleConnection(
             refuseHead(&stream_writer.interface, status);
             return false;
         };
+        if (!@import("head.zig").wellFormed(request.head_buffer)) {
+            _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
+            refuseHead(&stream_writer.interface, "400 Bad Request");
+            return false;
+        }
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
         routes.beginRequest(io, request.head_buffer);
         routes.client_peer = conn.stream.socket.address;
