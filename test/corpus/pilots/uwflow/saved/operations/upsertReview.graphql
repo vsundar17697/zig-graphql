@@ -1,0 +1,64 @@
+# frontend/src/graphql/mutations/Review.tsx
+mutation upsertReview(
+    $user_id: Int
+    $course_id: Int
+    $prof_id: Int
+    $liked: smallint
+    $public: Boolean
+    $course_easy: smallint
+    $course_useful: smallint
+    $course_comment: String
+    $prof_clear: smallint
+    $prof_engaging: smallint
+    $prof_comment: String
+  ) {
+    insert_review(
+      objects: {
+        user_id: $user_id
+        course_id: $course_id
+        prof_id: $prof_id
+        liked: $liked
+        public: $public
+        course_easy: $course_easy
+        course_useful: $course_useful
+        course_comment: $course_comment
+        prof_clear: $prof_clear
+        prof_engaging: $prof_engaging
+        prof_comment: $prof_comment
+      }
+      on_conflict: {
+        constraint: course_uniquely_reviewed
+        update_columns: [
+          prof_id
+          liked
+          course_easy
+          course_useful
+          course_comment
+          prof_clear
+          prof_engaging
+          prof_comment
+          public
+        ]
+      }
+    ) {
+      returning {
+        ...ReviewUpdateInfo
+      }
+    }
+  }
+
+fragment ReviewUpdateInfo on review {
+      id
+      created_at
+      updated_at
+      public
+      liked
+      course_comment
+      course_easy
+      course_useful
+      prof_engaging
+      prof_comment
+      prof_clear
+      course_id
+      prof_id
+    }

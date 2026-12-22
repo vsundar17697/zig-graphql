@@ -1,0 +1,9 @@
+# frontend/src/graphql/mutations/SharedClasses.tsx
+mutation acceptSharedGroupInvite($groupId: Int!) {
+    update_shared_group_member(
+      where: { group_id: { _eq: $groupId } }
+      _set: { status: "member" }
+    ) {
+      affected_rows
+    }
+  }

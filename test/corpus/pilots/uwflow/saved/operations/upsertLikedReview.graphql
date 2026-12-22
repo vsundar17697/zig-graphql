@@ -1,0 +1,20 @@
+# frontend/src/graphql/mutations/Review.tsx
+mutation upsertLikedReview($user_id: Int, $course_id: Int, $liked: smallint) {
+    insert_review(
+      objects: {
+        user_id: $user_id
+        course_id: $course_id
+        liked: $liked
+        public: false
+      }
+      on_conflict: {
+        constraint: course_uniquely_reviewed
+        update_columns: [liked]
+      }
+    ) {
+      returning {
+        id
+        liked
+      }
+    }
+  }

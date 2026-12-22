@@ -1,0 +1,6 @@
+# frontend/src/graphql/mutations/ScheduleSwap.tsx
+mutation clearScheduleSwaps($userId: Int!) {
+    delete_user_schedule_swap(where: { user_id: { _eq: $userId } }) {
+      affected_rows
+    }
+  }

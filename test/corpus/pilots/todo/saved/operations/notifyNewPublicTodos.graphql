@@ -1,0 +1,11 @@
+# tutorials/frontend/nextjs/app-final/components/Todo/TodoPublicList.js
+subscription notifyNewPublicTodos {
+    todos(
+      where: { is_public: { _eq: true } }
+      limit: 1
+      order_by: { created_at: desc }
+    ) {
+      id
+      created_at
+    }
+  }

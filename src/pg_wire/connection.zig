@@ -2,11 +2,9 @@
 //! which supersedes the native wire-protocol client of ADRs 0001/0002).
 
 const std = @import("std");
+const trace = @import("trace.zig");
 
-const c = @cImport({
-    @cInclude("libpq-fe.h");
-    @cInclude("time.h");
-});
+const c = @import("libpq");
 
 /// Milliseconds on the system monotonic clock, via libc (this module links
 /// libc for libpq already). Zig 0.16 put clocks behind `std.Io`, which this
@@ -44,6 +42,12 @@ pub const Error = std.mem.Allocator.Error || error{
     /// stays safe to reuse -- the invariant pool.zig's markBrokenUnless and
     /// ADR 0011's ROLLBACK-after-failure path rely on.
     ServerError,
+    /// The statement's result exceeded `max_result_bytes`. The connection
+    /// stays healthy.
+    ResultTooLarge,
+    /// The request's deadline passed. A statement may still be running, so the
+    /// connection must not be reused.
+    DeadlineExceeded,
 };
 
 pub const Row = struct {
@@ -70,6 +74,13 @@ pub const QueryResult = struct {
 pub const Connection = struct {
     allocator: std.mem.Allocator,
     pg: *c.PGconn,
+    max_result_bytes: usize,
+    max_result_rows: usize,
+    /// When the current borrower must have its answers, on `monotonicMs`.
+    /// Null is unbounded, for startup and tooling.
+    deadline_ms: ?i64 = null,
+    /// Rows the current request may still read. Null gives each call its own.
+    row_budget: ?usize = null,
     /// Created once at connect so `cancel` never has to touch live
     /// connection state from another thread.
     cancel_handle: ?*c.PGcancel,
@@ -82,6 +93,9 @@ pub const Connection = struct {
         port: u16,
         user: []const u8,
         password: []const u8 = "",
+        /// libpq's password file, read for each new connection while
+        /// `password` is empty: a rotated secret needs no restart.
+        passfile: ?[]const u8 = null,
         database: []const u8,
         /// Fail `connect` after this many seconds rather than blocking
         /// indefinitely on an unresponsive host (libpq `connect_timeout`).
@@ -89,13 +103,19 @@ pub const Connection = struct {
         /// Server-side cap on any single statement's execution time, set for
         /// the connection's whole lifetime. A statement exceeding it fails
         /// with SQLSTATE 57014 -> `error.ServerError`, and the connection
-        /// stays reusable. Null means no cap.
-        statement_timeout_ms: ?u32 = null,
+        /// stays reusable. Null means no cap, and has to be asked for.
+        statement_timeout_ms: ?u32 = 30_000,
         /// TLS negotiation policy (libpq `sslmode`). `.prefer` is libpq's
         /// own default: TLS if the server offers it, plaintext otherwise.
         /// Against a network-reachable Postgres use `.verify_full` plus
         /// `ssl_root_cert` -- anything weaker accepts a MITM's certificate.
         ssl_mode: SslMode = .prefer,
+        /// Largest result accepted from one statement, in value bytes. Generated
+        /// statements have PostgreSQL withhold a larger one (`sql_gen.bounded`);
+        /// for others this only bounds the copies made after libpq has it.
+        max_result_bytes: usize = 32 * 1024 * 1024,
+        /// Largest number of rows one request may read or write.
+        max_result_rows: usize = 100_000,
         /// CA certificate path for verifying the server (libpq
         /// `sslrootcert`). `.verify_ca`/`.verify_full` need it unless
         /// ~/.postgresql/root.crt exists.
@@ -108,6 +128,13 @@ pub const Connection = struct {
             require,
             verify_ca,
             verify_full,
+
+            pub fn parse(value: []const u8) ?SslMode {
+                inline for (std.enums.values(SslMode)) |mode| {
+                    if (std.mem.eql(u8, value, mode.keyword())) return mode;
+                }
+                return null;
+            }
 
             /// libpq spells these with hyphens; Zig identifiers can't.
             fn keyword(mode: SslMode) [:0]const u8 {
@@ -132,26 +159,30 @@ pub const Connection = struct {
         var values: std.ArrayListUnmanaged([*c]const u8) = .empty;
         // libpq wants NUL-terminated C strings; everything lands in scratch.
         try keywords.append(a, "host");
-        try values.append(a, (try a.dupeZ(u8, options.host)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.host, 0)).ptr);
         try keywords.append(a, "port");
         try values.append(a, (try std.fmt.allocPrintSentinel(a, "{d}", .{options.port}, 0)).ptr);
         try keywords.append(a, "user");
-        try values.append(a, (try a.dupeZ(u8, options.user)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.user, 0)).ptr);
         try keywords.append(a, "password");
-        try values.append(a, (try a.dupeZ(u8, options.password)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.password, 0)).ptr);
         try keywords.append(a, "dbname");
-        try values.append(a, (try a.dupeZ(u8, options.database)).ptr);
+        try values.append(a, (try a.dupeSentinel(u8, options.database, 0)).ptr);
         try keywords.append(a, "connect_timeout");
         try values.append(a, (try std.fmt.allocPrintSentinel(a, "{d}", .{options.connect_timeout_s}, 0)).ptr);
         if (options.statement_timeout_ms) |ms| {
             try keywords.append(a, "options");
             try values.append(a, (try std.fmt.allocPrintSentinel(a, "-c statement_timeout={d}", .{ms}, 0)).ptr);
         }
+        if (options.passfile) |path| {
+            try keywords.append(a, "passfile");
+            try values.append(a, (try a.dupeSentinel(u8, path, 0)).ptr);
+        }
         try keywords.append(a, "sslmode");
         try values.append(a, options.ssl_mode.keyword().ptr);
         if (options.ssl_root_cert) |path| {
             try keywords.append(a, "sslrootcert");
-            try values.append(a, (try a.dupeZ(u8, path)).ptr);
+            try values.append(a, (try a.dupeSentinel(u8, path, 0)).ptr);
         }
         try keywords.append(a, null);
         try values.append(a, null);
@@ -162,6 +193,7 @@ pub const Connection = struct {
         const maybe_pg: ?*c.PGconn = c.PQconnectdbParams(keywords.items.ptr, values.items.ptr, 0);
         const pg = maybe_pg orelse return Error.OutOfMemory;
         errdefer c.PQfinish(pg);
+        _ = c.PQsetNoticeReceiver(pg, discardNotice, null);
 
         // Log at warn, not err, throughout this file: every failure here is
         // also reported to the caller as a Zig error, and the caller (not
@@ -171,7 +203,8 @@ pub const Connection = struct {
         // counts them), and several integration tests trigger these paths
         // deliberately.
         if (c.PQstatus(pg) != c.CONNECTION_OK) {
-            std.log.warn("postgres connection failed: {s}", .{trimmed(c.PQerrorMessage(pg))});
+            // libpq's message can name hosts, users and databases.
+            std.log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
             return Error.ConnectionFailed;
         }
 
@@ -179,6 +212,8 @@ pub const Connection = struct {
         self.* = .{
             .allocator = allocator,
             .pg = pg,
+            .max_result_bytes = options.max_result_bytes,
+            .max_result_rows = options.max_result_rows,
             .cancel_handle = c.PQgetCancel(pg),
             .created_ms = monotonicMs(),
         };
@@ -201,10 +236,13 @@ pub const Connection = struct {
         defer scratch.deinit();
         const sa = scratch.allocator();
 
-        const sql_z = try sa.dupeZ(u8, sql);
+        const sql_z = try tagged(sa, sql);
         const values = try encodeParams(sa, params);
 
-        return self.collectResult(c.PQexecParams(
+        try self.checkDeadline();
+        const began = trace.nowUs();
+        defer trace.add(.sql, trace.verbOf(sql), began);
+        return self.collectResult(try self.receive(c.PQsendQueryParams(
             self.pg,
             sql_z.ptr,
             @intCast(params.len),
@@ -213,7 +251,65 @@ pub const Connection = struct {
             null, // param lengths: ignored for text-format params
             null, // param formats: all text
             0, // result format: text
-        ));
+        )));
+    }
+
+    /// Runs statements that take no parameters, as one transaction unless
+    /// they say otherwise. For migrations, never for request input.
+    pub fn script(self: *Connection, sql: []const u8) Error!void {
+        const sql_z = try self.allocator.dupeSentinel(u8, sql, 0);
+        defer self.allocator.free(sql_z);
+        try self.checkDeadline();
+        const res = try self.receive(c.PQsendQuery(self.pg, sql_z.ptr)) orelse return self.transportFailure();
+        defer c.PQclear(res);
+        const status = c.PQresultStatus(res);
+        if (status != c.PGRES_COMMAND_OK and status != c.PGRES_TUPLES_OK) return self.resultFailure(res);
+    }
+
+    /// PostgreSQL's words for the last failure. They can quote row values, so
+    /// they are for an operator's own migration, never a request's.
+    pub fn lastMessage(self: *Connection) []const u8 {
+        return std.mem.trim(u8, std.mem.span(c.PQerrorMessage(self.pg)), " \r\n");
+    }
+
+    pub fn inTransaction(self: *Connection) bool {
+        return c.PQtransactionStatus(self.pg) == c.PQTRANS_INTRANS;
+    }
+
+    /// The clock `deadline_ms` and pool ages are measured on.
+    pub fn now() i64 {
+        return monotonicMs();
+    }
+
+    pub fn expired(self: *const Connection) bool {
+        return if (self.deadline_ms) |deadline| monotonicMs() >= deadline else false;
+    }
+
+    fn checkDeadline(self: *const Connection) Error!void {
+        if (self.expired()) return Error.DeadlineExceeded;
+    }
+
+    /// Waits for the answer to a statement just sent, never past the deadline,
+    /// so a silent network cannot hold the request. Returns the last result.
+    fn receive(self: *Connection, sent: c_int) Error!?*c.PGresult {
+        if (sent == 0) return self.transportFailure();
+        var last: ?*c.PGresult = null;
+        errdefer if (last) |res| c.PQclear(res);
+        while (true) {
+            while (c.PQisBusy(self.pg) != 0) {
+                const wait: i32 = if (self.deadline_ms) |deadline| blk: {
+                    const left = deadline - monotonicMs();
+                    if (left <= 0) return Error.DeadlineExceeded;
+                    break :blk @intCast(@min(left, std.math.maxInt(i32)));
+                } else -1;
+                var fds = [_]std.posix.pollfd{.{ .fd = c.PQsocket(self.pg), .events = std.posix.POLL.IN, .revents = 0 }};
+                if ((std.posix.poll(&fds, wait) catch return self.transportFailure()) == 0) continue;
+                if (c.PQconsumeInput(self.pg) == 0) return self.transportFailure();
+            }
+            const next = c.PQgetResult(self.pg) orelse return last;
+            if (last) |res| c.PQclear(res);
+            last = next;
+        }
     }
 
     /// Parses `sql` as this connection's *unnamed* server-side prepared
@@ -225,18 +321,21 @@ pub const Connection = struct {
     /// a documented contract, chosen over named statements because it needs
     /// no cache keying, no DEALLOCATE cleanup, and no invalidation policy.
     pub fn prepare(self: *Connection, sql: []const u8) Error!Prepared {
-        const sql_z = try self.allocator.dupeZ(u8, sql);
-        defer self.allocator.free(sql_z);
+        var scratch = std.heap.ArenaAllocator.init(self.allocator);
+        defer scratch.deinit();
+        const sql_z = try tagged(scratch.allocator(), sql);
 
-        const maybe_res: ?*c.PGresult = c.PQprepare(self.pg, "", sql_z.ptr, 0, null);
+        try self.checkDeadline();
+        const maybe_res = try self.receive(c.PQsendPrepare(self.pg, "", sql_z.ptr, 0, null));
         const res = maybe_res orelse return self.transportFailure();
         defer c.PQclear(res);
         if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) return self.resultFailure(res);
-        return .{ .conn = self };
+        return .{ .conn = self, .verb = trace.verbOf(sql) };
     }
 
     pub const Prepared = struct {
         conn: *Connection,
+        verb: trace.Verb,
 
         /// Executes the prepared statement with these parameter bindings.
         /// Same result contract as `Connection.query`.
@@ -246,7 +345,10 @@ pub const Connection = struct {
             const sa = scratch.allocator();
 
             const values = try encodeParams(sa, params);
-            return self.conn.collectResult(c.PQexecPrepared(
+            try self.conn.checkDeadline();
+            const began = trace.nowUs();
+            defer trace.add(.sql, self.verb, began);
+            return self.conn.collectResult(try self.conn.receive(c.PQsendQueryPrepared(
                 self.conn.pg,
                 "", // the unnamed statement `prepare` parsed
                 @intCast(params.len),
@@ -254,16 +356,33 @@ pub const Connection = struct {
                 null,
                 null,
                 0,
-            ));
+            )));
         }
     };
+
+    /// Healthy and outside any transaction: the only state safe to share.
+    pub fn isIdle(self: *Connection) bool {
+        return c.PQstatus(self.pg) == c.CONNECTION_OK and c.PQtransactionStatus(self.pg) == c.PQTRANS_IDLE;
+    }
+
+    /// True where an idle connection has been closed from the other end, as
+    /// after a restart. Looks at what has arrived; sends nothing.
+    pub fn dropped(self: *Connection) bool {
+        var fds = [_]std.posix.pollfd{.{ .fd = c.PQsocket(self.pg), .events = std.posix.POLL.IN, .revents = 0 }};
+        // A last message, then the end of the stream.
+        for (0..4) |_| {
+            if ((std.posix.poll(&fds, 0) catch return true) == 0) break;
+            if (c.PQconsumeInput(self.pg) == 0) return true;
+        }
+        return c.PQstatus(self.pg) != c.CONNECTION_OK;
+    }
 
     /// Cheap liveness probe for the pool's validate-on-acquire (pool.zig):
     /// an empty-query round trip, the smallest thing that actually exercises
     /// the socket (PQstatus alone only reflects already-observed failures).
     pub fn ping(self: *Connection) bool {
         if (c.PQstatus(self.pg) != c.CONNECTION_OK) return false;
-        const maybe_res: ?*c.PGresult = c.PQexec(self.pg, "");
+        const maybe_res = self.receive(c.PQsendQuery(self.pg, "")) catch return false;
         const res = maybe_res orelse return false;
         defer c.PQclear(res);
         return c.PQresultStatus(res) == c.PGRES_EMPTY_QUERY;
@@ -283,7 +402,7 @@ pub const Connection = struct {
         const handle = self.cancel_handle orelse return;
         var err_buf: [256]u8 = undefined;
         if (c.PQcancel(handle, &err_buf, err_buf.len) == 0) {
-            std.log.warn("postgres cancel request failed: {s}", .{trimmed(@ptrCast(&err_buf))});
+            std.log.warn("postgres cancel request failed trace={s}", .{trace.id()});
         }
     }
 
@@ -341,6 +460,11 @@ pub const Connection = struct {
         result.fields = fields;
 
         const row_count: usize = @intCast(c.PQntuples(res));
+        var bytes: usize = 0;
+        for (0..row_count) |r| for (0..field_count) |col| {
+            bytes += @intCast(c.PQgetlength(res, @intCast(r), @intCast(col)));
+            if (bytes > self.max_result_bytes) return Error.ResultTooLarge;
+        };
         const rows = try a.alloc(Row, row_count);
         for (rows, 0..) |*row, r| {
             const columns = try a.alloc(?[]const u8, field_count);
@@ -365,18 +489,33 @@ pub const Connection = struct {
     fn resultFailure(self: *Connection, res: *c.PGresult) Error {
         if (c.PQstatus(self.pg) != c.CONNECTION_OK) return self.transportFailure();
         const sqlstate = c.PQresultErrorField(res, c.PG_DIAG_SQLSTATE);
-        std.log.warn("postgres error [{s}]: {s}", .{
+        if (sqlstate) |code| trace.databaseFailed(std.mem.span(code));
+        // Never the message or detail: they quote row values.
+        std.log.warn("postgres error trace={s} sqlstate={s}", .{
+            trace.id(),
             if (sqlstate != null) std.mem.span(@as([*:0]const u8, @ptrCast(sqlstate))) else "-----",
-            trimmed(c.PQresultErrorMessage(res)),
         });
         return Error.ServerError;
     }
 
-    fn transportFailure(self: *Connection) Error {
-        std.log.warn("postgres connection lost: {s}", .{trimmed(c.PQerrorMessage(self.pg))});
+    fn transportFailure(_: *Connection) Error {
+        std.log.warn("postgres connection lost trace={s}", .{trace.id()});
         return Error.ConnectionLost;
     }
 };
+
+/// Of the library this process loaded, as `PQlibVersion` numbers it.
+pub fn libpqVersion() u32 {
+    return @intCast(c.PQlibVersion());
+}
+
+/// The statement as PostgreSQL logs it, naming the request that sent it. The
+/// id is 32 hex digits, so it cannot end the comment. It goes last, leaving
+/// the statement's start as written.
+fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![:0]const u8 {
+    if (std.mem.eql(u8, trace.id(), "-")) return scratch.dupeSentinel(u8, sql, 0);
+    return std.fmt.allocPrintSentinel(scratch, "{s} /*trace_id='{s}'*/", .{ sql, trace.id() }, 0);
+}
 
 /// libpq wants each text param as a NUL-terminated C string, which
 /// []const u8 slices don't carry; everything lands in `scratch`.
@@ -385,15 +524,25 @@ fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) std.mem.
     for (params, 0..) |param, i| {
         values[i] = switch (param) {
             .null_ => null,
-            .text => |text| (try scratch.dupeZ(u8, text)).ptr,
+            .text => |text| (try scratch.dupeSentinel(u8, text, 0)).ptr,
         };
     }
     return values;
 }
 
-/// libpq error messages arrive NUL-terminated with a trailing newline.
-fn trimmed(message: [*c]const u8) []const u8 {
-    if (message == null) return "(no message)";
-    const span = std.mem.span(@as([*:0]const u8, @ptrCast(message)));
-    return std.mem.trimEnd(u8, span, "\n");
+/// A fixed vocabulary for connection failures, safe to log.
+fn connectionFailure(message: [*c]const u8) []const u8 {
+    const text = if (message == null) "" else std.mem.span(@as([*:0]const u8, @ptrCast(message)));
+    for ([_][2][]const u8{
+        .{ "password authentication", "authentication" },
+        .{ "no password supplied", "authentication" },
+        .{ "certificate", "tls" },
+        .{ "SSL", "tls" },
+        .{ "timeout expired", "timeout" },
+        .{ "does not exist", "missing-database-or-role" },
+    }) |known| if (std.mem.indexOf(u8, text, known[0]) != null) return known[1];
+    return "unreachable";
 }
+
+/// libpq's default receiver prints notices, which can quote row values.
+fn discardNotice(_: ?*anyopaque, _: ?*const c.PGresult) callconv(.c) void {}

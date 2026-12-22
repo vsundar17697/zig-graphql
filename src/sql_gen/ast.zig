@@ -16,26 +16,48 @@ pub const Value = union(enum) {
     float: f64,
     text: []const u8,
     variable_ref: []const u8,
+    typed_variable_ref: struct {
+        name: []const u8,
+        encoding: enum { jsonb, jsonb_array, text, text_array },
+    },
     /// A named query variable bound in *array* position (the right-hand side
     /// of `= ANY($N)`, see `AnyExpr`). Distinct from `variable_ref` so the
     /// executor knows to demand a JSON array and encode it as one Postgres
     /// array-literal parameter rather than a scalar -- see
     /// executor/pg_array.zig.
     array_variable_ref: []const u8,
+    /// The rows a mutation returned, as JSON text, bound when it has run.
+    written_rows,
+    /// A GeoJSON value `inner` binds, which `ST_GeomFromGeoJSON` reads. Only
+    /// `render` sees it: `inner` is what reaches the parameter list.
+    geo: struct { inner: *const Value, geography: bool },
 };
 
 pub const ColumnRef = struct {
     table_alias: []const u8,
     column: []const u8,
+    as_text: bool = false,
+    /// Read as this type: a `geometry` as a `geography`, or the reverse.
+    as_type: []const u8 = "",
+    /// What a value compared with it is cast to.
+    cast: []const u8 = "",
+    /// Not a column but this function of the aliased row, where no source
+    /// computes it: the table a mutation writes.
+    call: ?struct { schema: []const u8, name: []const u8 } = null,
+    /// Likewise, the row's global ID.
+    identity: ?*const @import("schema").Identity = null,
 };
 
-pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte };
+pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext, st_contains, st_crosses, st_equals, st_intersects, st_overlaps, st_touches, st_within, st_d_within, st_3d_d_within, st_3d_intersects };
 
 /// A binary comparison's right-hand side is either a bindable value (the common
 /// case: a WHERE-clause literal from GraphQL/query-builder input) or another
 /// column (needed for relationship join conditions, which compare two columns
 /// and carry no user-supplied value at all).
 pub const BinaryRhs = union(enum) {
+    text_array: []const Value,
+    /// The rest of a spatial function's arguments, after the column.
+    arguments: []const Value,
     value: Value,
     column: ColumnRef,
 };
@@ -49,6 +71,7 @@ pub const BinaryExpr = struct {
 pub const InExpr = struct {
     column: ColumnRef,
     values: []const Value,
+    negated: bool = false,
 };
 
 /// Rendered as `col = ANY($N)` with the whole array bound as one parameter --
@@ -60,6 +83,7 @@ pub const AnyExpr = struct {
     /// Always `.array_variable_ref` today; typed as `Value` (not a bare name)
     /// so a literal-array binding can reuse this node later without reshaping.
     param: Value,
+    negated: bool = false,
 };
 
 pub const SqlExpr = union(enum) {
@@ -75,12 +99,43 @@ pub const SqlExpr = union(enum) {
     /// list); render.zig's ordinary empty-items handling renders `SELECT NULL`,
     /// which is valid and semantically equivalent to the conventional `SELECT 1`.
     exists: *const Select,
+    aggregate_exists: *const AggregateExists,
 };
 
-pub const OrderDirection = enum { asc, desc };
+/// Rendered as `EXISTS (SELECT 1 FROM (SELECT <function>(...) FROM <select>)
+/// AS "pg_gql_aggregate" WHERE <condition>)`.
+pub const AggregateExists = struct {
+    function: []const u8,
+    distinct: bool,
+    arguments: []const ColumnRef,
+    /// `items` is empty; only its source and condition are read.
+    select: *const Select,
+    condition: SqlExpr,
+};
+
+pub const aggregate_alias = "pg_gql_aggregate";
+
+pub const OrderDirection = enum { asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, desc_nulls_last };
+
+pub const OrderValue = union(enum) {
+    column: ColumnRef,
+    related: *const RelatedOrder,
+    aggregate: struct {
+        function: @import("ndc_ir").OrderAggregate,
+        column: ?ColumnRef,
+        distinct: bool = false,
+    },
+};
+
+pub const RelatedOrder = struct {
+    from: TableRef,
+    where: SqlExpr,
+    value: OrderValue,
+    aggregate_limit: ?u32 = null,
+};
 
 pub const OrderByItem = struct {
-    column: ColumnRef,
+    value: OrderValue,
     direction: OrderDirection,
 };
 
@@ -88,9 +143,49 @@ pub const TableRef = struct {
     schema: []const u8,
     table: []const u8,
     alias: []const u8,
+    /// Set for a table with renamed columns: reads see the API names.
+    columns: []const @import("schema").ColumnName = &.{},
+    /// Read `Value.written_rows` as rows of this table, not the table itself.
+    written: bool = false,
+    /// `table` is a function returning rows, called with these arguments.
+    function: ?[]const FunctionArgument = null,
+    /// A native query: this SQL is the source and `function` its arguments.
+    template: ?[]const @import("ndc_ir").TemplatePart = null,
+    /// The function's first argument, when it computes from a parent row.
+    function_row: ?ColumnRef = null,
+    /// The table's computed fields: the source then offers each one that reads
+    /// like a column, and the whole row as `row_column` for the others.
+    computed: []const @import("schema").ComputedField = &.{},
+    /// Index into the statement's masks, narrowing what this source shows.
+    mask: ?u32 = null,
 };
 
+/// A source narrowed to what a composed role reads.
+pub const Mask = struct {
+    filter: ?SqlExpr,
+    cells: []const Cell,
+    columns: []const []const u8,
+    /// Value computed fields the source offers as columns.
+    computed: []const []const u8 = &.{},
+
+    pub const Cell = struct { column: []const u8, when: SqlExpr };
+};
+
+pub const masked_alias = "__pg_gql_masked";
+
+pub const row_column = "__pg_gql_row";
+pub const row_alias = "__pg_gql";
+
+pub const FunctionArgument = struct { name: []const u8, value: Value };
+
 pub const ColumnItem = struct {
+    stringify: bool = false,
+    /// `geometry` or `geography`, read as GeoJSON.
+    geojson: bool = false,
+    /// `stringify` applies to each element of an array.
+    array: bool = false,
+    /// Read from within a `jsonb` column, bound as parameters.
+    path: []const []const u8 = &.{},
     column: ColumnRef,
     alias: []const u8,
 };
@@ -110,6 +205,8 @@ pub const RelationshipItem = struct {
 
 pub const SelectItem = union(enum) {
     column: ColumnItem,
+    /// A function of the row, with arguments.
+    call: CallItem,
     relationship: RelationshipItem,
 };
 
@@ -118,11 +215,12 @@ pub const Select = struct {
     from: TableRef,
     where: ?SqlExpr = null,
     order_by: []const OrderByItem = &.{},
+    distinct_on: []const ColumnRef = &.{},
     limit: ?u32 = null,
     offset: ?u32 = null,
 };
 
-pub const AggregateFunction = enum { min, max, sum, avg };
+pub const AggregateFunction = @import("ndc_ir").AggregateFunction;
 
 /// Every aggregate is computed against the row-set wrapper render.zig builds
 /// around `Select` (the alias it calls "t"), never against the base table
@@ -132,10 +230,13 @@ pub const AggregateFunction = enum { min, max, sum, avg };
 pub const AggregateExpr = union(enum) {
     star_count,
     column_count: struct { column_alias: []const u8, distinct: bool },
+    composite_count: struct { column_aliases: []const []const u8, distinct: bool },
     single_column: struct { column_alias: []const u8, function: AggregateFunction },
 };
 
 pub const AggregateItem = struct {
+    stringify: bool = false,
+    array: bool = false,
     alias: []const u8,
     expr: AggregateExpr,
 };
@@ -146,12 +247,16 @@ pub const AggregateItem = struct {
 /// every relationship field is one of these.
 pub const RowSetQuery = struct {
     select: *const Select,
+    /// Set when the aggregates cover more rows than are returned: the limit
+    /// they use instead. Everything else about their scan is `select`'s.
+    aggregate_window: ?struct { limit: ?u32 } = null,
     /// Non-null only when `select.items` contains columns added solely to
     /// support `aggregates` and not requested as display fields -- lists the
     /// aliases (a subset of `select.items`'s column aliases) to actually
     /// expose under 'rows'. Null (the common case, no such extra columns)
     /// skips the re-projection this would otherwise require entirely.
     row_field_aliases: ?[]const []const u8 = null,
+    include_empty_rows: bool = false,
     aggregates: []const AggregateItem = &.{},
 };
 
@@ -163,21 +268,43 @@ pub const RowSetQuery = struct {
 pub const InsertStatement = struct {
     table: TableRef,
     columns: []const []const u8,
-    values: []const Value,
+    rows: []const []const ?Value, // null slot means DEFAULT, .null_ means SQL NULL
+    conflict: ?InsertConflict = null,
+};
+
+pub const insert_target_alias = "pg_gql_insert_target";
+
+pub const InsertConflict = struct {
+    constraint: []const u8,
+    update_columns: []const []const u8,
+    presets: []const ConflictAssignment = &.{},
+    predicate: ?SqlExpr = null,
+};
+
+pub const ConflictAssignment = struct {
+    column: []const u8,
+    value: Value,
+};
+
+pub const UpdateAssignment = struct {
+    column: []const u8,
+    rhs: BinaryRhs,
+    operator: @import("ndc_ir").UpdateOperator = ._set,
 };
 
 pub const UpdateStatement = struct {
     table: TableRef,
-    set_columns: []const []const u8,
-    set_values: []const Value,
-    pk_columns: []const []const u8,
-    pk_values: []const Value,
+    assignments: []const UpdateAssignment,
+    pk_columns: []const []const u8 = &.{},
+    pk_values: []const Value = &.{},
+    predicate: ?SqlExpr = null,
 };
 
 pub const DeleteStatement = struct {
     table: TableRef,
-    pk_columns: []const []const u8,
-    pk_values: []const Value,
+    pk_columns: []const []const u8 = &.{},
+    pk_values: []const Value = &.{},
+    predicate: ?SqlExpr = null,
 };
 
 pub const MutationOp = union(enum) {
@@ -199,6 +326,12 @@ pub const MutationOp = union(enum) {
 pub const MutationStatement = struct {
     op: MutationOp,
     returning: ?[]const ColumnItem = null,
+    post_check: ?SqlExpr = null,
+    /// Replaces `post_check` for the rows an upsert updated.
+    conflict_check: ?SqlExpr = null,
+    /// Also return the whole written rows as `rows`, JSON text under the
+    /// database's column names.
+    rows: bool = false,
 };
 
 test "ast types are plain data, no behavior to test directly" {
@@ -208,3 +341,13 @@ test "ast types are plain data, no behavior to test directly" {
     };
     try std.testing.expectEqualStrings("album", select.from.table);
 }
+
+pub const CallItem = struct {
+    schema: []const u8,
+    name: []const u8,
+    row: ColumnRef,
+    arguments: []const FunctionArgument,
+    alias: []const u8,
+    /// Read as text: an exact decimal, or an array.
+    stringify: bool = false,
+};

@@ -1,0 +1,6 @@
+# frontend/src/graphql/mutations/SharedClasses.tsx
+mutation deleteSharedGroup($groupId: Int!) {
+    delete_shared_group(where: { id: { _eq: $groupId } }) {
+      affected_rows
+    }
+  }

@@ -1,0 +1,8 @@
+# frontend/src/graphql/mutations/Shortlist.tsx
+mutation insertUserShortlist($user_id: Int, $course_id: Int) {
+    insert_user_shortlist(
+      objects: { course_id: $course_id, user_id: $user_id }
+    ) {
+      affected_rows
+    }
+  }

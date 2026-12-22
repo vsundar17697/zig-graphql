@@ -1,0 +1,9 @@
+# tutorials/frontend/nextjs/app-final/components/OnlineUsers/OnlineUsersWrapper.js
+subscription getOnlineUsers {
+    online_users(order_by: { user: { name: asc } }) {
+      id
+      user {
+        name
+      }
+    }
+  }

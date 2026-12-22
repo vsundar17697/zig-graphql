@@ -1,0 +1,245 @@
+# Importing Hasura v2 metadata
+
+The importer converts one project, once. It either writes metadata that the
+engine accepts, or it writes nothing and names every path that stopped it.
+
+```bash
+zig build
+```
+
+Write the catalog of the target database (the server exits after writing it):
+
+```bash
+PG_GQL_EXPORT_SCHEMA_FILE=catalog.json zig-out/bin/pg-gql-server
+```
+
+The export holds no table rows, except for enum tables: name any table marked
+`is_enum` in `PG_GQL_EXPORT_ENUM_TABLES` (comma separated). Name the tracked
+functions and computed-field functions in `PG_GQL_EXPORT_FUNCTIONS` the same way.
+
+Convert a metadata directory or an exported `.json` file:
+
+```bash
+zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json > report.json
+```
+
+Then set the database up once ([Isolation](applications.md#isolation)) and
+serve with `PG_GQL_METADATA_FILE=metadata.json`.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `metadata.json` was written |
+| 2 | Something is blocked; nothing was written |
+| 1 | The input could not be read |
+
+The report marks each path `converted`, `ignored` (with the reason) or
+`blocked`, and lists the environment variables the source reads. The importer
+never reads them and never copies a connection string.
+
+## Standalone project
+
+`convert` writes a project that no longer needs the export:
+
+```bash
+pg-gql convert hasura/metadata catalog.json out --project shop \
+  --isolation database --clients client-documents > report.json
+```
+
+| Output | What it is |
+|---|---|
+| `project/metadata.json` | The grants, relationships and endpoints |
+| `project/tenancy.json` | The project's [isolation](applications.md#isolation) |
+| `clients/` | Your documents, with names moved to the converted project's |
+| `report.json` | Every converted path, every rename, and the semantic hash |
+
+`--clients` holds every GraphQL document your clients send, as `.graphql` or
+`.gql` files. For a [schema per tenant](#per-tenant-names), pass
+`--isolation schema --names names.json` and one directory per tenant.
+`--isolation shared` is refused: the server cannot serve it yet.
+
+Nothing is written, and the exit code is 2, when anything is blocked, a client
+directory is missing, a file is not a document, or a root field or type does not
+exist in the converted project. The output directory must be empty.
+
+Renaming a root field renames its key in the response, and a type prefix changes
+`__typename`. The report lists each rename for the code that reads responses.
+Only root fields and type names are checked, against the whole project rather
+than one role, so replay the clients' operations before cutover.
+
+The semantic hash is the bundle digest, or the shared client contract for
+tenants. It does not depend on the order of the declarations.
+
+## Per-tenant names
+
+A project that gives each schema-per-tenant tenant its own root names, roles or
+type names converts with a name map:
+
+```bash
+pg-gql import metadata catalog.json native.json --names names.json
+```
+
+```json
+{"tenants": [
+  {"id": "north", "source": "default", "schema": "north",
+   "roles": {"north_seller": "seller"}, "collections": {"northLine": "order_line"}},
+  {"id": "south", "source": "south_source", "schema": "south",
+   "roles": {"south_seller": "seller"}}
+]}
+```
+
+A collection is named for its table unless `collections` says otherwise. Root
+namespaces and prefixes are dropped. Each tenant is converted on its own and all
+must come out identical, against identical tables; any difference blocks. The
+result works with a [schema per tenant](applications.md#tenants). Clients move
+to the new names. REST endpoints and inherited roles must be rewritten for them.
+
+## Comparing deployments
+
+```bash
+zig-out/bin/pg-gql bundle metadata.json catalog.json
+```
+
+The manifest holds digests of the tracked catalog, each role's schema and
+rules, and each command's contract. The server logs the same `bundle` digest
+at startup. It ignores map order, database OIDs, connections and secrets, so
+equal digests mean the two serve the same contract. The CLI has no
+application modules: to include commands, call `engine.bundle.manifest` from
+the application.
+
+Numeric values answer as strings, keeping their precision, where v2 answers
+JSON numbers. The report names every readable `numeric` column: a client that
+compares or sorts one must convert it first, since text order and text
+comparison give no error, only a wrong order. So do the sum of a `bigint` column and the statistics of a
+`numeric` one, which are typed `numeric`. A `count` filter on related rows honours `distinct` and several
+`arguments`; v2 ignores the first and fails on the second.
+
+Where this engine is stricter than v2, or answers what v2 cannot:
+
+- An object relationship is nullable for a role, whose row filter may hide it.
+- An inherited role whose parents read different rows returns from a write only
+  the columns its writing parents show, and offers no computed field that needs
+  the whole row.
+- Ordering by a related aggregate needs `allow_aggregates` on the target.
+- `update_many` answers one entry per update, also for one that sets nothing.
+  v2 answers none when all set nothing and fails when only some do.
+- `update_<t>_by_pk` with nothing to set answers `null`; v2 answers `{}`.
+- A variable declared `[T!]` refuses a null element; v2 lets it through.
+- `_in` on `jsonb` and array columns, and `jsonb[]` filters and writes, work
+  here; v2 fails with a database error.
+
+## Converted
+
+- One PostgreSQL source and its tables, with `custom_name`, enum tables,
+  custom column names and custom root fields. The names of `update_many` and
+  `select_stream` are dropped: neither is served.
+- Object and array relationships, from foreign keys or manual mappings.
+- Select permissions: listed columns, row filters, limits, aggregations.
+- Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
+  `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables. A string
+  literal on a boolean or integer column is read as that type, as v2 reads it
+  (Hasura's Todo tutorial filters `is_public` with `"true"`); the report says so.
+- Insert, update and delete permissions with column presets. An insert or
+  update check becomes a written-row check when the select filter admits every
+  row, or the check is that filter `_and` something more.
+- Tracked functions with their exposure, session argument and mutation
+  permissions; computed fields and their grants; native queries and the logical
+  models they return. See [applications.md](applications.md#functions) for where
+  these differ from v2.
+- REST endpoints and the queries they name, one binding per method. They answer
+  the same data as v2; failures are `problem+json` documents, and a role that
+  may not call one gets 403. A query no endpoint names is dropped.
+
+- Actions and their custom types
+  ([applications.md](applications.md#actions)).
+- Apollo Federation tables (`apollo_federation_config`), as
+  [entities](applications.md#apollo-federation). Unlike v2, a role that cannot
+  read a table's whole key does not have it as one.
+- Remote schemas, their role permissions, namespaces, type names and renamed
+  query and mutation fields. An export does not hold a service's schema, so
+  fetch each one first, review and commit it, then name the directory:
+
+  ```bash
+  zig-out/bin/pg-gql remote-sdls hasura/metadata sdl
+  zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json --remote-sdls sdl > report.json
+  ```
+
+  A table's remote relationship to one of them converts to
+  [a join](applications.md#a-services-field-on-a-table). Three differences from
+  v2: a role whose permission presets a bound argument does not have the field;
+  a failing service costs that field, not the response; and a missing row inside
+  a nested path is null, not an error.
+  An inherited role has a service's fields where those of its parents which have
+  any are written alike, as v2 gives them. Where they are not, it has none of
+  that service and the report says so.
+
+- Event triggers, with their operations, columns, payloads, retries, headers,
+  request transforms and manual flag, as
+  [database events](applications.md#database-events). Generate their triggers
+  with `pg-gql event-triggers` and migrate before starting. v2's own triggers
+  stay in the database it managed: drop them when you cut over, or both record.
+
+## Blocked
+
+A native grant has one row filter per role and table, and writes obey it.
+Rewrite these in the source, or move the operation into a
+[command](applications.md#commands).
+
+| Source | Why |
+|---|---|
+| Update or delete filter that differs from the select filter | One row filter |
+| Insert check that could admit a row outside the select filter | Same |
+| Update that v2 lets move a row outside the filter | The engine refuses it |
+| Writes without a select permission for the role | No row filter |
+| `columns: "*"` | New database columns would be granted |
+| Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
+| `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
+| SQL migrations | `pg-gql convert-migrations <migrations/database> <out>` writes `<version>_<name>.sql` and `.down.sql`, padding versions so name order is version order. It writes nothing for a directory it cannot read whole, and warns where SQL names Hasura's own schemas. On a database v2 had migrated, [`baseline`](applications.md) the newest version `hasura migrate status` shows as applied, which may be older than the newest file. Squash before converting |
+| Allow lists, introspection settings | Converted, and enforced; v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST` |
+| Cron triggers | Not supported |
+| API limits: depth, node, time, batch, rate | `limits`. `depth` is v2's plus one, since the fields count as a level here; `node_limit` is `objects`; a time limit cannot exceed the server's request timeout; a batch never holds more than 10; rate counts fixed minutes, and `unique_params` is `rate_key`. With `IP` behind a proxy, set `PG_GQL_CLIENT_IP_HEADER` |
+| An event trigger's `webhook_from_env` or templated URL | State the URL |
+| An event trigger's `cleanup_config`, unless paused | `retention_hours`, from `clear_older_than` (168 if unset). Events go as they reach that age rather than on a schedule, with their attempts |
+| An event trigger's `response_transform` | Not supported |
+| A remote schema's `url_from_env` or templated URL | State the URL |
+| A remote relationship from a table to a table of the same source (`to_source`) | A relationship by column mapping, which also filters, orders and nests inserts. To many over a nullable column is blocked: v2 answers `null` where it is null, a relationship `[]` |
+| Remote relationships from a remote type, or to another database | Not supported |
+| Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
+| Unknown keys and unreferenced files | Never guessed |
+
+## Filter values
+
+As in v2, `null`, or a variable with no value, inside `where` is an error rather
+than a condition that disappears. An omitted `where` or `limit` variable means
+none.
+
+## Not in metadata
+
+Set these on the server: the database connection, the admin secret, JWT, CORS
+and the anonymous role (`PG_GQL_UNAUTHORIZED_ROLE`).
+
+**Tokens change.** Whatever signs them must add `iss` and `aud`, matching
+`PG_GQL_JWT_ISSUER` and `PG_GQL_JWT_AUDIENCE`, and, for a converted project,
+`sub`. The Hasura claims stay as they are: a `HASURA_GRAPHQL_JWT_SECRET`
+with `claims_namespace`, `claims_namespace_path`, `claims_format` or
+`claims_map` becomes [`PG_GQL_JWT_CLAIMS`](applications.md), and
+`HASURA_GRAPHQL_JWT_SECRETS` becomes `PG_GQL_JWT_PROVIDERS`. Its `header` and
+`allowed_skew` carry over; a cookie client must send an allowed `Origin` to
+write. A token without them is refused, so
+tokens signed before the cutover stop working. An application with open sign-up
+also names its user table as the member list
+([Tenants](applications.md#tenants)).
+
+Clients that relied on these need a change:
+
+| Request | v2 | Here |
+|---|---|---|
+| A string for an `Int` variable | Accepted | Refused |
+| A fragment on another type | Ignored | Refused |
+| A variable the operation does not declare | Refused | Ignored |
+| Object relationship type | Non-null when the key is | Nullable, since a row filter can hide the target |
+| Errors | `extensions.path` and `code` | Same common codes, no `extensions.path`, other messages |
+| `@cached`, subscription and stream types | Offered | Absent |
+
+A converted project does not promise identical responses. Error bodies differ,
+`update_*_many` is absent, and [other known differences](../test/replay/expected.json)
+remain. Replay your client's operations before cutover.

@@ -2,12 +2,17 @@
 
 pub const ndc_ir = @import("ndc_ir");
 pub const schema = @import("schema");
+/// The release, as `build.zig.zon` names it.
+pub const version: []const u8 = @import("release_info").version;
+pub const standard = engine.bundle.standard;
 pub const sql_gen = @import("sql_gen");
 pub const pg_wire = @import("pg_wire");
 pub const graphql_parser = @import("graphql_parser");
 pub const query_builder = @import("query_builder");
 pub const executor = @import("executor");
 pub const graphql_schema = @import("graphql_schema");
+pub const engine = @import("engine");
+pub const importer = @import("importer");
 
 test {
     @import("std").testing.refAllDecls(@This());
@@ -97,9 +102,10 @@ test "graphql_parser and query_builder produce equivalent queries: identical ren
             .text => try std.testing.expectEqualStrings(gp.text, bp.text),
             .boolean => try std.testing.expectEqual(gp.boolean, bp.boolean),
             .float => try std.testing.expectEqual(gp.float, bp.float),
-            .null_ => {},
+            .null_, .written_rows, .geo => {},
             .variable_ref => try std.testing.expectEqualStrings(gp.variable_ref, bp.variable_ref),
             .array_variable_ref => try std.testing.expectEqualStrings(gp.array_variable_ref, bp.array_variable_ref),
+            .typed_variable_ref => try std.testing.expectEqualDeep(gp.typed_variable_ref, bp.typed_variable_ref),
         }
     }
 }
@@ -119,8 +125,8 @@ test "graphql_parser and MutationBuilder produce equivalent insert_album mutatio
 
     const graphql_request = try graphql_parser.parseToMutationIr(
         a,
-        \\mutation { insert_album(object: {title: "Highway to Hell", artist_id: 1}) { album_id title } }
-    ,
+        \\mutation { insert_album(objects: {title: "Highway to Hell", artist_id: 1}) { affected_rows returning { album_id title } } }
+        ,
     );
 
     const mutations = query_builder.MutationBuilder.init(a);

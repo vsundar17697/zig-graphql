@@ -1,0 +1,18 @@
+{
+ "hasura": "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168",
+ "inputs": {
+  "scenario.json": "0d0a84b78218992db25ebf3efad4021a08501df0a6ebf8f3dfebcbc0336d2605",
+  "seed.sql": "e9264b98c060bc2dc0e69650733155fd3542711ac87c4a7b1b50246563cd6131"
+ },
+ "postgres": "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",
+ "roles": [
+  "admin",
+  "anonymous",
+  "user"
+ ],
+ "source": {
+  "commit": "fa9f11d1ea3a1af49f2902e188dd76f3fbaee0ce",
+  "repository": "uwflow"
+ },
+ "timestamps": "normalized to <timestamp>"
+}

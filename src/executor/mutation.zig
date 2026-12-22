@@ -5,7 +5,92 @@ const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
 
 pub const Error = sql_gen.MutationError || pg_wire.Error || std.mem.Allocator.Error ||
-    std.json.ParseError(std.json.Scanner) || error{UnexpectedResultShape};
+    std.json.ParseError(std.json.Scanner) || error{
+    UnexpectedResultShape,
+    WriteCheckFailed,
+    /// The connection failed during COMMIT: the writes may or may not be
+    /// durable. Callers must not retry.
+    CommitUnknown,
+    /// The database no longer places this server's tenant here.
+    StalePlacement,
+    /// A nested insert needs the keys of a row that was not written.
+    NestedInsertWroteNothing,
+    /// A nested insert also supplied the column its relationship sets.
+    LinkedColumnAssigned,
+    /// A native command refused the request.
+    CommandRejected,
+    CommandFailed,
+    /// A native command ended the request's transaction.
+    TransactionEscaped,
+};
+
+/// The transaction a native command runs inside: statements and nothing else.
+pub const Transaction = struct {
+    context: *anyopaque,
+    run: *const fn (*anyopaque, []const u8, []const pg_wire.QueryParam) Error!pg_wire.QueryResult,
+    /// Sticky. PostgreSQL answers COMMIT of a failed transaction with success,
+    /// so a failure must end the request even if the command ignores it.
+    failed: ?Error = null,
+    max_result_bytes: usize,
+    max_result_rows: usize,
+
+    pub fn query(self: *Transaction, sql: []const u8, params: []const pg_wire.QueryParam) Error!pg_wire.QueryResult {
+        if (self.failed) |err| return err;
+        // Refused before it is sent; the status check after covers the rest.
+        if (controlsTransaction(sql)) {
+            self.failed = error.TransactionEscaped;
+            return error.TransactionEscaped;
+        }
+        return self.run(self.context, sql, params) catch |err| {
+            self.failed = err;
+            return err;
+        };
+    }
+};
+
+fn controlsTransaction(sql: []const u8) bool {
+    const trimmed = std.mem.trimStart(u8, sql, " \t\r\n(;");
+    var length: usize = 0;
+    while (length < trimmed.len and std.ascii.isAlphabetic(trimmed[length])) length += 1;
+    for ([_][]const u8{ "commit", "end", "rollback", "abort", "begin", "start" }) |keyword| {
+        if (std.ascii.eqlIgnoreCase(trimmed[0..length], keyword)) return true;
+    }
+    return false;
+}
+
+/// Runs an operation by name instead of generated SQL.
+pub const Procedure = struct {
+    name: []const u8,
+    context: *anyopaque,
+    invoke: *const fn (*anyopaque, std.mem.Allocator, *Transaction, *const ndc_ir.MutationOperation) Error!std.json.Value,
+};
+
+fn findProcedure(procedures: []const Procedure, name: []const u8) ?Procedure {
+    for (procedures) |procedure| {
+        if (std.mem.eql(u8, procedure.name, name)) return procedure;
+    }
+    return null;
+}
+
+fn transactionOn(comptime Pointer: type, connection: Pointer) Transaction {
+    const Adapter = struct {
+        fn run(context: *anyopaque, sql: []const u8, params: []const pg_wire.QueryParam) Error!pg_wire.QueryResult {
+            const bound: Pointer = @ptrCast(@alignCast(context));
+            var result = try bound.query(sql, params);
+            if (bound.isIdle()) {
+                result.deinit();
+                return error.TransactionEscaped;
+            }
+            return result;
+        }
+    };
+    return .{
+        .context = connection,
+        .run = Adapter.run,
+        .max_result_bytes = connection.max_result_bytes,
+        .max_result_rows = connection.max_result_rows,
+    };
+}
 
 /// Mutation operations never produce a `variable_ref`/`array_variable_ref`
 /// param -- `mutation_to_sql.zig`'s argument translation only ever emits
@@ -19,7 +104,254 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
         .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
         .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
         .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref => unreachable,
+        .variable_ref, .array_variable_ref, .typed_variable_ref, .geo => unreachable,
+        // Bound by `readWritten` once the write has run.
+        .written_rows => .null_,
+    };
+}
+
+const Statement = union(enum) {
+    sql: Write,
+    batch: []const Write,
+    /// Rendered row by row, as the keys they need become known.
+    nested: []const Read,
+    /// A function that writes, answering the rows it returns.
+    call: Read,
+    procedure: Procedure,
+};
+
+const Write = struct {
+    sql: []const u8,
+    params: []const pg_wire.QueryParam,
+    reads: []const Read = &.{},
+};
+
+/// One returning selection, read from the rows the write returned.
+const Read = struct {
+    key: []const u8,
+    sql: []const u8,
+    params: []const pg_wire.QueryParam,
+    /// Positions in `params` of the written rows.
+    rows: []const usize,
+};
+
+fn prepareWrite(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_result_bytes: usize) Error!Write {
+    const rendered = try sql_gen.generateMutation(a, operation, schema_model);
+    const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+    for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
+
+    const reads = try prepareReads(a, operation, schema_model, max_result_bytes);
+    return .{ .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params, .reads = reads };
+}
+
+fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_result_bytes: usize) Error![]const Read {
+    const reads = try a.alloc(Read, operation.returning.len);
+    for (operation.returning, reads) |returning, *read| {
+        const query = try sql_gen.generate(a, returning.query, schema_model);
+        const bound = try a.alloc(pg_wire.QueryParam, query.params.len);
+        var rows: std.ArrayListUnmanaged(usize) = .empty;
+        for (query.params, 0..) |value, i| {
+            if (value == .written_rows) try rows.append(a, i);
+            bound[i] = try toQueryParam(a, value);
+        }
+        read.* = .{ .key = returning.key, .sql = try sql_gen.bounded(a, query, max_result_bytes), .params = bound, .rows = rows.items };
+    }
+    return reads;
+}
+
+/// What `query` reads over `rows`, JSON rows of its collection: the row set a
+/// `returning` selection gets of the rows a write made.
+pub fn runOverRows(
+    a: std.mem.Allocator,
+    connection: anytype,
+    query: *const ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    rows: []const u8,
+) Error!std.json.Value {
+    const rendered = try sql_gen.generate(a, query, schema_model);
+    const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+    for (rendered.params, params) |value, *param|
+        param.* = if (value == .written_rows) .{ .text = rows } else try toQueryParam(a, value);
+    var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_result_bytes), params);
+    defer result.deinit();
+    return ndc_ir.numbers.parse(a, try resultText(&result));
+}
+
+/// Renders every operation before the transaction opens, so a request with one
+/// invalid operation never touches the database.
+fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_result_bytes: usize, procedures: []const Procedure) Error![]const Statement {
+    const statements = try a.alloc(Statement, request.operations.len);
+    for (request.operations, statements) |*operation, *statement| {
+        if (findProcedure(procedures, operation.name)) |procedure| {
+            statement.* = .{ .procedure = procedure };
+        } else if (operation.call) |query| {
+            const rendered = try sql_gen.generate(a, query, schema_model);
+            const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+            for (rendered.params, params) |value, *param| param.* = try toQueryParam(a, value);
+            statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params, .rows = &.{} } };
+        } else if (operation.nested != null) {
+            statement.* = .{ .nested = try prepareReads(a, operation, schema_model, max_result_bytes) };
+        } else if (operation.batch) |batch| {
+            const writes = try a.alloc(Write, batch.len);
+            for (batch, writes) |*entry, *write| write.* = try prepareWrite(a, entry, schema_model, max_result_bytes);
+            statement.* = .{ .batch = writes };
+        } else {
+            statement.* = .{ .sql = try prepareWrite(a, operation, schema_model, max_result_bytes) };
+        }
+    }
+    return statements;
+}
+
+fn resultText(result: *const pg_wire.QueryResult) Error![]const u8 {
+    if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
+    return result.rows[0].columns[0] orelse Error.ResultTooLarge;
+}
+
+/// One write's result document, refused if its check failed.
+fn runWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, write: Write) Error!std.json.Value {
+    var result = try connection.query(write.sql, write.params);
+    defer result.deinit();
+    var decoded = try ndc_ir.numbers.parse(a, try resultText(&result));
+    if (operation.post_check != null) {
+        if (decoded != .object) return Error.UnexpectedResultShape;
+        const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
+        if (checked.value != .bool or !checked.value.bool) return Error.WriteCheckFailed;
+    }
+    return decoded;
+}
+
+/// Replaces the written rows a result carries with what its returning
+/// selections read from them, under `returned`.
+fn readWritten(a: std.mem.Allocator, connection: anytype, decoded: *std.json.Value, reads: []const Read) Error!void {
+    if (reads.len == 0) return;
+    if (decoded.* != .object) return Error.UnexpectedResultShape;
+    const rows = decoded.object.fetchOrderedRemove("rows") orelse return Error.UnexpectedResultShape;
+    if (rows.value != .string) return Error.UnexpectedResultShape;
+    var returned: std.json.ObjectMap = .empty;
+    for (reads) |read| {
+        const params = try a.dupe(pg_wire.QueryParam, read.params);
+        for (read.rows) |position| params[position] = .{ .text = rows.value.string };
+        var row_set = try connection.query(read.sql, params);
+        defer row_set.deinit();
+        try returned.put(a, read.key, try ndc_ir.numbers.parse(a, try resultText(&row_set)));
+    }
+    try decoded.object.put(a, "returned", .{ .object = returned });
+}
+
+fn executeWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, write: Write) Error!std.json.Value {
+    var decoded = try runWrite(a, connection, operation, write);
+    try readWritten(a, connection, &decoded, write.reads);
+    return decoded;
+}
+
+/// What a nested insert has written so far.
+const Written = struct {
+    a: std.mem.Allocator,
+    model: *const schema.SchemaModel,
+    max_result_bytes: usize,
+    max_rows: usize,
+    affected: usize = 0,
+
+    /// Writes `row` and everything linked to it, returning its own result and
+    /// the row itself, if one was written.
+    fn insert(self: *Written, connection: anytype, row: *const ndc_ir.InsertRow, keys: std.json.ObjectMap) Error!struct { result: std.json.Value, row: ?std.json.ObjectMap } {
+        const a = self.a;
+        var values = try keys.clone(a);
+        for (row.before) |link| for (link.rows) |*parent| {
+            const written = try self.insert(connection, parent, .empty);
+            try copyKeys(a, &values, link.keys, written.row orelse return Error.NestedInsertWroteNothing);
+        };
+
+        var operation = row.insert;
+        const given = operation.arguments.get("objects") orelse return Error.UnexpectedResultShape;
+        if (given != .array or given.array.items.len != 1 or given.array.items[0] != .object) return Error.UnexpectedResultShape;
+        var record = try given.array.items[0].object.clone(a);
+        for (values.keys(), values.values()) |column, value| {
+            // A linked key is set by the link and nothing else.
+            if (record.contains(column)) return Error.LinkedColumnAssigned;
+            try record.put(a, column, value);
+        }
+        var records: std.json.Array = .init(a);
+        try records.append(.{ .object = record });
+        operation.arguments = try operation.arguments.clone(a);
+        try operation.arguments.put(a, "objects", .{ .array = records });
+
+        const rendered = try sql_gen.generateMutation(a, &operation, self.model);
+        const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
+        for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
+        const write: Write = .{ .sql = try sql_gen.bounded(a, rendered, self.max_result_bytes), .params = params };
+        const result = try runWrite(a, connection, &operation, write);
+        try countWritten(&self.affected, result, self.max_rows);
+
+        if (result != .object) return Error.UnexpectedResultShape;
+        const rows = result.object.get("rows") orelse return Error.UnexpectedResultShape;
+        if (rows != .string) return Error.UnexpectedResultShape;
+        // Numbers stay as text: a key may not fit a float.
+        const decoded = try std.json.parseFromSliceLeaky(std.json.Value, a, rows.string, .{ .allocate = .alloc_always, .parse_numbers = false });
+        if (decoded != .array or decoded.array.items.len > 1) return Error.UnexpectedResultShape;
+        const written: ?std.json.ObjectMap = if (decoded.array.items.len == 1) decoded.array.items[0].object else null;
+
+        for (row.after) |link| {
+            if (link.rows.len == 0) continue;
+            var copied: std.json.ObjectMap = .empty;
+            try copyKeys(a, &copied, link.keys, written orelse return Error.NestedInsertWroteNothing);
+            for (link.rows) |*child| _ = try self.insert(connection, child, copied);
+        }
+        return .{ .result = result, .row = written };
+    }
+};
+
+fn copyKeys(a: std.mem.Allocator, into: *std.json.ObjectMap, keys: []const ndc_ir.InsertLink.Key, row: std.json.ObjectMap) Error!void {
+    for (keys) |key| {
+        const value = row.get(key.from) orelse return Error.UnexpectedResultShape;
+        try into.put(a, key.to, switch (value) {
+            .number_string => |text| .{ .string = text },
+            else => value,
+        });
+    }
+}
+
+/// One result for all the top rows of a nested insert.
+fn executeNested(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, reads: []const Read, model: *const schema.SchemaModel) Error!std.json.Value {
+    var written: Written = .{ .a = a, .model = model, .max_result_bytes = connection.max_result_bytes, .max_rows = connection.max_result_rows };
+    var returning: std.json.Array = .init(a);
+    var rows: std.ArrayListUnmanaged(u8) = .empty;
+    try rows.append(a, '[');
+    for (operation.nested.?) |*row| {
+        const result = (try written.insert(connection, row, .empty)).result.object;
+        if (result.get("returning")) |value| try returning.appendSlice(value.array.items);
+        const text = std.mem.trim(u8, result.get("rows").?.string, " \n");
+        const inner = text[1 .. text.len - 1];
+        if (inner.len == 0) continue;
+        if (rows.items.len > 1) try rows.append(a, ',');
+        try rows.appendSlice(a, inner);
+        if (rows.items.len > connection.max_result_bytes) return Error.ResultTooLarge;
+    }
+    try rows.append(a, ']');
+
+    var out: std.json.ObjectMap = .empty;
+    try out.put(a, "affected_rows", .{ .integer = @intCast(written.affected) });
+    if (operation.fields != null) try out.put(a, "returning", .{ .array = returning });
+    try out.put(a, "rows", .{ .string = rows.items });
+    var decoded: std.json.Value = .{ .object = out };
+    try readWritten(a, connection, &decoded, reads);
+    if (reads.len == 0) _ = decoded.object.orderedRemove("rows");
+    return decoded;
+}
+
+/// `runMutation`'s generated write, inside a command's transaction. A failed
+/// write check ends the request even if the command ignores it: the rows have
+/// already changed.
+pub fn writeInTransaction(
+    arena: std.mem.Allocator,
+    transaction: *Transaction,
+    operation: *const ndc_ir.MutationOperation,
+    schema_model: *const schema.SchemaModel,
+) Error!std.json.Value {
+    const write = try prepareWrite(arena, operation, schema_model, transaction.max_result_bytes);
+    return executeWrite(arena, transaction, operation, write) catch |err| {
+        if (err == error.WriteCheckFailed) transaction.failed = err;
+        return err;
     };
 }
 
@@ -29,31 +361,106 @@ fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg
 /// BEGIN/COMMIT/ROLLBACK -- `runMutation` owns the transaction boundary so it
 /// can roll back on any error this raises.
 fn executeOperations(
-    a: std.mem.Allocator,
     ha: std.mem.Allocator,
-    connection: *pg_wire.Connection,
+    connection: anytype,
     request: *const ndc_ir.MutationRequest,
+    statements: []const Statement,
     schema_model: *const schema.SchemaModel,
 ) Error!std.json.Array {
     var results = try std.json.Array.initCapacity(ha, request.operations.len);
-    for (request.operations) |*operation| {
-        const rendered = try sql_gen.generateMutation(a, operation, schema_model);
-
-        const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
-        for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
-
-        var result = try connection.query(rendered.sql, params);
-        defer result.deinit();
-
-        if (result.rows.len != 1 or result.rows[0].columns.len != 1) return Error.UnexpectedResultShape;
-        const json_text = result.rows[0].columns[0] orelse return Error.UnexpectedResultShape;
-
-        const decoded = try std.json.parseFromSliceLeaky(std.json.Value, ha, json_text, .{});
-        try results.append(decoded);
+    var written: usize = 0;
+    for (request.operations, statements) |*operation, prepared| {
+        switch (prepared) {
+            .sql => |write| {
+                const decoded = try executeWrite(ha, connection, operation, write);
+                try countWritten(&written, decoded, connection.max_result_rows);
+                try results.append(decoded);
+            },
+            .nested => |reads| {
+                const decoded = try executeNested(ha, connection, operation, reads, schema_model);
+                try countWritten(&written, decoded, connection.max_result_rows);
+                try results.append(decoded);
+            },
+            .batch => |writes| {
+                var batch = try std.json.Array.initCapacity(ha, writes.len);
+                for (operation.batch.?, writes) |*entry, write| {
+                    const decoded = try executeWrite(ha, connection, entry, write);
+                    try countWritten(&written, decoded, connection.max_result_rows);
+                    try batch.append(decoded);
+                }
+                try results.append(.{ .array = batch });
+            },
+            .call => |read| {
+                var row_set = try connection.query(read.sql, read.params);
+                defer row_set.deinit();
+                try results.append(try ndc_ir.numbers.parse(ha, try resultText(&row_set)));
+            },
+            .procedure => |procedure| {
+                var transaction = transactionOn(@TypeOf(connection), connection);
+                try results.append(try procedure.invoke(procedure.context, ha, &transaction, operation));
+            },
+        }
     }
     return results;
 }
 
+fn countWritten(written: *usize, decoded: std.json.Value, limit: usize) Error!void {
+    if (decoded != .object) return;
+    const affected = decoded.object.get("affected_rows") orelse return;
+    if (affected != .integer or affected.integer < 0) return Error.UnexpectedResultShape;
+    written.* +|= @intCast(affected.integer);
+    if (written.* > limit) return Error.ResultTooLarge;
+}
+
+fn makeReadOnly(connection: anytype) Error!void {
+    // The SELECT takes the snapshot, after which the mode cannot be changed back.
+    for ([_][]const u8{ "SET TRANSACTION READ ONLY", "SELECT 1" }) |statement| {
+        var result = try connection.query(statement, &.{});
+        result.deinit();
+    }
+}
+
+/// Local to the transaction, so it never reaches the connection's next user.
+fn bindSession(connection: anytype, variables: []const u8) Error!void {
+    var result = try connection.query("SELECT set_config('hasura.user', $1, true)", &.{.{ .text = variables }});
+    result.deinit();
+}
+
+/// Asked inside each write's transaction, so a server left behind by a move or
+/// a later epoch writes nothing. The lock, held to COMMIT, makes setup wait for
+/// writes already past the check; the check is a statement of its own to see
+/// what setup committed while this one waited.
+fn checkPlacement(connection: anytype, schema_model: *const schema.SchemaModel) Error!void {
+    const fence = schema_model.fence orelse return;
+    var held = try connection.query("SELECT pg_advisory_xact_lock_shared(" ++ pg_wire.placement_lock ++ ")", &.{});
+    held.deinit();
+    var buffer: [24]u8 = undefined;
+    var result = try connection.query("SELECT pggql_control.serves($1, $2, $3::bigint)", &.{
+        .{ .text = fence.scope }, .{ .text = fence.tenant }, .{ .text = std.fmt.bufPrint(&buffer, "{d}", .{fence.epoch}) catch unreachable },
+    });
+    defer result.deinit();
+    if (result.rows.len != 1 or !std.mem.eql(u8, result.rows[0].columns[0] orelse "f", "t")) return error.StalePlacement;
+}
+
+/// Asked before a mutation that leaves the database, to a handler or a remote
+/// service. A call cannot be held to the transaction, so this refuses a server
+/// already behind and no more.
+pub fn placed(connection: anytype, schema_model: *const schema.SchemaModel) Error!void {
+    try connection.begin();
+    defer rollbackQuietly(connection);
+    try checkPlacement(connection, schema_model);
+}
+
+/// A failed rollback keeps the original error; the connection is then not
+/// idle and the pool discards it.
+fn rollbackQuietly(connection: anytype) void {
+    // A rejected COMMIT has already ended the transaction.
+    if (connection.isIdle()) return;
+    connection.rollback() catch |err| std.log.warn("rollback failed trace={s}: {t}", .{ pg_wire.trace.id(), err });
+}
+
+/// `connection` is a `*pg_wire.Connection`, or the simulator's stand-in.
+///
 /// Runs an ndc_ir.MutationRequest as one all-or-nothing transaction: `BEGIN`,
 /// each operation's generated SQL in order, `COMMIT`; any operation failing
 /// rolls back the whole request (see docs/decisions/0011-mutation-transactions.md).
@@ -63,9 +470,42 @@ fn executeOperations(
 /// calls `.deinit()` on it.
 pub fn runMutation(
     allocator: std.mem.Allocator,
-    connection: *pg_wire.Connection,
+    connection: anytype,
     request: *const ndc_ir.MutationRequest,
     schema_model: *const schema.SchemaModel,
+) Error!std.json.Parsed(std.json.Value) {
+    return runMutationWith(allocator, connection, request, schema_model, &.{});
+}
+
+/// `runMutation` with operations some native procedures answer.
+pub fn runMutationWith(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    request: *const ndc_ir.MutationRequest,
+    schema_model: *const schema.SchemaModel,
+    procedures: []const Procedure,
+) Error!std.json.Parsed(std.json.Value) {
+    return runTransaction(allocator, connection, request, schema_model, procedures, false);
+}
+
+/// `runMutationWith` in a transaction PostgreSQL refuses to write in.
+pub fn runReadOnlyWith(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    request: *const ndc_ir.MutationRequest,
+    schema_model: *const schema.SchemaModel,
+    procedures: []const Procedure,
+) Error!std.json.Parsed(std.json.Value) {
+    return runTransaction(allocator, connection, request, schema_model, procedures, true);
+}
+
+fn runTransaction(
+    allocator: std.mem.Allocator,
+    connection: anytype,
+    request: *const ndc_ir.MutationRequest,
+    schema_model: *const schema.SchemaModel,
+    procedures: []const Procedure,
+    read_only: bool,
 ) Error!std.json.Parsed(std.json.Value) {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -79,17 +519,42 @@ pub fn runMutation(
     }
     const ha = heap_arena.allocator();
 
-    try connection.begin();
+    const statements = try prepareStatements(a, request, schema_model, connection.max_result_bytes, procedures);
+    // Allocated before the transaction: nothing may fail after COMMIT.
+    var response_obj: std.json.ObjectMap = .empty;
+    try response_obj.ensureTotalCapacity(ha, 1);
 
-    const results = executeOperations(a, ha, connection, request, schema_model) catch |err| {
-        connection.rollback() catch {}; // best-effort: propagate the original error either way
+    try connection.begin();
+    if (!read_only) checkPlacement(connection, schema_model) catch |err| {
+        rollbackQuietly(connection);
+        return err;
+    };
+    if (read_only) makeReadOnly(connection) catch |err| {
+        rollbackQuietly(connection);
         return err;
     };
 
-    try connection.commit();
+    if (request.session) |variables| bindSession(connection, variables) catch |err| {
+        rollbackQuietly(connection);
+        return err;
+    };
 
-    var response_obj: std.json.ObjectMap = .empty;
-    try response_obj.put(ha, "operation_results", .{ .array = results });
+    const results = executeOperations(ha, connection, request, statements, schema_model) catch |err| {
+        rollbackQuietly(connection);
+        return err;
+    };
+
+    // Expired before COMMIT is sent: certainly not committed.
+    if (connection.expired()) return error.DeadlineExceeded;
+    connection.commit() catch |err| switch (err) {
+        error.ConnectionLost, error.DeadlineExceeded => return error.CommitUnknown,
+        else => {
+            rollbackQuietly(connection);
+            return err;
+        },
+    };
+
+    response_obj.putAssumeCapacity("operation_results", .{ .array = results });
 
     return .{ .arena = heap_arena, .value = .{ .object = response_obj } };
 }

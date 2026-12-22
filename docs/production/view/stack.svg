@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="532" height="254" viewBox="0 0 532 254" fill="none">
+ <defs>
+  <pattern id="grid" width="44" height="24" patternUnits="userSpaceOnUse">
+   <path d="M0 0L44 24M44 0L0 24" stroke="#81897e" stroke-width=".6"/>
+  </pattern>
+  <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse">
+   <circle cx="2" cy="2" r=".75" fill="#b2b5ae"/>
+  </pattern>
+  <radialGradient id="fade"><stop stop-color="#fff" stop-opacity=".52"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  <mask id="f"><ellipse cx="254" cy="131" rx="270" ry="130" fill="url(#fade)"/></mask>
+  <linearGradient id="orange" x2="1" y2="1"><stop stop-color="#ff9856"/><stop offset="1" stop-color="#f15c19"/></linearGradient>
+  <g id="layer" stroke-linejoin="round" stroke-width="1.1">
+   <path d="M-99 0L0 54 99 0v11L0 65l-99-54Z" fill="var(--side,#363e38)"/>
+   <path d="M0 54 99 0v11L0 65Z" fill="#151d17" fill-opacity=".22"/>
+   <path d="M-99 0L0 -54 99 0 0 54Z" fill="#f8f8f5"/>
+  </g>
+  <g id="plate" fill="none" stroke-linejoin="round" stroke="#374139" stroke-width="1.2">
+   <path d="M-99 0v11L0 65V54Z" fill="#efefe8"/>
+   <path d="M0 54 99 0v11L0 65Z" fill="#ccccbf"/>
+   <path d="M-99 0L0 -54 99 0 0 54Z" fill="#fff"/>
+   <path d="M-92 0L0 -50 92 0 0 50Z" fill="url(#dots)" stroke="none"/>
+  </g>
+ </defs>
+ <path d="M0 0h532v254H0Z" mask="url(#f)" fill="url(#grid)"/>
+ <g transform="translate(254 0)">
+  <path d="m-112 172 108 59 112-60 6 5-114 62-117-63Z" fill="#b5bbad" opacity=".35"/>
+  <g transform="translate(0 156)" stroke="#2e3933">
+   <use href="#layer"/>
+   <path d="M-97 0 0-53 97 0 0 53Z" fill="#e9ede6"/>
+   <path d="m-84 0 84-46 84 46-84 46Z" fill="url(#grid)"/>
+   <path d="m-84 12 10 5.5m5 3 10 5" stroke="#ffb484" stroke-width="2.4"/>
+   <path d="m9 55 74-40" stroke="#d7dcd4" stroke-width="4" stroke-dasharray="1 3"/>
+  </g>
+  <g stroke="#83897e" stroke-dasharray="3 3"><path d="M-99 67v89m198-89v89M0 122v88"/><path d="M-84 77v87 M84 77v87"/></g>
+  <g transform="translate(0 111)">
+   <use href="#plate"/>
+   <path d="m-83 13 31 17m4 2 6 3" stroke="#384039" stroke-width="2"/>
+   <path d="M9 55 84 14" stroke="#384039" stroke-width="5" stroke-dasharray="1 3"/>
+  </g>
+  <g transform="translate(0 64)" stroke="#963908" stroke-width="1.2" stroke-linejoin="round">
+   <path d="M-99 0v12L0 66V54Z" fill="#ed5819"/>
+   <path d="M0 54 99 0v12L0 66Z" fill="#c74610"/>
+   <path d="M-99 0L0 -54 99 0 0 54Z" fill="url(#orange)"/>
+   <path d="M-87 0 0-47 87 0 0 47Z" stroke="#ffccac" stroke-width=".9"/>
+   <path d="m-83 14 16 9m6 3 5 3" stroke="white" stroke-width="2"/>
+   <path d="M10 54 86 13" stroke="#822901" stroke-width="6" stroke-dasharray="1 3"/>
+   <g transform="matrix(1 .545 -1 .545 0 0)" stroke="#fff" stroke-width="4" stroke-linecap="round">
+    <path d="M-14-10 -26 0 -14 10M14-10 26 0 14 10M6-18-6 18"/>
+   </g>
+  </g>
+ </g>
+ <g stroke="#70796e" stroke-width="1" stroke-linejoin="round">
+  <path d="m323 51 32-17h47M182 131l-41-23H90m230 49 39 21h43"/>
+  <g fill="#fff"><circle cx="323" cy="51" r="3"/><circle cx="182" cy="131" r="3"/><circle cx="320" cy="157" r="3"/></g>
+ </g>
+ <g fill="#535d54" font-family="Menlo,monospace" font-size="11" letter-spacing="1">
+  <text x="410" y="38">APP CODE</text><text x="28" y="112">PG-GQL</text><text x="410" y="182">POSTGRES</text>
+ </g>
+</svg>

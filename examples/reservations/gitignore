@@ -1,0 +1,6 @@
+.pg-gql/dev.json
+.pg-gql/upgrade/
+.zig-cache/
+zig-out/
+zig-pkg/
+project/metadata.json.revisions/

@@ -10,6 +10,8 @@ pub const Error = request.Error || error{
     UnknownOperator,
     UnknownAggregateField,
     InvalidOrderDirection,
+    InvalidDistinctOrder,
+    InvalidPrimaryKeyArgument,
     InvalidArgumentType,
     UnsupportedComparisonValue,
     NotAQueryDocument,
@@ -46,10 +48,11 @@ fn expectBool(value: ast.Value) Error!bool {
     };
 }
 
-fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Value {
+pub fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Value {
     return switch (value) {
         .int => |i| .{ .integer = i },
         .float => |f| .{ .float = f },
+        .decimal => |text| .{ .number_string = text },
         .string => |s| .{ .string = s },
         .boolean => |b| .{ .bool = b },
         .null_ => .null,
@@ -59,18 +62,20 @@ fn toJsonValue(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Va
             for (items) |item| try arr.append(try toJsonValue(allocator, item));
             break :blk .{ .array = arr };
         },
-        .object => Error.UnsupportedComparisonValue,
-        // request.zig's resolution pass substitutes every `.variable`
-        // reference with a concrete value before to_ir.zig ever sees an
-        // ast.Field -- see `lower`/`lowerMutation`, which always resolve
-        // first. Reaching here would mean that invariant broke.
-        .variable => unreachable,
+        .object => |fields| blk: {
+            var obj: std.json.ObjectMap = .empty;
+            for (fields) |f| {
+                const entry = try obj.getOrPut(allocator, f.name);
+                if (entry.found_existing) return Error.InvalidArgumentType;
+                entry.value_ptr.* = try toJsonValue(allocator, f.value);
+            }
+            break :blk .{ .object = obj };
+        },
+        .variable => unreachable, // Request resolution substitutes variables.
     };
 }
 
-fn lowerComparison(allocator: std.mem.Allocator, column: []const u8, op_field: ast.ObjectField) Error!ndc_ir.Expression {
-    const target = ndc_ir.ComparisonTarget{ .name = column };
-
+fn lowerComparison(allocator: std.mem.Allocator, target: ndc_ir.ComparisonTarget, op_field: ast.ObjectField) Error!ndc_ir.Expression {
     if (std.mem.eql(u8, op_field.name, "_is_null")) {
         const want_null = try expectBool(op_field.value);
         const base = ndc_ir.Expression{ .unary_op = .{ .column = target, .operator = .is_null } };
@@ -92,26 +97,25 @@ fn lowerComparison(allocator: std.mem.Allocator, column: []const u8, op_field: a
 /// `collection` is whatever collection the fields in `fields` are relative to
 /// -- the query's own collection at the top level, or a relationship's target
 /// collection once recursing into a relationship-keyed clause (`{albums: {...}}`).
-/// `query` accumulates every relationship referenced anywhere in the tree
-/// (selections and now filters) into `query.relationships`, mirroring NDC's
-/// wire-level `collection_relationships` (see docs/decisions/0007).
-fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_model: *const schema.SchemaModel, collection: []const u8, fields: []const ast.ObjectField) Error!ndc_ir.Expression {
+/// The query relationship map is local to its collection. Deeper filters
+/// resolve relationships against the schema of their current collection.
+fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_model: *const schema.SchemaModel, collection: []const u8, fields: []const ast.ObjectField, reject_empty_column_filters: bool) Error!ndc_ir.Expression {
     var clauses: std.ArrayListUnmanaged(ndc_ir.Expression) = .empty;
 
     for (fields) |field| {
         if (std.mem.eql(u8, field.name, "_and")) {
             const list = try expectList(field.value);
             const exprs = try allocator.alloc(ndc_ir.Expression, list.len);
-            for (list, exprs) |item, *out| out.* = try lowerWhereObject(allocator, query, schema_model, collection, try expectObject(item));
+            for (list, exprs) |item, *out| out.* = try lowerWhereObject(allocator, query, schema_model, collection, try expectObject(item), reject_empty_column_filters);
             try clauses.append(allocator, .{ .and_ = exprs });
         } else if (std.mem.eql(u8, field.name, "_or")) {
             const list = try expectList(field.value);
             const exprs = try allocator.alloc(ndc_ir.Expression, list.len);
-            for (list, exprs) |item, *out| out.* = try lowerWhereObject(allocator, query, schema_model, collection, try expectObject(item));
+            for (list, exprs) |item, *out| out.* = try lowerWhereObject(allocator, query, schema_model, collection, try expectObject(item), reject_empty_column_filters);
             try clauses.append(allocator, .{ .or_ = exprs });
         } else if (std.mem.eql(u8, field.name, "_not")) {
             const boxed = try allocator.create(ndc_ir.Expression);
-            boxed.* = try lowerWhereObject(allocator, query, schema_model, collection, try expectObject(field.value));
+            boxed.* = try lowerWhereObject(allocator, query, schema_model, collection, try expectObject(field.value), reject_empty_column_filters);
             try clauses.append(allocator, .{ .not_ = boxed });
         } else if (relationshipNamed(schema_model, collection, field.name)) |rel| {
             // Relationship-keyed clause: {albums: {Title: {_eq: "X"}}} -> exists(related: "albums", ...).
@@ -119,15 +123,35 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
             // relationship and a column share a name would resolve to the
             // relationship, a documented precedence rather than an error.
             const boxed = try allocator.create(ndc_ir.Expression);
-            boxed.* = try lowerWhereObject(allocator, query, schema_model, rel.target_collection, try expectObject(field.value));
+            boxed.* = try lowerWhereObject(allocator, query, schema_model, rel.target_collection, try expectObject(field.value), reject_empty_column_filters);
             try clauses.append(allocator, .{ .exists = .{
                 .in_collection = .{ .related = .{ .relationship = field.name } },
                 .predicate = boxed,
             } });
-            try query.relationships.put(allocator, field.name, rel);
+            if (std.mem.eql(u8, query.collection, collection)) try query.relationships.put(allocator, field.name, rel);
+        } else if (aggregatedRelationship(schema_model, collection, field.name)) |name| {
+            const rel = relationshipNamed(schema_model, collection, name).?;
+            for (try expectObject(field.value)) |operation| {
+                try clauses.append(allocator, try lowerAggregateFilter(allocator, query, schema_model, rel.target_collection, name, operation, reject_empty_column_filters));
+            }
+            if (std.mem.eql(u8, query.collection, collection)) try query.relationships.put(allocator, name, rel);
         } else {
-            for (try expectObject(field.value)) |op_field| {
-                try clauses.append(allocator, try lowerComparison(allocator, field.name, op_field));
+            const comparisons = try expectObject(field.value);
+            if (reject_empty_column_filters and comparisons.len == 0) return Error.InvalidArgumentType;
+            for (comparisons) |op_field| {
+                if (!std.mem.eql(u8, op_field.name, "_cast")) {
+                    try clauses.append(allocator, try lowerComparison(allocator, .{ .name = field.name }, op_field));
+                    continue;
+                }
+                for (try expectObject(op_field.value)) |cast| {
+                    const spatial = std.mem.eql(u8, cast.name, "geometry") or std.mem.eql(u8, cast.name, "geography");
+                    if (!spatial and !std.mem.eql(u8, cast.name, "String")) return Error.UnknownOperator;
+                    for (try expectObject(cast.value)) |inner|
+                        try clauses.append(allocator, try lowerComparison(allocator, if (spatial)
+                            .{ .name = field.name, .cast_to = cast.name }
+                        else
+                            .{ .name = field.name, .as_text = true }, inner));
+                }
             }
         }
     }
@@ -136,29 +160,156 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
     return .{ .and_ = try clauses.toOwnedSlice(allocator) };
 }
 
+/// The array relationship a filter key `<name>_aggregate` summarizes.
+fn aggregatedRelationship(schema_model: *const schema.SchemaModel, collection: []const u8, key: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, key, aggregate_suffix)) return null;
+    const name = key[0 .. key.len - aggregate_suffix.len];
+    const rel = relationshipNamed(schema_model, collection, name) orelse return null;
+    return if (rel.relationship_type == .array) name else null;
+}
+
+fn lowerAggregateFilter(
+    allocator: std.mem.Allocator,
+    query: *ndc_ir.Query,
+    schema_model: *const schema.SchemaModel,
+    target: []const u8,
+    relationship: []const u8,
+    operation: ast.ObjectField,
+    reject_empty_column_filters: bool,
+) Error!ndc_ir.Expression {
+    var out: ndc_ir.AggregateExists = .{
+        .relationship = relationship,
+        .function = std.meta.stringToEnum(@FieldType(ndc_ir.AggregateExists, "function"), operation.name) orelse return Error.UnknownAggregateField,
+        .condition = try allocator.create(ndc_ir.Expression),
+    };
+    var comparisons: std.ArrayListUnmanaged(ndc_ir.Expression) = .empty;
+    var compared = false;
+    for (try expectObject(operation.value)) |argument| {
+        if (argument.value == .null_) continue;
+        if (std.mem.eql(u8, argument.name, "predicate")) {
+            compared = true;
+            for (try expectObject(argument.value)) |comparison|
+                try comparisons.append(allocator, try lowerComparison(allocator, .{ .name = ndc_ir.aggregate_value }, comparison));
+        } else if (std.mem.eql(u8, argument.name, "filter")) {
+            const filter = try allocator.create(ndc_ir.Expression);
+            filter.* = try lowerWhereObject(allocator, query, schema_model, target, try expectObject(argument.value), reject_empty_column_filters);
+            out.filter = filter;
+        } else if (std.mem.eql(u8, argument.name, "distinct")) {
+            out.distinct = try expectBool(argument.value);
+        } else if (std.mem.eql(u8, argument.name, "arguments")) {
+            out.columns = try lowerDistinctOn(allocator, argument.value);
+        } else return Error.InvalidArgumentType;
+    }
+    if (!compared or (out.function != .count and out.columns.len != 1)) return Error.InvalidArgumentType;
+    out.condition.* = .{ .and_ = try comparisons.toOwnedSlice(allocator) };
+    return .{ .aggregate = out };
+}
+
 fn relationshipNamed(schema_model: *const schema.SchemaModel, collection: []const u8, name: []const u8) ?ndc_ir.Relationship {
     const collection_relationships = schema_model.relationships.get(collection) orelse return null;
     return collection_relationships.get(name);
 }
 
-fn lowerOrderBy(allocator: std.mem.Allocator, value: ast.Value) Error![]ndc_ir.OrderByElement {
+fn lowerOrderBy(allocator: std.mem.Allocator, value: ast.Value, model: *const schema.SchemaModel, collection: []const u8) Error![]ndc_ir.OrderByElement {
     var elements: std.ArrayListUnmanaged(ndc_ir.OrderByElement) = .empty;
-    for (try expectList(value)) |item| {
-        for (try expectObject(item)) |field| {
-            const direction_name = switch (field.value) {
-                .enum_ => |e| e,
-                else => return Error.InvalidArgumentType,
-            };
-            const direction: ndc_ir.OrderDirection = if (std.mem.eql(u8, direction_name, "asc"))
-                .asc
-            else if (std.mem.eql(u8, direction_name, "desc"))
-                .desc
-            else
-                return Error.InvalidOrderDirection;
-            try elements.append(allocator, .{ .target = .{ .name = field.name }, .direction = direction });
-        }
+    errdefer elements.deinit(allocator);
+    // The GraphQL argument is a list. A single input object is coerced into
+    // a one-element list, as in Hasura queries and GraphQL list coercion.
+    switch (value) {
+        .null_ => {},
+        .object => |fields| try appendOrderFields(allocator, &elements, fields, model, collection, &.{}),
+        .list => |items| for (items) |item| {
+            try appendOrderFields(allocator, &elements, try expectObject(item), model, collection, &.{});
+        },
+        else => return Error.InvalidArgumentType,
     }
     return elements.toOwnedSlice(allocator);
+}
+
+fn lowerDistinctOn(allocator: std.mem.Allocator, value: ast.Value) Error![]const []const u8 {
+    if (value == .null_) return &.{};
+    const values = if (value == .list) value.list else &.{value};
+    const columns = try allocator.alloc([]const u8, values.len);
+    errdefer allocator.free(columns);
+    for (values, columns) |item, *column| {
+        column.* = switch (item) {
+            .enum_, .string => |name| name,
+            else => return Error.InvalidArgumentType,
+        };
+    }
+    return columns;
+}
+
+fn appendOrderFields(
+    allocator: std.mem.Allocator,
+    elements: *std.ArrayListUnmanaged(ndc_ir.OrderByElement),
+    fields: []const ast.ObjectField,
+    model: *const schema.SchemaModel,
+    collection: []const u8,
+    path: []const []const u8,
+) Error!void {
+    if (path.len >= 64) return Error.InvalidArgumentType;
+    for (fields) |field| {
+        if (field.value == .object) {
+            if (relationshipNamed(model, collection, field.name)) |rel| {
+                if (rel.relationship_type == .object) {
+                    const child_path = try appendOrderPath(allocator, path, field.name);
+                    try appendOrderFields(allocator, elements, field.value.object, model, rel.target_collection, child_path);
+                    continue;
+                }
+            }
+            const suffix = "_aggregate";
+            if (!std.mem.endsWith(u8, field.name, suffix)) return Error.UnknownRelationship;
+            const name = field.name[0 .. field.name.len - suffix.len];
+            const rel = relationshipNamed(model, collection, name) orelse return Error.UnknownRelationship;
+            if (rel.relationship_type != .array) return Error.InvalidArgumentType;
+            const child_path = try appendOrderPath(allocator, path, name);
+            try appendAggregateOrderFields(allocator, elements, field.value.object, child_path);
+            continue;
+        }
+        const direction = (try orderDirection(field.value)) orelse continue;
+        try elements.append(allocator, .{ .target = .{ .name = field.name, .path = path }, .direction = direction });
+    }
+}
+
+fn appendOrderPath(allocator: std.mem.Allocator, path: []const []const u8, name: []const u8) Error![]const []const u8 {
+    const child_path = try allocator.alloc([]const u8, path.len + 1);
+    @memcpy(child_path[0..path.len], path);
+    child_path[path.len] = name;
+    return child_path;
+}
+
+fn orderDirection(value: ast.Value) Error!?ndc_ir.OrderDirection {
+    const name = switch (value) {
+        .null_ => return null,
+        .enum_, .string => |name| name,
+        else => return Error.InvalidArgumentType,
+    };
+    return std.meta.stringToEnum(ndc_ir.OrderDirection, name) orelse Error.InvalidOrderDirection;
+}
+
+fn appendAggregateOrderFields(allocator: std.mem.Allocator, elements: *std.ArrayListUnmanaged(ndc_ir.OrderByElement), fields: []const ast.ObjectField, path: []const []const u8) Error!void {
+    for (fields) |field| {
+        if (field.value == .null_) continue;
+        const function = std.meta.stringToEnum(ndc_ir.OrderAggregate, field.name) orelse return Error.UnknownAggregateField;
+        if (function == .column_count) return Error.UnknownAggregateField;
+        if (function == .count) {
+            try elements.append(allocator, .{
+                .target = .{ .name = "", .path = path },
+                .direction = (try orderDirection(field.value)).?,
+                .aggregate = function,
+            });
+        } else {
+            for (try expectObject(field.value)) |column| {
+                const direction = (try orderDirection(column.value)) orelse continue;
+                try elements.append(allocator, .{
+                    .target = .{ .name = column.name, .path = path },
+                    .direction = direction,
+                    .aggregate = function,
+                });
+            }
+        }
+    }
 }
 
 /// Lowers one GraphQL field (and recursively, its selection set) into an
@@ -167,19 +318,24 @@ fn lowerOrderBy(allocator: std.mem.Allocator, value: ast.Value) Error![]ndc_ir.O
 fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []const u8, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
     if (!schema_model.collections.contains(collection)) return Error.UnknownCollection;
 
-    var query = ndc_ir.Query{ .collection = collection };
+    var query = ndc_ir.Query{ .collection = collection, .include_empty_rows = true };
 
     for (field.arguments) |arg| {
+        if (arg.value == .null_) continue;
         if (std.mem.eql(u8, arg.name, "where")) {
-            query.predicate = try lowerWhereObject(allocator, &query, schema_model, collection, try expectObject(arg.value));
+            query.predicate = try lowerWhereObject(allocator, &query, schema_model, collection, try expectObject(arg.value), false);
         } else if (std.mem.eql(u8, arg.name, "order_by")) {
-            query.order_by = try lowerOrderBy(allocator, arg.value);
+            query.order_by = try lowerOrderBy(allocator, arg.value, schema_model, collection);
+        } else if (std.mem.eql(u8, arg.name, "distinct_on")) {
+            query.distinct_on = try lowerDistinctOn(allocator, arg.value);
         } else if (std.mem.eql(u8, arg.name, "limit")) {
             query.limit = std.math.cast(u32, try expectInt(arg.value)) orelse return Error.InvalidArgumentType;
         } else if (std.mem.eql(u8, arg.name, "offset")) {
             query.offset = std.math.cast(u32, try expectInt(arg.value)) orelse return Error.InvalidArgumentType;
         }
     }
+
+    if (!query.distinctOrderMatches()) return Error.InvalidDistinctOrder;
 
     for (field.selection_set) |sub_field| {
         // `__typename` is a synthetic GraphQL field, not a real column --
@@ -189,27 +345,76 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
         // function does.
         if (std.mem.eql(u8, sub_field.name, "__typename")) continue;
 
-        if (sub_field.selection_set.len == 0) {
-            try query.fields.put(allocator, sub_field.responseKey(), .{ .column = .{ .column = sub_field.name } });
+        if (schema_model.collections.get(collection).?.computedField(sub_field.name)) |computed| if (!computed.isColumn()) {
+            try query.fields.put(allocator, sub_field.responseKey(), .{ .computed = try lowerComputed(allocator, sub_field, computed, schema_model) });
+            continue;
+        };
+        if (!sub_field.hasSelection()) {
+            try query.fields.put(allocator, sub_field.responseKey(), try columnField(allocator, sub_field));
             continue;
         }
 
-        const collection_relationships = schema_model.relationships.get(collection) orelse return Error.UnknownRelationship;
-        const rel = collection_relationships.get(sub_field.name) orelse return Error.UnknownRelationship;
-
+        var name = sub_field.name;
         const nested = try allocator.create(ndc_ir.Query);
-        nested.* = try lowerField(allocator, sub_field, rel.target_collection, schema_model);
+        const rel = relationshipNamed(schema_model, collection, name) orelse aggregate: {
+            // `<relationship>_aggregate` summarizes an array relationship.
+            if (!std.mem.endsWith(u8, name, aggregate_suffix)) return Error.UnknownRelationship;
+            name = name[0 .. name.len - aggregate_suffix.len];
+            const found = relationshipNamed(schema_model, collection, name) orelse return Error.UnknownRelationship;
+            if (found.relationship_type != .array) return Error.UnknownRelationship;
+            nested.* = try lowerAggregateField(allocator, sub_field, found.target_collection, schema_model);
+            break :aggregate found;
+        };
+        if (name.len == sub_field.name.len) nested.* = try lowerField(allocator, sub_field, rel.target_collection, schema_model);
 
         try query.fields.put(allocator, sub_field.responseKey(), .{ .relationship = .{
-            .relationship = sub_field.name,
+            .relationship = name,
             .query = nested,
         } });
         // Relative to `collection` (not a single flat namespace across the whole
         // tree like the wire-level NDC QueryRequest) -- see graphql_parser/root.zig.
-        try query.relationships.put(allocator, sub_field.name, rel);
+        try query.relationships.put(allocator, name, rel);
     }
 
     return query;
+}
+
+fn columnField(allocator: std.mem.Allocator, field: ast.Field) Error!ndc_ir.Field {
+    var column: @FieldType(ndc_ir.Field, "column") = .{ .column = field.name, .join_key = field.join_key };
+    if (findArgument(field.arguments, "path")) |path| if (path != .null_) {
+        if (path != .string) return Error.InvalidArgumentType;
+        column.path = try jsonPath(allocator, path.string);
+    };
+    return .{ .column = column };
+}
+
+/// v2's `path` argument: `$.a[0]`, `a.b`, or `["a key"]`.
+fn jsonPath(allocator: std.mem.Allocator, text: []const u8) Error![]const []const u8 {
+    var parts: std.ArrayListUnmanaged([]const u8) = .empty;
+    var rest = text;
+    if (std.mem.startsWith(u8, rest, "$")) rest = rest[1..];
+    var first = rest.len == text.len;
+    while (rest.len != 0) : (first = false) {
+        if (rest[0] == '[') {
+            const close = std.mem.indexOfScalar(u8, rest, ']') orelse return Error.InvalidArgumentType;
+            var part = rest[1..close];
+            if (part.len >= 2 and (part[0] == '"' or part[0] == '\'') and part[part.len - 1] == part[0]) {
+                part = part[1 .. part.len - 1];
+            } else _ = std.fmt.parseInt(i64, part, 10) catch return Error.InvalidArgumentType;
+            try parts.append(allocator, part);
+            rest = rest[close + 1 ..];
+            continue;
+        }
+        if (rest[0] == '.') {
+            rest = rest[1..];
+        } else if (!first) return Error.InvalidArgumentType;
+        const end = std.mem.indexOfAny(u8, rest, ".[") orelse rest.len;
+        if (end == 0) return Error.InvalidArgumentType;
+        try parts.append(allocator, rest[0..end]);
+        rest = rest[end..];
+    }
+    if (parts.items.len > 64) return Error.InvalidArgumentType;
+    return parts.toOwnedSlice(allocator);
 }
 
 fn findArgument(args: []const ast.Argument, name: []const u8) ?ast.Value {
@@ -227,72 +432,144 @@ fn expectColumnArgument(args: []const ast.Argument) Error![]const u8 {
     };
 }
 
-fn aggregateFunctionNamed(name: []const u8) ?ndc_ir.AggregateFunction {
-    if (std.mem.eql(u8, name, "max")) return .max;
-    if (std.mem.eql(u8, name, "min")) return .min;
-    if (std.mem.eql(u8, name, "sum")) return .sum;
-    if (std.mem.eql(u8, name, "avg")) return .avg;
-    return null;
+/// Short positional SQL aliases keep separate nodes selections independent
+/// and stay within PostgreSQL's identifier length limit.
+pub fn aggregateNodeKey(allocator: std.mem.Allocator, node: usize, child: usize) std.mem.Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(allocator, "n{d}_{d}", .{ node, child });
 }
 
-/// Lowers a `<collection>_aggregate` root field into `query.aggregates`.
-/// `count` (optionally `count(column: "X", distinct: true)`) is a leaf field,
-/// same as always -- its return type (`Int`) never depends on which column
-/// is counted, so it was never an SDL problem. `max`/`min`/`sum`/`avg` are
-/// **nested** (`max { AlbumId }`, one leaf column field per selection) rather
-/// than the milestone-2 flat `max(column: "AlbumId")` shape -- see
-/// docs/decisions/0013-graphql-type-system.md ("Gate 2"): a field whose
-/// *return type* varies with an argument's value (an aggregate's own column
-/// can be `Int` or `String` or ...) isn't expressible in GraphQL's type
-/// system, whereas `max: <t>_max_fields` with one statically-typed field per
-/// column is. Each column leaf becomes one flat `query.aggregates` entry
-/// keyed `"<function>.<column response key>"` -- `sql_gen`'s `Aggregate`
-/// union and NDC's own flat `/query` aggregates surface are completely
-/// unaffected; only this lowering and the (future) GraphQL response envelope
-/// know about the "." convention, needed so the envelope can re-nest a flat
-/// NDC response back into the GraphQL shape the client asked for.
 fn lowerAggregateField(allocator: std.mem.Allocator, field: ast.Field, collection: []const u8, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
-    if (!schema_model.collections.contains(collection)) return Error.UnknownCollection;
+    var arguments_only = field;
+    arguments_only.selection_set = &.{};
+    var query = try lowerField(allocator, arguments_only, collection, schema_model);
+    query.requires_aggregate_permission = true;
+    query.include_empty_rows = false;
+    const object = schema_model.object_types.get(schema_model.collections.get(collection).?.object_type);
 
-    var query = ndc_ir.Query{ .collection = collection };
-
-    for (field.arguments) |arg| {
-        if (std.mem.eql(u8, arg.name, "where")) {
-            query.predicate = try lowerWhereObject(allocator, &query, schema_model, collection, try expectObject(arg.value));
-        } else if (std.mem.eql(u8, arg.name, "order_by")) {
-            query.order_by = try lowerOrderBy(allocator, arg.value);
-        } else if (std.mem.eql(u8, arg.name, "limit")) {
-            query.limit = std.math.cast(u32, try expectInt(arg.value)) orelse return Error.InvalidArgumentType;
-        } else if (std.mem.eql(u8, arg.name, "offset")) {
-            query.offset = std.math.cast(u32, try expectInt(arg.value)) orelse return Error.InvalidArgumentType;
+    for (field.selection_set, 0..) |sub_field, i| {
+        if (std.mem.eql(u8, sub_field.name, "nodes")) {
+            if (!sub_field.hasSelection()) return Error.UnknownAggregateField;
+            query.include_empty_rows = true;
+            const nodes = try lowerField(allocator, sub_field, collection, schema_model);
+            var joined = nodes.relationships.iterator();
+            while (joined.next()) |entry| try query.relationships.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
+            for (sub_field.selection_set, 0..) |child, j| {
+                const projection = nodes.fields.get(child.responseKey()) orelse continue;
+                try query.fields.put(allocator, try aggregateNodeKey(allocator, i, j), projection);
+            }
+        } else if (std.mem.eql(u8, sub_field.name, "aggregate")) {
+            if (!sub_field.hasSelection()) return Error.UnknownAggregateField;
+            const prefix = try std.fmt.allocPrint(allocator, "{s}.", .{sub_field.responseKey()});
+            for (sub_field.selection_set) |summary| try lowerAggregateSelection(allocator, &query, summary, prefix, object);
+        } else {
+            try lowerAggregateSelection(allocator, &query, sub_field, "", object);
         }
     }
+    return query;
+}
 
-    for (field.selection_set) |sub_field| {
-        if (std.mem.eql(u8, sub_field.name, "count")) {
-            if (findArgument(sub_field.arguments, "column")) |_| {
-                const column_name = try expectColumnArgument(sub_field.arguments);
-                const distinct = if (findArgument(sub_field.arguments, "distinct")) |d| try expectBool(d) else false;
-                try query.aggregates.put(allocator, sub_field.responseKey(), .{ .column_count = .{ .column = column_name, .distinct = distinct } });
-            } else {
-                try query.aggregates.put(allocator, sub_field.responseKey(), .star_count);
-            }
-            continue;
+fn lowerCount(allocator: std.mem.Allocator, args: []const ast.Argument, object: ?schema.ObjectType) Error!ndc_ir.Aggregate {
+    const distinct = if (findArgument(args, "distinct")) |value|
+        if (value == .null_) false else try expectBool(value)
+    else
+        false;
+
+    if (findArgument(args, "columns")) |value| {
+        if (findArgument(args, "column") != null) return Error.InvalidArgumentType;
+        const fields = (object orelse return Error.InvalidArgumentType).fields;
+        const values = if (value == .list) value.list else &.{value};
+        if (values.len == 0) return Error.InvalidArgumentType;
+        const columns = try allocator.alloc([]const u8, values.len);
+        errdefer allocator.free(columns);
+        for (values, columns) |item, *column| {
+            column.* = switch (item) {
+                .enum_ => |name| name,
+                .string => |name| name, // JSON variables represent enums as strings.
+                else => return Error.InvalidArgumentType,
+            };
+            if (!fields.contains(column.*)) return Error.InvalidArgumentType;
         }
-
-        if (aggregateFunctionNamed(sub_field.name)) |f| {
-            if (sub_field.selection_set.len == 0) return Error.UnknownAggregateField;
-            for (sub_field.selection_set) |column_field| {
-                if (column_field.selection_set.len != 0) return Error.UnknownAggregateField;
-                const alias = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ sub_field.name, column_field.responseKey() });
-                try query.aggregates.put(allocator, alias, .{ .single_column = .{ .column = column_field.name, .function = f } });
-            }
-            continue;
+        if (columns.len == 1) {
+            const column = columns[0];
+            allocator.free(columns);
+            return .{ .column_count = .{ .column = column, .distinct = distinct } };
         }
-
-        return Error.UnknownAggregateField;
+        return .{ .composite_count = .{ .columns = columns, .distinct = distinct } };
     }
 
+    if (findArgument(args, "column") != null) {
+        return .{ .column_count = .{ .column = try expectColumnArgument(args), .distinct = distinct } };
+    }
+    return .star_count;
+}
+
+fn lowerAggregateSelection(allocator: std.mem.Allocator, query: *ndc_ir.Query, sub_field: ast.Field, prefix: []const u8, object: ?schema.ObjectType) Error!void {
+    if (std.mem.eql(u8, sub_field.name, "__typename")) return;
+    if (std.mem.eql(u8, sub_field.name, "count")) {
+        const key = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, sub_field.responseKey() });
+        try query.aggregates.put(allocator, key, try lowerCount(allocator, sub_field.arguments, object));
+        return;
+    }
+
+    if (std.meta.stringToEnum(ndc_ir.AggregateFunction, sub_field.name)) |f| {
+        if (!sub_field.hasSelection()) return Error.UnknownAggregateField;
+        for (sub_field.selection_set) |column_field| {
+            if (std.mem.eql(u8, column_field.name, "__typename")) continue;
+            if (column_field.hasSelection()) return Error.UnknownAggregateField;
+            const alias = try std.fmt.allocPrint(allocator, "{s}{s}.{s}", .{ prefix, sub_field.responseKey(), column_field.responseKey() });
+            try query.aggregates.put(allocator, alias, .{ .single_column = .{ .column = column_field.name, .function = f } });
+        }
+        return;
+    }
+
+    return Error.UnknownAggregateField;
+}
+
+fn lowerPrimaryKeyField(
+    allocator: std.mem.Allocator,
+    root: ast.Field,
+    name: []const u8,
+    schema_model: *const schema.SchemaModel,
+) Error!ndc_ir.Query {
+    const collection = schema_model.collections.get(name).?;
+    const object = schema_model.object_types.get(collection.object_type).?;
+    if (root.arguments.len != collection.primary_key.len) return Error.InvalidPrimaryKeyArgument;
+
+    // Lower the normal selection, but PK arguments are key predicates only.
+    var selection = root;
+    selection.arguments = &.{};
+    var query = try lowerField(allocator, selection, name, schema_model);
+    const clauses = try allocator.alloc(ndc_ir.Expression, collection.primary_key.len);
+    errdefer allocator.free(clauses);
+    for (collection.primary_key, clauses) |column, *clause| {
+        const value = findArgument(root.arguments, column) orelse return Error.InvalidPrimaryKeyArgument;
+        const scalar = object.fields.get(column).?.scalar_type;
+        const number = schema.isNumberScalar(scalar);
+        const valid = switch (value) {
+            .int => |n| if (std.mem.eql(u8, scalar, "Int"))
+                std.math.cast(i32, n) != null
+            else
+                number,
+            .float, .decimal => number and !schema.isIntegerScalar(scalar),
+            .boolean => std.mem.eql(u8, scalar, "Boolean"),
+            // PostgreSQL parses the text of every type that is not a JSON number.
+            .string => |text| if (std.mem.eql(u8, scalar, "uuid"))
+                schema.isUuid(text)
+            else if (std.mem.eql(u8, scalar, "numeric") or std.mem.eql(u8, scalar, "money"))
+                true
+            else
+                !number and !std.mem.eql(u8, scalar, "Boolean"),
+            else => false,
+        };
+        if (!valid) return Error.InvalidPrimaryKeyArgument;
+        clause.* = .{ .binary_op = .{
+            .column = .{ .name = column },
+            .operator = .eq,
+            .value = .{ .scalar = try toJsonValue(allocator, value) },
+        } };
+    }
+    query.predicate = .{ .and_ = clauses };
+    query.limit = 1;
     return query;
 }
 
@@ -301,11 +578,113 @@ const aggregate_suffix = "_aggregate";
 /// Lowers one already-resolved root field (fragment-free, directive-free,
 /// variable-free -- see `request.zig`) into an `ndc_ir.Query`.
 pub fn lowerRootField(allocator: std.mem.Allocator, root: ast.Field, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    // A logical model is no root of its own.
+    if (schema_model.collections.get(root.name)) |collection| if (collection.logical) return Error.UnknownCollection;
+    if (schema_model.functionRoot(root.name)) |found| return lowerFunctionField(allocator, root, found, schema_model);
+    if (schema.primaryKeyCollection(schema_model, root.name)) |name| {
+        if (schema_model.collections.get(name)) |found| if (!found.roots.by_pk) return Error.UnknownCollection;
+        return lowerPrimaryKeyField(allocator, root, name, schema_model);
+    }
     if (std.mem.endsWith(u8, root.name, aggregate_suffix)) {
         const collection = root.name[0 .. root.name.len - aggregate_suffix.len];
+        if (schema_model.collections.get(collection)) |found| if (!found.roots.aggregate) return Error.UnknownCollection;
         return lowerAggregateField(allocator, root, collection, schema_model);
     }
+    if (schema_model.collections.get(root.name)) |found| if (!found.roots.select) return Error.UnknownCollection;
     return lowerField(allocator, root, root.name, schema_model);
+}
+
+/// A function root: the returned collection's selection and arguments, read
+/// from the call that `args` describes.
+fn lowerFunctionField(allocator: std.mem.Allocator, root: ast.Field, found: schema.SchemaModel.FunctionRoot, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    const function = found.function;
+    var others: std.ArrayListUnmanaged(ast.Argument) = .empty;
+    var supplied: []const ast.ObjectField = &.{};
+    for (root.arguments) |argument| {
+        if (!std.mem.eql(u8, argument.name, "args")) {
+            try others.append(allocator, argument);
+        } else if (argument.value == .object) {
+            supplied = argument.value.object;
+        } else return Error.InvalidArgumentType;
+    }
+    var field = root;
+    field.arguments = others.items;
+    var query = if (found.aggregate)
+        try lowerAggregateField(allocator, field, function.collection, schema_model)
+    else
+        try lowerField(allocator, field, function.collection, schema_model);
+
+    var arguments = try functionArguments(allocator, supplied, function.arguments);
+    if (function.template != null) {
+        // Every placeholder needs a value, in the declared order.
+        const all = try allocator.alloc(ndc_ir.FunctionCall.Argument, function.arguments.len);
+        for (function.arguments, all) |declared, *out| {
+            out.* = for (arguments) |given| {
+                if (!std.mem.eql(u8, given.name, declared.name)) continue;
+                if (given.value == .null and !declared.has_default) return Error.InvalidArgumentType;
+                break given;
+            } else .{ .name = declared.name, .value = .null, .scalar_type = declared.scalar_type };
+        }
+        arguments = all;
+    }
+    query.function = .{
+        .schema = function.db_schema,
+        .name = function.db_name,
+        .arguments = arguments,
+        .session_argument = function.session_argument,
+        .template = function.template,
+    };
+    return query;
+}
+
+/// The call `args` describes, checked against what the function declares.
+fn functionArguments(allocator: std.mem.Allocator, supplied: []const ast.ObjectField, declared_arguments: []const schema.Function.Argument) Error![]const ndc_ir.FunctionCall.Argument {
+    var arguments: std.ArrayListUnmanaged(ndc_ir.FunctionCall.Argument) = .empty;
+    for (supplied) |entry| {
+        const declared = for (declared_arguments) |argument| {
+            if (std.mem.eql(u8, argument.name, entry.name)) break argument;
+        } else return Error.InvalidArgumentType;
+        try arguments.append(allocator, .{
+            .name = declared.name,
+            .value = try toJsonValue(allocator, entry.value),
+            .scalar_type = declared.scalar_type,
+        });
+    }
+    for (declared_arguments) |argument| {
+        if (argument.has_default) continue;
+        for (arguments.items) |given| {
+            if (std.mem.eql(u8, given.name, argument.name)) break;
+        } else return Error.InvalidArgumentType;
+    }
+    return arguments.items;
+}
+
+fn lowerComputed(allocator: std.mem.Allocator, field: ast.Field, computed: schema.ComputedField, schema_model: *const schema.SchemaModel) Error!ndc_ir.ComputedSelection {
+    var others: std.ArrayListUnmanaged(ast.Argument) = .empty;
+    var supplied: []const ast.ObjectField = &.{};
+    for (field.arguments) |argument| {
+        if (!std.mem.eql(u8, argument.name, "args")) {
+            try others.append(allocator, argument);
+        } else if (argument.value == .object) {
+            supplied = argument.value.object;
+        } else return Error.InvalidArgumentType;
+    }
+    var query: ?*ndc_ir.Query = null;
+    if (computed.rows) |target| {
+        var rest = field;
+        rest.arguments = others.items;
+        query = try allocator.create(ndc_ir.Query);
+        query.?.* = try lowerField(allocator, rest, target, schema_model);
+    } else if (others.items.len != 0 or field.hasSelection()) return Error.InvalidArgumentType;
+    return .{
+        .call = .{
+            .schema = computed.db_schema,
+            .name = computed.db_name,
+            .arguments = try functionArguments(allocator, supplied, computed.arguments),
+        },
+        .scalar_type = computed.scalar_type,
+        .query = query,
+    };
 }
 
 pub const RootQuery = struct {
@@ -348,32 +727,6 @@ pub fn lower(allocator: std.mem.Allocator, document: ast.Document, schema_model:
     return all[0].query;
 }
 
-/// Full range of argument-value shapes a mutation argument can take --
-/// unlike `toJsonValue` (used for `where`-clause comparison values, which are
-/// never bare objects), mutation arguments (`object`/`pk_columns`/`_set`) are
-/// always objects, recursively.
-fn argumentValueToJson(allocator: std.mem.Allocator, value: ast.Value) Error!std.json.Value {
-    return switch (value) {
-        .int => |i| .{ .integer = i },
-        .float => |f| .{ .float = f },
-        .string => |s| .{ .string = s },
-        .boolean => |b| .{ .bool = b },
-        .null_ => .null,
-        .enum_ => |e| .{ .string = e },
-        .list => |items| blk: {
-            var arr = std.json.Array.init(allocator);
-            for (items) |item| try arr.append(try argumentValueToJson(allocator, item));
-            break :blk .{ .array = arr };
-        },
-        .object => |fields| blk: {
-            var obj: std.json.ObjectMap = .empty;
-            for (fields) |f| try obj.put(allocator, f.name, try argumentValueToJson(allocator, f.value));
-            break :blk .{ .object = obj };
-        },
-        .variable => unreachable, // see toJsonValue's identical note
-    };
-}
-
 /// A mutation field's selection set is its RETURNING selection -- flat,
 /// column-only in milestone 3 (relationship fields inside `returning` are
 /// deferred, see docs/roadmap.md).
@@ -381,30 +734,121 @@ fn lowerMutationReturning(allocator: std.mem.Allocator, selection_set: []const a
     var fields: ndc_ir.FieldSelection = .{};
     for (selection_set) |sub_field| {
         if (std.mem.eql(u8, sub_field.name, "__typename")) continue;
-        if (sub_field.selection_set.len > 0) return Error.UnsupportedReturningField;
-        try fields.put(allocator, sub_field.responseKey(), .{ .column = .{ .column = sub_field.name } });
+        if (sub_field.hasSelection()) return Error.UnsupportedReturningField;
+        try fields.put(allocator, sub_field.responseKey(), try columnField(allocator, sub_field));
     }
     return fields;
 }
 
-/// Lowers one mutation root field into one `ndc_ir.MutationOperation`. Unlike
-/// `lowerField`, this needs no schema access at all -- `field.name` (e.g.
-/// "insert_album") is resolved against the schema later, by
-/// `schema.resolveProcedure` inside `sql_gen` (see
-/// docs/decisions/0010-mutation-procedure-naming.md); ndc_ir and this lowering
-/// stay schema-agnostic, exactly like the read-path IR.
+fn isInsertField(field: ast.Field) bool {
+    return std.mem.startsWith(u8, field.name, "insert_");
+}
+
+pub fn usesMutationResponse(field: ast.Field) bool {
+    return isInsertField(field) or
+        ((std.mem.startsWith(u8, field.name, "update_") or std.mem.startsWith(u8, field.name, "delete_")) and
+            if (findArgument(field.arguments, "where")) |where| where == .object else false);
+}
+
+fn lowerMutationResponseReturning(allocator: std.mem.Allocator, selections: []const ast.Field) Error!?ndc_ir.FieldSelection {
+    var fields: ndc_ir.FieldSelection = .{};
+    var has_returning = false;
+    for (selections) |field| {
+        if (field.arguments.len != 0) return Error.UnsupportedReturningField;
+        if (std.mem.eql(u8, field.name, "returning") and field.hasSelection()) {
+            has_returning = true;
+            // Select each physical column once. The GraphQL envelope applies
+            // aliases independently for every returning selection.
+            for (field.selection_set) |column| {
+                if (std.mem.eql(u8, column.name, "__typename")) continue;
+                if (column.hasSelection() or column.arguments.len != 0) return Error.UnsupportedReturningField;
+                // One the caller also selects is still checked.
+                const entry = try fields.getOrPut(allocator, column.name);
+                const key_alone = column.join_key and (!entry.found_existing or entry.value_ptr.column.join_key);
+                entry.value_ptr.* = .{ .column = .{ .column = column.name, .join_key = key_alone } };
+            }
+        } else if (field.hasSelection() or
+            (!std.mem.eql(u8, field.name, "affected_rows") and !std.mem.eql(u8, field.name, "__typename")))
+        {
+            return Error.UnsupportedReturningField;
+        }
+    }
+    return if (has_returning) fields else null;
+}
+
+fn lowerWritePredicate(allocator: std.mem.Allocator, value: ast.Value, model: ?*const schema.SchemaModel, name: []const u8) Error!ndc_ir.Expression {
+    const blank = schema.SchemaModel{};
+    const collection = if (model) |bound|
+        (schema.resolveProcedure(bound, name) catch return Error.UnknownCollection).collection
+    else
+        "";
+    var query: ndc_ir.Query = .{ .collection = collection };
+    return lowerWhereObject(allocator, &query, model orelse &blank, collection, try expectObject(value), true);
+}
+
+fn lowerConflictPredicate(allocator: std.mem.Allocator, field: ast.Field, model: ?*const schema.SchemaModel) Error!?ndc_ir.Expression {
+    if (!isInsertField(field)) return null;
+    const conflict = findArgument(field.arguments, "on_conflict") orelse return null;
+    if (conflict == .null_) return null;
+    for (try expectObject(conflict)) |entry| {
+        if (std.mem.eql(u8, entry.name, "where") and entry.value != .null_) {
+            return try lowerWritePredicate(allocator, entry.value, model, field.name);
+        }
+    }
+    return null;
+}
+
+/// The read of one `returning` selection over rows of `collection`.
+pub fn lowerReturning(allocator: std.mem.Allocator, selection_set: []const ast.Field, collection: []const u8, model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    var query = try lowerField(allocator, .{ .name = collection, .selection_set = selection_set }, collection, model);
+    query.over_written_rows = true;
+    return query;
+}
+
+/// Lowers one mutation root. A schema is needed to resolve relationship filters.
 pub fn lowerMutationField(allocator: std.mem.Allocator, field: ast.Field) Error!ndc_ir.MutationOperation {
+    return lowerMutationFieldWithSchema(allocator, field, null);
+}
+
+pub fn lowerMutationFieldWithSchema(allocator: std.mem.Allocator, field: ast.Field, model: ?*const schema.SchemaModel) Error!ndc_ir.MutationOperation {
+    const object = findArgument(field.arguments, "object");
+    const single_insert = isInsertField(field) and std.mem.endsWith(u8, field.name, "_one") and object != null;
+    if (single_insert) {
+        if (object.? != .object or findArgument(field.arguments, "objects") != null)
+            return Error.InvalidArgumentType;
+    } else if (isInsertField(field) and (findArgument(field.arguments, "objects") == null or object != null)) {
+        return Error.InvalidArgumentType;
+    }
+    var canonical = field;
+    if (single_insert) canonical.name = field.name[0 .. field.name.len - "_one".len];
     var arguments: ndc_ir.ArgumentMap = .{};
     for (field.arguments) |arg| {
-        try arguments.put(allocator, arg.name, try argumentValueToJson(allocator, arg.value));
+        const name = if (single_insert and std.mem.eql(u8, arg.name, "object")) "objects" else arg.name;
+        const entry = try arguments.getOrPut(allocator, name);
+        if (entry.found_existing) return Error.InvalidArgumentType;
+        entry.value_ptr.* = try toJsonValue(allocator, arg.value);
     }
 
-    const fields: ?ndc_ir.FieldSelection = if (field.selection_set.len > 0)
+    const predicate = if (usesMutationResponse(field) and !isInsertField(field))
+        try lowerWritePredicate(allocator, findArgument(field.arguments, "where").?, model, field.name)
+    else
+        null;
+    const conflict_predicate = try lowerConflictPredicate(allocator, canonical, model);
+
+    const fields: ?ndc_ir.FieldSelection = if (!single_insert and usesMutationResponse(field))
+        try lowerMutationResponseReturning(allocator, field.selection_set)
+    else if (field.hasSelection())
         try lowerMutationReturning(allocator, field.selection_set)
     else
         null;
 
-    return .{ .name = field.name, .arguments = arguments, .fields = fields };
+    return .{
+        .name = canonical.name,
+        .arguments = arguments,
+        .fields = fields,
+        .predicate = predicate,
+        .conflict_predicate = conflict_predicate,
+    };
 }
 
 /// Lowers a `mutation { ... }` document into an `ndc_ir.MutationRequest` --
@@ -418,11 +862,21 @@ pub fn lowerMutationAll(
     operation_name: ?[]const u8,
     variables: ?std.json.Value,
 ) Error!ndc_ir.MutationRequest {
+    return lowerMutationAllWithSchema(allocator, document, operation_name, variables, null);
+}
+
+pub fn lowerMutationAllWithSchema(
+    allocator: std.mem.Allocator,
+    document: ast.Document,
+    operation_name: ?[]const u8,
+    variables: ?std.json.Value,
+    model: ?*const schema.SchemaModel,
+) Error!ndc_ir.MutationRequest {
     const resolved = try request.resolveOperation(allocator, &document, operation_name, variables);
     if (resolved.operation_type != .mutation) return Error.NotAMutationDocument;
 
     const operations = try allocator.alloc(ndc_ir.MutationOperation, resolved.root_fields.len);
-    for (resolved.root_fields, operations) |field, *out| out.* = try lowerMutationField(allocator, field);
+    for (resolved.root_fields, operations) |field, *out| out.* = try lowerMutationFieldWithSchema(allocator, field, model);
     return .{ .operations = operations };
 }
 
@@ -609,7 +1063,7 @@ test "lower rejects a mutation document" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const doc = try parser.parse(allocator, "mutation { insert_album(object: {title: \"X\"}) { album_id } }");
+    const doc = try parser.parse(allocator, "mutation { insert_album(objects: {title: \"X\"}) { returning { album_id } } }");
     try std.testing.expectError(Error.NotAQueryDocument, lower(allocator, doc, &schema_model));
 }
 
@@ -619,7 +1073,7 @@ test "lowerMutation lowers a single insert operation with a returning selection"
     const allocator = arena.allocator();
 
     const doc = try parser.parse(allocator,
-        \\mutation { insert_album(object: {title: "Highway to Hell", artist_id: 1}) { album_id title } }
+        \\mutation { insert_album(objects: {title: "Highway to Hell", artist_id: 1}) { returning { album_id title } } }
     );
     const mutation_request = try lowerMutation(allocator, doc);
 
@@ -627,7 +1081,7 @@ test "lowerMutation lowers a single insert operation with a returning selection"
     const op = mutation_request.operations[0];
     try std.testing.expectEqualStrings("insert_album", op.name);
 
-    const object = op.arguments.get("object").?.object;
+    const object = op.arguments.get("objects").?.object;
     try std.testing.expectEqualStrings("Highway to Hell", object.get("title").?.string);
     try std.testing.expectEqual(@as(i64, 1), object.get("artist_id").?.integer);
 
@@ -642,7 +1096,7 @@ test "lowerMutation lowers multiple root fields into multiple operations, in doc
 
     const doc = try parser.parse(allocator,
         \\mutation {
-        \\  insert_album(object: {title: "A", artist_id: 1}) { album_id }
+        \\  insert_album(objects: {title: "A", artist_id: 1}) { returning { album_id } }
         \\  delete_album_by_pk(pk_columns: {album_id: 1}) { album_id }
         \\}
     );
@@ -671,4 +1125,65 @@ test "lowerMutation rejects a query document" {
 
     const doc = try parser.parse(allocator, "{ album { AlbumId } }");
     try std.testing.expectError(Error.NotAMutationDocument, lowerMutation(allocator, doc));
+}
+
+test "coerces singleton order_by, preserves list precedence, and handles nulls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const model = try testSchema(a);
+
+    const single = try parser.parse(a, "{ album(order_by: {Title: desc_nulls_last}) { Title } }");
+    const query = try lower(a, single, &model);
+    try std.testing.expectEqual(@as(usize, 1), query.order_by.len);
+    try std.testing.expectEqual(ndc_ir.OrderDirection.desc_nulls_last, query.order_by[0].direction);
+
+    const list = try parser.parse(a, "{ album(order_by: [{Title: null}, {ArtistId: asc_nulls_first}, {AlbumId: desc}]) { Title } }");
+    const ordered = try lower(a, list, &model);
+    try std.testing.expectEqual(@as(usize, 2), ordered.order_by.len);
+    try std.testing.expectEqualStrings("ArtistId", ordered.order_by[0].target.name);
+    try std.testing.expectEqualStrings("AlbumId", ordered.order_by[1].target.name);
+
+    const null_order = try parser.parse(a, "{ album(order_by: null) { Title } }");
+    try std.testing.expectEqual(@as(usize, 0), (try lower(a, null_order, &model)).order_by.len);
+
+    const invalid = try parser.parse(a, "{ album(order_by: {Title: sideways}) { Title } }");
+    try std.testing.expectError(error.InvalidOrderDirection, lower(a, invalid, &model));
+}
+
+test "primary-key roots require all typed key components" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const model = try schema.buildSchemaModel(a, .{
+        .tables = &.{.{ .schema_name = "public", .table_name = "entry" }},
+        .columns = &.{
+            .{ .table_name = "entry", .column_name = "group_id", .pg_type = "integer", .nullable = false },
+            .{ .table_name = "entry", .column_name = "code", .pg_type = "text", .nullable = false },
+        },
+        .primary_keys = &.{
+            .{ .table_name = "entry", .column_name = "group_id" },
+            .{ .table_name = "entry", .column_name = "code" },
+        },
+    });
+
+    const doc = try parser.parse(a, "{ entry_by_pk(code: \"x\", group_id: 7) { code } }");
+    const query = try lower(a, doc, &model);
+    try std.testing.expectEqual(@as(?u32, 1), query.limit);
+    const predicates = query.predicate.?.and_;
+    try std.testing.expectEqual(@as(usize, 2), predicates.len);
+    try std.testing.expectEqualStrings("group_id", predicates[0].binary_op.column.name);
+    try std.testing.expectEqual(@as(i64, 7), predicates[0].binary_op.value.scalar.integer);
+    try std.testing.expectEqualStrings("x", predicates[1].binary_op.value.scalar.string);
+
+    for ([_][]const u8{
+        "{ entry_by_pk(code: \"x\") { code } }",
+        "{ entry_by_pk(code: \"x\", group_id: null) { code } }",
+        "{ entry_by_pk(code: \"x\", group_id: \"7\") { code } }",
+        "{ entry_by_pk(code: \"x\", group_id: 2147483648) { code } }",
+        "{ entry_by_pk(code: \"x\", code: \"y\") { code } }",
+        "{ entry_by_pk(code: \"x\", group_id: 7, limit: 1) { code } }",
+    }) |source| {
+        try std.testing.expectError(Error.InvalidPrimaryKeyArgument, lower(a, try parser.parse(a, source), &model));
+    }
 }

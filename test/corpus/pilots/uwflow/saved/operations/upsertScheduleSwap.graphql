@@ -1,0 +1,21 @@
+# frontend/src/graphql/mutations/ScheduleSwap.tsx
+mutation upsertScheduleSwap(
+    $userId: Int!
+    $sourceSectionId: Int!
+    $replacementSectionId: Int!
+  ) {
+    insert_user_schedule_swap_one(
+      object: {
+        user_id: $userId
+        source_section_id: $sourceSectionId
+        replacement_section_id: $replacementSectionId
+      }
+      on_conflict: {
+        constraint: user_schedule_swap_pkey
+        update_columns: [replacement_section_id]
+      }
+    ) {
+      user_id
+      source_section_id
+    }
+  }

@@ -11,6 +11,7 @@ const mutation_to_sql = @import("mutation_to_sql.zig");
 const render = @import("render.zig");
 
 pub const ast = ast_mod;
+pub const pg_array = @import("pg_array.zig");
 pub const RenderedSql = render.RenderedSql;
 pub const Error = ir_to_sql.Error;
 pub const MutationError = mutation_to_sql.Error;
@@ -18,9 +19,42 @@ pub const MutationError = mutation_to_sql.Error;
 /// Translates and renders in one step: the entry point `executor` calls.
 /// `allocator` is expected to be an arena (see docs/architecture.md) — both
 /// the intermediate SQL AST and the returned sql/params slices come from it.
+pub const bounded = render.bounded;
+
 pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!RenderedSql {
-    const row_set_query = try ir_to_sql.translate(allocator, query, schema_model);
-    return render.renderRowSet(allocator, row_set_query);
+    if (query.masks.len == 0) return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, schema_model), &.{});
+    // Every read of a masked table, at any depth, comes from its narrowed source.
+    var narrowed = schema_model.*;
+    narrowed.collections = try schema_model.collections.clone(allocator);
+    const masks = try allocator.alloc(ast.Mask, query.masks.len);
+    for (query.masks, masks, 0..) |mask, *out, index| {
+        const collection = narrowed.collections.getPtr(mask.collection) orelse return Error.UnknownCollection;
+        const cells = try allocator.alloc(ast.Mask.Cell, mask.cells.len);
+        const nulled = try allocator.alloc([]const u8, mask.cells.len);
+        for (mask.cells, cells, nulled) |cell, *translated, *name| {
+            // Conditions read the tables themselves, never a mask.
+            translated.* = .{ .column = cell.column, .when = try ir_to_sql.condition(allocator, query, schema_model, mask.collection, ast.masked_alias, cell.when) };
+            name.* = cell.column;
+        }
+        var computed: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (collection.computed) |field| if (field.isColumn()) try computed.append(allocator, field.name);
+        // The table's object type lists computed columns too; name each once.
+        var stored: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (mask.columns) |name| {
+            for (computed.items) |other| {
+                if (std.mem.eql(u8, name, other)) break;
+            } else try stored.append(allocator, name);
+        }
+        out.* = .{
+            .filter = if (mask.filter) |filter| try ir_to_sql.condition(allocator, query, schema_model, mask.collection, ast.masked_alias, filter) else null,
+            .cells = cells,
+            .columns = stored.items,
+            .computed = computed.items,
+        };
+        collection.mask = @intCast(index);
+        collection.masked = nulled;
+    }
+    return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, &narrowed), masks);
 }
 
 /// Translates and renders one mutation operation in one step -- the
@@ -70,7 +104,6 @@ test "generate renders _in with a variable as `= ANY($N)` bound to one array par
     try std.testing.expectEqual(@as(usize, 1), rendered.params.len);
     try std.testing.expectEqualStrings("titles", rendered.params[0].array_variable_ref);
 }
-
 
 test {
     std.testing.refAllDecls(@This());

@@ -1,0 +1,15 @@
+# tutorials/frontend/nextjs/app-final/components/Todo/TodoPublicList.js
+query getOldPublicTodos($oldestTodoId: Int!) {
+        todos(
+          where: { is_public: { _eq: true }, id: { _lt: $oldestTodoId } }
+          limit: 7
+          order_by: { created_at: desc }
+        ) {
+          id
+          title
+          created_at
+          user {
+            name
+          }
+        }
+      }

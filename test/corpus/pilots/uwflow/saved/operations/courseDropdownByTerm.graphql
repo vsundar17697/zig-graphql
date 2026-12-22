@@ -1,0 +1,10 @@
+# frontend/src/graphql/queries/course/SwapCourse.tsx
+query courseDropdownByTerm($termId: Int!) {
+    course(
+      where: { sections: { term_id: { _eq: $termId } } }
+      order_by: { code: asc }
+    ) {
+      code
+      name
+    }
+  }

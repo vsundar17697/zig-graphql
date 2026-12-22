@@ -1,0 +1,12 @@
+{
+ "version": 1,
+ "roles": [{"name": "seller", "select": [
+  {"collection": "order_line", "columns": ["order_id", "label", "id"]},
+  {"collection": "orders", "relationships": ["lines"], "columns": ["sku", "id", "quantity"], "predicate": {},
+   "insert_columns": ["quantity", "sku", "id"], "insert_predicate": {"quantity": {"_gt": 0}},
+   "update_columns": ["quantity"], "update_predicate": {"quantity": {"_gt": 0}}}
+ ]}],
+ "relationships": [{"source": "orders", "name": "lines", "kind": "array", "target": "order_line",
+                    "columns": [{"source": "id", "target": "order_id"}]}],
+ "tables": ["orders", "order_line"]
+}

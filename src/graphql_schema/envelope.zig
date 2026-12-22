@@ -80,34 +80,112 @@ fn errorObject(allocator: std.mem.Allocator, message: []const u8, path_head: ?[]
     return .{ .object = obj };
 }
 
-fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
+/// The rows one returning selection read back, shaped as that selection.
+pub fn returnedRows(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, collection: []const u8, selections: []const ast.Field, row_set: std.json.Value) Error!std.json.Value {
+    return reshapeRowSet(allocator, schema_model, collection, selections, row_set, true);
+}
+
+/// A primary-key mutation returns the selected object, or null for a miss.
+pub fn projectMutationRow(allocator: std.mem.Allocator, field: ast.Field, result: std.json.Value, collection: []const u8) Error!std.json.Value {
+    const returning = result.object.get("returning") orelse return .null;
+    const rows = returning.array.items;
+    if (rows.len == 0) return .null;
+    return inSelectionOrder(allocator, field.selection_set, rows[0], collection);
+}
+
+/// `row` with its keys in the order selected, and `__typename` filled in.
+pub fn inSelectionOrder(allocator: std.mem.Allocator, selections: []const ast.Field, row: std.json.Value, type_name: []const u8) Error!std.json.Value {
+    var ordered: std.json.ObjectMap = .empty;
+    for (selections) |selection| {
+        const key = selection.responseKey();
+        if (std.mem.eql(u8, selection.name, "__typename")) {
+            try ordered.put(allocator, key, .{ .string = type_name });
+        } else if (row.object.get(key)) |value| try ordered.put(allocator, key, value);
+    }
+    return .{ .object = ordered };
+}
+
+pub fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
+    if (schema_model.functionRoot(field.name)) |found| {
+        const collection = found.function.collection;
+        if (found.aggregate) return reshapeAggregate(allocator, schema_model, collection, field, row_set);
+        return reshapeRowSet(allocator, schema_model, collection, field.selection_set, row_set, found.function.returns_set);
+    }
     if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
-        const aggregates = row_set.object.get("aggregates") orelse return .{ .object = .empty };
-        return reshapeAggregates(allocator, aggregates.object);
+        const collection = field.name[0 .. field.name.len - aggregate_suffix.len];
+        return reshapeAggregate(allocator, schema_model, collection, field, row_set);
+    }
+    if (schema.primaryKeyCollection(schema_model, field.name)) |name| {
+        return reshapeRowSet(allocator, schema_model, name, field.selection_set, row_set, false);
     }
     return reshapeRowSet(allocator, schema_model, field.name, field.selection_set, row_set, true);
 }
 
-/// Splits each flat `"<function>.<column>"` aggregate key (see
-/// `graphql_parser/to_ir.zig`'s `lowerAggregateField`) back into its nested
-/// GraphQL shape: `count` stays top-level; `max.AlbumId`/`min.AlbumId`/...
-/// group under `max`/`min`/... as `{AlbumId: value}`.
-fn reshapeAggregates(allocator: std.mem.Allocator, aggregates: std.json.ObjectMap) Error!std.json.Value {
+fn reshapeAggregate(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, collection: []const u8, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {
+    const aggregates = if (row_set.object.get("aggregates")) |value| value.object else std.json.ObjectMap.empty;
+    const rows = if (row_set.object.get("rows")) |value| value.array.items else &.{};
     var out: std.json.ObjectMap = .empty;
-    var it = aggregates.iterator();
-    while (it.next()) |entry| {
-        const key = entry.key_ptr.*;
-        if (std.mem.indexOfScalar(u8, key, '.')) |dot| {
-            const function_name = key[0..dot];
-            const column_key = key[dot + 1 ..];
-            const gop = try out.getOrPut(allocator, function_name);
-            if (!gop.found_existing) gop.value_ptr.* = .{ .object = .empty };
-            try gop.value_ptr.object.put(allocator, column_key, entry.value_ptr.*);
+    for (field.selection_set, 0..) |selection, i| {
+        const key = selection.responseKey();
+        if (std.mem.eql(u8, selection.name, "nodes")) {
+            var nodes = try std.json.Array.initCapacity(allocator, rows.len);
+            const keys = try allocator.alloc([]const u8, selection.selection_set.len);
+            for (keys, 0..) |*stored_key, j| stored_key.* = try graphql_parser.aggregateNodeKey(allocator, i, j);
+            for (rows) |row| {
+                var node: std.json.Value = .{ .object = .empty };
+                for (selection.selection_set, keys) |child, stored_key| {
+                    if (std.mem.eql(u8, child.name, "__typename")) continue;
+                    if (row.object.get(stored_key)) |value| try node.object.put(allocator, child.responseKey(), value);
+                }
+                try reshapeRow(allocator, schema_model, collection, selection.selection_set, &node);
+                nodes.appendAssumeCapacity(node);
+            }
+            try out.put(allocator, key, .{ .array = nodes });
+        } else if (std.mem.eql(u8, selection.name, "aggregate")) {
+            const prefix = try std.fmt.allocPrint(allocator, "{s}.", .{key});
+            const type_name = try std.fmt.allocPrint(allocator, "{s}_aggregate_fields", .{collection});
+            var summary: std.json.ObjectMap = .empty;
+            for (selection.selection_set) |metric| {
+                try reshapeAggregateSelection(allocator, &summary, aggregates, metric, prefix, type_name, collection);
+            }
+            try out.put(allocator, key, .{ .object = summary });
         } else {
-            try out.put(allocator, key, entry.value_ptr.*);
+            const wrapper = try std.fmt.allocPrint(allocator, "{s}_aggregate", .{collection});
+            try reshapeAggregateSelection(allocator, &out, aggregates, selection, "", wrapper, collection);
         }
     }
     return .{ .object = out };
+}
+
+fn reshapeAggregateSelection(
+    allocator: std.mem.Allocator,
+    out: *std.json.ObjectMap,
+    aggregates: std.json.ObjectMap,
+    field: ast.Field,
+    prefix: []const u8,
+    type_name: []const u8,
+    collection: []const u8,
+) Error!void {
+    const response_key = field.responseKey();
+    if (std.mem.eql(u8, field.name, "__typename")) {
+        try out.put(allocator, response_key, .{ .string = type_name });
+    } else if (!field.hasSelection()) {
+        const key = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, response_key });
+        if (aggregates.get(key)) |value| try out.put(allocator, response_key, value);
+    } else {
+        var columns: std.json.ObjectMap = .empty;
+        for (field.selection_set) |column| {
+            const column_key = column.responseKey();
+            if (std.mem.eql(u8, column.name, "__typename")) {
+                const function_type = try std.fmt.allocPrint(allocator, "{s}_{s}_fields", .{ collection, field.name });
+                try columns.put(allocator, column_key, .{ .string = function_type });
+            } else {
+                const key = try std.fmt.allocPrint(allocator, "{s}{s}.{s}", .{ prefix, response_key, column_key });
+                if (aggregates.get(key)) |value| try columns.put(allocator, column_key, value);
+            }
+        }
+        try out.put(allocator, response_key, .{ .object = columns });
+    }
 }
 
 /// Reshapes one NDC RowSet (`{"rows": [...]}`) into the GraphQL value a
@@ -147,20 +225,31 @@ fn reshapeRow(
     selection_set: []const ast.Field,
     row: *std.json.Value,
 ) Error!void {
+    // Rebuilt so that keys answer in the order they were selected.
+    var ordered: std.json.ObjectMap = .empty;
     for (selection_set) |field| {
+        const key = field.responseKey();
         if (std.mem.eql(u8, field.name, "__typename")) {
-            try row.object.put(allocator, field.responseKey(), .{ .string = collection });
+            try ordered.put(allocator, key, .{ .string = collection });
             continue;
         }
-        if (field.selection_set.len == 0) continue; // plain column, nothing to reshape
-
-        const collection_relationships = schema_model.relationships.get(collection) orelse continue;
-        const rel = collection_relationships.get(field.name) orelse continue;
-        const nested_value = row.object.get(field.responseKey()) orelse continue;
-
-        const reshaped = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, nested_value, rel.relationship_type == .array);
-        try row.object.put(allocator, field.responseKey(), reshaped);
+        var value = row.object.get(key) orelse continue;
+        if (field.hasSelection()) {
+            const computed = if (schema_model.collections.get(collection)) |found| found.computedField(field.name) else null;
+            if (computed) |entry| {
+                value = try reshapeRowSet(allocator, schema_model, entry.rows.?, field.selection_set, value, true);
+            } else if (schema_model.relationships.get(collection)) |relationships| {
+                if (relationships.get(field.name)) |rel| {
+                    value = try reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
+                } else if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
+                    if (relationships.get(field.name[0 .. field.name.len - aggregate_suffix.len])) |rel|
+                        value = try reshapeAggregate(allocator, schema_model, rel.target_collection, field, value);
+                }
+            }
+        }
+        try ordered.put(allocator, key, value);
     }
+    row.* = .{ .object = ordered };
 }
 
 fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {

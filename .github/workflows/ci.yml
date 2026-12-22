@@ -21,7 +21,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install libpq (Linux)
         if: runner.os == 'Linux'
@@ -31,11 +31,19 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install libpq
 
+      - name: Check toolchain and formatting
+        run: |
+          test "$(zig version)" = "$(cat .zig-version)"
+          zig fmt --check build.zig src test
+
       - name: Build
         run: zig build
 
       - name: Unit tests
         run: zig build test
+
+      - name: Optimized unit tests with safety checks
+        run: zig build test -Doptimize=safe
 
   smoke-fuzz:
     name: smoke fuzz (bounded coverage-guided run)
@@ -45,18 +53,12 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install libpq
         run: sudo apt-get update && sudo apt-get install -y libpq-dev
 
-      # A bounded run of the coverage-guided fuzz targets (GraphQL parser,
-      # NDC request decoders). 200K iterations keeps this to roughly a
-      # minute of fuzzing; the sustained long runs stay local per
-      # roadmap-v1.md milestone 5. -Dfuzz forces the LLVM backend: the
-      # self-hosted x86_64 backend miscompiles fuzz coverage instrumentation
-      # ("corrupted coverage file: pcs_len was zero" -- codeberg
-      # ziglang/zig#30655; see build.zig).
+      # Run both decoder targets with LLVM coverage instrumentation.
       - name: Smoke fuzz
         run: zig build test --fuzz=200K -Dfuzz
 
@@ -85,7 +87,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install libpq and psql
         run: sudo apt-get update && sudo apt-get install -y libpq-dev postgresql-client
@@ -97,6 +99,145 @@ jobs:
 
       - name: Integration tests
         run: zig build test-integration
+
+      - name: External C and Zig consumers
+        run: ./scripts/embedding-test.sh
+      - name: Example application
+        run: ./scripts/app-test.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Schema snapshot migration workflow and GraphQL HTTP audit
+        run: |
+          export PGGQL_TEST_HTTP_AUDIT_PREFIX="$RUNNER_TEMP/graphql-http-audit"
+          npm install --prefix "$PGGQL_TEST_HTTP_AUDIT_PREFIX" --ignore-scripts --no-audit --no-fund graphql-http@1.22.4 graphql@16.15.0
+          zig build
+          python3 test/integration/snapshot_e2e.py
+
+  console:
+    name: console build + lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - run: npm ci --no-audit --no-fund
+
+      - run: npm test
+
+      - run: npm run build
+
+      - run: npm run lint
+
+  replay:
+    name: differential replay against Hasura v2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install libpq
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+
+      - run: zig build
+
+      # The console's sign-in code runs against the test's provider.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - run: python3 test/replay/replay.py
+
+      - run: python3 test/corpus/tenants.py
+
+      - name: Fetch the pilot sources at their pinned commits
+        run: |
+          pip install pyyaml
+          fetch() { mkdir -p "zig-out/pilots/$2" && git -C "zig-out/pilots/$2" init -q && git -C "zig-out/pilots/$2" fetch -q --depth 1 "https://github.com/$1.git" "$3" && git -C "zig-out/pilots/$2" checkout -q FETCH_HEAD; }
+          fetch hasura/learn-graphql learn-graphql da7eeb06af650ff47f525d8d68f1e1f17cf23298
+          fetch UWFlow/uwflow uwflow fa9f11d1ea3a1af49f2902e188dd76f3fbaee0ce
+      - run: python3 test/corpus/pilots.py --sources zig-out/pilots
+      - run: python3 test/corpus/todo_migration.py --sources zig-out/pilots
+      - run: python3 test/corpus/uwflow_migration.py --sources zig-out/pilots
+      - run: python3 test/corpus/uwflow_cutover.py --sources zig-out/pilots
+      - run: python3 test/corpus/inventory.py --sources zig-out/pilots
+      - uses: oven-sh/setup-bun@v2
+      # The pilot's own packages, as its lockfile names them, without their install scripts.
+      - run: cd zig-out/pilots/uwflow/frontend && bun install --frozen-lockfile --ignore-scripts
+      - run: python3 test/corpus/uwflow_client.py --sources zig-out/pilots
+
+      - run: python3 test/import/import_e2e.py
+
+      - run: python3 test/cli/cli_e2e.py
+      - run: python3 test/http/graphql_http_e2e.py
+      - run: python3 test/schema/schema_e2e.py
+      - run: python3 test/schema/schema_compare.py
+      - run: python3 test/query/query_compare.py
+      - run: python3 test/query/query_calls.py
+      - run: python3 test/mutation/mutation_compare.py
+      - run: python3 test/mutation/surface_compare.py
+      - run: python3 test/scalar/scalar_compare.py
+      - run: python3 test/types/opaque_compare.py
+      - run: python3 test/types/spatial_compare.py
+      - run: python3 test/function/function_compare.py
+      - run: python3 test/import/database_logic_e2e.py
+      - run: python3 test/http/auth_e2e.py
+      - run: python3 test/http/telemetry_e2e.py
+      - run: python3 test/http/pages_e2e.py
+      - run: python3 test/http/global_ids_e2e.py
+      - run: python3 test/http/connections_e2e.py
+      - run: python3 test/http/relay_migration_e2e.py
+      - run: python3 test/cli/cutover_e2e.py
+      - run: python3 test/mutation/validation_compare.py
+      - run: python3 test/mutation/action_compare.py
+      - run: python3 test/mutation/action_delivery_e2e.py
+      - run: python3 test/mutation/transform_compare.py
+      - run: python3 test/mutation/relation_compare.py
+      - run: python3 test/cli/openapi_actions_e2e.py
+      - run: python3 test/remote/remote_schema_e2e.py
+      - run: python3 test/remote/remote_compare.py
+      - run: python3 test/remote/join_compare.py
+      - run: python3 test/event/capture_compare.py
+      - run: python3 test/event/capture_e2e.py
+      - run: python3 test/event/delivery_compare.py
+      - run: python3 test/event/delivery_e2e.py
+      - run: python3 test/event/tenant_effects_e2e.py
+      - run: python3 test/event/exit_e2e.py
+      - run: python3 test/operations/limits_e2e.py
+      - run: python3 test/operations/monitoring_e2e.py
+      - run: python3 test/operations/alerts_e2e.py
+      - run: python3 test/operations/cache_e2e.py
+      - run: python3 test/operations/replica_e2e.py
+      - run: python3 test/operations/operators_e2e.py
+      - run: python3 test/operations/directory_e2e.py
+      - run: python3 test/operations/control_e2e.py
+      - run: python3 test/operations/sync_e2e.py
+      - run: python3 test/operations/release_e2e.py
+      - run: python3 test/federation/federation_compare.py
+      - run: python3 test/cli/openapi_e2e.py
+      - run: python3 test/permission/permission_compare.py
+      - run: python3 test/permission/controls_e2e.py
+      - run: python3 test/cli/isolation_e2e.py
+      - run: python3 test/cli/tenant_isolation_e2e.py
+      - run: python3 test/cli/recovery_e2e.py
+      - run: python3 test/cli/sql_e2e.py
+      - run: python3 test/cli/migrations_e2e.py
+      - run: python3 test/cli/standard_e2e.py
+
+      - run: python3 test/cli/scaffold_e2e.py
+
+      - run: python3 test/cli/dev_e2e.py
 
   # Milestone 6 TLS exit tests, per docs/roadmap-v1.md: the whole integration
   # suite against (a) a TLS-required Postgres negotiating TLS 1.3 and (b) the
@@ -120,7 +261,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.16.0
+          version: 0.17.1
 
       - name: Install libpq and psql
         run: sudo apt-get update && sudo apt-get install -y libpq-dev postgresql-client
@@ -171,4 +312,7 @@ jobs:
           PGGQL_TEST_SSLMODE: verify-full
           PGGQL_TEST_SSLROOTCERT: ${{ github.workspace }}/test/tls/generated/ca.crt
           PGGQL_TEST_EXPECT_TLS_VERSION: ${{ matrix.expect }}
-        run: zig build test-integration
+        run: |
+          zig build test-integration
+          zig build
+          python3 test/integration/snapshot_e2e.py

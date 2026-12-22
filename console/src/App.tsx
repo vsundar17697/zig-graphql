@@ -1,13 +1,34 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Toaster } from "@/components/ui/sonner"
 import { AppShell } from "@/components/layout/AppShell"
-import { ConnectionProvider } from "@/features/connection/connection-context"
+import { AccessPage } from "@/features/access/AccessPage"
+import { ConnectionProvider, useConnection } from "@/features/connection/connection-context"
+import { DataBrowserPage } from "@/features/data-browser/DataBrowserPage"
 import { QueryRunnerPage } from "@/features/query-runner/QueryRunnerPage"
+import { RoutesPage } from "@/features/routes/RoutesPage"
+import { SqlPage } from "@/features/sql/SqlPage"
 
-function PagePlaceholder({ title }: { title: string }) {
+/** Pages hold results; a new endpoint or identity starts them empty. */
+function Pages() {
+  const { connectionKey } = useConnection()
   return (
-    <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-      {title} — coming up next
-    </div>
+    <>
+      <TabsContent key={`graphiql-${connectionKey}`} value="graphiql" className="h-full min-h-0">
+        <QueryRunnerPage />
+      </TabsContent>
+      <TabsContent key={`data-${connectionKey}`} value="data" className="h-full min-h-0">
+        <DataBrowserPage />
+      </TabsContent>
+      <TabsContent key={`sql-${connectionKey}`} value="sql" className="h-full min-h-0">
+        <SqlPage />
+      </TabsContent>
+      <TabsContent key={`access-${connectionKey}`} value="access" className="h-full min-h-0">
+        <AccessPage />
+      </TabsContent>
+      <TabsContent key={`routes-${connectionKey}`} value="routes" className="h-full min-h-0">
+        <RoutesPage />
+      </TabsContent>
+    </>
   )
 }
 
@@ -20,17 +41,16 @@ export default function App() {
             <TabsList>
               <TabsTrigger value="graphiql">GraphiQL</TabsTrigger>
               <TabsTrigger value="data">Data</TabsTrigger>
+              <TabsTrigger value="sql">SQL</TabsTrigger>
+              <TabsTrigger value="access">Access</TabsTrigger>
+              <TabsTrigger value="routes">Routes</TabsTrigger>
             </TabsList>
           }
         >
-          <TabsContent value="graphiql" className="h-full">
-            <QueryRunnerPage />
-          </TabsContent>
-          <TabsContent value="data" className="h-full">
-            <PagePlaceholder title="Data browser" />
-          </TabsContent>
+          <Pages />
         </AppShell>
       </Tabs>
+      <Toaster position="bottom-right" />
     </ConnectionProvider>
   )
 }

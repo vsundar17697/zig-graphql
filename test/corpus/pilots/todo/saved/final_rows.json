@@ -1,0 +1,52 @@
+{
+ "public.todos": [
+  {
+   "created_at": "<timestamp>",
+   "id": 4,
+   "is_completed": false,
+   "is_public": false,
+   "title": "bob: private note",
+   "user_id": "user-bob"
+  },
+  {
+   "created_at": "<timestamp>",
+   "id": 5,
+   "is_completed": false,
+   "is_public": true,
+   "title": "bob: public note",
+   "user_id": "user-bob"
+  },
+  {
+   "created_at": "<timestamp>",
+   "id": 6,
+   "is_completed": true,
+   "is_public": false,
+   "title": "bob: done and private",
+   "user_id": "user-bob"
+  },
+  {
+   "created_at": "<timestamp>",
+   "id": 7,
+   "is_completed": false,
+   "is_public": false,
+   "title": "alice: write report",
+   "user_id": "user-alice"
+  }
+ ],
+ "public.users": [
+  {
+   "created_at": "<timestamp>",
+   "id": "user-alice",
+   "last_seen": "<timestamp>",
+   "name": "Alice Example",
+   "password": null
+  },
+  {
+   "created_at": "<timestamp>",
+   "id": "user-bob",
+   "last_seen": "<timestamp>",
+   "name": "Bob Example",
+   "password": null
+  }
+ ]
+}

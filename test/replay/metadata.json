@@ -1,0 +1,41 @@
+{
+ "version": 1,
+ "tables": [
+  "artist",
+  "album"
+ ],
+ "relationships": [],
+ "roles": [
+  {
+   "name": "artist",
+   "select": [
+    {
+     "collection": "artist",
+     "columns": [
+      "artist_id",
+      "name"
+     ],
+     "owner": {
+      "column": "artist_id",
+      "claim": "x-hasura-artist-id"
+     }
+    },
+    {
+     "collection": "album",
+     "columns": [
+      "album_id",
+      "title",
+      "artist_id"
+     ],
+     "owner": {
+      "column": "artist_id",
+      "claim": "x-hasura-artist-id"
+     },
+     "relationships": [
+      "artist"
+     ]
+    }
+   ]
+  }
+ ]
+}

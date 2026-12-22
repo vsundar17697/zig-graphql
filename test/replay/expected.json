@@ -1,0 +1,4459 @@
+{
+ "cases": {
+  "admin object fields": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": {
+       "fields": [
+        {
+         "args": [],
+         "name": "album_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "title",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "artist": {
+       "fields": [
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "name",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "data": {
+      "album": {
+       "fields": [
+        {
+         "args": [],
+         "name": "album_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "title",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "artist": {
+       "fields": [
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "name",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [
+          {
+           "name": "distinct_on",
+           "type": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "ENUM",
+              "name": "album_select_column",
+              "ofType": null
+             }
+            }
+           }
+          },
+          {
+           "name": "limit",
+           "type": {
+            "kind": "SCALAR",
+            "name": "Int",
+            "ofType": null
+           }
+          },
+          {
+           "name": "offset",
+           "type": {
+            "kind": "SCALAR",
+            "name": "Int",
+            "ofType": null
+           }
+          },
+          {
+           "name": "order_by",
+           "type": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_order_by",
+              "ofType": null
+             }
+            }
+           }
+          },
+          {
+           "name": "where",
+           "type": {
+            "kind": "INPUT_OBJECT",
+            "name": "album_bool_exp",
+            "ofType": null
+           }
+          }
+         ],
+         "name": "album_by_artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "NON_NULL",
+            "name": null,
+            "ofType": {
+             "kind": "OBJECT",
+             "name": "album"
+            }
+           }
+          }
+         }
+        },
+        {
+         "args": [
+          {
+           "name": "distinct_on",
+           "type": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "ENUM",
+              "name": "album_select_column",
+              "ofType": null
+             }
+            }
+           }
+          },
+          {
+           "name": "limit",
+           "type": {
+            "kind": "SCALAR",
+            "name": "Int",
+            "ofType": null
+           }
+          },
+          {
+           "name": "offset",
+           "type": {
+            "kind": "SCALAR",
+            "name": "Int",
+            "ofType": null
+           }
+          },
+          {
+           "name": "order_by",
+           "type": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_order_by",
+              "ofType": null
+             }
+            }
+           }
+          },
+          {
+           "name": "where",
+           "type": {
+            "kind": "INPUT_OBJECT",
+            "name": "album_bool_exp",
+            "ofType": null
+           }
+          }
+         ],
+         "name": "album_by_artist_id_aggregate",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "OBJECT",
+           "name": "album_aggregate",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "admin schema roots": {
+   "hasura": {
+    "body": {
+     "data": {
+      "__schema": {
+       "mutationType": {
+        "fields": [
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "pk_columns",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_pk_columns_input",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_album",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "pk_columns",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_pk_columns_input",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_artist",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "album_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "artist_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "object",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_insert_input",
+              "ofType": null
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_album_one",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "object",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_insert_input",
+              "ofType": null
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_artist_one",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "objects",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "album_insert_input"
+               }
+              }
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_album",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "objects",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "artist_insert_input"
+               }
+              }
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_artist",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "updates",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "album_updates"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "name": "update_album_many",
+          "type": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "album_mutation_response",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "updates",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "artist_updates"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "name": "update_artist_many",
+          "type": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "artist_mutation_response",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_album",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_artist",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist_mutation_response",
+           "ofType": null
+          }
+         }
+        ]
+       },
+       "queryType": {
+        "fields": [
+         {
+          "args": [
+           {
+            "name": "album_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "artist_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "album_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "album_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "album",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "album"
+             }
+            }
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "album_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "album_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "album_aggregate",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "album_aggregate",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "artist_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "artist_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "artist",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "artist"
+             }
+            }
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "artist_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "artist_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "artist_aggregate",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "artist_aggregate",
+            "ofType": null
+           }
+          }
+         }
+        ]
+       },
+       "subscriptionType": {
+        "name": "subscription_root"
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "data": {
+      "__schema": {
+       "mutationType": {
+        "fields": [
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "pk_columns",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_pk_columns_input",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_album",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "pk_columns",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_pk_columns_input",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "_inc",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_inc_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "_set",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_set_input",
+             "ofType": null
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "update_artist",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "album_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "artist_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "object",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_insert_input",
+              "ofType": null
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_album_one",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "object",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_insert_input",
+              "ofType": null
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_artist_one",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "objects",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "album_insert_input"
+               }
+              }
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_album",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "objects",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "artist_insert_input"
+               }
+              }
+             }
+            }
+           },
+           {
+            "name": "on_conflict",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_on_conflict",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "insert_artist",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "updates",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "album_updates"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "name": "update_album_many",
+          "type": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "album_mutation_response",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "updates",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "LIST",
+              "name": null,
+              "ofType": {
+               "kind": "NON_NULL",
+               "name": null,
+               "ofType": {
+                "kind": "INPUT_OBJECT",
+                "name": "artist_updates"
+               }
+              }
+             }
+            }
+           }
+          ],
+          "name": "update_artist_many",
+          "type": {
+           "kind": "LIST",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "artist_mutation_response",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "album_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_album",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album_mutation_response",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "where",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "INPUT_OBJECT",
+              "name": "artist_bool_exp",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "delete_artist",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist_mutation_response",
+           "ofType": null
+          }
+         }
+        ]
+       },
+       "queryType": {
+        "fields": [
+         {
+          "args": [
+           {
+            "name": "album_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "artist_id",
+            "type": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "SCALAR",
+              "name": "Int",
+              "ofType": null
+             }
+            }
+           }
+          ],
+          "name": "artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "album_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "album_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "album",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "album"
+             }
+            }
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "album_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "album_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "album_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "album_aggregate",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "album_aggregate",
+            "ofType": null
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "artist_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "artist_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "artist",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "artist"
+             }
+            }
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "ENUM",
+               "name": "artist_select_column",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "limit",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "offset",
+            "type": {
+             "kind": "SCALAR",
+             "name": "Int",
+             "ofType": null
+            }
+           },
+           {
+            "name": "order_by",
+            "type": {
+             "kind": "LIST",
+             "name": null,
+             "ofType": {
+              "kind": "NON_NULL",
+              "name": null,
+              "ofType": {
+               "kind": "INPUT_OBJECT",
+               "name": "artist_order_by",
+               "ofType": null
+              }
+             }
+            }
+           },
+           {
+            "name": "where",
+            "type": {
+             "kind": "INPUT_OBJECT",
+             "name": "artist_bool_exp",
+             "ofType": null
+            }
+           }
+          ],
+          "name": "artist_aggregate",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "OBJECT",
+            "name": "artist_aggregate",
+            "ofType": null
+           }
+          }
+         }
+        ]
+       },
+       "subscriptionType": null
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "aggregate shorthand": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_aggregate.selectionSet.count"
+       },
+       "message": "field 'count' not found in type: 'album_aggregate'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: UnknownOutputField"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "alias conflict": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
+       },
+       "message": "selection of both 'title' and 'album_id' specify the same response name, 'x'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: ConflictingFields"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "alias named like internal SQL": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "disp": 1,
+        "ret": "For Those About To Rock We Salute You",
+        "t": "For Those About To Rock We Salute You"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "disp": 1,
+        "ret": "For Those About To Rock We Salute You",
+        "t": "For Those About To Rock We Salute You"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "aliases of one column": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "t": "For Those About To Rock We Salute You",
+       "t2": "For Those About To Rock We Salute You",
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "t": "For Those About To Rock We Salute You",
+       "t2": "For Those About To Rock We Salute You",
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "ambiguous operation": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$"
+       },
+       "message": "exactly one operation has to be present in the document when operationName is not specified"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: AmbiguousOperation"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "by pk missing row": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": null
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": null
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "default variable": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "Let There Be Rock"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "Let There Be Rock"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "duplicate fragment": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "parse-failed",
+        "path": "$"
+       },
+       "message": "multiple definitions for fragment \"A\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: DuplicateFragment"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "duplicate key": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "constraint-violation",
+        "path": "$.selectionSet.insert_artist_one.args.object"
+       },
+       "message": "Uniqueness violation. duplicate key value violates unique constraint \"artist_pkey\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "constraint-violation"
+       },
+       "message": "mutation failed: ServerError"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "duplicate key error": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "constraint-violation",
+        "path": "$.selectionSet.insert_artist_one.args.object"
+       },
+       "message": "Uniqueness violation. duplicate key value violates unique constraint \"artist_pkey\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "constraint-violation"
+       },
+       "message": "mutation failed: ServerError"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "duplicate operation name": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$"
+       },
+       "message": "exactly one operation has to be present in the document when operationName is not specified"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: DuplicateOperation"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "empty selection": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.query"
+       },
+       "message": "not a valid graphql query"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "parse-failed"
+       },
+       "message": "invalid GraphQL syntax: UnexpectedToken"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "extra variable": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$"
+       },
+       "message": "unexpected variables in variableValues: other"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "fragment cycle": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet.A.selectionSet.B.selectionSet"
+       },
+       "message": "the fragment definition(s) A and B form a cycle"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: FragmentCycle"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "fragment on another type": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: InvalidFragmentType"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "insert generated id": {
+   "hasura": {
+    "body": {
+     "data": {
+      "insert_artist_one": {
+       "artist_id": 3,
+       "name": "Aerosmith"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "insert_artist_one": {
+       "artist_id": 3,
+       "name": "Aerosmith"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "insert then read": {
+   "hasura": {
+    "body": {
+     "data": {
+      "artist": [
+       {
+        "artist_id": 1,
+        "name": "AC/DC"
+       },
+       {
+        "artist_id": 2,
+        "name": "Accept"
+       },
+       {
+        "artist_id": 3,
+        "name": "Aerosmith"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "artist": [
+       {
+        "artist_id": 1,
+        "name": "AC/DC"
+       },
+       {
+        "artist_id": 2,
+        "name": "Accept"
+       },
+       {
+        "artist_id": 3,
+        "name": "Aerosmith"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "invalid field": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album.selectionSet.missing"
+       },
+       "message": "field 'missing' not found in type: 'album'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: UnknownOutputField"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "leaf with selection": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet.title"
+       },
+       "message": "unexpected subselection set for non-object field"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: UnknownOutputField"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "missing argument": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.args.album_id"
+       },
+       "message": "missing required field 'album_id'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: InvalidFieldArgument"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "missing required variable": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$"
+       },
+       "message": "expecting a value for non-nullable variable: \"id\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: InvalidVariableValue"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "negative limit": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album.args.limit"
+       },
+       "message": "expected a non-negative 32-bit integer for type 'Int', but found an integer"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "request rejected: InvalidArgumentType"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "null optional variable": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1
+       },
+       {
+        "album_id": 2
+       },
+       {
+        "album_id": 3
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1
+       },
+       {
+        "album_id": 2
+       },
+       {
+        "album_id": 3
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "null required variable": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$"
+       },
+       "message": "null value found for non-nullable type: \"Int!\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: InvalidVariableValue"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "object without selection": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet.artist.selectionSet"
+       },
+       "message": "missing selection set for 'artist'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: MissingSelection"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "omitted filter variable": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album.args.where.title._eq"
+       },
+       "message": "unexpected null value for type 'String'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: UnsetFilterVariable"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "omitted optional variable": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1
+       },
+       {
+        "album_id": 2
+       },
+       {
+        "album_id": 3
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1
+       },
+       {
+        "album_id": 2
+       },
+       {
+        "album_id": 3
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "ordered": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1,
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "album_id": 2,
+        "title": "Let There Be Rock"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1,
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "album_id": 2,
+        "title": "Let There Be Rock"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "relationship": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "artist": {
+        "name": "AC/DC"
+       },
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "artist": {
+        "name": "AC/DC"
+       },
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "repeated directive": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
+       },
+       "message": "the following directives are used more than once: ['skip']"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL syntax: DuplicateDirective"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role cannot see a column it was not granted": {
+   "hasura": {
+    "body": {
+     "data": {
+      "__type": {
+       "name": "query_root"
+      },
+      "album_by_pk": null
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "__type": {
+       "name": "query_root"
+      },
+      "album_by_pk": null
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role foreign pk": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": null
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": null
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role hidden aggregate": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_aggregate"
+       },
+       "message": "field 'album_aggregate' not found in type: 'query_root'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: UnknownOutputField"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role missing claim": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "not-found",
+        "path": "$"
+       },
+       "message": "missing session variable: \"x-hasura-artist-id\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "access-denied"
+       },
+       "message": "request rejected: MissingSessionClaim"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role object fields": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": {
+       "fields": [
+        {
+         "args": [],
+         "name": "album_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "title",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "artist": {
+       "fields": [
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "name",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "data": {
+      "album": {
+       "fields": [
+        {
+         "args": [],
+         "name": "album_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "artist",
+         "type": {
+          "kind": "OBJECT",
+          "name": "artist",
+          "ofType": null
+         }
+        },
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "title",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "artist": {
+       "fields": [
+        {
+         "args": [],
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "args": [],
+         "name": "name",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role object types": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": {
+       "fields": [
+        {
+         "name": "album_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "artist",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "title",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "artist": {
+       "fields": [
+        {
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "name",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "columns": {
+       "enumValues": [
+        {
+         "name": "album_id"
+        },
+        {
+         "name": "artist_id"
+        },
+        {
+         "name": "title"
+        }
+       ]
+      },
+      "order": {
+       "inputFields": [
+        {
+         "name": "album_id"
+        },
+        {
+         "name": "artist"
+        },
+        {
+         "name": "artist_id"
+        },
+        {
+         "name": "title"
+        }
+       ]
+      },
+      "where": {
+       "inputFields": [
+        {
+         "name": "_and"
+        },
+        {
+         "name": "_not"
+        },
+        {
+         "name": "_or"
+        },
+        {
+         "name": "album_id"
+        },
+        {
+         "name": "artist"
+        },
+        {
+         "name": "artist_id"
+        },
+        {
+         "name": "title"
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "data": {
+      "album": {
+       "fields": [
+        {
+         "name": "album_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "artist",
+         "type": {
+          "kind": "OBJECT",
+          "name": "artist",
+          "ofType": null
+         }
+        },
+        {
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "title",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "artist": {
+       "fields": [
+        {
+         "name": "artist_id",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "Int",
+           "ofType": null
+          }
+         }
+        },
+        {
+         "name": "name",
+         "type": {
+          "kind": "NON_NULL",
+          "name": null,
+          "ofType": {
+           "kind": "SCALAR",
+           "name": "String",
+           "ofType": null
+          }
+         }
+        }
+       ]
+      },
+      "columns": {
+       "enumValues": [
+        {
+         "name": "album_id"
+        },
+        {
+         "name": "artist_id"
+        },
+        {
+         "name": "title"
+        }
+       ]
+      },
+      "order": {
+       "inputFields": [
+        {
+         "name": "album_id"
+        },
+        {
+         "name": "artist"
+        },
+        {
+         "name": "artist_id"
+        },
+        {
+         "name": "title"
+        }
+       ]
+      },
+      "where": {
+       "inputFields": [
+        {
+         "name": "_and"
+        },
+        {
+         "name": "_not"
+        },
+        {
+         "name": "_or"
+        },
+        {
+         "name": "album_id"
+        },
+        {
+         "name": "artist"
+        },
+        {
+         "name": "artist_id"
+        },
+        {
+         "name": "title"
+        }
+       ]
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role relationship": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "artist": {
+         "name": "AC/DC"
+        },
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "artist": {
+         "name": "AC/DC"
+        },
+        "title": "Let There Be Rock"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "artist": {
+         "name": "AC/DC"
+        },
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "artist": {
+         "name": "AC/DC"
+        },
+        "title": "Let There Be Rock"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role rows filtered": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1,
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "album_id": 2,
+        "title": "Let There Be Rock"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1,
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "album_id": 2,
+        "title": "Let There Be Rock"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "role schema roots": {
+   "hasura": {
+    "body": {
+     "data": {
+      "__schema": {
+       "mutationType": null,
+       "queryType": {
+        "fields": [
+         {
+          "args": [
+           {
+            "name": "album_id"
+           }
+          ],
+          "name": "album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "artist_id"
+           }
+          ],
+          "name": "artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on"
+           },
+           {
+            "name": "limit"
+           },
+           {
+            "name": "offset"
+           },
+           {
+            "name": "order_by"
+           },
+           {
+            "name": "where"
+           }
+          ],
+          "name": "album",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "album"
+             }
+            }
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on"
+           },
+           {
+            "name": "limit"
+           },
+           {
+            "name": "offset"
+           },
+           {
+            "name": "order_by"
+           },
+           {
+            "name": "where"
+           }
+          ],
+          "name": "artist",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "artist"
+             }
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "__schema": {
+       "mutationType": null,
+       "queryType": {
+        "fields": [
+         {
+          "args": [
+           {
+            "name": "album_id"
+           }
+          ],
+          "name": "album_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "album",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "artist_id"
+           }
+          ],
+          "name": "artist_by_pk",
+          "type": {
+           "kind": "OBJECT",
+           "name": "artist",
+           "ofType": null
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on"
+           },
+           {
+            "name": "limit"
+           },
+           {
+            "name": "offset"
+           },
+           {
+            "name": "order_by"
+           },
+           {
+            "name": "where"
+           }
+          ],
+          "name": "album",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "album"
+             }
+            }
+           }
+          }
+         },
+         {
+          "args": [
+           {
+            "name": "distinct_on"
+           },
+           {
+            "name": "limit"
+           },
+           {
+            "name": "offset"
+           },
+           {
+            "name": "order_by"
+           },
+           {
+            "name": "where"
+           }
+          ],
+          "name": "artist",
+          "type": {
+           "kind": "NON_NULL",
+           "name": null,
+           "ofType": {
+            "kind": "LIST",
+            "name": null,
+            "ofType": {
+             "kind": "NON_NULL",
+             "name": null,
+             "ofType": {
+              "kind": "OBJECT",
+              "name": "artist"
+             }
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "root alias argument conflict": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet"
+       },
+       "message": "inconsistent arguments between multiple selections of field 'album_by_pk'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: ConflictingFields"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "skip and include": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "album_id": 1
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "album_id": 1
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "skipped root": {
+   "hasura": {
+    "body": {
+     "data": {}
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {}
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "string for Int": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: InvalidVariableValue"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "summary": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_aggregate": {
+       "aggregate": {
+        "count": 3,
+        "max": {
+         "album_id": 3
+        }
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_aggregate": {
+       "aggregate": {
+        "count": 3,
+        "max": {
+         "album_id": 3
+        }
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "syntax error": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.query"
+       },
+       "message": "not a valid graphql query"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "parse-failed"
+       },
+       "message": "invalid GraphQL syntax: UnexpectedToken"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "typename at every level": {
+   "hasura": {
+    "body": {
+     "data": {
+      "__typename": "query_root",
+      "album_aggregate": {
+       "__typename": "album_aggregate",
+       "aggregate": {
+        "__typename": "album_aggregate_fields",
+        "count": 3
+       },
+       "nodes": [
+        {
+         "__typename": "album"
+        },
+        {
+         "__typename": "album"
+        },
+        {
+         "__typename": "album"
+        }
+       ]
+      },
+      "album_by_pk": {
+       "__typename": "album",
+       "artist": {
+        "__typename": "artist"
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "__typename": "query_root",
+      "album_aggregate": {
+       "__typename": "album_aggregate",
+       "aggregate": {
+        "__typename": "album_aggregate_fields",
+        "count": 3
+       },
+       "nodes": [
+        {
+         "__typename": "album"
+        },
+        {
+         "__typename": "album"
+        },
+        {
+         "__typename": "album"
+        }
+       ]
+      },
+      "album_by_pk": {
+       "__typename": "album",
+       "artist": {
+        "__typename": "artist"
+       }
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "undeclared variable": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$"
+       },
+       "message": "unbound variable \"id\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: UndefinedVariable"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "unknown argument": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk"
+       },
+       "message": "'album_by_pk' has no argument named 'z'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: InvalidFieldArgument"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "unknown directive": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
+       },
+       "message": "directive 'nope' is not defined in the schema"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL syntax: UnknownDirective"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "unknown fragment": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
+       },
+       "message": "reference to undefined fragment \"Z\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: UnknownFragment"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "unknown role": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album"
+       },
+       "message": "field 'album' not found in type: 'query_root'"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "message": "requested role is unavailable"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 403
+   }
+  },
+  "unordered": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1,
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "album_id": 2,
+        "title": "Let There Be Rock"
+       },
+       {
+        "album_id": 3,
+        "title": "Balls to the Wall"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album": [
+       {
+        "album_id": 1,
+        "title": "For Those About To Rock We Salute You"
+       },
+       {
+        "album_id": 2,
+        "title": "Let There Be Rock"
+       },
+       {
+        "album_id": 3,
+        "title": "Balls to the Wall"
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "unused fragment": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "unused fragment with unknown field": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "update many": {
+   "hasura": {
+    "body": {
+     "data": {
+      "update_artist_many": [
+       {
+        "affected_rows": 1
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "update_artist_many": [
+       {
+        "affected_rows": 1
+       }
+      ]
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "variable coercion failure": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "data-exception",
+        "path": "$"
+       },
+       "message": "invalid input syntax for type integer: \"x\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: InvalidVariableValue"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "variable coercion failure, graphql-response media": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "data-exception",
+        "path": "$"
+       },
+       "message": "invalid input syntax for type integer: \"x\""
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "failed to resolve operation: InvalidVariableValue"
+      }
+     ]
+    },
+    "media": "application/graphql-response+json",
+    "status": 400
+   }
+  },
+  "variables": {
+   "hasura": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "Let There Be Rock"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": true,
+   "zig": {
+    "body": {
+     "data": {
+      "album_by_pk": {
+       "title": "Let There Be Rock"
+      }
+     }
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  },
+  "wrong variable type": {
+   "hasura": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.args.album_id"
+       },
+       "message": "variable 'id' is declared as 'String!', but used where 'Int!' is expected"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   },
+   "match": false,
+   "zig": {
+    "body": {
+     "errors": [
+      {
+       "extensions": {
+        "code": "validation-failed"
+       },
+       "message": "invalid GraphQL selection: InvalidVariablePosition"
+      }
+     ]
+    },
+    "media": "application/json",
+    "status": 200
+   }
+  }
+ },
+ "inputs": {
+  "flags": {
+   "HASURA_GRAPHQL_ENABLE_TELEMETRY": "false"
+  },
+  "hasura": "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168",
+  "postgres": "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",
+  "sha256": {
+   "cases.json": "8f1d6d55fcbbf263d00ac2e24756b0c74b8e374773dc4ad5ece242cd360085d1",
+   "metadata.json": "7bf3eab88481bcc9568803092068e90e700c06ef55d30c703bf9a3281db29ea7",
+   "seed.sql": "fb50943ea3dec2888f24a6062cc09be44dcad69f0fe66e6fea947926f0377c5f"
+  }
+ }
+}

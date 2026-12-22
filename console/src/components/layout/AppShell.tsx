@@ -9,7 +9,7 @@ import { EndpointBar } from "@/features/connection/EndpointBar"
 export function AppShell({ nav, children }: { nav: ReactNode; children: ReactNode }) {
   return (
     <div className="flex h-screen flex-col bg-background text-foreground">
-      <header className="flex items-center justify-between border-b px-4 py-2">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
         <div className="flex items-center gap-6">
           <h1 className="text-sm font-semibold tracking-tight">
             pg-gql <span className="font-normal text-muted-foreground">console</span>

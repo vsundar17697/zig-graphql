@@ -1,0 +1,196 @@
+{
+ "todo": {
+  "features": {
+   "actions": 0,
+   "allow_list": 0,
+   "cron_triggers": 0,
+   "inherited_roles": 0,
+   "query_collections": 0,
+   "remote_schemas": 0,
+   "rest_endpoints": 0
+  },
+  "files": {
+   "tutorials/frontend/nextjs/app-final/lib/apolloClient.js": {
+    "class": "client",
+    "cutover": "Change the fixed address. Its WebSocket link and two subscriptions have no equivalent: subscriptions are out of scope, so those screens need another refresh or are dropped.",
+    "marks": [
+     "graphql-url",
+     "socket"
+    ]
+   },
+   "tutorials/frontend/nextjs/app-final/package.json": {
+    "class": "client",
+    "cutover": "Drop subscriptions-transport-ws with the WebSocket link.",
+    "marks": [
+     "socket"
+    ]
+   },
+   "tutorials/frontend/nextjs/hasura/config.yaml": {
+    "class": "operator",
+    "cutover": "Replaced by the converted project and `pg-gql` commands.",
+    "marks": [
+     "graphql-url",
+     "engine-api"
+    ]
+   }
+  },
+  "roles": [
+   "admin",
+   "user"
+  ],
+  "unknown": [
+   "No access log or traffic capture: requests built at run time or sent by hand are not seen.",
+   "Only the nextjs tutorial is the pilot; the repository's other tutorial applications use the same backend and were not inventoried."
+  ]
+ },
+ "uwflow": {
+  "features": {
+   "actions": 0,
+   "allow_list": 0,
+   "cron_triggers": 0,
+   "inherited_roles": 0,
+   "query_collections": 0,
+   "remote_schemas": 0,
+   "rest_endpoints": 0
+  },
+  "files": {
+   ".env.sample": {
+    "class": "configuration",
+    "cutover": "Replace the engine's admin secret and JWT settings with PG_GQL_*.",
+    "marks": [
+     "admin-secret",
+     "token"
+    ]
+   },
+   "Makefile": {
+    "class": "operator",
+    "cutover": "Engine CLI targets give way to `pg-gql` and the migration runner.",
+    "marks": [
+     "admin-secret",
+     "engine-tooling"
+    ]
+   },
+   "docker-compose.yml": {
+    "class": "configuration",
+    "cutover": "Replace the engine service.",
+    "marks": [
+     "admin-secret",
+     "token",
+     "engine-tooling"
+    ]
+   },
+   "flow/api/serde/jwt.go": {
+    "class": "token-issuer",
+    "cutover": "Must add iss, aud and sub; tokens signed before the cutover are refused.",
+    "marks": [
+     "token"
+    ]
+   },
+   "flow/common/env/env.go": {
+    "class": "token-issuer",
+    "cutover": "Reads the signing key shared with the server; add the issuer and audience beside it.",
+    "marks": [
+     "token"
+    ]
+   },
+   "flow/go.mod": {
+    "class": "database-writer",
+    "cutover": "The Go service and its importers write PostgreSQL directly, not through the API: they keep running, and the cutover's one-writer rule must say so.",
+    "marks": [
+     "database-driver"
+    ]
+   },
+   "frontend/.env.sample": {
+    "class": "client-address",
+    "cutover": "Point at the new address.",
+    "marks": [
+     "graphql-url"
+    ]
+   },
+   "frontend/codegen.js": {
+    "class": "operator",
+    "cutover": "Generates types from the engine's schema with the admin secret; point it at a role schema from `pg-gql describe` or the new endpoint with a user token.",
+    "marks": [
+     "graphql-url",
+     "admin-secret"
+    ]
+   },
+   "frontend/scripts/generate-sitemap.js": {
+    "class": "client",
+    "cutover": "Anonymous, fixed address https://uwflow.com/graphql. Its request is in the scenario.",
+    "marks": [
+     "graphql-url"
+    ]
+   },
+   "frontend/src/constants/Api.tsx": {
+    "class": "client-address",
+    "cutover": "Address from REACT_APP_GRAPHQL_ENDPOINT, else REACT_APP_BACKEND_PATH + /graphql.",
+    "marks": [
+     "graphql-url",
+     "url-from-environment"
+    ]
+   },
+   "frontend/src/graphql/apollo.js": {
+    "class": "client",
+    "cutover": "The browser application; its documents are the pilot corpus. Rating aggregates arrive as strings: convert them where results are read. Unconverted, src/pages/explorePage/SearchResults.tsx sorts the rating columns in the opposite direction.",
+    "marks": [
+     "graphql-url"
+    ]
+   },
+   "frontend/vercel.json": {
+    "class": "proxy",
+    "cutover": "Rewrites /graphql, /prod/graphql and /staging/graphql to deployed engines, one on another domain: each needs its own cutover.",
+    "marks": [
+     "graphql-url"
+    ]
+   },
+   "nginx/config/site.conf": {
+    "class": "proxy",
+    "cutover": "Rewrites /graphql to the engine's /v1/graphql; this is where traffic moves.",
+    "marks": [
+     "graphql-url"
+    ]
+   },
+   "regtest/const.js": {
+    "class": "client",
+    "cutover": "Load test against https://$DOMAIN/graphql. Its requests are in the scenario.",
+    "marks": [
+     "graphql-url",
+     "url-from-environment"
+    ]
+   },
+   "script/hasura-prod-tunnel.sh": {
+    "class": "operator",
+    "cutover": "Opens the engine console on production with the admin secret; no equivalent for data edits under tenants.",
+    "marks": [
+     "admin-secret"
+    ]
+   },
+   "script/test-frontend-container.py": {
+    "class": "proxy",
+    "cutover": "Checks the proxy rewrite against a stub; update the upstream path if it changes.",
+    "marks": [
+     "graphql-url"
+    ]
+   },
+   "staging/terraform.tfvars.example": {
+    "class": "configuration",
+    "cutover": "Replace the engine's secrets.",
+    "marks": [
+     "admin-secret",
+     "token"
+    ]
+   }
+  },
+  "roles": [
+   "admin",
+   "anonymous",
+   "user"
+  ],
+  "unknown": [
+   "No access log or traffic capture: requests built at run time or sent by hand are not seen.",
+   "Mobile apps, third-party scripts and anyone using the public anonymous endpoint are not in this repository.",
+   "Deployed settings (addresses, secrets, proxy) may differ from the files here."
+  ]
+ }
+}

@@ -1,5 +1,19 @@
 const std = @import("std");
 
+/// The feature source an application owns. Each is also listed in
+/// src/cli/scaffold.zig and published by build.zig.zon.
+const starter_files = [_][]const u8{
+    "build.zig",
+    "build.zig.zon",
+    "dev/seed.sql",
+    "gitignore",
+    "migrations/0001_reservations.sql",
+    "project/metadata.json",
+    "src/main.zig",
+    "src/features/reservations/module.zig",
+    "src/features/reservations/rules.zig",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -39,10 +53,16 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    const bindings = b.addTranslateC(.{
+        .root_source_file = b.path("src/pg_wire/libpq.h"),
+        .target = target,
+        .optimize = optimize,
+    });
     if (libpq) |paths| {
-        pg_wire.addIncludePath(.{ .cwd_relative = paths.include });
+        bindings.addIncludePath(.{ .cwd_relative = paths.include });
         pg_wire.addLibraryPath(.{ .cwd_relative = paths.lib });
     }
+    pg_wire.addImport("libpq", bindings.createModule());
     pg_wire.linkSystemLibrary("pq", .{});
 
     const graphql_parser = b.addModule("graphql_parser", .{
@@ -88,6 +108,34 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const engine = b.addModule("engine", .{
+        .root_source_file = b.path("src/engine/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ndc_ir", .module = ndc_ir },
+            .{ .name = "schema", .module = schema },
+            .{ .name = "sql_gen", .module = sql_gen },
+            .{ .name = "executor", .module = executor },
+            .{ .name = "pg_wire", .module = pg_wire },
+            .{ .name = "graphql_parser", .module = graphql_parser },
+            .{ .name = "graphql_schema", .module = graphql_schema },
+        },
+    });
+
+    const importer = b.addModule("importer", .{
+        .root_source_file = b.path("src/importer/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "ndc_ir", .module = ndc_ir },
+            .{ .name = "schema", .module = schema },
+            .{ .name = "engine", .module = engine },
+            .{ .name = "graphql_parser", .module = graphql_parser },
+            .{ .name = "graphql_schema", .module = graphql_schema },
+        },
+    });
+
     // --- Public library: the package other Zig code depends on directly ---
 
     const pg_gql = b.addModule("pg_gql", .{
@@ -103,8 +151,31 @@ pub fn build(b: *std.Build) void {
             .{ .name = "query_builder", .module = query_builder },
             .{ .name = "executor", .module = executor },
             .{ .name = "graphql_schema", .module = graphql_schema },
+            .{ .name = "engine", .module = engine },
+            .{ .name = "importer", .module = importer },
         },
     });
+
+    // What `version` reports, from the one place it is written.
+    const release_info = b.addOptions();
+    release_info.addOption([]const u8, "version", @import("build.zig.zon").version);
+    pg_gql.addOptions("release_info", release_info);
+
+    // --- Project CLI ---
+
+    const cli = b.createModule(.{
+        .root_source_file = b.path("src/cli/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},
+    });
+    // `pg-gql new` copies the example application.
+    for (starter_files) |file| {
+        cli.addAnonymousImport(b.fmt("starter/{s}", .{file}), .{
+            .root_source_file = b.path(b.fmt("examples/reservations/{s}", .{file})),
+        });
+    }
+    b.installArtifact(b.addExecutable(.{ .name = "pg-gql", .root_module = cli }));
 
     // --- C ABI shared library ---
 
@@ -119,6 +190,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "graphql_parser", .module = graphql_parser },
             .{ .name = "query_builder", .module = query_builder },
             .{ .name = "executor", .module = executor },
+            .{ .name = "graphql_schema", .module = graphql_schema },
+            .{ .name = "engine", .module = engine },
         },
     });
 
@@ -128,11 +201,12 @@ pub fn build(b: *std.Build) void {
         .root_module = c_abi_mod,
     });
     b.installArtifact(c_abi_lib);
+    b.installFile("src/c_abi/pg_gql.h", "include/pg_gql.h");
 
     // --- HTTP server binary ---
 
-    const http_server_mod = b.createModule(.{
-        .root_source_file = b.path("src/http_server/main.zig"),
+    const http_server_mod = b.addModule("pg_gql_server", .{
+        .root_source_file = b.path("src/http_server/server.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -144,7 +218,12 @@ pub fn build(b: *std.Build) void {
 
     const server_exe = b.addExecutable(.{
         .name = "pg-gql-server",
-        .root_module = http_server_mod,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/http_server/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "pg_gql_server", .module = http_server_mod }},
+        }),
     });
     b.installArtifact(server_exe);
 
@@ -152,37 +231,34 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run pure unit tests (no DB required)");
     const unit_test_modules = [_]*std.Build.Module{
-        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, pg_gql, c_abi_mod, http_server_mod,
+        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, engine, importer, pg_gql, c_abi_mod, http_server_mod,
     };
-    // Vendored test runner: identical to the compiler's default except for a
-    // one-line fix that unbreaks `zig build test --fuzz` on Zig 0.16.0 (see
-    // build_support/test_runner.zig for the details and removal condition).
-    const test_runner: std.Build.Step.Compile.TestRunner = .{
-        .path = b.path("build_support/test_runner.zig"),
-        .mode = .server,
-    };
-
-    // Pass -Dfuzz alongside `--fuzz`: the self-hosted x86_64 backend (the
-    // Debug-mode default on x86_64) miscompiles fuzz coverage instrumentation
-    // (ziglang/zig#30655 on codeberg; upstream is moving fuzz builds to LLVM
-    // by default), which surfaces as "corrupted coverage file: pcs_len was
-    // zero" after the run. build.zig cannot see whether --fuzz was passed, so
-    // this has to be an explicit option. Drop once upstream forces LLVM for
-    // fuzz builds.
-    const fuzz_llvm = b.option(
-        bool,
-        "fuzz",
-        "Build test binaries with the LLVM backend (required for --fuzz on x86_64)",
-    ) orelse false;
+    // Pin the LLVM backend for coverage instrumentation across CI targets.
+    const fuzz_llvm = b.option(bool, "fuzz", "Use LLVM for coverage-guided fuzzing") orelse false;
 
     for (unit_test_modules) |mod| {
         const t = b.addTest(.{
             .root_module = mod,
-            .test_runner = test_runner,
             .use_llvm = if (fuzz_llvm) true else null,
         });
         test_step.dependOn(&b.addRunArtifact(t).step);
     }
+
+    // --- Simulator: the real pool and transaction code against a fake database
+    //     and clock, from recorded seeds. Part of `zig build test`. ---
+
+    const sim_options = b.addOptions();
+    sim_options.addOption(?u64, "seed", b.option(u64, "sim-seed", "Replay one simulator seed and print its trace"));
+    const sim_mod = b.createModule(.{
+        .root_source_file = b.path("test/sim/pool_transaction.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "pg_gql", .module = pg_gql }},
+    });
+    sim_mod.addOptions("sim_options", sim_options);
+    const sim_test = b.addRunArtifact(b.addTest(.{ .root_module = sim_mod }));
+    test_step.dependOn(&sim_test.step);
+    b.step("sim", "Run the deterministic simulator (-Dsim-seed=N replays one)").dependOn(&sim_test.step);
 
     // --- Integration tests: require `docker compose up -d --wait` first. Separate step
     //     so the default `test` step never touches Docker or the network. ---
@@ -193,8 +269,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "pg_gql", .module = pg_gql },
+            .{ .name = "c_abi", .module = c_abi_mod },
+            .{ .name = "pg_gql_server", .module = http_server_mod },
         },
     });
+    // The HTTP replay fixtures, so embedded callers are held to the same results.
+    inline for (.{ "metadata.json", "expected.json" }) |name|
+        integration_mod.addAnonymousImport("replay_" ++ name, .{ .root_source_file = b.path("test/replay/" ++ name) });
 
     const integration_test_step = b.step(
         "test-integration",

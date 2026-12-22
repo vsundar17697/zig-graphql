@@ -1,27 +1,66 @@
 const std = @import("std");
 
-/// Milestone 1's comparison operator subset (see docs/roadmap.md).
-pub const BinaryOperator = enum { eq, neq, gt, gte, lt, lte, in };
+pub const BinaryOperator = enum {
+    eq,
+    neq,
+    gt,
+    gte,
+    lt,
+    lte,
+    in,
+    nin,
+    like,
+    nlike,
+    ilike,
+    nilike,
+    regex,
+    nregex,
+    iregex,
+    niregex,
+    similar,
+    nsimilar,
+    contains,
+    contained_in,
+    has_key,
+    has_keys_any,
+    has_keys_all,
+    jsonb_path_exists,
+    jsonb_path_match,
+    ancestor,
+    ancestor_any,
+    descendant,
+    descendant_any,
+    matches,
+    matches_any,
+    matches_fulltext,
+    st_contains,
+    st_crosses,
+    st_equals,
+    st_intersects,
+    st_overlaps,
+    st_touches,
+    st_within,
+    st_d_within,
+    st_3d_d_within,
+    st_3d_intersects,
+
+    /// v2's operators on `geometry`, and on `geography`, which has two.
+    pub const geometry_operators = [_]BinaryOperator{ .st_contains, .st_crosses, .st_equals, .st_intersects, .st_overlaps, .st_touches, .st_within, .st_d_within, .st_3d_d_within, .st_3d_intersects };
+    pub const geography_operators = [_]BinaryOperator{ .st_intersects, .st_d_within };
+    pub const spatial_operators = geometry_operators;
+
+    pub const ltree_operators = [_]BinaryOperator{ .ancestor, .ancestor_any, .descendant, .descendant_any, .matches, .matches_any, .matches_fulltext };
+
+    pub const jsonb_operators = [_]BinaryOperator{ .contains, .contained_in, .has_key, .has_keys_any, .has_keys_all, .jsonb_path_exists, .jsonb_path_match };
+
+    pub const text_patterns = [_]BinaryOperator{ .like, .nlike, .ilike, .nilike, .regex, .nregex, .iregex, .niregex, .similar, .nsimilar };
+};
 pub const UnaryOperator = enum { is_null };
 
-/// Shared `_eq`/`_gt`/etc name mapping, used by every producer that lowers
-/// GraphQL-style or NDC-wire-style operator names into BinaryOperator
-/// (graphql_parser/to_ir.zig and http_server/ndc_request.zig) so the mapping
-/// exists in exactly one place.
+/// Both GraphQL and the NDC wire format use underscore-prefixed operator names.
 pub fn binaryOperatorFromName(name: []const u8) ?BinaryOperator {
-    const table = .{
-        .{ "_eq", BinaryOperator.eq },
-        .{ "_neq", BinaryOperator.neq },
-        .{ "_gt", BinaryOperator.gt },
-        .{ "_gte", BinaryOperator.gte },
-        .{ "_lt", BinaryOperator.lt },
-        .{ "_lte", BinaryOperator.lte },
-        .{ "_in", BinaryOperator.in },
-    };
-    inline for (table) |entry| {
-        if (std.mem.eql(u8, name, entry[0])) return entry[1];
-    }
-    return null;
+    if (name.len < 2 or name[0] != '_') return null;
+    return std.meta.stringToEnum(BinaryOperator, name[1..]);
 }
 
 test "binaryOperatorFromName maps known names and rejects unknown ones" {
@@ -34,6 +73,10 @@ test "binaryOperatorFromName maps known names and rejects unknown ones" {
 /// `path` is always empty in milestone 1 (no cross-relationship comparisons yet).
 pub const ComparisonTarget = struct {
     name: []const u8,
+    /// Compare a `jsonb` column as its text, as v2's `_cast`.
+    as_text: bool = false,
+    /// Compare a `geometry` as a `geography`, or the reverse, as v2's `_cast`.
+    cast_to: []const u8 = "",
     path: []const []const u8 = &.{},
 };
 
@@ -76,6 +119,21 @@ pub const ExistsExpression = struct {
     predicate: ?*Expression,
 };
 
+/// A comparison with an aggregate over the rows a relationship reaches.
+pub const AggregateExists = struct {
+    relationship: []const u8,
+    function: enum { count, bool_and, bool_or },
+    /// Empty counts rows.
+    columns: []const []const u8 = &.{},
+    distinct: bool = false,
+    /// Which related rows are aggregated.
+    filter: ?*Expression = null,
+    /// Compares the result, which it names `aggregate_value`.
+    condition: *Expression,
+};
+
+pub const aggregate_value = "pg_gql_value";
+
 /// Recursive boolean expression tree (predicate / filter). `and_`/`or_`/`not_`
 /// own their child expressions (and the `and_`/`or_` slice itself); `exists`
 /// owns its boxed predicate the same way `not_` owns its child; leaf nodes
@@ -88,6 +146,7 @@ pub const Expression = union(enum) {
     binary_op: BinaryComparison,
     unary_op: UnaryComparison,
     exists: ExistsExpression,
+    aggregate: AggregateExists,
 
     pub fn deinit(self: *Expression, allocator: std.mem.Allocator) void {
         switch (self.*) {
@@ -104,6 +163,14 @@ pub const Expression = union(enum) {
                     child.deinit(allocator);
                     allocator.destroy(child);
                 }
+            },
+            .aggregate => |*a| {
+                if (a.filter) |child| {
+                    child.deinit(allocator);
+                    allocator.destroy(child);
+                }
+                a.condition.deinit(allocator);
+                allocator.destroy(a.condition);
             },
             .binary_op, .unary_op => {},
         }

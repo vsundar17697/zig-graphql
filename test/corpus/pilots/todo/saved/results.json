@@ -1,0 +1,318 @@
+{
+ "after-all": {
+  "body": {
+   "data": {
+    "todos": [
+     {
+      "created_at": "<timestamp>",
+      "id": 7,
+      "is_completed": false,
+      "title": "alice: write report"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "anonymous": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "validation-failed",
+      "path": "$.selectionSet.todos"
+     },
+     "message": "field 'todos' not found in type: 'query_root'"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "clear-completed": {
+  "body": {
+   "data": {
+    "delete_todos": {
+     "affected_rows": 2
+    }
+   }
+  },
+  "status": 200
+ },
+ "expired-identity": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "invalid-jwt",
+      "path": "$"
+     },
+     "message": "Could not verify JWT: JWTExpired"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "hidden-password": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "validation-failed",
+      "path": "$.selectionSet.users.selectionSet.password"
+     },
+     "message": "field 'password' not found in type: 'users'"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "insert-own": {
+  "body": {
+   "after": [
+    {
+     "id": 7,
+     "title": "alice: write report",
+     "user_id": "user-alice"
+    }
+   ],
+   "response": {
+    "data": {
+     "insert_todos": {
+      "affected_rows": 1,
+      "returning": [
+       {
+        "created_at": "<timestamp>",
+        "id": 7,
+        "is_completed": false,
+        "title": "alice: write report"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "status": 200
+ },
+ "insert-spoofed-owner": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "validation-failed",
+      "path": "$.selectionSet.insert_todos.args.objects[0].user_id"
+     },
+     "message": "field 'user_id' not found in type: 'todos_insert_input'"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "last-seen": {
+  "body": {
+   "after": [
+    {
+     "id": "user-alice",
+     "last_seen": "2026-01-03T00:00:00+00:00"
+    },
+    {
+     "id": "user-bob",
+     "last_seen": "2026-01-01T00:00:00+00:00"
+    }
+   ],
+   "response": {
+    "data": {
+     "update_users": {
+      "affected_rows": 1
+     }
+    }
+   }
+  },
+  "status": 200
+ },
+ "password-as-admin": {
+  "body": {
+   "data": {
+    "users": [
+     {
+      "id": "user-alice",
+      "password": "fixture-only-alice"
+     },
+     {
+      "id": "user-bob",
+      "password": "fixture-only-bob"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "private-list-alice": {
+  "body": {
+   "data": {
+    "todos": [
+     {
+      "created_at": "<timestamp>",
+      "id": 2,
+      "is_completed": true,
+      "title": "alice: file taxes"
+     },
+     {
+      "created_at": "<timestamp>",
+      "id": 1,
+      "is_completed": false,
+      "title": "alice: buy milk"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "private-list-bob": {
+  "body": {
+   "data": {
+    "todos": [
+     {
+      "created_at": "<timestamp>",
+      "id": 6,
+      "is_completed": true,
+      "title": "bob: done and private"
+     },
+     {
+      "created_at": "<timestamp>",
+      "id": 4,
+      "is_completed": false,
+      "title": "bob: private note"
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "public-new": {
+  "body": {
+   "data": {
+    "todos": [
+     {
+      "created_at": "<timestamp>",
+      "id": 5,
+      "title": "bob: public note",
+      "user": {
+       "name": "Bob Example"
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "public-page-1": {
+  "body": {
+   "data": {
+    "todos": [
+     {
+      "created_at": "<timestamp>",
+      "id": 5,
+      "title": "bob: public note",
+      "user": {
+       "name": "Bob Example"
+      }
+     },
+     {
+      "created_at": "<timestamp>",
+      "id": 3,
+      "title": "alice: water the plants",
+      "user": {
+       "name": "Alice Example"
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "public-page-2": {
+  "body": {
+   "data": {
+    "todos": [
+     {
+      "created_at": "<timestamp>",
+      "id": 3,
+      "title": "alice: water the plants",
+      "user": {
+       "name": "Alice Example"
+      }
+     }
+    ]
+   }
+  },
+  "status": 200
+ },
+ "remove-others": {
+  "body": {
+   "data": {
+    "delete_todos": {
+     "affected_rows": 0
+    }
+   }
+  },
+  "status": 200
+ },
+ "remove-own": {
+  "body": {
+   "data": {
+    "delete_todos": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "tampered-identity": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "invalid-jwt",
+      "path": "$"
+     },
+     "message": "Could not verify JWT: JWSError JWSInvalidSignature"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "toggle-others": {
+  "body": {
+   "data": {
+    "update_todos": {
+     "affected_rows": 0
+    }
+   }
+  },
+  "status": 200
+ },
+ "toggle-own": {
+  "body": {
+   "data": {
+    "update_todos": {
+     "affected_rows": 1
+    }
+   }
+  },
+  "status": 200
+ },
+ "wrong-role": {
+  "body": {
+   "errors": [
+    {
+     "extensions": {
+      "code": "access-denied",
+      "path": "$"
+     },
+     "message": "Your requested role is not in allowed roles"
+    }
+   ]
+  },
+  "status": 200
+ }
+}
