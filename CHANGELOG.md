@@ -22,3 +22,5 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - A request whose head and body come in separate packets, as many clients send
   them, no longer waits up to 20 ms before it is noticed.
 - Large results cost the server about a quarter of the CPU they did.
+- A release server's memory no longer creeps up under steady load: it uses libc's
+  allocator, and about a third less memory.

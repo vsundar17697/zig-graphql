@@ -119,5 +119,14 @@ baseline in 31 s; 200 slow clients with no failure; a 20 s database outage clean
 in 10 s; schema drift in 5 s; a restore with equal rows and answers. The soak
 lasted only 15 minutes: 89,948 requests, none failed, 43 MB from start to end.
 
+**Memory, found by a longer run the same day.** After the drills one server grew
+from 51 to 90 MB in 40 minutes at 100 req/s and was stopped; other runs of the
+same build stayed flat. The memory was free but not reused: Zig's
+`smp_allocator` keeps what a thread frees for the threads that share its slot,
+and threads change slots when they collide. A program of 16 threads that share
+nothing grew by half in a minute on it, and not at all on libc's `malloc`, which
+release builds now use. The same load, at 1,000 req/s, takes 30 MB with it
+against 50, at the same latency. Whether that ends it, the 24-hour run says.
+
 **Not yet shown:** a dedicated host, 24 hours of the current build, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.
