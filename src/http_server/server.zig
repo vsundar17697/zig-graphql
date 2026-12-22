@@ -458,6 +458,11 @@ pub const Server = struct {
         } else false;
         // Exporting a snapshot opens no listener, so it needs no caller identity.
         if (export_path.len == 0) try startup_policy.checkAuth(admin_secret != null, dev_mode, bind_host);
+        // The defaults are the development fixture's: a deployment that forgot
+        // one should be able to see which.
+        if (!dev_mode) for ([_][:0]const u8{ "PG_GQL_DB_HOST", "PG_GQL_DB_PORT", "PG_GQL_DB_USER", "PG_GQL_DB_NAME" }) |name| {
+            if (app.get(name) == null) std.log.warn("{s} is not set: using the development default", .{name});
+        };
         const cors_origins = app.getOr("PG_GQL_CORS_ORIGINS", "");
         try startup_policy.checkCorsOrigins(cors_origins);
 
