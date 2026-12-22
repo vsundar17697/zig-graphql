@@ -292,6 +292,8 @@ pub fn handle(
         };
     };
     defer result.deinit();
+    // Not held while a slow client reads.
+    lease.release(io);
 
     const value = result.value.object.get("operation_results").?.array.items[0];
     var headers = [_]std.http.Header{

@@ -25,7 +25,8 @@ def main():
         db = docker("run", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + password, POSTGRES)
         scope.callback(docker, "rm", "-f", "-v", db)
         wait(lambda: subprocess.run(["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]).returncode == 0, "PostgreSQL")
-        subprocess.run(["docker", "exec", db, "psql", "-q", "-U", "pggql", "-c", "CREATE TABLE item (id int PRIMARY KEY)"], check=True)
+        subprocess.run(["docker", "exec", db, "psql", "-q", "-U", "pggql", "-c", "CREATE TABLE item (id int PRIMARY KEY);"
+                        "CREATE TABLE page AS SELECT repeat('x', 1000000) AS body FROM generate_series(1, 20)"], check=True)
         database_port = port(db, 5432)
         bind("pggql", "127.0.0.1", database_port, "pggql", password)
 
@@ -208,6 +209,14 @@ def main():
             started = time.monotonic()
         assert time.monotonic() - started < 10 and lingering.recv(1) == b""
         lingering.close()
+        # A client that stops reading a large answer keeps no database connection.
+        with serve(PG_GQL_TRACKED_TABLES="item,page", PG_GQL_POOL_SIZE="1", PG_GQL_POOL_WAIT_MS="2000") as (listen, _):
+            with connect(listen) as slow, connect(listen) as other:
+                slow.sendall(request({"query": "{ page { body } }"}))
+                assert slow.recv(12) == b"HTTP/1.1 200"
+                other.sendall(request({"query": "{ item { id } }"}))
+                status, _, body = response(other)
+                assert status == 200 and json.loads(body) == {"data": {"item": []}}, (status, body)
     print("connections e2e passed")
 
 
