@@ -97,6 +97,39 @@ def main():
             assert status == 200 and json.loads(body) == {"data": {"item": []}}, (status, body)
             assert took < limit, f"a request waited {took:.1f}s behind quiet connections"
 
+        # Refused from the head alone while the body is still being sent: the
+        # client gets the status, not a reset, and holds no worker meanwhile.
+        with serve(PG_GQL_HTTP_WORKERS="1") as (address, management):
+            head = "POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            admin = f"x-hasura-admin-secret: {secret}\r\n"
+            for lines, expected in ((head + "Content-Length: 900000\r\n\r\n", 401),
+                                    (head + admin + "Content-Length: 900000000\r\n\r\n", 413),
+                                    (head + admin + "Content-Length: 5\r\nContent-Length: 6\r\n\r\n", 400)):
+                with connect(address) as connection:
+                    connection.sendall(lines.encode())
+                    for _ in range(8):
+                        time.sleep(0.05)
+                        connection.sendall(b"x" * 50000)
+                    status, answer, _ = response(connection)
+                    assert status == expected and b"connection: close" in answer.lower(), (expected, status, answer)
+                    assert connection.recv(1) == b"", "more after the answer"
+            # One that never stops is cut off, and what it sends is not a request.
+            with connect(address) as connection:
+                connection.sendall((head + "Content-Length: 900000\r\n\r\n").encode())
+                assert response(connection)[0] == 401
+                timed(address)
+                started = time.monotonic()
+                try:
+                    while time.monotonic() - started < 10:
+                        connection.sendall(request())
+                        time.sleep(0.05)
+                    raise AssertionError("an ended connection stayed open")
+                except OSError:
+                    pass
+                assert 1 < time.monotonic() - started < 5
+            # The request that asks is one.
+            wait(lambda: metrics(management)["pg_gql_http_connections_active"] == "1", "every connection closed")
+
         with serve(PG_GQL_HTTP_WORKERS="2", PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="8", PG_GQL_HTTP_READ_TIMEOUT_SECONDS="4") as (address, management):
             with contextlib.ExitStack() as clients:
                 # Idle after one request each: the common keep-alive client.

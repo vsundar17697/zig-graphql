@@ -15,3 +15,5 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `jsonb` would keep it. It failed the whole query before.
 - A client at the connection limit that connects again the moment its last
   connection ends is no longer turned away.
+- A request refused before its body was read (401, 411, 413 and others) no longer
+  resets a client that is still sending: it gets the answer.

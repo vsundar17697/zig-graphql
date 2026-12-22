@@ -12,6 +12,8 @@ pub const Conn = struct {
     served: u16 = 0,
     /// Of the read deadline, what the request took to arrive.
     spent_ms: i64 = 0,
+    /// Answered before its body was read, so the client may still be sending.
+    unread: bool = false,
 };
 
 pub const Queue = std.Io.Queue(Conn);
@@ -22,11 +24,14 @@ const peek_size = 16 * 1024;
 /// How often a half-arrived request is looked at again. Polling it would spin.
 const partial_ms = 20;
 const stop_check_ms = 200;
+/// How long the rest of an unread body is thrown away before closing. Closing
+/// on a client that is still sending resets it, and it may lose the answer.
+const linger_ms = 2000;
 
 const Parked = struct {
     conn: Conn,
-    state: enum { idle, partial, ready } = .idle,
-    /// When it was parked while idle, or its first byte came while partial.
+    state: enum { idle, partial, ready, ending } = .idle,
+    /// When it was parked while idle or ending, or its first byte came while partial.
     since_ms: i64,
     head_complete: bool = false,
 };
@@ -114,6 +119,24 @@ pub fn close(self: *Dispatcher, io: std.Io, conn: Conn) void {
     conn.stream.close(io);
 }
 
+/// Closes once the client has: the answer is whole, and what else it sends is
+/// discarded unread.
+pub fn finish(self: *Dispatcher, io: std.Io, conn: Conn) void {
+    if (!conn.unread or std.c.shutdown(conn.stream.socket.handle, std.c.SHUT.WR) != 0) return self.close(io, conn);
+    self.park(io, conn);
+}
+
+/// Throws away what has arrived. False when the client has closed.
+fn discard(conn: Conn, buffer: []u8) bool {
+    // Bounded, so one fast sender does not hold up the others.
+    for (0..16) |_| {
+        const count = std.c.recv(conn.stream.socket.handle, buffer.ptr, buffer.len, std.c.MSG.DONTWAIT);
+        if (count < 0) return std.posix.errno(count) == .AGAIN or std.posix.errno(count) == .INTR;
+        if (count == 0) return false;
+    }
+    return true;
+}
+
 /// Bytes waiting, without taking them: null when the peer has gone.
 fn peek(conn: Conn, buffer: []u8) ?[]u8 {
     const count = std.c.recv(conn.stream.socket.handle, buffer.ptr, buffer.len, std.c.MSG.PEEK | std.c.MSG.DONTWAIT);
@@ -198,7 +221,11 @@ fn takeIncoming(self: *Dispatcher, io: std.Io, now: i64) void {
     while (std.c.read(self.wake[0], &drained, drained.len) > 0) {}
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
-    for (self.incoming.items) |conn| self.parked.appendAssumeCapacity(.{ .conn = conn, .since_ms = now });
+    for (self.incoming.items) |conn| self.parked.appendAssumeCapacity(.{
+        .conn = conn,
+        .state = if (conn.unread) .ending else .idle,
+        .since_ms = now,
+    });
     self.incoming.clearRetainingCapacity();
 }
 
@@ -213,9 +240,10 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
         var wait_ms: i64 = stop_check_ms;
         var now = deadline.nowMs(io);
         for (self.parked.items) |entry| switch (entry.state) {
-            .idle => {
+            .idle, .ending => {
                 self.fds.appendAssumeCapacity(.{ .fd = entry.conn.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 });
-                wait_ms = @max(@min(wait_ms, entry.since_ms + self.idle_ms - now), 0);
+                const allowed = if (entry.state == .idle) self.idle_ms else linger_ms;
+                wait_ms = @max(@min(wait_ms, entry.since_ms + allowed - now), 0);
             },
             .partial, .ready => wait_ms = @min(wait_ms, partial_ms),
         };
@@ -233,6 +261,11 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
                     polled += 1;
                     if (news) break :blk self.examine(entry, &buffer, now);
                     break :blk now - entry.since_ms < self.idle_ms;
+                },
+                .ending => blk: {
+                    const news = self.fds.items[polled].revents != 0;
+                    polled += 1;
+                    break :blk now - entry.since_ms < linger_ms and (!news or discard(entry.conn, &buffer));
                 },
                 .partial => self.examine(entry, &buffer, now),
                 .ready => true,
@@ -254,7 +287,7 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
     self.takeIncoming(io, deadline.nowMs(io));
     // A stop ends an idle connection; one with bytes waiting is served.
     for (self.parked.items) |entry| {
-        const waiting = if (peek(entry.conn, &buffer)) |bytes| bytes.len != 0 else false;
+        const waiting = if (entry.state == .ending) false else if (peek(entry.conn, &buffer)) |bytes| bytes.len != 0 else false;
         if (!waiting) {
             self.close(io, entry.conn);
         } else if ((self.queue.put(io, &.{entry.conn}, 1) catch 0) == 0) {

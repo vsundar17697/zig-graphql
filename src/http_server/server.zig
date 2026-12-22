@@ -1633,7 +1633,7 @@ fn connectionWorker(self: *Server) void {
             if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
             break :failed false;
         };
-        if (keep) self.dispatcher.?.park(io, conn) else self.dispatcher.?.close(io, conn);
+        if (keep) self.dispatcher.?.park(io, conn) else self.dispatcher.?.finish(io, conn);
     }
 }
 
@@ -1702,11 +1702,13 @@ fn handleConnection(
             const status = refusal orelse return err;
             _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
             refuseHead(&stream_writer.interface, status);
+            conn.unread = true;
             return false;
         };
         if (!@import("head.zig").wellFormed(request.head_buffer)) {
             _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
             refuseHead(&stream_writer.interface, "400 Bad Request");
+            conn.unread = true;
             return false;
         }
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
@@ -1719,6 +1721,7 @@ fn handleConnection(
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
             try routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
+            conn.unread = true;
             return false;
         }
         serveRequest(self, io, &request, ctx) catch |err| {
@@ -1729,7 +1732,10 @@ fn handleConnection(
             return err;
         };
         if (DeadlineReader.timedOut(&stream_reader.interface)) _ = ctx.metrics.read_timeouts.fetchAdd(1, .monotonic);
-        if (!request.head.keep_alive or http_server.reader.state != .ready) return false;
+        if (!request.head.keep_alive or http_server.reader.state != .ready) {
+            conn.unread = routes.observed.unread;
+            return false;
+        }
         // Pipelined requests are already here; anything else is waited for elsewhere.
         if (stream_reader.interface.buffered().len == 0) return true;
     }
