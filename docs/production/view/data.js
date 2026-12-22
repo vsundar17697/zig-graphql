@@ -1554,7 +1554,7 @@ const project = {
   {
    "date": "2026-12-22",
    "kind": "Baseline",
-   "finding": "All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results: server CPU halved, still 3.2x v2 and p95 24% above, so that target is missed. Shared virtual machine.",
+   "finding": "All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results level with v2 in latency and CPU, after answers stopped going through a tree. A request in two packets no longer waits 20 ms.",
    "lesson": "Profile before rewriting: the time was in general-purpose JSON parsing",
    "link": "performance.md",
    "id": "G0.08"

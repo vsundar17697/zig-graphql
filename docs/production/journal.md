@@ -4,7 +4,7 @@
 
 | Type | Finding | Lesson | Link | Work |
 |---|---|---|---|---|
-| Baseline | All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results: server CPU halved, still 3.2x v2 and p95 24% above, so that target is missed. Shared virtual machine. | Profile before rewriting: the time was in general-purpose JSON parsing | performance.md | G0.08 |
+| Baseline | All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results level with v2 in latency and CPU, after answers stopped going through a tree. A request in two packets no longer waits 20 ms. | Profile before rewriting: the time was in general-purpose JSON parsing | performance.md | G0.08 |
 | Evidence | Release archives had used the builder's own CPU instructions. They now use the architecture's baseline. The image runs unprivileged on a read-only disk through a database outage and a clean stop. PostgreSQL 17 and 18 pass the integration suite and ten end-to-end suites in CI. | Run the package as the host will, not as the builder does | ../applications.md | G6.07 |
 
 ## 2026-12-13

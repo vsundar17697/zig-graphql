@@ -39,31 +39,36 @@ a dedicated host: the load generator shares it and the neighbours are unknown.
 
 | Workload, rate | Engine | p50 / p95 / p99 | Engine CPU ms | DB CPU ms | RSS MB |
 |---|---|---|---|---|---|
-| Point read, 200/s | v2 | 1.5 / 2.3 / 3.7 | 0.78 | 0.17 | 165 |
-| | pg-gql | 1.3 / 1.8 / 4.3 | 0.33 | 0.37 | 28 |
-| Hot tenant, 100/s | v2 | 2.4 / 3.6 / 4.9 | 1.27 | 0.43 | 163 |
-| | pg-gql | 1.7 / 2.5 / 5.5 | 0.49 | 0.54 | 28 |
-| Uneven join, 100/s | v2 | 2.8 / 3.9 / 5.2 | 1.55 | 0.58 | 162 |
-| | pg-gql | 2.0 / 2.9 / 4.9 | 0.55 | 0.85 | 28 |
-| Large JSON (815 KB), 5/s | v2 | 36 / 49 / 55 | 5.3 | 33.4 | 173 |
-| | pg-gql | 49 / 60 / 74 | 17.1 | 32.0 | 41 |
+| Point read, 200/s | v2 | 1.4 / 2.1 / 3.5 | 0.80 | 0.17 | 166 |
+| | pg-gql | 1.0 / 1.5 / 2.5 | 0.26 | 0.29 | 27 |
+| Hot tenant, 100/s | v2 | 2.0 / 2.9 / 4.2 | 1.06 | 0.36 | 166 |
+| | pg-gql | 1.3 / 1.8 / 2.6 | 0.33 | 0.41 | 27 |
+| Uneven join, 100/s | v2 | 2.3 / 3.7 / 5.0 | 1.27 | 0.49 | 166 |
+| | pg-gql | 1.7 / 2.6 / 4.2 | 0.39 | 0.72 | 27 |
+| Large JSON (815 KB), 5/s | v2 | 33 / 47 / 57 | 4.8 | 32.0 | 176 |
+| | pg-gql | 33 / 46 / 55 | 4.5 | 29.0 | 40 |
 
-Large results were profiled: two thirds of the server's work was parsing
-PostgreSQL's JSON and a sixth rebuilding rows already in order. A parser for
-ordinary documents and reshaping in place halved it: 31 ms of CPU for one such
-answer became 15, in runs that took turns. They still cost 3.2 times v2's CPU and
-p95 is 24% above it, so **the 10% target is not met for large results**. What is
-left is writing the tree out again and the memory it takes. The other
-three workloads meet the target. PostgreSQL still spends more on small reads
-than under v2, because statements are not prepared.
+**All four workloads meet the 10% target at p95.** Three runs of the large one,
+two of them before the last change below, gave pg-gql a p95 of 44, 46 and 46
+against 50, 50 and 47. Its p50 went from 5% behind v2 to 21% ahead of it, so
+read that one as level. Two things changed since the runs above:
+
+- PostgreSQL's JSON is turned into the answer in one pass, with no tree between
+  them (`src/graphql_schema/shape.zig`). One large answer costs 4.5 ms of CPU,
+  from 31 at first and 15 after a faster parser. An answer with an aggregate or
+  a remote join in it, a REST answer and a batch still go through the tree.
+- A request whose head and body arrive in separate packets was only looked at
+  again after up to 20 ms. That was about 1% of requests here, and put p99 on
+  small reads at 6 ms.
+
+PostgreSQL still spends more on small reads than under v2, because statements
+are not prepared.
 
 ## Findings
 
 - **Large results cost pg-gql 4.6 times v2's CPU** and put p95 37% above it,
-  outside the 10% target in [delivery](delivery.md). Cause, profiled since and
-  halved (above):
-  the executor parses PostgreSQL's JSON into a value tree and serializes it
-  again.
+  outside the 10% target in [delivery](delivery.md). Fixed since (above): the
+  executor parsed PostgreSQL's JSON into a value tree and serialized it again.
 - **pg-gql costs PostgreSQL about twice v2's CPU on small reads.** Likely cause:
   its queries are not prepared, so each one is planned.
 - **Fixed:** the server used the debug allocator in release builds. Switching
@@ -106,5 +111,13 @@ clients with no failure (5 s); a 20 s database outage clean in 10 s; schema
 drift in 5 s; a restore with equal rows and answers. The 14 December table
 above (3,417 req/s) was an earlier build under heavier host load.
 
-**Not yet shown:** a dedicated host, this rehearsal on Linux, and more
+**On Linux, 22 December,** the 4-CPU virtual machine above, release build
+`6f794d10011a`, pool of 10: 2,278 req/s sustained with the load generator on the
+same CPUs, 3,413 served at the limit (p99 0.63 s); a
+burst at 4,556 offered served at 3,284 with p99 17 s, every answer 200, back to
+baseline in 31 s; 200 slow clients with no failure; a 20 s database outage clean
+in 10 s; schema drift in 5 s; a restore with equal rows and answers. The soak
+lasted only 15 minutes: 89,948 requests, none failed, 43 MB from start to end.
+
+**Not yet shown:** a dedicated host, 24 hours of the current build, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.

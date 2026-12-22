@@ -19,3 +19,6 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   resets a client that is still sending: it gets the answer.
 - Connections to the management listener no longer count against the public
   connection limit.
+- A request whose head and body come in separate packets, as many clients send
+  them, no longer waits up to 20 ms before it is noticed.
+- Large results cost the server about a quarter of the CPU they did.
