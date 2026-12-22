@@ -95,7 +95,9 @@ test "every connection pins standard_conforming_strings and client_encoding" {
         const admin = try fixture.connect(allocator);
         defer admin.close();
         try admin.script("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pggql_hostile') THEN CREATE ROLE pggql_hostile LOGIN; END IF; END $$");
-        try admin.script("ALTER ROLE pggql_hostile SET standard_conforming_strings = off");
+        // A server that no longer lets this be off has nothing to pin.
+        admin.script("ALTER ROLE pggql_hostile SET standard_conforming_strings = off") catch |err|
+            if (err != error.ServerError) return err;
         try admin.script("ALTER ROLE pggql_hostile SET client_encoding = 'LATIN1'");
     }
     for ([_]?u32{ null, 5000 }) |timeout| {

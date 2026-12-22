@@ -50,6 +50,8 @@ curl -X POST http://127.0.0.1:8081/query -H 'Content-Type: application/json' -d 
 A real project runs `pg-gql setup` with its own declaration instead; see
 [Isolation](docs/applications.md#isolation).
 
+`pg-gql-server --help` lists every setting with its default.
+
 The server fails closed. It starts only with `PG_GQL_ADMIN_SECRET`, or with
 `PG_GQL_DEV_MODE=true` on a loopback listener. It listens on `127.0.0.1`
 unless `PG_GQL_LISTEN_HOST` says otherwise. The public listener serves
@@ -198,6 +200,12 @@ HTTP keep-alive reuses connections for up to
 responses close connections with unread request bodies. A client that pools
 connections should retire idle ones sooner than the server does, so that no
 request is sent on a connection the server is closing.
+
+A malformed request head is answered 400, or 431 when too large, and the
+connection closes. That includes heads another parser could frame differently,
+such as `Content-Length : 5` or a repeated length, so that a proxy and the
+server cannot disagree on where a request ends. `/metrics` counts them as
+`pg_gql_http_malformed_requests_total`.
 
 `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` (default 10) bounds socket writes
 once the server starts sending a response. An expired response write
