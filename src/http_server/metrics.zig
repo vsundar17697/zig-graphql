@@ -53,6 +53,8 @@ pub const Metrics = struct {
     active: Counter = .init(0),
     requests: Counter = .init(0),
     read_timeouts: Counter = .init(0),
+    /// Request heads refused before routing: malformed (400) or too large (431).
+    malformed: Counter = .init(0),
     write_timeouts: Counter = .init(0),
     telemetry_dropped: Counter = .init(0),
     telemetry_failures: Counter = .init(0),
@@ -134,6 +136,8 @@ pub const Metrics = struct {
             \\pg_gql_http_requests_total {d}
             \\# TYPE pg_gql_http_read_timeouts_total counter
             \\pg_gql_http_read_timeouts_total {d}
+            \\# TYPE pg_gql_http_malformed_requests_total counter
+            \\pg_gql_http_malformed_requests_total {d}
             \\# TYPE pg_gql_http_write_timeouts_total counter
             \\pg_gql_http_write_timeouts_total {d}
             \\# TYPE pg_gql_telemetry_events_dropped_total counter
@@ -155,6 +159,7 @@ pub const Metrics = struct {
             self.active.load(.monotonic),
             self.requests.load(.monotonic),
             self.read_timeouts.load(.monotonic),
+            self.malformed.load(.monotonic),
             self.write_timeouts.load(.monotonic),
             self.telemetry_dropped.load(.monotonic),
             self.telemetry_failures.load(.monotonic),

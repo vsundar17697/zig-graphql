@@ -126,7 +126,7 @@ const Arrived = struct { head: bool, whole: bool };
 /// at, to know when to start work; the server parses it again.
 fn arrived(bytes: []const u8) Arrived {
     const end = std.mem.indexOf(u8, bytes, "\r\n\r\n") orelse return .{ .head = false, .whole = bytes.len == peek_size };
-    var length: usize = 0;
+    var length: ?usize = null;
     var lines = std.mem.splitSequence(u8, bytes[0..end], "\r\n");
     while (lines.next()) |line| {
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
@@ -136,11 +136,17 @@ fn arrived(bytes: []const u8) Arrived {
         // parser can find, is the worker's from here.
         if (std.ascii.eqlIgnoreCase(name, "expect") or std.ascii.eqlIgnoreCase(name, "transfer-encoding"))
             return .{ .head = true, .whole = true };
-        if (std.ascii.eqlIgnoreCase(name, "content-length"))
+        // So is a length that does not parse or is given twice: the parser
+        // refuses those, and should say so now rather than after waiting for
+        // a body framed by a guess.
+        if (std.ascii.eqlIgnoreCase(name, "content-length")) {
+            if (length != null) return .{ .head = true, .whole = true };
             length = std.fmt.parseInt(usize, value, 10) catch return .{ .head = true, .whole = true };
+        }
     }
     const head = end + 4;
-    return .{ .head = true, .whole = length > peek_size - head or bytes.len >= head + length };
+    const body = length orelse 0;
+    return .{ .head = true, .whole = body > peek_size - head or bytes.len >= head + body };
 }
 
 /// Looks at a connection with news. False when it is finished with.
@@ -263,4 +269,7 @@ test "a request is whole when its head and declared body are there" {
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\nab"));
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n"));
     try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n"));
+    // Two lengths are the parser's to refuse at once, whichever is larger.
+    try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 30\r\n\r\nab"));
+    try std.testing.expectEqual(Arrived{ .head = true, .whole = true }, arrived("POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n"));
 }

@@ -86,3 +86,30 @@ test "preparing invalid SQL is a ServerError and the connection survives" {
     defer result.deinit();
     try std.testing.expectEqualStrings("3", result.rows[0].columns[0].?);
 }
+
+test "every connection pins standard_conforming_strings and client_encoding" {
+    // The SQL generator escapes inline literals by doubling quotes and decodes
+    // results as UTF-8; a role or database default must not undo either.
+    const allocator = std.testing.allocator;
+    {
+        const admin = try fixture.connect(allocator);
+        defer admin.close();
+        try admin.script("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pggql_hostile') THEN CREATE ROLE pggql_hostile LOGIN; END IF; END $$");
+        // A server that no longer lets this be off has nothing to pin.
+        admin.script("ALTER ROLE pggql_hostile SET standard_conforming_strings = off") catch |err|
+            if (err != error.ServerError) return err;
+        try admin.script("ALTER ROLE pggql_hostile SET client_encoding = 'LATIN1'");
+    }
+    for ([_]?u32{ null, 5000 }) |timeout| {
+        var options = fixture.options();
+        options.user = "pggql_hostile";
+        options.statement_timeout_ms = timeout;
+        const conn = try pg_gql.pg_wire.Connection.connect(allocator, options);
+        defer conn.close();
+        var result = try conn.query("SELECT current_setting('standard_conforming_strings'), current_setting('client_encoding'), current_setting('statement_timeout')", &.{});
+        defer result.deinit();
+        try std.testing.expectEqualStrings("on", result.rows[0].columns[0].?);
+        try std.testing.expectEqualStrings("UTF8", result.rows[0].columns[1].?);
+        if (timeout != null) try std.testing.expectEqualStrings("5s", result.rows[0].columns[2].?);
+    }
+}

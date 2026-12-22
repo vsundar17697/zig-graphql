@@ -7,10 +7,15 @@ server is the same call with nothing registered.
 `scripts/app-test.sh` builds and tests it.
 
 ```zig
-pub fn main() !void {
-    try server.run(.{ .modules = &.{reservations.module} });
+pub fn main(init: std.process.Init.Minimal) u8 {
+    return server.main(init, .{ .modules = &.{reservations.module} });
 }
 ```
+
+`server.main` gives the executable `--help` (every `PG_GQL_*` setting with its
+default), `--version`, and a one-line startup error with exit status 1.
+`server.run` is the same without them, for hosts that parse their own
+arguments.
 
 ## Commands
 

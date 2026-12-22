@@ -60,7 +60,7 @@ def main():
             return ("\r\n".join(lines) + "\r\n\r\n").encode() + data
 
         def response(connection):
-            """One whole response's status, head and body."""
+            """One whole final response's status, head and body."""
             data = b""
             while b"\r\n\r\n" not in data:
                 more = connection.recv(65536)
@@ -68,6 +68,14 @@ def main():
                     return None, data, b""
                 data += more
             head, _, body = data.partition(b"\r\n\r\n")
+            # One read may hold `100 Continue` and the response it precedes.
+            while head.split()[1] == b"100":
+                while b"\r\n\r\n" not in body:
+                    more = connection.recv(65536)
+                    if not more:
+                        return None, body, b""
+                    body += more
+                head, _, body = body.partition(b"\r\n\r\n")
             length = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n") if line.startswith(b"content-length:")), 0)
             while len(body) < length:
                 more = connection.recv(65536)
@@ -134,9 +142,9 @@ def main():
                     with connect(address) as eager:
                         head, _, body = whole.partition(b"\r\n\r\n")
                         eager.sendall(head + b"\r\nExpect: " + value.encode() + b"\r\n\r\n" + body)
+                        # Long enough for both to arrive together.
+                        time.sleep(0.2)
                         found = response(eager)[0]
-                        while found == 100:
-                            found = response(eager)[0]
                         assert found == status, (value, found)
                 # The operator's listener reads bodies too.
                 with connect(int(management)) as operator:
@@ -144,6 +152,25 @@ def main():
                     operator.sendall(b"POST /revision HTTP/1.1\r\nHost: x\r\nx-hasura-admin-secret: " + secret.encode() +
                                      b"\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n" % len(payload) + payload)
                     assert operator.recv(100).startswith(b"HTTP/1.1 "), "the operator was not answered"
+                timed(address)
+
+                # A head the parser refuses is answered at once, not after a
+                # wait for a body framed by a guess, and is counted.
+                for malformed, status in ((b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nContent-Length: 30\r\n\r\n{}", 400),
+                                          (b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Length: two\r\n\r\n", 400),
+                                          # Each hides a body's framing: read leniently, the body is a second request.
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length : 35\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length 35\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nTransfer-Encoding : chunked\r\n\r\n0\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nX: a\nContent-Length: 35\r\n\r\nGET /healthz HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+                                          (b"GET /healthz HTTP/1.1\r\nHost: x\r\nX: " + b"a" * 20000 + b"\r\n\r\n", 431)):
+                    started = time.monotonic()
+                    with connect(address) as connection:
+                        connection.sendall(malformed)
+                        found, head, _ = response(connection)
+                    assert found == status and b"connection: close" in head.lower(), (found, head)
+                    assert time.monotonic() - started < 1, "a malformed head waited for the read deadline"
+                assert int(metrics(management)["pg_gql_http_malformed_requests_total"]) == 7
                 timed(address)
 
                 # The read deadline: a stalled body is told, a stalled head is closed.

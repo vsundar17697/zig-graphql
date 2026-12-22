@@ -324,6 +324,8 @@ const Sim = struct {
     /// Liveness: once faults stop, leases return and every client is served.
     fn recover(self: *Sim) !void {
         world.faults_enabled = false;
+        // The pool may be pausing between dials; it is back within one pause.
+        world.clock += self.pool.redial_pause_ms;
         for (0..borrower_count) |borrower| if (self.leases[borrower] != null) self.release(borrower);
         try self.check();
         for (0..borrower_count) |borrower| {
