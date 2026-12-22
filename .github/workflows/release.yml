@@ -14,7 +14,9 @@ on:
       - Dockerfile
       - deploy/container/**
       - scripts/package.sh
+      - deploy/kubernetes.yaml
       - test/operations/container_e2e.py
+      - test/operations/kubernetes_e2e.py
       - build.zig
       - build.zig.zon
 
@@ -32,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest Ubuntu here, so that the archive runs on later systems.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04", "ubuntu-22.04-arm", "macos-latest"]') }}
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -77,6 +79,7 @@ jobs:
       - run: docker build --pull -t pg-gql .
       # The test sets the database up with the image's own command.
       - run: python3 test/operations/container_e2e.py pg-gql
+      - run: python3 test/operations/kubernetes_e2e.py pg-gql
       - name: Push this architecture
         if: github.ref_type == 'tag'
         env:

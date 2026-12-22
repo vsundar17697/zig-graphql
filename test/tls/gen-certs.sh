@@ -8,6 +8,7 @@
 #   server.crt  } what the Postgres server is configured with; CN/SAN is
 #   server.key  } "localhost" so sslmode=verify-full passes against 127.0.0.1
 #                 via the localhost name -- connect with host=localhost.
+#                 $2, if given, is one more name it is good for.
 set -euo pipefail
 
 out="${1:-"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/generated"}"
@@ -26,7 +27,7 @@ openssl req -new -x509 -days 2 -nodes \
 openssl req -new -nodes \
   -subj "/CN=localhost" \
   -keyout server.key -out server.csr 2>/dev/null
-printf "subjectAltName=DNS:localhost,IP:127.0.0.1\n" > san.ext
+printf "subjectAltName=DNS:localhost,IP:127.0.0.1%s\n" "${2:+,DNS:$2}" > san.ext
 openssl x509 -req -in server.csr -days 2 \
   -CA ca.crt -CAkey ca.key -CAcreateserial \
   -extfile san.ext \

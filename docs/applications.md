@@ -408,7 +408,8 @@ and an earlier squash are not squashed again.
 The root `Dockerfile` builds an image with the server and `pg-gql`: no root, no
 writable disk needed, `/healthz` as its health check.
 [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) runs two of them.
-`test/operations/container_e2e.py` runs the image under the same restrictions.
+`test/operations/kubernetes_e2e.py` applies it to a cluster: a rollout and an
+eviction lose no request, and a database outage restarts nothing.
 
 Before the first request:
 

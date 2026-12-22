@@ -7,6 +7,8 @@
 #   pgpass         one libpq passfile line, host:port:database:user:password
 #   ca.crt         the authority that signed the database's certificate
 #   admin-secret   openssl rand -hex 32
+# and the ConfigMap, what it serves and to whom:
+#   kubectl create configmap pg-gql --from-file=metadata.json
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -61,10 +63,11 @@ spec:
             - {name: PG_GQL_DB_HOST, value: db.example.internal} # set
             - {name: PG_GQL_DB_PORT, value: "5432"}
             - {name: PG_GQL_DB_NAME, value: app} # set
-            - {name: PG_GQL_DB_USER, value: pg_gql} # set
+            - {name: PG_GQL_DB_USER, value: app_api} # set
             - {name: PG_GQL_DB_PASSFILE, value: /run/pg-gql/pgpass}
             - {name: PG_GQL_DB_SSLMODE, value: verify-full}
             - {name: PG_GQL_DB_SSLROOTCERT, value: /secret/ca.crt}
+            - {name: PG_GQL_METADATA_FILE, value: /metadata/metadata.json}
             # Every replica, one more during a rollout, holds this many.
             - {name: PG_GQL_POOL_SIZE, value: "10"}
             - {name: PG_GQL_MANAGEMENT_HOST, value: 0.0.0.0}
@@ -96,8 +99,11 @@ spec:
             limits: {memory: 512Mi}
           volumeMounts:
             - {name: secret, mountPath: /secret, readOnly: true}
+            - {name: metadata, mountPath: /metadata, readOnly: true}
             - {name: run, mountPath: /run/pg-gql}
       volumes:
+        - name: metadata
+          configMap: {name: pg-gql}
         - name: secret
           secret: {secretName: pg-gql, defaultMode: 0440}
         - name: run
