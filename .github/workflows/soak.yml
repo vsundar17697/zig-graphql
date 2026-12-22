@@ -29,12 +29,12 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - run: sudo apt-get update && sudo apt-get install -y libpq-dev postgresql-client
-      - run: zig build -Doptimize=safe -Dcpu=baseline -p release
+      - run: sudo apt-get update && sudo apt-get install -y libpq-dev lsof
+      - run: zig build -Doptimize=safe -Dcpu=baseline
       - name: Rehearse
         env:
           HOURS: ${{ inputs.hours || '5' }}
-        run: python3 test/soak/rehearsal.py --bin release/bin --out soak --hours "$HOURS"
+        run: python3 test/soak/rehearsal.py --bin zig-out/bin --out soak --hours "$HOURS"
       # Not the server's log: it is large, and one audit line per write.
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
