@@ -210,12 +210,20 @@ four), move callers over, then drop the old one.
 
 Other callers are identified in one of two ways. Both need an admin secret.
 
-**Tokens.** `PG_GQL_JWT_ISSUER` and `PG_GQL_JWT_AUDIENCE` with exactly one of
-`PG_GQL_JWT_HS256_KEY`, `PG_GQL_JWT_JWKS_URL` or `PG_GQL_JWT_JWKS_FILE`. A JWK
-set accepts RS256, RS384, RS512 and ES256. It is read at startup, which fails
+**Tokens.** `PG_GQL_JWT_ISSUER` and `PG_GQL_JWT_AUDIENCE` are enough for a
+provider with OpenID Connect discovery: its keys are found from the issuer, which
+must be written exactly as the provider writes it, final `/` included. For any
+other, add one of `PG_GQL_JWT_JWKS_URL`, `PG_GQL_JWT_JWKS_FILE` or
+`PG_GQL_JWT_HS256_KEY`. [Settings by provider](../examples/auth/README.md) has a
+local Keycloak to try. A JWK set accepts RS256, RS384, RS512, PS256, PS384,
+PS512, ES256, ES384 and EdDSA (Ed25519). It is read at startup, which fails
 without it, and again every `PG_GQL_JWT_JWKS_REFRESH_SECONDS` (60). When it
-cannot be read the last keys stay, for at most an hour. A token signed with a
-new key is refused until the next refresh.
+cannot be read the last keys stay, for at most an hour. A token that names a key
+the set lacks is refused and asks for a refresh, at most one every five seconds.
+
+`PG_GQL_JWT_AUDIENCE_CLAIM` (`aud`) names the claim the audience is read from.
+Some providers' access tokens name the application in `client_id` or `azp`
+instead.
 
 The session is read from the object under `https://hasura.io/jwt/claims`.
 `PG_GQL_JWT_CLAIMS` says otherwise, as v2's `claims_namespace`,
@@ -231,8 +239,9 @@ from its own place:
 ```
 
 A map names the default and allowed roles, and only mapped variables are set. A
-path that finds nothing, with no default, leaves its variable unset, so a rule
-that needs it refuses the request.
+path with `"as": "list"` takes a single string as a list of one, for a provider
+that names one role bare. A path that finds nothing, with no default, leaves its
+variable unset, so a rule that needs it refuses the request.
 
 **Where the token is.** A token arrives as `Authorization: Bearer`.
 `PG_GQL_JWT_HEADER` says otherwise, as v2's `header` does:
@@ -248,12 +257,12 @@ the header itself. Listed origins are told they may send credentials. A cookie
 beside the admin secret is ignored.
 
 **Several issuers.** `PG_GQL_JWT_PROVIDERS` replaces the variables above with a
-list of up to eight, each with its own `issuer`, `audience`, one of
-`hs256_key`, `jwks_url` or `jwks_file`, and optionally `claims`, `header` and
-`allowed_skew`:
+list of up to eight, each with its own `issuer` and `audience`, and optionally one
+of `hs256_key`, `jwks_url` or `jwks_file`, `audience_claim`, `claims`, `header`
+and `allowed_skew`:
 
 ```json
-[{"issuer": "https://a.example", "audience": "app", "jwks_url": "https://a.example/jwks.json"},
+[{"issuer": "https://a.example", "audience": "app"},
  {"issuer": "https://b.example", "audience": "app", "hs256_key": "...", "claims": {"namespace": "claims"}}]
 ```
 
@@ -438,7 +447,8 @@ management listener:
 
 A person sends a token from your identity provider, checked against
 `PG_GQL_OPERATOR_JWT_ISSUER`, `PG_GQL_OPERATOR_JWT_AUDIENCE` and
-`PG_GQL_OPERATOR_JWKS_URL` (or `PG_GQL_OPERATOR_JWT_HS256_KEY`), with scopes such
+`PG_GQL_OPERATOR_JWKS_URL` (or `PG_GQL_OPERATOR_JWT_HS256_KEY`; with neither, the
+issuer's own keys are discovered), with scopes such
 as `"scope": "pggql:read pggql:operate"`. A provider that cannot sign scopes, such
 as Dex over a directory, lists groups instead: `PG_GQL_OPERATOR_GROUP_SCOPES`
 (`readers=read,ops=operate,ops=deploy`) says what each group grants, from the

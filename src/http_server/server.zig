@@ -81,10 +81,11 @@ pub const Config = struct {
         .{ .name = "ADMIN_SECRET", .help = "Admin secret for API and management routes. This or ADMIN_SECRETS is required unless DEV_MODE" },
         .{ .name = "ADMIN_SECRETS", .help = "Up to four comma-separated admin secrets, all accepted, for rotation" },
         .{ .name = "UNAUTHORIZED_ROLE", .help = "Role served to callers that present no credentials; needs an admin secret" },
-        .{ .name = "JWT_HS256_KEY", .help = "HS256 signing key (>= 32 bytes); set with JWT_ISSUER and JWT_AUDIENCE" },
+        .{ .name = "JWT_HS256_KEY", .help = "HS256 signing key (>= 32 bytes), in place of a JWK set" },
         .{ .name = "JWT_ISSUER", .help = "Required `iss` claim" },
         .{ .name = "JWT_AUDIENCE", .help = "Required `aud` claim" },
-        .{ .name = "JWT_JWKS_URL", .help = "JWKS URL for RS256/RS384/RS512/ES256 tokens" },
+        .{ .name = "JWT_AUDIENCE_CLAIM", .help = "Claim that names the audience, such as client_id or azp [aud]" },
+        .{ .name = "JWT_JWKS_URL", .help = "JWKS URL; with no key setting it is discovered from JWT_ISSUER" },
         .{ .name = "JWT_JWKS_FILE", .help = "JWKS file, in place of JWT_JWKS_URL" },
         .{ .name = "JWT_JWKS_REFRESH_SECONDS", .help = "JWKS refresh interval [60]" },
         .{ .name = "JWT_CLAIMS", .help = "Claims namespace or JSON claims map (v2 claims_namespace/claims_map)" },
@@ -158,7 +159,7 @@ pub const Config = struct {
         .{ .name = "OPERATOR_JWT_ISSUER", .help = "Operator SSO token issuer" },
         .{ .name = "OPERATOR_JWT_AUDIENCE", .help = "Operator SSO token audience" },
         .{ .name = "OPERATOR_JWT_HS256_KEY", .help = "Operator SSO HS256 key" },
-        .{ .name = "OPERATOR_JWKS_URL", .help = "Operator SSO JWKS URL" },
+        .{ .name = "OPERATOR_JWKS_URL", .help = "Operator SSO JWKS URL; with no key setting it is discovered from the issuer" },
         .{ .name = "OPERATOR_NAME_CLAIM", .help = "Claim naming the operator [sub]" },
         .{ .name = "OPERATOR_GROUPS_CLAIM", .help = "Claim listing the operator's groups [groups]" },
         .{ .name = "OPERATOR_GROUP_SCOPES", .help = "group=scope pairs, comma separated (readers=read,ops=deploy)" },
@@ -236,7 +237,7 @@ fn operatorConfig(app: Config) !?@import("operators.zig").Config {
     if (config.name_claim.len == 0 or config.groups_claim.len == 0 or !@import("operators.zig").validMapping(config.group_scopes))
         return error.InvalidOperatorConfiguration;
     if (key != null or url != null or issuer != null or audience != null) {
-        if (@intFromBool(key != null) + @intFromBool(url != null) != @as(u2, 1)) return error.InvalidOperatorConfiguration;
+        if (key != null and url != null) return error.InvalidOperatorConfiguration;
         config.jwt = .{
             .key = key orelse "",
             .issuer = issuer orelse return error.InvalidOperatorConfiguration,
@@ -253,7 +254,7 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig
     const single = .{
         app.get("PG_GQL_JWT_HS256_KEY"), app.get("PG_GQL_JWT_ISSUER"),               app.get("PG_GQL_JWT_AUDIENCE"),
         app.get("PG_GQL_JWT_JWKS_FILE"), app.get("PG_GQL_JWT_JWKS_URL"),             app.get("PG_GQL_JWT_CLAIMS"),
-        app.get("PG_GQL_JWT_HEADER"),    app.get("PG_GQL_JWT_ALLOWED_SKEW_SECONDS"),
+        app.get("PG_GQL_JWT_HEADER"),    app.get("PG_GQL_JWT_ALLOWED_SKEW_SECONDS"), app.get("PG_GQL_JWT_AUDIENCE_CLAIM"),
     };
     var named: usize = 0;
     // Set but empty still counts: it is refused below, not passed over.
@@ -276,6 +277,7 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig
         .jwks_file = if (single[3]) |path| if (path.len != 0) path else null else null,
         .jwks_url = if (single[4]) |url| if (url.len != 0) url else null else null,
     };
+    if (single[8]) |claim| written.audience_claim = claim;
     if (single[5]) |claims| written.claims = std.json.parseFromSliceLeaky(std.json.Value, arena, claims, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidClaimsConfiguration,
@@ -430,14 +432,11 @@ pub const Server = struct {
                 _ = @import("operators.zig").load(self.threaded.io(), checked.allocator(), settings.path) catch
                     return error.InvalidOperatorsFile;
             }
-            if (app.get("PG_GQL_OPERATOR_JWKS_URL")) |url| {
-                if (!@import("outbound.zig").secure(url)) return error.InsecureJwkSetUrl;
-                const store = try a.create(@import("jwt.zig").jwks.Store);
-                store.* = .{ .io = self.threaded.io(), .source = .{ .url = try a.dupe(u8, url) } };
-                try store.refresh(self.allocator);
+            if (settings.jwt) |signed| if (signed.key.len == 0) {
+                const store = try self.openKeys(a, if (app.get("PG_GQL_OPERATOR_JWKS_URL")) |url| .{ .url = url } else .{ .issuer = signed.issuer });
                 self.operator_jwks = store;
                 settings.jwt.?.keys = store;
-            }
+            };
             self.operators = settings;
         }
 
@@ -1217,8 +1216,8 @@ pub const Server = struct {
         for (written, providers, 0..) |given, *config, index| {
             const sources = @as(usize, @intFromBool(given.hs256_key != null)) + @intFromBool(given.jwks_url != null) +
                 @intFromBool(given.jwks_file != null);
-            // One source of keys: a shared one, or one set.
-            if (sources != 1 or given.issuer.len == 0 or given.audience.len == 0) return error.InvalidJwtConfiguration;
+            // One source of keys: a shared one, or one set, by default the issuer's own.
+            if (sources > 1 or given.issuer.len == 0 or given.audience.len == 0 or given.audience_claim.len == 0) return error.InvalidJwtConfiguration;
             if (given.hs256_key) |key| if (key.len < 32) return error.InvalidJwtConfiguration;
             // The issuer alone picks the provider.
             for (written[0..index]) |earlier| {
@@ -1229,16 +1228,15 @@ pub const Server = struct {
                 .key = given.hs256_key orelse "",
                 .issuer = given.issuer,
                 .audience = given.audience,
+                .audience_claim = given.audience_claim,
                 .source = try jwt.Source.parse(given.header),
                 .skew_seconds = given.allowed_skew,
             };
             if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try std.json.Stringify.valueAlloc(a, claims, .{}));
             if (given.hs256_key != null) continue;
-            // Keys fetched in the clear could be replaced on the way.
-            if (given.jwks_url) |url| if (!@import("outbound.zig").secure(url)) return error.InsecureJwkSetUrl;
-            const store = try a.create(jwt.jwks.Store);
-            store.* = .{ .io = self.threaded.io(), .source = if (given.jwks_url) |url| .{ .url = url } else .{ .file = given.jwks_file.? } };
-            try store.refresh(self.allocator);
+            const store = try self.openKeys(a, if (given.jwks_url) |url|
+                .{ .url = url }
+            else if (given.jwks_file) |path| .{ .file = path } else .{ .issuer = given.issuer });
             try self.jwks.append(a, store);
             config.keys = store;
         }
@@ -1249,14 +1247,36 @@ pub const Server = struct {
         return providers;
     }
 
+    /// A key set read once, so a provider that cannot be used stops the start.
+    fn openKeys(self: *Server, a: std.mem.Allocator, source: @import("jwt.zig").jwks.Source) !*@import("jwt.zig").jwks.Store {
+        switch (source) {
+            .file => {},
+            // Keys fetched in the clear could be replaced on the way.
+            .url, .issuer => |url| if (!@import("outbound.zig").secure(url)) return error.InsecureJwkSetUrl,
+        }
+        const store = try a.create(@import("jwt.zig").jwks.Store);
+        store.* = .{ .io = self.threaded.io(), .source = switch (source) {
+            inline else => |place, tag| @unionInit(@import("jwt.zig").jwks.Source, @tagName(tag), try a.dupe(u8, place)),
+        } };
+        store.refresh(self.allocator) catch |err| {
+            std.log.err("no signing keys from {s}: {t}", .{ switch (source) {
+                inline else => |place| place,
+            }, err });
+            return err;
+        };
+        return store;
+    }
+
     fn refreshKeys(self: *Server, store: *@import("jwt.zig").jwks.Store) void {
         const io = self.threaded.io();
         var waited_ms: u64 = 0;
         while (!self.stopping.load(.acquire)) {
             io.sleep(.fromMilliseconds(200), .awake) catch return;
             waited_ms += 200;
-            if (waited_ms < @as(u64, self.jwks_refresh_seconds) * 1000) continue;
+            const rotated = store.wanted.load(.acquire) and waited_ms >= @import("jwt.zig").jwks.min_refresh_seconds * 1000;
+            if (!rotated and waited_ms < @as(u64, self.jwks_refresh_seconds) * 1000) continue;
             waited_ms = 0;
+            store.wanted.store(false, .release);
             store.refresh(self.allocator) catch |err| std.log.warn("JWK set not refreshed: {t}", .{err});
         }
     }
@@ -1335,6 +1355,9 @@ fn startupHint(err: anyerror) []const u8 {
         error.ConnectionFailed => " (PostgreSQL unreachable or refused the login; check PG_GQL_DB_*)",
         error.InvalidPositiveConfiguration, error.InvalidCharacter, error.Overflow => " (a numeric PG_GQL_* setting is malformed or zero; see --help)",
         error.AddressInUse => " (PG_GQL_LISTEN_PORT or PG_GQL_MANAGEMENT_PORT is taken)",
+        error.InsecureJwkSetUrl => " (an identity provider must be https, or http on this machine's loopback address)",
+        error.IssuerMismatch => " (the provider's discovery document names another issuer; the setting must match it exactly)",
+        error.InvalidDiscoveryDocument, error.JwkSetUnavailable => " (the provider did not answer with its keys; check the issuer, or set the JWKS URL if it has no OpenID Connect discovery)",
         error.FileNotFound => " (a configured file path does not exist)",
         else => "",
     };

@@ -22,13 +22,13 @@ const Mapped = struct {
     from: union(enum) {
         /// The operator's value, whatever the token says.
         literal: std.json.Value,
-        claim: struct { at: Path, default: ?std.json.Value },
+        claim: struct { at: Path, default: ?std.json.Value, as_list: bool = false },
     },
 };
 
 /// What `PG_GQL_JWT_CLAIMS` says: `{"namespace": key}` or `{"path": "$.a.b"}`,
 /// either with `"format": "stringified_json"`, or `{"map": {name: value or
-/// {"path": ..., "default": value}}}`. The result borrows from `arena`.
+/// {"path": ..., "default": value, "as": "list"}}}`. The result borrows from `arena`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) (std.mem.Allocator.Error || error{InvalidClaimsConfiguration})!Layout {
     const value = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -80,9 +80,11 @@ fn parseMap(arena: std.mem.Allocator, map: std.json.ObjectMap) (std.mem.Allocato
         if (value == .object) {
             const path = value.object.get("path") orelse return error.InvalidClaimsConfiguration;
             const default = value.object.get("default");
-            if (path != .string or value.object.count() != 1 + @as(usize, @intFromBool(default != null)))
+            const as = value.object.get("as");
+            if (path != .string or value.object.count() != 1 + @as(usize, @intFromBool(default != null)) + @intFromBool(as != null))
                 return error.InvalidClaimsConfiguration;
-            entry.from = .{ .claim = .{ .at = try parsePath(arena, path.string), .default = default } };
+            if (as) |shape| if (shape != .string or !std.mem.eql(u8, shape.string, "list")) return error.InvalidClaimsConfiguration;
+            entry.from = .{ .claim = .{ .at = try parsePath(arena, path.string), .default = default, .as_list = as != null } };
         }
         try mapped.append(arena, entry);
     }
@@ -146,8 +148,13 @@ pub fn session(arena: std.mem.Allocator, layout: Layout, payload: std.json.Objec
                 .literal => |value| try claims.put(arena, entry.name, value),
                 // Absent without a default leaves the variable unset, and a
                 // rule that needs it refuses.
-                .claim => |claim| if (find(root, claim.at) orelse claim.default) |value|
-                    try claims.put(arena, entry.name, value),
+                .claim => |claim| if (find(root, claim.at) orelse claim.default) |value| {
+                    // For a provider that gives a person one role and names it bare.
+                    const single = claim.as_list and value == .string;
+                    var roles: std.json.Array = .init(arena);
+                    if (single) try roles.append(value);
+                    try claims.put(arena, entry.name, if (single) .{ .array = roles } else value);
+                },
             };
             return claims;
         },
@@ -165,4 +172,22 @@ test "claims: a path reads names and indices, and nothing else" {
     try std.testing.expectEqual(@as(usize, 0), (try parsePath(a, "$")).len);
     for ([_][]const u8{ "", "a", "$.", "$..a", "$a", "$['a", "$['']", "$[x]", "$[-1]" }) |wrong|
         try std.testing.expectError(error.InvalidClaimsConfiguration, parsePath(a, wrong));
+}
+
+test "claims: a value mapped as a list is one" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const layout = try parse(a,
+        \\{"map":{"x-hasura-allowed-roles":{"path":"$.role","as":"list"},"x-hasura-default-role":{"path":"$.role"}}}
+    );
+    const payload = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{"role":"member"}
+    , .{});
+    const found = try session(a, layout, payload.object);
+    try std.testing.expectEqualStrings("member", found.get("x-hasura-allowed-roles").?.array.items[0].string);
+    try std.testing.expectEqualStrings("member", found.get("x-hasura-default-role").?.string);
+    try std.testing.expectError(error.InvalidClaimsConfiguration, parse(a,
+        \\{"map":{"x-hasura-allowed-roles":{"path":"$.role","as":"set"},"x-hasura-default-role":"a"}}
+    ));
 }

@@ -92,10 +92,13 @@ pub const Carried = struct {
 pub const Config = struct {
     /// The shared key, for HS256.
     key: []const u8 = "",
-    /// Set instead of `key` for RS256, RS384, RS512 and ES256.
+    /// Set instead of `key` for the algorithms of `jwks.Algorithm`.
     keys: ?*jwks.Store = null,
     issuer: []const u8,
     audience: []const u8,
+    /// The claim that names the audience: `client_id` or `azp` for access
+    /// tokens that carry no `aud` of the application's.
+    audience_claim: []const u8 = "aud",
     /// Where the session is in the payload.
     claims: layout.Layout = .{ .block = .{} },
     source: Source = .authorization,
@@ -114,6 +117,7 @@ pub const Written = struct {
     hs256_key: ?[]const u8 = null,
     jwks_url: ?[]const u8 = null,
     jwks_file: ?[]const u8 = null,
+    audience_claim: []const u8 = "aud",
     /// As `PG_GQL_JWT_CLAIMS`.
     claims: ?std.json.Value = null,
     header: ?WrittenSource = null,
@@ -173,7 +177,7 @@ pub fn claims(arena: std.mem.Allocator, config: Config, token: []const u8, now: 
 
     // The configuration, not the token, decides what kind of key verifies.
     if (config.keys) |store| {
-        const algorithm = std.meta.stringToEnum(jwks.Algorithm, alg) orelse return error.InvalidToken;
+        const algorithm = jwks.Algorithm.parse(alg) orelse return error.InvalidToken;
         const id: ?[]const u8 = if (header.get("kid")) |kid| if (kid == .string) kid.string else return error.InvalidToken else null;
         const key = store.find(id, now) orelse return error.InvalidToken;
         if (!key.verifies(algorithm, signed, signature[0..length])) return error.InvalidToken;
@@ -186,7 +190,7 @@ pub fn claims(arena: std.mem.Allocator, config: Config, token: []const u8, now: 
 
     const payload = try decodeObject(arena, payload_segment);
     if (!std.mem.eql(u8, try stringField(payload, "iss"), config.issuer)) return error.InvalidToken;
-    if (!matchesAudience(payload.get("aud") orelse return error.InvalidToken, config.audience))
+    if (!matchesAudience(payload.get(config.audience_claim) orelse return error.InvalidToken, config.audience))
         return error.InvalidToken;
     const expiration = payload.get("exp") orelse return error.InvalidToken;
     if (expiration != .integer or expiration.integer <= now - config.skew_seconds) return error.InvalidToken;
