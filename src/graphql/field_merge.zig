@@ -1,7 +1,11 @@
 const std = @import("std");
 const ast = @import("ast.zig");
 
-pub const Error = std.mem.Allocator.Error || error{ ConflictingFields, SelectionTooDeep };
+pub const Error = std.mem.Allocator.Error || error{ ConflictingFields, SelectionTooDeep, DocumentTooComplex };
+
+/// Comparisons of the arguments of fields asked for twice. Names may come in
+/// any order, so two long lists of them can take their product.
+pub const max_comparisons = 1_000_000;
 
 const Group = struct {
     first: ast.Field,
@@ -40,7 +44,12 @@ fn groupKey(allocator: std.mem.Allocator, field: ast.Field, polymorphic: ?Polymo
 
 /// Collects fields by response key in document order. Mutation roots use this
 /// same order, so repeated selections of one response key execute once.
-pub fn merge(allocator: std.mem.Allocator, fields: []const ast.Field, depth: usize, polymorphic: ?Polymorphic) Error![]const ast.Field {
+pub fn merge(allocator: std.mem.Allocator, fields: []const ast.Field, polymorphic: ?Polymorphic) Error![]const ast.Field {
+    var comparing: Comparing = .{};
+    return mergeAt(allocator, fields, 0, polymorphic, &comparing);
+}
+
+fn mergeAt(allocator: std.mem.Allocator, fields: []const ast.Field, depth: usize, polymorphic: ?Polymorphic, comparing: *Comparing) Error![]const ast.Field {
     if (depth >= 64) return error.SelectionTooDeep;
     var groups: std.StringArrayHashMapUnmanaged(Group) = .{};
     defer {
@@ -51,7 +60,7 @@ pub fn merge(allocator: std.mem.Allocator, fields: []const ast.Field, depth: usi
         const entry = try groups.getOrPut(allocator, try groupKey(allocator, field, polymorphic));
         if (entry.found_existing) {
             const first = entry.value_ptr.first;
-            if (!std.mem.eql(u8, first.name, field.name) or !sameArguments(first.original_arguments, field.original_arguments))
+            if (!std.mem.eql(u8, first.name, field.name) or !try comparing.sameArguments(first.original_arguments, field.original_arguments))
                 return error.ConflictingFields;
         } else {
             entry.value_ptr.* = .{ .first = field };
@@ -64,47 +73,58 @@ pub fn merge(allocator: std.mem.Allocator, fields: []const ast.Field, depth: usi
     errdefer allocator.free(out);
     for (groups.values(), out) |group, *field| {
         field.* = group.first;
-        if (group.children.items.len > 0) field.selection_set = try merge(allocator, group.children.items, depth + 1, polymorphic);
+        if (group.children.items.len > 0) field.selection_set = try mergeAt(allocator, group.children.items, depth + 1, polymorphic, comparing);
     }
     return out;
 }
 
-fn sameArguments(left: []const ast.Argument, right: []const ast.Argument) bool {
-    if (left.len != right.len) return false;
-    for (left) |arg| {
-        for (right) |other| {
-            if (std.mem.eql(u8, arg.name, other.name) and sameValue(arg.value, other.value)) break;
-        } else return false;
-    }
-    return true;
-}
+const Comparing = struct {
+    left: usize = max_comparisons,
 
-fn sameValue(left: ast.Value, right: ast.Value) bool {
-    if (std.meta.activeTag(left) != std.meta.activeTag(right)) return false;
-    return switch (left) {
-        .int => |value| value == right.int,
-        .float => |value| value == right.float,
-        .decimal => |value| std.mem.eql(u8, value, right.decimal),
-        .boolean => |value| value == right.boolean,
-        .string => |value| std.mem.eql(u8, value, right.string),
-        .enum_ => |value| std.mem.eql(u8, value, right.enum_),
-        .variable => |value| std.mem.eql(u8, value, right.variable),
-        .null_ => true,
-        .list => |items| blk: {
-            if (items.len != right.list.len) break :blk false;
-            for (items, right.list) |item, other| {
-                if (!sameValue(item, other)) break :blk false;
-            }
-            break :blk true;
-        },
-        .object => |fields| blk: {
-            if (fields.len != right.object.len) break :blk false;
-            for (fields) |field| {
-                for (right.object) |other| {
-                    if (std.mem.eql(u8, field.name, other.name) and sameValue(field.value, other.value)) break;
-                } else break :blk false;
-            }
-            break :blk true;
-        },
-    };
-}
+    fn spend(self: *Comparing) Error!void {
+        if (self.left == 0) return error.DocumentTooComplex;
+        self.left -= 1;
+    }
+
+    fn sameArguments(self: *Comparing, left: []const ast.Argument, right: []const ast.Argument) Error!bool {
+        return self.sameNamed(ast.Argument, left, right);
+    }
+
+    /// Each of `left` is in `right`, looked for first where it stands in `left`.
+    fn sameNamed(self: *Comparing, comptime T: type, left: []const T, right: []const T) Error!bool {
+        if (left.len != right.len) return false;
+        for (left, right, 0..) |entry, beside, index| {
+            try self.spend();
+            if (std.mem.eql(u8, entry.name, beside.name) and try self.sameValue(entry.value, beside.value)) continue;
+            for (right, 0..) |other, at| {
+                if (at == index) continue;
+                try self.spend();
+                if (std.mem.eql(u8, entry.name, other.name) and try self.sameValue(entry.value, other.value)) break;
+            } else return false;
+        }
+        return true;
+    }
+
+    fn sameValue(self: *Comparing, left: ast.Value, right: ast.Value) Error!bool {
+        if (std.meta.activeTag(left) != std.meta.activeTag(right)) return false;
+        return switch (left) {
+            .int => |value| value == right.int,
+            .float => |value| value == right.float,
+            .decimal => |value| std.mem.eql(u8, value, right.decimal),
+            .boolean => |value| value == right.boolean,
+            .string => |value| std.mem.eql(u8, value, right.string),
+            .enum_ => |value| std.mem.eql(u8, value, right.enum_),
+            .variable => |value| std.mem.eql(u8, value, right.variable),
+            .null_ => true,
+            .list => |items| blk: {
+                if (items.len != right.list.len) break :blk false;
+                for (items, right.list) |item, other| {
+                    try self.spend();
+                    if (!try self.sameValue(item, other)) break :blk false;
+                }
+                break :blk true;
+            },
+            .object => |fields| self.sameNamed(ast.ObjectField, fields, right.object),
+        };
+    }
+};

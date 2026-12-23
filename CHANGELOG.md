@@ -10,6 +10,21 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
   100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
   for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- **A subscription that selects a remote join is one caller's.** Two users of a
+  role whose own rules read no claim shared one read, so one could be sent what
+  the service had answered the other. Builds of 23 December 2026 only.
+- **One request can no longer exhaust memory or hold a worker.** A variable is
+  counted wherever it is used, up to 262,140 values, `_entities` counts its rows
+  times their fields, and comparing fields of one name is bounded. Over that a
+  request is refused with `DocumentTooComplex`. Any earlier build: take this one
+  if callers you do not trust can reach it.
+- **Text with a zero byte is refused.** PostgreSQL cannot hold one, and it was
+  cut short there: a value stored so, or a claim compared so, was another value.
+- Strings in documents may use `\u`, `\b` and `\f`, and be written as `"""` blocks.
+- An aggregate over a `jsonb` column counts the column where the rows beside it
+  select a `path` of it. It counted that part.
+- A stored number beyond a double's range, such as `1e999`, is answered as
+  written. It was `inf`, which is not JSON.
 - An answer over 16 KB on a connection in steady use no longer waits up to 40 ms
   for the client to acknowledge its first part.
 - Rows of a nested list that link to nothing further are inserted together, 100 to

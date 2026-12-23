@@ -544,7 +544,7 @@ pub const Live = struct {
             .{ .parameters = sent, .asks = stream.asks, .cursor = stream.cursor }
         else
             .{ .parameters = sent, .asks = sent };
-        const key = try watchKey(a, &ctx, access, asked_for);
+        const key = try watchKey(a, &ctx, access, socket.head, asked_for);
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         // Together, so that no reader answers in between.
@@ -818,7 +818,7 @@ pub const Live = struct {
         const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, .{ .cursor = watch.asked.cursor }, &subscribed);
         // Another revision may tell apart callers this one did not. Asked
         // before anything is sent, and after the read has named its operation.
-        if (!std.mem.eql(u8, &watch.key, &try watchKey(a, &ctx, access, watch.asked))) {
+        if (!std.mem.eql(u8, &watch.key, &try watchKey(a, &ctx, access, watch.head, watch.asked))) {
             try self.separate(io, a, &ctx, watch);
             return false;
         }
@@ -833,7 +833,7 @@ pub const Live = struct {
         const stream = if (envelope.object.get("errors") == null) subscribed.stream else null;
         var further = watch.asked;
         if (stream) |found| further.cursor = found.cursor;
-        const next_key = try watchKey(a, &ctx, access, further);
+        const next_key = try watchKey(a, &ctx, access, watch.head, further);
 
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -888,7 +888,7 @@ pub const Live = struct {
             const entry = watch.subscribers.items[0];
             const id = try a.dupe(u8, entry.id);
             // Its role is there: it is the watch's.
-            const key = try watchKey(a, ctx, entry.socket.caller.?.access(ctx) catch unreachable, watch.asked);
+            const key = try watchKey(a, ctx, entry.socket.caller.?.access(ctx) catch unreachable, entry.socket.head, watch.asked);
             self.leave(entry.socket, entry.id);
             try self.join(entry.socket, id, key, watch.asked, entry.seen, nowMs());
         }
@@ -918,7 +918,9 @@ fn described(a: std.mem.Allocator, caller: *const Caller) ![]const u8 {
 /// What an answer depends on: the operation, the role and tenant, where it is
 /// read, and the claims the role's rules name. A claim no rule names, such as
 /// the user's ID where rows are not the user's, lets others share the read.
-fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_route.Access, asked_for: Asked) !Key {
+/// A service a row is joined to is told every claim, and may be sent the
+/// caller's own headers: what it answers is for that caller alone.
+fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_route.Access, head: []const u8, asked_for: Asked) !Key {
     var claims: std.json.ObjectMap = .empty;
     var role: []const u8 = "";
     var session: ?engine.Session = null;
@@ -926,7 +928,7 @@ fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_ro
         role = scoped.role.name;
         for (scoped.signed_claims.?.keys(), scoped.signed_claims.?.values()) |name, value| {
             // A function that takes the session may read any of it.
-            if (scoped.role.takes_session or scoped.role.claim_names.contains(name)) try claims.put(a, name, value);
+            if (scoped.role.takes_session or scoped.role.joins_remotes or scoped.role.claim_names.contains(name)) try claims.put(a, name, value);
         }
         session = .{ .role = scoped.role, .tenant = scoped.tenant, .claims = .{ .signed = scoped.signed_claims.? } };
     }
@@ -937,6 +939,7 @@ fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_ro
         .tenant = if (access) |scoped| if (scoped.tenant) |pinned| .{ pinned.id, pinned.epoch } else null else null,
         .read_from = graphql_route.routedTo(ctx, session),
         .primary = routes.primary_reads,
+        .head = if (if (access) |scoped| scoped.role.joins_remotes else ctx.joins.count() != 0) head else "",
         .asks = asked_for.asks,
         .cursor = asked_for.cursor,
     }, .{});

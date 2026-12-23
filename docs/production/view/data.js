@@ -1553,6 +1553,14 @@ const project = {
  "journal": [
   {
    "date": "2026-12-23",
+   "kind": "Review",
+   "finding": "Security review of the whole server, by reading and by attack on a release build. No way past a permission found beyond the shared subscription fixed before. A 1 MB request that used one variable in many fields passed 5 GB of memory; one of 64 KB with fragments held a worker for 26 s, past its deadline. Both are refused in 0.02 s now, and the largest still taken peaks at 170 MB. Text was cut short at a zero byte; it is refused",
+   "lesson": "Bound what a request becomes, not only what it is: a variable, a fragment or a list multiplied by a selection is the size that counts",
+   "link": "../../.oss-scanner/threat_model.md",
+   "id": "G3.09"
+  },
+  {
+   "date": "2026-12-23",
    "kind": "Evidence",
    "finding": "Ready for Anthropic's OSS Scanner: an image with everything built, a threat model, and a server to attack that runs the photos project without a network. In it 359 unit tests and the integration suite pass, and four people see only the posts they may",
    "lesson": "An in-repository Dockerfile keeps the root `.dockerignore`, which hid the scanner's own files. A `Dockerfile.dockerignore` beside it takes its place",

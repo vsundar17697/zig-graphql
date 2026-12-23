@@ -457,6 +457,39 @@ def main():
             held.silent(1)
             Hook.up = True
             assert held.next("s") == {"data": {"item": [{"label": "later"}]}}
+
+        # A service that a row is joined to is told who asks, so its answer is
+        # one caller's even where no rule of the role reads a claim.
+        class Service(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen = f"{self.headers.get('x-hasura-user-id')} {self.headers.get('x-locale')}"
+                body = json.dumps({"data": {"f0": seen}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
+        scope.callback(service.shutdown)
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        sdl = "type Query { private(id: Int!): String }"
+        joined = {**metadata(roles=["quiet", "app"]),
+                  "remote_schemas": [{"name": "inbox", "url": f"http://127.0.0.1:{service.server_port}/", "sdl": sdl,
+                                      "forward_client_headers": True, "roles": [{"role": "app", "sdl": sdl}]}],
+                  "remote_relationships": [{"source": "notice", "name": "mine", "remote_schema": "inbox",
+                                            "field": {"private": {"arguments": {"id": "$id"}}}}]}
+        with serve(joined) as (address, metric):
+            for user, locale in (("u1", "en"), ("u2", "en"), ("u2", "fr")):
+                held = client(address, {**bearer(user, "app"), "X-Locale": locale})
+                scope.callback(held.socket.close)
+                held.subscribe("s", "subscription { notice(where: {id: {_eq: 1}}) { mine } }")
+                found = held.next("s")
+                assert found == {"data": {"notice": [{"mine": f"{user} {locale}"}]}}, found
+                held.silent(0.5)
     print("subscriptions: protocol, changes, sharing, expiry, revisions, slow and stopped clients passed")
 
 

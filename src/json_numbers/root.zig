@@ -20,6 +20,20 @@ pub fn fitsDouble(text: []const u8) bool {
     return significant <= 15;
 }
 
+/// The double `text` spells, where one keeps all of it. None does beyond a
+/// double's range, where it would read as infinity or zero.
+pub fn double(text: []const u8) ?f64 {
+    if (!fitsDouble(text)) return null;
+    const number = std.fmt.parseFloat(f64, text) catch return null;
+    if (!std.math.isFinite(number)) return null;
+    if (number == 0) for (text) |byte| switch (byte) {
+        '1'...'9' => return null,
+        'e', 'E' => break,
+        else => {},
+    };
+    return number;
+}
+
 /// Parses JSON so that no number loses a digit: each becomes an integer or a
 /// double where that holds it, and otherwise stays as written.
 pub fn parse(allocator: std.mem.Allocator, text: []const u8) std.json.ParseError(std.json.Scanner)!std.json.Value {
@@ -227,10 +241,8 @@ pub fn restore(value: *std.json.Value) void {
         .number_string => |text| {
             if (std.fmt.parseInt(i64, text, 10)) |integer| {
                 value.* = .{ .integer = integer };
-            } else |_| if (fitsDouble(text)) {
-                if (std.fmt.parseFloat(f64, text)) |number| {
-                    value.* = .{ .float = number };
-                } else |_| {}
+            } else |_| if (double(text)) |number| {
+                value.* = .{ .float = number };
             }
         },
         .array => |array| for (array.items) |*item| restore(item),
@@ -287,6 +299,17 @@ fn compareParsers(text: []const u8) !bool {
     const fast = try Fast.document(a, text) orelse return false;
     try expectSame(try parseSlowly(a, text, .@"error"), fast);
     return true;
+}
+
+test "a number beyond a double's range stays as written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "1e999", "-1e999", "1e-999", "1" ++ &@as([400]u8, @splat('0')) }) |text| {
+        const written = try std.json.Stringify.valueAlloc(a, try parse(a, text), .{});
+        try std.testing.expectEqualStrings(text, written);
+    }
+    try std.testing.expectEqual(0, (try parse(a, "0.0e5")).float);
 }
 
 test "ordinary documents take the fast parser and read the same" {

@@ -690,13 +690,23 @@ fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![
 /// The protocol counts them in 16 bits.
 pub const max_values = std.math.maxInt(u16);
 
-fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) error{ OutOfMemory, TooManyValues }![]const [*c]const u8 {
+/// What PostgreSQL answers to a zero byte in text, which it cannot hold.
+const zero_byte = "22021";
+
+fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) error{ OutOfMemory, TooManyValues, ServerError }![]const [*c]const u8 {
     if (params.len > max_values) return error.TooManyValues;
     const values = try scratch.alloc([*c]const u8, params.len);
     for (params, 0..) |param, i| {
         values[i] = switch (param) {
             .null_ => null,
-            .text => |text| (try scratch.dupeSentinel(u8, text, 0)).ptr,
+            .text => |text| blk: {
+                // libpq would send what comes before it, and nobody would know.
+                if (std.mem.indexOfScalar(u8, text, 0) != null) {
+                    trace.databaseFailed(zero_byte);
+                    return error.ServerError;
+                }
+                break :blk (try scratch.dupeSentinel(u8, text, 0)).ptr;
+            },
         };
     }
     return values;

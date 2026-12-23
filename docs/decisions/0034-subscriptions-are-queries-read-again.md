@@ -14,7 +14,8 @@ outside PostgreSQL.
 
 **Subscriptions that read the same are read once.** The same means the same
 document and variables, role, tenant, revision, and value of every claim that
-the role's rules read. A thousand users who see the same rows cost one query a
+the role's rules read. A role that can select a remote join shares with nobody
+else: the service is told who asks. A thousand users who see the same rows cost one query a
 second. A thousand who each see their own cost a thousand; they are not joined
 into one statement, as v2 does, because each caller's claims bind its own
 transaction for PostgreSQL's row security.

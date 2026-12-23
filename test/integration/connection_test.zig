@@ -113,3 +113,15 @@ test "every connection pins standard_conforming_strings and client_encoding" {
         if (timeout != null) try std.testing.expectEqualStrings("5s", result.rows[0].columns[2].?);
     }
 }
+
+test "text with a zero byte is refused, not cut short" {
+    const conn = try pg_gql.pg_wire.Connection.connect(std.testing.allocator, fixture.options());
+    defer conn.close();
+
+    try std.testing.expectError(error.ServerError, conn.query("SELECT $1::text", &.{.{ .text = "alice\x00x" }}));
+    try std.testing.expectEqualStrings("22021", &pg_gql.pg_wire.trace.sqlstate().?);
+
+    var result = try conn.query("SELECT $1::text", &.{.{ .text = "alice" }});
+    defer result.deinit();
+    try std.testing.expectEqualStrings("alice", result.rows[0].columns[0].?);
+}

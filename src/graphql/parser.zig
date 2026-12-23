@@ -276,8 +276,8 @@ pub const Parser = struct {
             .float => {
                 const text = self.current.text;
                 try self.advance();
-                const number = std.fmt.parseFloat(f64, text) catch return Error.UnexpectedToken;
-                return if (json_numbers.fitsDouble(text)) .{ .float = number } else .{ .decimal = text };
+                _ = std.fmt.parseFloat(f64, text) catch return Error.UnexpectedToken;
+                return if (json_numbers.double(text)) |number| .{ .float = number } else .{ .decimal = text };
             },
             .string => {
                 const text = self.current.text;

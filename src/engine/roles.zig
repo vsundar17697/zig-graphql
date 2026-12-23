@@ -14,6 +14,8 @@ pub const Role = struct {
     claim_names: std.StringHashMapUnmanaged(void) = .{},
     /// A function it may call receives every session variable of the caller.
     takes_session: bool = false,
+    /// Whether it can select a remote join, whose service is told every claim.
+    joins_remotes: bool = false,
     schema_model: schema.SchemaModel,
     type_system: graphql_schema.TypeSystem,
     /// The role with its backend-only writes, where it has any.

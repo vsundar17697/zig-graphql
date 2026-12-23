@@ -306,7 +306,9 @@ be compressed.
 A body may hold 1 MiB (`PG_GQL_MAX_REQUEST_BYTES`), 65,535 values, as many as
 PostgreSQL takes in one statement, and lists or objects 500 deep. Over that it is
 refused with 413 before it is read. The documents in it may hold 64 KiB in all, so
-send data as variables, and a bulk load in parts.
+send data as variables, and a bulk load in parts. A variable counts wherever it is
+used: together an operation's arguments may hold 262,140 values. So may
+`_entities`: its rows times the fields asked of each.
 
 **Batches.** A `POST` body may be an array of up to 10 requests. They run in
 order, each in its own transaction, under one request deadline, and the answer
@@ -363,7 +365,8 @@ const client = createClient({
   so that it sends a new token.
 - **Changes** show the state, not each step: one undone within a second is not seen.
 - **Cost.** Subscribers with the same document, variables, role, tenant and values
-  of the claims their rules read share one read. 1,000 clients on shared rows cost
+  of the claims their rules read share one read, unless the role can select a
+  remote join. 1,000 clients on shared rows cost
   one query a second; 1,000 each on their own rows cost 1,000, on two database
   connections at most.
 

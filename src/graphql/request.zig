@@ -21,6 +21,10 @@ pub const Error = field_merge.Error || error{
 /// Selections after fragment expansion. Nested spreads grow exponentially, so
 /// the text size alone bounds nothing.
 pub const max_expanded_selections = 5000;
+/// Values of all arguments once each variable stands wherever it is used: a
+/// large one in many fields is a small request and a great deal of memory.
+/// Four times what one request may bring.
+pub const max_expanded_values = 4 * 65535;
 /// Each root field costs at least one statement.
 pub const max_root_fields = 64;
 
@@ -74,6 +78,8 @@ pub fn resolveOperationWithInputs(
     } else std.json.ObjectMap.empty;
     var coerced: std.StringHashMapUnmanaged(?ast.Value) = .{};
     defer coerced.deinit(allocator);
+    var sizes: std.StringHashMapUnmanaged(usize) = .{};
+    defer sizes.deinit(allocator);
     for (operation.variable_definitions) |def| {
         const entry = try coerced.getOrPut(allocator, def.name);
         if (entry.found_existing) return Error.DuplicateVariable;
@@ -88,6 +94,7 @@ pub fn resolveOperationWithInputs(
         }
         const coerced_value = try coerceVariable(allocator, def.type_name, value orelse .null_, inputs);
         entry.value_ptr.* = if (value == null) null else coerced_value;
+        try sizes.put(allocator, def.name, size(coerced_value));
     }
 
     var unset: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -99,14 +106,15 @@ pub fn resolveOperationWithInputs(
         .allocator = allocator,
         .document = document,
         .variables = coerced,
+        .sizes = sizes,
         .definitions = operation.variable_definitions,
     };
 
     const fields = try resolver.resolveSelectionSet(operation.selection_set, &.{}, 0);
     const polymorphic = if (inputs) |schema_inputs| schema_inputs.polymorphic else null;
-    const all_fields = try field_merge.merge(allocator, fields, 0, polymorphic);
+    const all_fields = try field_merge.merge(allocator, fields, polymorphic);
     const active = if (resolver.has_excluded_fields)
-        try field_merge.merge(allocator, try pruneSelections(allocator, fields), 0, polymorphic)
+        try field_merge.merge(allocator, try pruneSelections(allocator, fields), polymorphic)
     else
         all_fields;
     if (active.len > max_root_fields) return Error.DocumentTooComplex;
@@ -117,6 +125,32 @@ pub fn resolveOperationWithInputs(
         .validation_fields = if ((resolver.has_excluded_fields or resolver.has_fragment_types) and inputs != null) fields else null,
         .unset_variables = try unset.toOwnedSlice(allocator),
     };
+}
+
+/// How many values `value` holds, itself included.
+fn size(value: ast.Value) usize {
+    var total: usize = 1;
+    switch (value) {
+        .list => |items| for (items) |item| {
+            total += size(item);
+        },
+        .object => |fields| for (fields) |field| {
+            total += size(field.value);
+        },
+        else => {},
+    }
+    return total;
+}
+
+/// How many fields `fields` select, with the values their arguments hold: what
+/// it costs to plan them once.
+pub fn weight(fields: []const ast.Field) usize {
+    var total: usize = 0;
+    for (fields) |field| {
+        total += 1 + weight(field.selection_set);
+        for (field.arguments) |argument| total += size(argument.value);
+    }
+    return total;
 }
 
 fn pruneSelections(allocator: std.mem.Allocator, fields: []const ast.Field) Error![]const ast.Field {
@@ -160,10 +194,17 @@ const Resolver = struct {
     allocator: std.mem.Allocator,
     document: *const ast.Document,
     variables: std.StringHashMapUnmanaged(?ast.Value),
+    sizes: std.StringHashMapUnmanaged(usize),
     definitions: []const ast.VariableDefinition,
     has_excluded_fields: bool = false,
     has_fragment_types: bool = false,
     remaining: usize = max_expanded_selections,
+    remaining_values: usize = max_expanded_values,
+
+    fn spend(self: *Resolver, values: usize) Error!void {
+        if (values > self.remaining_values) return Error.DocumentTooComplex;
+        self.remaining_values -= values;
+    }
 
     /// `visiting` tracks fragment names being expanded on the current path,
     /// for cycle detection -- without it a self-referential fragment would
@@ -238,6 +279,7 @@ const Resolver = struct {
     }
 
     fn resolveValue(self: *Resolver, value: ast.Value) Error!ast.Value {
+        try self.spend(if (value == .variable) self.sizes.get(value.variable) orelse 1 else 1);
         return switch (value) {
             .variable => |name| try self.resolveVariable(name),
             .list => |items| blk: {
@@ -626,4 +668,44 @@ test "expansion and root-field budgets allow the limit and reject one more" {
     try roots.appendSlice(a, " }");
     const widest = try parser.parse(a, roots.items);
     _ = try resolveOperation(a, &widest, null, null);
+}
+
+test "a large variable in many fields, and long arguments in two orders, are refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var items: std.json.Array = .init(a);
+    for (0..10_000) |_| try items.append(.{ .integer = 1 });
+    var variables: std.json.ObjectMap = .empty;
+    try variables.put(a, "ids", .{ .array = items });
+    for ([_]usize{ 20, 30 }) |uses| {
+        var text: std.ArrayListUnmanaged(u8) = .empty;
+        try text.appendSlice(a, "query($ids: [Int!]) { t {");
+        for (0..uses) |index| try text.print(a, " a{d}: b(where: {{ id: {{ _in: $ids }} }}) {{ id }}", .{index});
+        try text.appendSlice(a, " } }");
+        const document = try parser.parse(a, text.items);
+        const resolved = resolveOperation(a, &document, null, .{ .object = variables });
+        if (uses == 20) _ = try resolved else try std.testing.expectError(Error.DocumentTooComplex, resolved);
+    }
+
+    // The same values in the same order are compared once each, in another
+    // order as their product.
+    for ([_]bool{ false, true }) |reversed| {
+        var text: std.ArrayListUnmanaged(u8) = .empty;
+        try text.appendSlice(a, "{ t(w: {");
+        for (0..3000) |index| try text.print(a, " c{d}: 1", .{index});
+        try text.appendSlice(a, " }) { id } t(w: {");
+        for (0..3000) |index| try text.print(a, " c{d}: 1", .{if (reversed) 2999 - index else index});
+        try text.appendSlice(a, " }) { id } }");
+        const document = try parser.parse(a, text.items);
+        const resolved = resolveOperation(a, &document, null, null);
+        if (reversed) try std.testing.expectError(Error.DocumentTooComplex, resolved) else try std.testing.expectEqual(1, (try resolved).root_fields.len);
+    }
+
+    // A few in any order are one field, however deep; other values are not.
+    const same = try parser.parse(a, "{ t(a: 1, w: {b: {c: 1, d: [2]}, e: 3}) { id } t(w: {e: 3, b: {d: [2], c: 1}}, a: 1) { id } }");
+    try std.testing.expectEqual(1, (try resolveOperation(a, &same, null, null)).root_fields.len);
+    const other = try parser.parse(a, "{ t(w: {b: {c: 1, d: [2]}}) { id } t(w: {b: {d: [3], c: 1}}) { id } }");
+    try std.testing.expectError(Error.ConflictingFields, resolveOperation(a, &other, null, null));
 }

@@ -74,12 +74,18 @@ class Authentik:
 
     def ready(self):
         # Its first start makes its database: two minutes here.
+        refused = None
         for _ in range(300):
             if all(replay.http_ok(self.issuer(client) + ".well-known/openid-configuration") for client in ("app", "console")):
-                return self
+                # It names its clients before its sign-in pages are there.
+                try:
+                    self.sign_in("alice")
+                    return self
+                except (AssertionError, OSError, ValueError) as error:
+                    refused = error
             time.sleep(2)
         logs = subprocess.run([*self.command, "logs", "--tail", "40"], input=self.override, text=True, capture_output=True)
-        raise RuntimeError("authentik did not start: " + logs.stdout[-4000:])
+        raise RuntimeError(f"authentik did not start: {refused!r} " + logs.stdout[-4000:])
 
     def sign_in(self, name, client="app", redirect=REDIRECT, scope="openid email profile"):
         """The authorization code flow with PKCE, filling in its login form."""
@@ -118,6 +124,8 @@ class Authentik:
             if where:
                 status, where, text = browser.ask(urllib.parse.urljoin(flow, where))
                 continue
+            if status != 200:
+                raise ValueError(f"{flow} answered {status}: {text[:200]}")
             step = json.loads(text)
             kind = step["component"]
             assert not step.get("response_errors"), (name, step["response_errors"])
