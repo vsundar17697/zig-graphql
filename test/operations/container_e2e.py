@@ -67,7 +67,9 @@ def main(image):
         # The init container's step: libpq refuses a passfile others can read.
         settings = {"DB_HOST": "localhost", "DB_PORT": "5432", "DB_NAME": "postgres", "DB_USER": "postgres",
                     "DB_PASSFILE": "/run/pg-gql/pgpass", "DB_SSLMODE": "verify-full", "DB_SSLROOTCERT": "/secret/ca.crt",
-                    "ADMIN_SECRET": secret, "TRACKED_TABLES": "todo"}
+                    "ADMIN_SECRET": secret, "TRACKED_TABLES": "todo",
+                    # It does not start without the console it is told to serve.
+                    "MANAGEMENT_PORT": "9000", "CONSOLE_DIR": "/usr/share/pg-gql/console"}
         volume = docker("volume", "create")
         scope.callback(docker, "volume", "rm", volume)
         docker("run", "--rm", "--user", "0", "-v", f"{mounted}:/secret:ro", "-v", f"{volume}:/run/pg-gql", "--entrypoint",

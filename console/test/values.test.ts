@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { parseJsonExact } from "../src/lib/graphql/json.ts"
-import { entryOf, fieldValue, rowsQuery, type Entry } from "../src/features/data-browser/values.ts"
+import { entryOf, fieldValue, rowsQuery, type Entry, whereOf } from "../src/features/data-browser/values.ts"
 
 test("numbers a double cannot hold arrive as their own digits", () => {
   const parsed = parseJsonExact('{"big":9223372036854775807,"money":1.50,"small":-42,"half":0.5,"text":"9223372036854775807 \\" 1e9"}')
@@ -48,4 +48,34 @@ test("pages are ordered by the whole key", () => {
   assert.match(rowsQuery(collection), /order_by: \[\{ order_id: asc \}, \{ position: asc \}\]/)
   const keyless = { ...collection, pkColumns: [], columns: [{ name: "a" }, { name: "doc", scalarType: "json" }, { name: "b" }] }
   assert.match(rowsQuery(keyless), /order_by: \[\{ a: asc \}, \{ b: asc \}\]/)
+})
+
+test("a filter and an order stand before the key that settles pages", () => {
+  const album = { name: "albums", typeName: "album", columns: [{ name: "id" }, { name: "title" }], pkColumns: [{ name: "id" }], aggregateField: "albums_aggregate" }
+  const query = rowsQuery(album, { column: "title", down: true }, true)
+  assert.match(query, /\$where: album_bool_exp/)
+  assert.match(query, /order_by: \[\{ title: desc \}, \{ id: asc \}\], where: \$where/)
+  assert.match(query, /albums_aggregate\(where: \$where\)/)
+  assert.match(rowsQuery(album, { column: "id", down: true }), /order_by: \[\{ id: desc \}\]\)/)
+})
+
+test("filters are typed by their column, and text is looked for as it is", () => {
+  const columns = [
+    { name: "n", scalarType: "Int" },
+    { name: "t", scalarType: "String" },
+    { name: "b", scalarType: "bigint" },
+  ]
+  assert.deepEqual(
+    whereOf(
+      [
+        { column: "n", operator: "_gt", text: "3" },
+        { column: "t", operator: "_ilike", text: "50%_\\" },
+        { column: "b", operator: "_eq", text: "9007199254740993" },
+        { column: "t", operator: "null", text: "left over" },
+      ],
+      columns,
+    ),
+    { _and: [{ n: { _gt: 3 } }, { t: { _ilike: "%50\\%\\_\\\\%" } }, { b: { _eq: "9007199254740993" } }, { t: { _is_null: true } }] },
+  )
+  assert.throws(() => whereOf([{ column: "n", operator: "_eq", text: "x" }], columns), /n must be an integer/)
 })

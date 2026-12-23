@@ -1553,6 +1553,14 @@ const project = {
  "journal": [
   {
    "date": "2026-12-23",
+   "kind": "Evidence",
+   "finding": "The console, written again: connect once, then one page each for health, GraphQL, data, SQL, permissions, REST and events. The server can serve it itself, on the management listener, to a page opened under a name for its own machine. `console_e2e.py` does the work of every page in a browser against a real server, in CI, and `axe` finds nothing serious in light, dark or at 360 pixels.",
+   "lesson": "Two server faults turned up: computed fields were reported as missing columns, and a connection that sent nothing held up the management listener for 10 s. Both fixed.",
+   "link": "../../console/README.md",
+   "id": "G3.13"
+  },
+  {
+   "date": "2026-12-23",
    "kind": "Review",
    "finding": "Security review of the whole server, by reading and by attack on a release build. No way past a permission found beyond the shared subscription fixed before. A 1 MB request that used one variable in many fields passed 5 GB of memory; one of 64 KB with fragments held a worker for 26 s, past its deadline. Both are refused in 0.02 s now, and the largest still taken peaks at 170 MB. Text was cut short at a zero byte; it is refused",
    "lesson": "Bound what a request becomes, not only what it is: a variable, a fragment or a list multiplied by a selection is the size that counts",

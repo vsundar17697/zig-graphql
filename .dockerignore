@@ -7,6 +7,8 @@
 !examples
 !deploy/container
 !LICENSE
+!console
+console/dist
 **/__pycache__
 **/.zig-cache
 **/zig-out

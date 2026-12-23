@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { digest, operationsOf, routeBody } from "../src/features/routes/routes.ts"
+import { operationsOf, routeBody } from "../src/features/rest/routes.ts"
 import { consequence, refusal } from "../src/lib/management.ts"
 
 test("a route is sent alone, against the revision it was read from", () => {
@@ -18,10 +18,9 @@ test("a check says what an activation would do", () => {
   assert.match(answer({ breaking: ["GET /api/v1/a"] }), /breaks GET \/api\/v1\/a, so it will be refused/)
 })
 
-test("the document lists its operations and has one digest", async () => {
+test("the document lists its operations", () => {
   const document = '{"paths":{"/api/v1/a":{"get":{"operationId":"a","x-sunset":"2027-01-01"}}}}'
   assert.deepEqual(operationsOf(document), [{ id: "a", method: "GET", path: "/api/v1/a", sunset: "2027-01-01" }])
-  assert.equal(await digest(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 })
 
 test("a refusal names what would break", () => {

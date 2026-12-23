@@ -101,7 +101,8 @@ pub const Config = struct {
         .{ .name = "MANAGEMENT_HOST", .help = "Management listener address [127.0.0.1]" },
         .{ .name = "MANAGEMENT_PORT", .help = "Management listener port (metrics, revisions, console API); unset: none" },
         .{ .name = "CORS_ORIGINS", .help = "Exact comma-separated allowed origins; no wildcard" },
-        .{ .name = "CONSOLE_ORIGIN", .help = "Origin of the console allowed on the loopback management listener" },
+        .{ .name = "CONSOLE_DIR", .help = "Directory of the built console, served by the management listener at /console/" },
+        .{ .name = "CONSOLE_ORIGIN", .help = "Origin of a console served elsewhere, allowed on the loopback management listener" },
         .{ .name = "CLIENT_IP_HEADER", .help = "Header carrying the caller's address from a trusted proxy (last hop wins)" },
         .{ .name = "DEV_MODE", .help = "true: serve without an admin secret, on loopback only; never in production" },
         .{ .name = "HTTP server", .help = null },
@@ -317,6 +318,7 @@ pub const Server = struct {
     management_context: routes.ServerContext = undefined,
     /// The one browser origin that may manage revisions; empty for none.
     console_origin: []const u8 = "",
+    console: ?@import("console_files.zig").Files = null,
     services_started: usize = 0,
     listener: ?std.Io.net.Server = null,
     management_listener: ?std.Io.net.Server = null,
@@ -359,7 +361,9 @@ pub const Server = struct {
     workers: []std.Thread = &.{},
     workers_started: usize = 0,
     accepting: ?std.Thread = null,
-    managing: ?std.Thread = null,
+    managing: [management_workers]?std.Thread = @splat(null),
+    /// Whose turn it is to wait for a management connection.
+    management_turn: std.Io.Mutex = .init,
     stopping: std.atomic.Value(bool) = .init(false),
     timeouts: Timeouts = undefined,
 
@@ -467,8 +471,8 @@ pub const Server = struct {
         if (!dev_mode) for ([_][:0]const u8{ "PG_GQL_DB_HOST", "PG_GQL_DB_PORT", "PG_GQL_DB_USER", "PG_GQL_DB_NAME" }) |name| {
             if (app.get(name) == null) std.log.warn("{s} is not set: using the development default", .{name});
         };
-        const cors_origins = app.getOr("PG_GQL_CORS_ORIGINS", "");
-        try startup_policy.checkCorsOrigins(cors_origins);
+        const named_origins = app.getOr("PG_GQL_CORS_ORIGINS", "");
+        try startup_policy.checkCorsOrigins(named_origins);
 
         const management_port: ?u16 = if (app.get("PG_GQL_MANAGEMENT_PORT")) |value|
             try std.fmt.parseInt(u16, value, 10)
@@ -483,6 +487,9 @@ pub const Server = struct {
             if (management_port == null or !management_loopback or admin_secret == null)
                 return error.ConsoleOriginRequiresLoopbackManagementAndSecret;
         }
+        const console_dir = app.getOr("PG_GQL_CONSOLE_DIR", "");
+        if (console_dir.len != 0 and (management_port == null or admin_secret == null))
+            return error.ConsoleRequiresManagementPortAndSecret;
         if (management_port != null and !management_loopback and admin_secret == null)
             return error.ManagementListenerRequiresAdminSecret;
 
@@ -638,7 +645,10 @@ pub const Server = struct {
             .environment = .{ .variables = app.environment, .tenant = if (self.has_tenancy) self.tenancy.tenant else "" },
             .jwt = jwt,
             .auth_hook = hook,
-            .cors_origins = cors_origins,
+            // The console's page sends its data requests here.
+            .cors_origins = if (console_dir.len == 0) named_origins else try std.fmt.allocPrint(a, "{s}{s}http://localhost:{d},http://127.0.0.1:{d}", .{
+                named_origins, if (named_origins.len == 0) "" else ",", management_port.?, management_port.?,
+            }),
             .client_ip_header = try a.dupe(u8, app.get("PG_GQL_CLIENT_IP_HEADER") orelse ""),
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             // A batch answers no more than one request may, plus its last entry.
@@ -655,6 +665,10 @@ pub const Server = struct {
         published = true;
         errdefer self.revisions.deinit();
         self.console_origin = try a.dupe(u8, console_origin);
+        if (console_dir.len != 0) self.console = @import("console_files.zig").Files.load(a, io, console_dir) catch |err| {
+            std.log.err("PG_GQL_CONSOLE_DIR: {s} holds no built console ({t})", .{ console_dir, err });
+            return err;
+        };
         self.management_context = self.context;
         self.management_context.surface = .management;
         self.management_context.open_metrics = management_loopback;
@@ -742,7 +756,7 @@ pub const Server = struct {
             const management_address = try std.Io.net.IpAddress.parse(management_host, port);
             self.management_listener = try http_transport.listen(management_address);
             // Its own thread, so diagnostics stay reachable when the public queue is full.
-            self.managing = try std.Thread.spawn(.{}, managementWorker, .{self});
+            for (&self.managing) |*thread| thread.* = try std.Thread.spawn(.{}, managementWorker, .{self});
             std.log.info("management listener on {s}:{d}", .{ management_host, port });
         }
         for (self.jwks.items) |store| try self.refreshing.append(a, try std.Thread.spawn(.{}, refreshKeys, .{ self, store }));
@@ -1166,8 +1180,10 @@ pub const Server = struct {
         // Gives workers what has bytes waiting and closes the idle.
         if (self.dispatching) |thread| thread.join();
         self.dispatching = null;
-        if (self.managing) |thread| thread.join();
-        self.managing = null;
+        for (&self.managing) |*thread| {
+            if (thread.*) |running| running.join();
+            thread.* = null;
+        }
         for (self.watching.items) |thread| thread.join();
         self.watching.items.len = 0;
         if (self.syncing) |thread| thread.join();
@@ -1673,7 +1689,10 @@ fn connectionWorker(self: *Server) void {
     }
 }
 
-/// One request per connection, served serially.
+/// A browser opens connections it never uses; one must not hold up the rest.
+const management_workers = 4;
+
+/// One request per connection.
 fn managementWorker(self: *Server) void {
     var threaded: std.Io.Threaded = .init(self.allocator, .{});
     defer threaded.deinit();
@@ -1681,14 +1700,18 @@ fn managementWorker(self: *Server) void {
     const listener = &self.management_listener.?;
 
     while (!self.stopping.load(.acquire)) {
-        const ready = self.awaitReadable(listener.socket.handle, null) catch |err| {
-            std.log.err("management accept failed: {t}", .{err});
-            continue;
-        };
-        if (!ready) return;
-        const stream = listener.accept(io) catch |err| {
-            std.log.err("management accept failed: {t}", .{err});
-            continue;
+        const stream = accepted: {
+            self.management_turn.lockUncancelable(io);
+            defer self.management_turn.unlock(io);
+            const ready = self.awaitReadable(listener.socket.handle, null) catch |err| {
+                std.log.err("management accept failed: {t}", .{err});
+                continue;
+            };
+            if (!ready) return;
+            break :accepted listener.accept(io) catch |err| {
+                std.log.err("management accept failed: {t}", .{err});
+                continue;
+            };
         };
         defer stream.close(io);
         _ = self.metrics.active.fetchAdd(1, .monotonic);
@@ -1816,15 +1839,23 @@ pub fn contextOf(ctx: *const routes.ServerContext, generation: *pg_gql.engine.re
 fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ctx: *const routes.ServerContext) !void {
     // Pins for itself: activation must not wait for its own request.
     const target = request.head.target;
+    if (ctx.surface == .management) if (self.console) |*files| if (try files.answer(request)) return;
     if (ctx.surface == .management and (std.mem.eql(u8, target, "/revision") or
         std.mem.startsWith(u8, target, "/revision/") or std.mem.eql(u8, target, "/operations") or
         std.mem.eql(u8, target, "/openapi") or std.mem.startsWith(u8, target, "/openapi?") or
         std.mem.eql(u8, target, "/audit") or std.mem.eql(u8, target, "/explain") or std.mem.eql(u8, target, "/inconsistencies") or std.mem.eql(u8, target, "/events") or std.mem.startsWith(u8, target, "/events/") or std.mem.startsWith(u8, target, "/events?")))
     {
-        // A browser manages revisions only from the console an operator named.
-        if (self.console_origin.len != 0) {
+        // A browser manages revisions only from the console served here, or the
+        // one an operator named.
+        var own_buffer: [startup_policy.max_origin]u8 = undefined;
+        const own = if (self.console != null) @import("console_files.zig").ownOrigin(request, &own_buffer) else null;
+        if (self.console_origin.len != 0 or own != null) {
             var console = ctx.*;
-            console.cors_origins = self.console_origin;
+            var origins: [2 * startup_policy.max_origin + 1]u8 = undefined;
+            console.cors_origins = if (self.console_origin.len == 0) own.? else if (own) |first|
+                std.fmt.bufPrint(&origins, "{s},{s}", .{ first, self.console_origin }) catch return error.InvalidCorsOrigin
+            else
+                self.console_origin;
             // Also refuses a Host that is not this machine.
             console.dev_mode = false;
             if (!routes.loopbackHost(request)) return routes.respondJson(request, "{\"error\":\"host not allowed\"}", .forbidden);
@@ -1850,6 +1881,7 @@ test {
     _ = startup_policy;
     _ = logs;
     _ = @import("otlp.zig");
+    _ = @import("console_files.zig");
 }
 
 test "every PG_GQL_* name the server reads is a described setting, and --help lists each" {

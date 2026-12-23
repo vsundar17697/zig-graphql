@@ -17,34 +17,59 @@ const INTROSPECTION_QUERY = /* GraphQL */ `
       mutationType {
         name
       }
+      subscriptionType {
+        name
+      }
       types {
         name
         kind
         description
-        fields {
+        fields(includeDeprecated: true) {
           name
           description
           args {
-            name
-            type {
-              ...TypeRef
-            }
+            ...Input
           }
           type {
             ...TypeRef
           }
+          isDeprecated
+          deprecationReason
         }
         inputFields {
-          name
-          type {
-            ...TypeRef
-          }
+          ...Input
         }
-        enumValues {
+        interfaces {
+          ...TypeRef
+        }
+        enumValues(includeDeprecated: true) {
           name
+          description
+          isDeprecated
+          deprecationReason
+        }
+        possibleTypes {
+          ...TypeRef
+        }
+      }
+      directives {
+        name
+        description
+        locations
+        args {
+          ...Input
         }
       }
     }
+  }
+
+  fragment Input on __InputValue {
+    name
+    description
+    type {
+      ...TypeRef
+    }
+    defaultValue
   }
 
   fragment TypeRef on __Type {
@@ -123,6 +148,8 @@ export interface TypeInfo {
 }
 
 export interface SchemaModel {
+  /** As the server answered it, for the editor's completion. */
+  introspection: unknown
   /** Root Query fields — for pg-gql: one per collection, plus _aggregate and _by_pk variants. */
   queryFields: FieldInfo[]
   /** Root Mutation fields — insert_/update_/delete_ procedures. */
@@ -173,7 +200,7 @@ export async function fetchSchema(client: GraphQLClient, signal?: AbortSignal): 
 
   if (response.errors?.length || !response.data) {
     const detail = response.errors?.[0]?.message ?? "no data in response"
-    throw new Error(`schema introspection failed: ${detail}`)
+    throw new Error(detail)
   }
 
   const schema = response.data.__schema
@@ -198,6 +225,7 @@ export async function fetchSchema(client: GraphQLClient, signal?: AbortSignal): 
     rootName ? (types.get(rootName)?.fields ?? []) : []
 
   return {
+    introspection: response.data,
     queryFields: rootFields(schema.queryType?.name ?? null),
     mutationFields: rootFields(schema.mutationType?.name ?? null),
     types,

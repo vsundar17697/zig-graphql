@@ -911,7 +911,7 @@ pg-gql request http://127.0.0.1:8080 /api/v1/items/1 --role user --session '{"x-
 ```
 
 `route` adds or replaces one endpoint in the expected revision. The console's
-Routes tab does the same. `GET /openapi[?role=r]` gives the same bytes to both,
+REST page does the same. `GET /openapi[?role=r]` gives the same bytes to both,
 `status` names the SHA-256 of the administrator's document, which is part of
 the revision ID, and a role's document holds only what that role may see and
 call.
@@ -1551,10 +1551,12 @@ metadata replaces the old without a restart. Read the active revision:
 curl -H "x-hasura-admin-secret: $PG_GQL_ADMIN_SECRET" http://127.0.0.1:$PG_GQL_MANAGEMENT_PORT/revision
 ```
 
-Browsers are refused here. To use the console's Access tab, name its origin in
-`PG_GQL_CONSOLE_ORIGIN`; the management listener must then be on loopback, and
-the console still sends the admin secret. Reach a remote server's through a
-tunnel.
+Browsers are refused here, but for the [console](../console/README.md). With
+`PG_GQL_CONSOLE_DIR` the listener serves it at `/console/` and answers its page,
+under a name for your own machine only: reach a remote server's through a
+tunnel. For one served elsewhere, name its origin in `PG_GQL_CONSOLE_ORIGIN`;
+the listener must then be on loopback. Either way it sends the admin secret or
+an operator's token.
 
 `POST /revision` with `{"expected": "<revision>", "metadata": {...}}` compiles
 the metadata against the database as it is now. It activates it only if

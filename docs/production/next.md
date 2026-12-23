@@ -7,7 +7,7 @@ database; what is missing is proof.
 | # | Iteration | Why | Done when | Needs the owner |
 |---|---|---|---|---|
 | 1 | **Security review of our own** | One missed rule shows a user another's rows | Every part named in the [threat model](../../.oss-scanner/threat_model.md) is read and attacked in the lab; each finding is fixed with a test that fails without the fix; 200,000 fuzz runs a target find nothing | |
-| 2 | **A console fit for production** | Operators meet the project here first. Today it is five plain tabs with secrets in the header, shipped with no release | Modern and simple: one way to connect, one place for each job, light and dark, usable by keyboard and on a narrow screen. A server can serve it itself. Every page is driven in a browser by CI against a real server, and `axe` finds nothing serious | |
+| 2 | **A console fit for production** | Operators meet the project here first. It was five plain tabs with secrets in the header, shipped with no release | Modern and simple: one way to connect, one place for each job, light and dark, usable by keyboard and on a narrow screen. A server can serve it itself. Every page is driven in a browser by CI against a real server, and `axe` finds nothing serious | |
 | 3 | **A long run** | The current build has had no long run, and no run held a subscription open | One hour of queries, writes and subscriptions, with the database restarted and the metadata changed on the way: no wrong answer, no lost subscription, memory level. A quiet subscription costs the database at most twice v2's (now 4.1% of a core against 1.4%) | |
 | 4 | **A real application, whole** | The pilot applications ran in part | Every screen of UW Flow, its reviews among them, does the same on v2 and here | |
 | 5 | **Release rehearsal** | Publishing and upgrading have never run | `v0.1.0-rc1` is published, then upgraded to `rc2` and taken back under load with no failed request; the archives and the image are each started once | Approves the tags |
@@ -25,6 +25,11 @@ found beyond the shared subscription already fixed. Fixed since: requests that
 could exhaust memory or a worker, and text cut short at a zero byte
 ([journal](journal.md)). Left: a second reader, which the scanner in
 `.oss-scanner` is set up for.
+
+**Where 2 stands.** Every clause is met and runs in CI
+(`console_e2e.py`): 7 pages do their work in a browser against a server that
+serves them, light, dark, 360 pixels wide and by keyboard. Pictures of each
+page are kept with the run.
 
 **The owner's, any day before 5:** protect `main`, and turn on private
 vulnerability reporting. Both are repository settings.
@@ -53,7 +58,7 @@ Analytics and scheduling stay out of scope ([standard](../standard.md)).
 | 2 | **Prepared statements** | PostgreSQL spent twice v2's CPU on a point read, planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Done: [below v2](performance.md) |
 | 3 | **Subscriptions** | Screens that follow the data without a refresh, and v2 clients that use them | Real clients follow changes under every query rule; 1,000 connections on one small server | Done: [how](../applications.md#subscriptions), [figures](performance.md) |
 | 3a | **`<table>_stream` subscriptions** | A client that wants each new row once, from a cursor of its own | v2's cursor semantics, compared with v2 | Done: [how](../applications.md#streams) |
-| 3b | **Managing metadata, object by object** | A tool that tracks one table must send the whole of it today. Our own shape, not v2's `/v1/metadata`: typed changes to the bundle, over the management listener, the CLI and the console alike | Every per-object change v2 has can be made, checked and undone | Done: [how](../applications.md#changing-a-part). The console's Routes tab sends its route alone; Access edits the document as text, so it sends it whole. Both say what would change first |
+| 3b | **Managing metadata, object by object** | A tool that tracks one table must send the whole of it today. Our own shape, not v2's `/v1/metadata`: typed changes to the bundle, over the management listener, the CLI and the console alike | Every per-object change v2 has can be made, checked and undone | Done: [how](../applications.md#changing-a-part). The console's REST page sends its route alone; Permissions sends its draft whole. Both say what would change first |
 | 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
 | 6a | **A larger application of our own** | Todo has two tables and no private data | One client, unchanged on v2 and here, with queries, mutations and subscriptions | Done: [photos](../../examples/photos/README.md), in CI |
 
