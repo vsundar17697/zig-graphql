@@ -91,7 +91,9 @@ server of 17 MB stays at 212, and does not grow from there over 140 more. libpq
 never shrinks a connection's buffer: 4 × 16 MB, gone once the connections are
 replaced. The other 129 MB is free memory `malloc` keeps for itself. With
 `MALLOC_MMAP_THRESHOLD_=1048576` in the server's environment (glibc) it gives
-that back, and the server stays at 83. What that costs in CPU is not measured.
+that back, and the server stays at 83. It costs no CPU that shows: 4.3
+to 4.7 ms for the 815 KB answer in four runs, 4.7 and 4.9 without. Its p95 was too
+uneven to compare: 50 to 64 ms, against 49 and 50.
 
 ## Findings
 
