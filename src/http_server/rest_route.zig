@@ -240,10 +240,10 @@ pub fn handle(
     const bare = method == .DELETE and request.head.transfer_encoding == .none and (request.head.content_length orelse 0) == 0;
     if (!reads and !bare) {
         if (!graphql_route.hasJsonContentType(request)) return problem(request, .unsupported_media_type, "unsupported_media_type");
-        const parsed = routes.parseJsonBody(a, request) catch |err| switch (err) {
+        const parsed = routes.parseJsonBody(a, request, ctx.max_request_bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.LengthRequired => return problem(request, .length_required, "length_required"),
-            error.TooLarge => return problem(request, .payload_too_large, "body_too_large"),
+            error.TooLarge, error.TooManyValues => return problem(request, .payload_too_large, "body_too_large"),
             error.ReadTimedOut => return problem(request, .request_timeout, "read_timeout"),
             error.ReadFailed, error.InvalidJson => return problem(request, .bad_request, "invalid_json"),
         };

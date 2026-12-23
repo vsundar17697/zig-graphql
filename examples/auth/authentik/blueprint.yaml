@@ -35,6 +35,11 @@ entries:
       access_token_validity: hours=1
       redirect_uris:
         - {matching_mode: regex, url: "http://(localhost|127\\.0\\.0\\.1):\\d+/.*"}
+        # A page that asks for its token itself needs its address listed whole.
+        - {matching_mode: regex, url: "http://localhost:3000/.*"}
+        - {matching_mode: regex, url: "http://localhost:4173/.*"}
+        - {matching_mode: regex, url: "http://localhost:5173/.*"}
+        - {matching_mode: regex, url: "http://localhost:5174/.*"}
       authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
       invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
       # Without a key it signs with the client's secret, which pg-gql refuses.

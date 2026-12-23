@@ -221,6 +221,41 @@ def main():
         assert "over 30 rows written" in message(answer) and count() == 72, answer
         psql("DELETE FROM todo WHERE id >= 1000")
 
+        # So is what it may send: 1 MB with no setting. All of it arrives.
+        store = "mutation ($id: Int!, $title: String!) { insert_todo_one(object: {id: $id, title: $title}) { title } }"
+
+        def sized(number, size):
+            empty = len(json.dumps({"query": store, "variables": {"id": number, "title": ""}}))
+            title = "".join(chr(97 + n % 26) for n in range(size - empty))
+            return title, send({"query": store, "variables": {"id": number, "title": title}})
+
+        for limit, settings in ((1048576, {}), (3000000, {"PG_GQL_MAX_REQUEST_BYTES": "3000000"})):
+            listen = serve(**settings)
+            title, (status, _, answer) = sized(1000, limit)
+            assert status == 200 and answer["data"]["insert_todo_one"]["title"] == title, (limit, status, str(answer)[:300])
+            assert sized(1001, limit + 1)[1][0] == 413 and count() == 43, limit
+            psql("DELETE FROM todo WHERE id >= 1000")
+
+        # Nor more values than PostgreSQL takes at once, in the body or in what is
+        # made of it. The connection is none the worse, and the text is for text.
+        listen = serve(PG_GQL_POOL_SIZE="1")
+        among = "query ($i: [Int!]!) { todo(where: {_and: [{id: {_in: $i}}, {id: {_in: $i}}]}, limit: 1) { id } }"
+        assert len(data({"query": among, "variables": {"i": [1] * 32000}})["todo"]) == 1
+        backend = "SELECT string_agg(pid::text, ',') FROM pg_stat_activity WHERE application_name LIKE 'pg-gql%'"
+        held = psql(backend)
+        _, _, answer = send({"query": among, "variables": {"i": [1] * 40000}})
+        assert "over 65535 values in one statement" in message(answer) and psql(backend) == held, answer
+        status, _, answer = send({"query": among, "variables": {"i": [1] * 70000}})
+        assert status == 413 and "over 65535 values" in answer["error"], (status, answer)
+        for depth, expected in ((490, 200), (501, 413), (60000, 413)):
+            deep = ('{"query": %s, "variables": {"i": %s1%s}}' % (json.dumps(among), "[" * depth, "]" * depth)).encode()
+            assert send(deep)[0] == expected, depth
+        assert send({"query": among, "variables": {"i": 1, "x": "[,{" * 100000}})[0] == 200
+        _, _, answer = send({"query": "{ todo(where: {id: {_in: [%s]}}) { id } }" % ("1," * 40000)})
+        assert "as variables" in message(answer), answer
+        long = {"query": "{ todo(where: {id: {_in: [%s]}}) { id } }" % ("1," * 15000)}
+        assert len(send([long, long])[2]) == 2 and "as variables" in message(send([long, long, long])[2])
+
         # With no setting, 5,000 rows and 5 MB. The database keeps what is over.
         listen = serve()
         psql("INSERT INTO todo SELECT n, 2, 'x', false FROM generate_series(10001, 15001) n")

@@ -234,7 +234,9 @@ direct executor calls are trusted operator access with no policy.
 Ownership, threading and shutdown rules are in [docs/embedding.md](docs/embedding.md).
 Applications with their own commands: [docs/applications.md](docs/applications.md).
 
-Requests are bounded. Documents may nest 64 levels, expand to 5,000
+Requests are bounded. A body may hold `PG_GQL_MAX_REQUEST_BYTES` (default 1 MiB),
+65,535 values and 500 levels, and its documents 64 KiB in all: data goes in
+variables. Documents may nest 64 levels, expand to 5,000
 selections and name 64 root fields. A request waits `PG_GQL_POOL_WAIT_MS`
 (default 5,000) for a connection, each statement runs at most
 `PG_GQL_DB_STATEMENT_TIMEOUT_MS` (default 30,000). One request may

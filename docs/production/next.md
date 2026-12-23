@@ -16,6 +16,7 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 | 4 | **First release** | Publishing has never run | `v0.1.0` tagged; archives, checksums and image on a draft release, each started once | Later, by the owner |
 | 5 | **Figures to publish** | Hosted runners are shared | `benchmark.yml` and a 24-hour `soak.yml` on an idle machine of our own | Waits for the machine |
 | 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
+| 6a | **A larger application of our own** | Todo has two tables and no private data | One client, unchanged on v2 and here, with queries, mutations and subscriptions | Done: [photos](../../examples/photos/README.md), in CI |
 | 7 | **Mac checks that run** | GitHub often has no machine for them, so a pull request ends without its answer | They run nightly and before a release, or have a runner | Open |
 | 8 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped | Owner decides |
 | 9 | **Connectors** (G7) | Only PostgreSQL is certified | [Phases](phases.md) | After 8 |

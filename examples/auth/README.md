@@ -26,8 +26,10 @@ zig-out/bin/pg-gql-server
 ```
 
 Give your application the same issuer and the client ID `app`. Any OpenID Connect
-library works, with PKCE and no secret, on any port of `localhost`. The console has
-the client ID `console`. To change people or groups, edit
+library works, with PKCE and no secret, on any port of `localhost`. An application
+that signs in from the browser alone, as [photos](../photos) and the console do,
+runs on 3000, 4173, 5173 or 5174, or has its address added. The console has the
+client ID `console`. To change people or groups, edit
 [`blueprint.yaml`](authentik/blueprint.yaml), or sign in at
 <http://127.0.0.1:9000> as `akadmin`, password `development-only`.
 

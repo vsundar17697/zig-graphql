@@ -635,12 +635,13 @@ fn handleBearer(
 /// this isn't a practical limitation. Returns `null` (having already sent an
 /// error response) on any failure, matching this file's existing
 /// early-return-on-error style. `pub` since `graphql_route.zig` reuses it.
-pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request) !?std.json.Parsed(std.json.Value) {
-    return parseJsonBody(arena, request) catch |err| {
+pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) !?std.json.Parsed(std.json.Value) {
+    return parseJsonBody(arena, request, limit) catch |err| {
         const status: std.http.Status, const message: []const u8 = switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.LengthRequired => .{ .length_required, "{\"error\":\"Content-Length required\"}" },
             error.TooLarge => .{ .payload_too_large, "{\"error\":\"request body too large\"}" },
+            error.TooManyValues => .{ .payload_too_large, "{\"error\":\"request body holds over 65535 values, or nests over 500 deep\"}" },
             error.ReadTimedOut => .{ .request_timeout, "{\"error\":\"request body read deadline exceeded\"}" },
             error.ReadFailed => .{ .bad_request, "{\"error\":\"failed to read request body\"}" },
             error.InvalidJson => .{ .bad_request, "{\"error\":\"invalid JSON\"}" },
@@ -651,15 +652,17 @@ pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request)
 }
 
 /// `readJsonBody` for a caller that words its own errors.
-pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request) error{ OutOfMemory, LengthRequired, TooLarge, ReadTimedOut, ReadFailed, InvalidJson }!std.json.Parsed(std.json.Value) {
+pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) error{ OutOfMemory, LengthRequired, TooLarge, TooManyValues, ReadTimedOut, ReadFailed, InvalidJson }!std.json.Parsed(std.json.Value) {
     const content_length = request.head.content_length orelse return error.LengthRequired;
-    var body_buf: [64 * 1024]u8 = undefined;
-    if (content_length > body_buf.len) return error.TooLarge;
-    const body_reader = request.readerExpectContinue(&body_buf) catch return error.ReadFailed;
-    const body_text = body_reader.take(@intCast(content_length)) catch {
+    if (content_length > limit) return error.TooLarge;
+    const body_text = try arena.alloc(u8, @intCast(content_length));
+    const body_reader = request.readerExpectContinue(&.{}) catch return error.ReadFailed;
+    body_reader.readSliceAll(body_text) catch {
         if (@import("http_transport").DeadlineReader.timedOut(request.server.reader.in)) return error.ReadTimedOut;
         return error.ReadFailed;
     };
+
+    if (!withinBounds(body_text)) return error.TooManyValues;
 
     var parsed = std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always, .parse_numbers = false }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -669,12 +672,61 @@ pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request
     return parsed;
 }
 
+/// The most values one request may hold: what PostgreSQL takes in a statement.
+pub const max_values = pg_gql.pg_wire.max_values;
+/// The most lists and objects one inside the other. What reads them calls itself for each.
+const max_nesting = 500;
+
+/// Whether JSON holds no more than a request may. Looked at before it is read, for
+/// each value takes far more memory than its text. Counts at least as many as there
+/// are: each follows a comma or opens a list or an object.
+pub fn withinBounds(text: []const u8) bool {
+    var count: usize = 0;
+    var depth: usize = 0;
+    var quoted = false;
+    var at: usize = 0;
+    while (at < text.len) : (at += 1) switch (text[at]) {
+        '"' => quoted = !quoted,
+        '\\' => at += 1,
+        ',' => count += @intFromBool(!quoted),
+        '[', '{' => if (!quoted) {
+            count += 1;
+            depth += 1;
+            if (depth > max_nesting) return false;
+        },
+        ']', '}' => if (!quoted) {
+            depth -|= 1;
+        },
+        else => {},
+    };
+    return count <= max_values;
+}
+
+test "values and nesting are bounded, outside strings" {
+    try std.testing.expect(withinBounds("{\"a\": [1, 2, 3]}"));
+    var text: [max_values + 1]u8 = undefined;
+    // The list itself, then one for each comma.
+    @memset(&text, ',');
+    text[0] = '[';
+    try std.testing.expect(withinBounds(text[0..max_values]));
+    try std.testing.expect(!withinBounds(&text));
+    text[0] = '"';
+    try std.testing.expect(withinBounds(&text));
+    try std.testing.expect(withinBounds("\"\\\"[[\\\\\""));
+    @memset(&text, '[');
+    try std.testing.expect(withinBounds(text[0..max_nesting]));
+    try std.testing.expect(!withinBounds(text[0 .. max_nesting + 1]));
+    // Side by side is not inside.
+    for (&text, 0..) |*byte, at| byte.* = if (at % 2 == 0) '[' else ']';
+    try std.testing.expect(withinBounds(&text));
+}
+
 fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
 
-    const parsed = try readJsonBody(a, request) orelse return;
+    const parsed = try readJsonBody(a, request, ctx.max_request_bytes) orelse return;
 
     const query = ndc_request.parseQueryRequest(a, parsed.value, ctx.schema_model) catch |err| {
         const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"bad request\"}";
@@ -725,7 +777,7 @@ fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.S
     defer arena.deinit();
     const a = arena.allocator();
 
-    const parsed = try readJsonBody(a, request) orelse return;
+    const parsed = try readJsonBody(a, request, ctx.max_request_bytes) orelse return;
 
     const mutation_request = ndc_request.parseMutationRequest(a, parsed.value) catch |err| {
         const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"bad request\"}";

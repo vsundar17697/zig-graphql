@@ -233,6 +233,7 @@ Clients that relied on these need a change:
 | Request | v2 | Here |
 |---|---|---|
 | A string for an `Int` variable | Accepted | Refused |
+| A body over 1 MiB, or with over 65,535 values | Accepted | 413: raise `PG_GQL_MAX_REQUEST_BYTES`, or send it in parts |
 | A fragment on another type | Ignored | Refused |
 | A variable the operation does not declare | Refused | Ignored |
 | Object relationship type | Non-null when the key is | Nullable, since a row filter can hide the target |

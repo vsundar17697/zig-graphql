@@ -26,7 +26,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     var arena = std.heap.ArenaAllocator.init(server.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const parsed = try routes.readJsonBody(a, request) orelse return;
+    const parsed = try routes.readJsonBody(a, request, server.context.max_request_bytes) orelse return;
     const body = std.json.parseFromValueLeaky(Body, a, parsed.value, .{}) catch
         return routes.respondJson(request, "{\"error\":\"expected {\\\"query\\\":...,\\\"session\\\":{}}\"}", .bad_request);
     const active = server.revisions.pin(io);

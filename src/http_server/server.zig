@@ -116,6 +116,7 @@ pub const Config = struct {
         .{ .name = "MAX_ROWS", .help = "Rows one request may read, nested ones included [5000]" },
         .{ .name = "MAX_WRITTEN_ROWS", .help = "Rows one request may write [100000]" },
         .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one request may read [5242880]" },
+        .{ .name = "MAX_REQUEST_BYTES", .help = "Bytes one request body may hold [1048576]" },
         .{ .name = "PostgreSQL", .help = null },
         .{ .name = "DB_HOST", .help = "Primary host [127.0.0.1]" },
         .{ .name = "DB_PORT", .help = "Primary port [15432] (development fixture default: set it in production)" },
@@ -642,6 +643,7 @@ pub const Server = struct {
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             // A batch answers no more than one request may, plus its last entry.
             .batch_response_limit = max_answer_bytes,
+            .max_request_bytes = try app.positive(u32, "PG_GQL_MAX_REQUEST_BYTES", 1024 * 1024),
             .dev_mode = dev_mode,
             .receipt_seconds = try app.positive(u32, "PG_GQL_RECEIPT_TTL_SECONDS", 24 * 60 * 60),
             .cursor_keys = try cursorKeys(a, app.getOr("PG_GQL_CURSOR_KEYS", "")),
