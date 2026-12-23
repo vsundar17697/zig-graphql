@@ -165,7 +165,8 @@ caller's session variables. The rows take that table's filters, ordering,
 relationships and permissions. A role that may read the table may call its query
 functions; a mutation function must be listed in the role's `functions`. A
 volatile function must be a mutation, and overloaded functions are refused. An
-array argument takes a list or its text form. An operator's call reaches a
+array argument takes a list or its text form. `"root_fields": {"function": "find",
+"function_aggregate": "find_totals"}` gives its root fields other names. An operator's call reaches a
 session argument with the `admin` role only, not with request headers.
 
 ## Computed fields

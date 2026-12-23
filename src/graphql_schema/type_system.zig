@@ -951,7 +951,8 @@ fn argsArgument(allocator: std.mem.Allocator, ts: *TypeSystem, input_name: []con
 /// The root fields of tracked functions: query ones, or mutation ones.
 fn appendFunctions(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged(ObjectField), ts: *TypeSystem, schema_model: *const schema.SchemaModel, mutation: bool, scoped: ?[]const []const u8) Error!void {
     for (schema_model.functions.keys(), schema_model.functions.values()) |name, function| {
-        if (function.mutation != mutation or !isGraphQLSafeName(name)) continue;
+        const root = function.root_fields.function orelse name;
+        if (function.mutation != mutation or !isGraphQLSafeName(root)) continue;
         var arguments: std.ArrayListUnmanaged(FieldArgument) = .empty;
         const input_name = if (function.template == null)
             try concatName(allocator, "{s}_args", .{name})
@@ -962,13 +963,13 @@ fn appendFunctions(allocator: std.mem.Allocator, fields: *std.ArrayListUnmanaged
         try arguments.appendSlice(allocator, try collectionArguments(allocator, ts, function.collection));
         const row = named(function.collection);
         try fields.append(allocator, .{
-            .name = name,
+            .name = root,
             .type = if (function.returns_set) try nonNull(allocator, try listOf(allocator, try nonNull(allocator, row))) else row,
             .arguments = arguments.items,
         });
         if (mutation or function.template != null or !aggregatesAllowed(scoped, function.collection)) continue;
         try fields.append(allocator, .{
-            .name = try concatName(allocator, "{s}_aggregate", .{name}),
+            .name = function.root_fields.function_aggregate orelse try concatName(allocator, "{s}_aggregate", .{name}),
             .type = try nonNull(allocator, named(try concatName(allocator, "{s}_aggregate", .{function.collection}))),
             .arguments = arguments.items,
         });

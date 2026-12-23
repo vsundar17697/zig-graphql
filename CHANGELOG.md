@@ -26,6 +26,13 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - A variable of type `Int`, `smallint` or `Boolean` may arrive as text (`"1"`,
   `"true"`), as browser storage and form fields hold it and as v2 takes it. It was
   refused.
+- Importing reads more of v2: tables outside `public` are in the exported catalog
+  (they were left out unless named), a volatile function is a mutation unless
+  told otherwise, `custom_root_fields` of functions are kept, and a function may
+  take an extension's type such as `vector`. An allow list is warned about, since
+  it is enforced here even where v2 ignored it.
+- A table whose name ends in `_aggregate` can be read; its root was taken for
+  another table's totals.
 - `GET /inconsistencies` no longer reports a computed field as a missing column.
 - The management listener serves four connections at once, so one that sends
   nothing no longer holds up the next.

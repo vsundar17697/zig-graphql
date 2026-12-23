@@ -194,7 +194,7 @@ Rewrite these in the source, or move the operation into a
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
 | SQL migrations | `pg-gql convert-migrations <migrations/database> <out>` writes `<version>_<name>.sql` and `.down.sql`, padding versions so name order is version order. It writes nothing for a directory it cannot read whole, and warns where SQL names Hasura's own schemas. On a database v2 had migrated, [`baseline`](applications.md) the newest version `hasura migrate status` shows as applied, which may be older than the newest file. Squash before converting |
-| Allow lists, introspection settings | Converted, and enforced; v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST` |
+| Allow lists, introspection settings | Converted, and enforced. v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST`: if that is off, remove `allowlist` from the metadata first, or callers are refused. The import warns of it |
 | Cron triggers | Not supported |
 | API limits: depth, node, time, batch, rate | `limits`. `depth` is v2's plus one, since the fields count as a level here; `node_limit` is `objects`; a time limit cannot exceed the server's request timeout; a batch never holds more than 10; rate counts fixed minutes, and `unique_params` is `rate_key`. With `IP` behind a proxy, set `PG_GQL_CLIENT_IP_HEADER` |
 | An event trigger's `webhook_from_env` or templated URL | State the URL |

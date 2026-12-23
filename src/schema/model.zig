@@ -273,6 +273,11 @@ pub const TrackedFunction = struct {
     exposed_as: enum { query, mutation } = .query,
     /// The argument that receives the caller's session variables as JSON.
     session_argument: ?[]const u8 = null,
+    /// Null when it keeps its own, so that metadata without them reads as before.
+    root_fields: ?RootNames = null,
+
+    /// Other names for its root fields, as v2's `custom_root_fields`.
+    pub const RootNames = struct { function: ?[]const u8 = null, function_aggregate: ?[]const u8 = null };
 };
 
 /// A tracked function returning rows of a tracked table.
@@ -288,6 +293,7 @@ pub const Function = struct {
     session_argument: ?[]const u8 = null,
     /// A native query's SQL; its arguments are these, in order.
     template: ?[]const @import("ndc_ir").TemplatePart = null,
+    root_fields: TrackedFunction.RootNames = .{},
 
     pub const Argument = struct {
         name: []const u8,
@@ -342,15 +348,28 @@ pub const SchemaModel = struct {
 
     /// The function a root field calls, if it calls one.
     pub fn functionRoot(self: *const SchemaModel, name: []const u8) ?FunctionRoot {
-        if (self.functions.get(name)) |function| return .{ .function = function, .aggregate = false };
-        if (!std.mem.endsWith(u8, name, "_aggregate")) return null;
-        const function = self.functions.get(name[0 .. name.len - "_aggregate".len]) orelse return null;
-        return if (function.mutation or function.template != null) null else .{ .function = function, .aggregate = true };
+        for (self.functions.keys(), self.functions.values()) |own, function| {
+            if (std.mem.eql(u8, name, function.root_fields.function orelse own)) return .{ .function = function, .aggregate = false };
+            if (function.mutation or function.template != null) continue;
+            const aggregate = if (function.root_fields.function_aggregate) |given|
+                std.mem.eql(u8, name, given)
+            else
+                std.mem.startsWith(u8, name, own) and std.mem.eql(u8, name[own.len..], "_aggregate");
+            if (aggregate) return .{ .function = function, .aggregate = true };
+        }
+        return null;
     }
 };
 
 pub const by_pk_suffix = "_by_pk";
+pub const aggregate_suffix = "_aggregate";
 pub const stream_suffix = "_stream";
+
+/// The collection an aggregate root reads. A table may itself be named `x_aggregate`.
+pub fn aggregateCollection(schema: *const SchemaModel, root: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, root, aggregate_suffix) or schema.collections.contains(root)) return null;
+    return root[0 .. root.len - aggregate_suffix.len];
+}
 
 /// Resolve a generated root only when an actual collection does not own the name.
 pub fn primaryKeyCollection(schema: *const SchemaModel, root: []const u8) ?[]const u8 {

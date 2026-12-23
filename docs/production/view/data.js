@@ -3230,6 +3230,30 @@ const project = {
    "lesson": "A turn re-sends the whole conversation, so tokens grow with turns, not with file size; the control's floor is about 4 turns (read two files, write one), roughly 37k tokens here. Native would need to finish in about 2 turns to be half of that, which one scoped command per step cannot do. The gate as written cannot pass on a project this size by improving discovery alone; it needs either a command that does the whole edit-check loop in one call, or a target that fits how agents are billed. Choosing that is the user's decision, and no threshold has been touched.",
    "link": "evidence/agent-trials-run2.jsonl",
    "id": "G6.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "A private application on v2.48 (86 tables outside `public`, 11 functions, 16 actions, 4 roles, 237 documents in its code) was imported and run beside v2 on the same made-up rows. Five faults were ours: the catalog export left out every schema but `public`; a volatile function without `exposed_as` was refused where v2 makes it a mutation; a function's `custom_root_fields` was refused; so was an argument of an extension's type; and a table named `x_aggregate` was read as the totals of `x`. After the fixes, what differs is known: numerics are text, constraint errors do not quote PostgreSQL, rows asked for without an order come in either order, a read over 5,000 rows is refused, and saved REST calls move to `/api/v1`.",
+   "lesson": "An allow list in the metadata locked out every app user, because v2 has a setting that leaves it off and the export does not say so. The import now warns. The application's own names stay out of this repository.",
+   "link": "../../test/import/database_logic_e2e.py",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "The same application's 50 distinct reads that answer 150 bytes to 120 KB, one after another on one 4-core machine, both servers beside PostgreSQL: against v2 the median of one caller was 3.0 times shorter and requests per second with 12 callers 3.8 times higher (geometric means), engine CPU per request 6.3 times lower, PostgreSQL's 1.6 times lower. None was slower here; the least gain was a 103 KB answer, 1.04 times. After it, 48 MB resident against 247 MB.",
+   "lesson": "The load generator shared the machine, so the figures are a comparison and not a capacity.",
+   "link": "performance.md",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "An upgrade from the build before `0.1.0-rc1`, its undo, the upgrade again and a restart, on k3s under reads and writes: 7,227, 5,736, 5,770 and 6,465 requests, none failed and no write lost.",
+   "lesson": "Runs in CI with one image; the second is optional until a release exists to upgrade from.",
+   "link": "../../test/operations/kubernetes_e2e.py",
+   "id": "G4.08"
   }
  ],
  "reference": [

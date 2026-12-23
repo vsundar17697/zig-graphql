@@ -282,7 +282,7 @@ fn withSession(arena: std.mem.Allocator, called: ndc_ir.FunctionCall, session: ?
 pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
     try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
-    if (visible.functions.get(field.name)) |function| if (function.mutation) {
+    if (visible.functionRoot(field.name)) |found| if (found.function.mutation) {
         const query = try arena.create(ndc_ir.Query);
         query.* = try planRead(arena, model, .query, field, session);
         return .{ .name = field.name, .call = query };

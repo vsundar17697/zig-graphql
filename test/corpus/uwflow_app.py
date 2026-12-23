@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 for place in ("test", "test/replay"):
@@ -131,7 +132,7 @@ def front(home, engine_url, service_port):
             response = upstream.getresponse()
             answer = response.read()
             if path == "/v1/graphql" and "errors" in json.loads(answer):
-                refused.append((json.loads(body), json.loads(answer)))
+                refused.append((json.loads(body), {name: self.headers[name] for name in ("Authorization",) if self.headers[name]}, json.loads(answer)))
             self.answer(response.status, response.headers.get("Content-Type", "text/plain"), answer)
             upstream.close()
         do_GET = do_POST = do_DELETE = passed
@@ -209,8 +210,12 @@ def main():
                                                TRANSCRIPT=str(repository / "flow/api/parse/transcript/testdata/transcript-simple.pdf")))
                 assert done.returncode == 0, done.stderr[-3000:]
                 screens[engine] = json.loads(done.stdout)
-                assert not screens[engine]["stopped"], (engine, screens[engine]["stopped"], [(asked["operationName"], asked["variables"], said) for asked, said in refused], log.read_text()[-1500:])
-                screens[engine]["refused"] = [[asked["operationName"], asked["variables"]] for asked, _ in refused]
+                assert not screens[engine]["stopped"], (engine, screens[engine]["stopped"], [(asked["operationName"], asked["variables"], said) for asked, _, said in refused], log.read_text()[-1500:])
+                # Some are asked by a page about to be left, so how many come varies. The other must refuse the same.
+                for asked, headers, said in refused:
+                    for other in urls.values():
+                        with urllib.request.urlopen(urllib.request.Request(f"{other}/v1/graphql", json.dumps(asked).encode(), {"Content-Type": "application/json", **headers}), timeout=60) as reply:
+                            assert "errors" in json.load(reply), (engine, asked["operationName"], asked["variables"], said, other)
                 screens[engine]["left"] = {table["name"]: pilots.normalize(json.loads(psql(engine,
                     f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY {table['order']}), '[]') FROM {table['name']} t", "-tA"))) for table in tables}
                 for one in screens[engine]["left"]["public.user"]:  # made up for whoever signs up

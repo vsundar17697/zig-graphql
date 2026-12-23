@@ -296,6 +296,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
 
     var first: ?schema.metadata.Metadata = null;
     var first_json: []const u8 = "";
+    var has_allowlist = false;
     var routes: []const conversion.Route = &.{};
     for (names.tenants, 0..) |tenant, index| {
         for (names.tenants[0..index]) |previous| {
@@ -316,6 +317,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
             .class = entry.class,
             .note = entry.note,
         });
+        has_allowlist = has_allowlist or report.has_allowlist;
         for (report.environment) |name| try environment.put(arena, name, {});
         const json = report.metadata orelse {
             rewrite.blocked = true;
@@ -357,5 +359,6 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
         .routes = if (rewrite.blocked) &.{} else routes,
         .metadata = if (rewrite.blocked) null else first_json,
         .contract = if (rewrite.blocked) null else digest,
+        .has_allowlist = has_allowlist,
     };
 }
