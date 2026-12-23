@@ -1578,7 +1578,7 @@ const project = {
   {
    "date": "2026-12-23",
    "kind": "Evidence",
-   "finding": "Subscriptions that wait are asked about together: up to 100 reads of one SQL text in one statement that answers with a hash each, and only a read whose hash changed is run. 200 people following comments cost PostgreSQL 1.0% of a core (it was 4.1%; v2 1.3%) and the server 0.2% (2.7%; v2 2.4%). The soak gained 260 subscriptions checked against the database, two restarts of it and nine changes of metadata; six minutes pass, 22,484 updates, none wrong",
+   "finding": "Subscriptions that wait are asked about together: up to 100 reads of one SQL text in one statement that answers with a hash each, and only a read whose hash changed is run. 200 people following comments cost PostgreSQL 1.0% of a core (it was 4.1%; v2 1.3%) and the server 0.2% (2.7%; v2 2.4%). The soak gained 260 subscriptions checked against the database, two restarts of it and nine changes of metadata; an hour passes: 222,986 updates, none wrong or lost, 33 to 36 MB",
    "lesson": "The reason once written down for reading one by one, row security, did not hold: reads bind none. Check a recorded reason before building around it",
    "link": "../decisions/0034-subscriptions-are-queries-read-again.md",
    "id": "G3.14"
