@@ -1,4 +1,4 @@
-# CI (roadmap-v1.md milestone 5): unit tests on both platforms, plus the
+# CI (roadmap-v1.md milestone 5): unit tests, plus the
 # Postgres-backed integration suite against a service container that mirrors
 # docker-compose.yml's fixture (same credentials, trust auth, port, seed).
 name: CI
@@ -18,12 +18,9 @@ concurrency:
 
 jobs:
   unit:
-    name: build + unit tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # On macOS too, in macos.yml.
+    name: build + unit tests (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,13 +29,8 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Install libpq (Linux)
-        if: runner.os == 'Linux'
+      - name: Install libpq
         run: sudo apt-get update && sudo apt-get install -y libpq-dev
-
-      - name: Install libpq (macOS)
-        if: runner.os == 'macOS'
-        run: brew install libpq
 
       - name: Check toolchain and formatting
         run: |
@@ -223,6 +215,7 @@ jobs:
       - run: python3 test/import/database_logic_e2e.py
       - run: python3 test/http/auth_e2e.py
       - run: python3 test/http/providers_e2e.py
+      - run: python3 test/http/subscriptions_e2e.py
       - run: python3 test/http/telemetry_e2e.py
       - run: python3 test/http/pages_e2e.py
       - run: python3 test/http/global_ids_e2e.py

@@ -27,6 +27,9 @@ pub const Root = struct {
     operation: []const u8,
     name: []const u8,
     arguments: []const []const u8,
+    /// A query that can be subscribed to as well. One that can only be
+    /// subscribed to is listed as a subscription.
+    subscription: bool = false,
 };
 
 pub const Page = struct {
@@ -53,6 +56,17 @@ pub fn describe(arena: Allocator, compiled: *Compiled, role: ?[]const u8, after:
             const arguments = try arena.alloc([]const u8, field.arguments.len);
             for (field.arguments, arguments) |argument, *out| out.* = argument.name;
             try roots.append(arena, .{ .operation = root[0], .name = field.name, .arguments = arguments });
+        }
+    }
+    if (types.get(types.subscription_type_name orelse "")) |live| {
+        subscriptions: for (live.object.fields) |field| {
+            for (roots.items) |*root| if (std.mem.eql(u8, root.operation, "query") and std.mem.eql(u8, root.name, field.name)) {
+                root.subscription = true;
+                continue :subscriptions;
+            };
+            const arguments = try arena.alloc([]const u8, field.arguments.len);
+            for (field.arguments, arguments) |argument, *out| out.* = argument.name;
+            try roots.append(arena, .{ .operation = "subscription", .name = field.name, .arguments = arguments, .subscription = true });
         }
     }
     std.mem.sort(Root, roots.items, {}, struct {

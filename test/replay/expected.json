@@ -1138,7 +1138,7 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "data": {
@@ -1929,7 +1929,9 @@
          }
         ]
        },
-       "subscriptionType": null
+       "subscriptionType": {
+        "name": "subscription_root"
+       }
       }
      }
     },

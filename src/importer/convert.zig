@@ -684,6 +684,8 @@ const Converter = struct {
             var query: ?schema.metadata.RemoteSchema.Renaming = null;
             var mutation: ?schema.metadata.RemoteSchema.Renaming = null;
             for (entries) |entry| {
+                // A service's subscriptions are not published.
+                if (roots.subscription != null and std.mem.eql(u8, entry.parent_type, roots.subscription.?)) continue;
                 const given_names: schema.metadata.RemoteSchema.Renaming = .{ .prefix = entry.prefix orelse "", .suffix = entry.suffix orelse "", .mapping = entry.mapping orelse .{} };
                 const slot = if (std.mem.eql(u8, entry.parent_type, roots.query))
                     &query
@@ -913,6 +915,7 @@ const Converter = struct {
         };
         if (parsed.operations.len != 1) return self.mark(path, .blocked, "its query must be one operation");
         const operation = parsed.operations[0];
+        if (operation.operation_type == .subscription) return self.mark(path, .blocked, "a route cannot answer a subscription");
         const writes = operation.operation_type == .mutation;
         const unwrap = if (operation.selection_set.len == 1 and operation.selection_set[0] == .field)
             operation.selection_set[0].field.alias orelse operation.selection_set[0].field.name
@@ -1085,7 +1088,7 @@ const Converter = struct {
     }
 
     fn rest(self: *Converter, collections: ?Value, endpoints: ?Value, allowlist: ?Value) Allocator.Error!void {
-        const Query = struct { path: []const u8, text: []const u8, used: bool = false, subscription: bool = false };
+        const Query = struct { path: []const u8, text: []const u8, used: bool = false, streams: bool = false };
         var queries: std.StringArrayHashMapUnmanaged(Query) = .empty;
         for (try self.items(collections, "query_collections"), 0..) |item, index| {
             const path = try self.print("query_collections[{d}]", .{index});
@@ -1140,14 +1143,14 @@ const Converter = struct {
             for (queries.keys(), queries.values()) |key, *query| {
                 if (!std.mem.startsWith(u8, key, prefix)) continue;
                 query.used = true;
-                // Listed, so some client may be subscribing.
-                query.subscription = try subscribes(self.arena, query.text);
-                if (!query.subscription) try self.allowed.append(self.arena, .{ .query = query.text, .roles = roles });
+                // Listed, so some client may be sending it.
+                query.streams = try streams(self.arena, query.text);
+                if (!query.streams) try self.allowed.append(self.arena, .{ .query = query.text, .roles = roles });
             }
         }
         for (queries.values()) |query| {
-            if (query.subscription)
-                try self.mark(query.path, .blocked, "subscriptions are not served; retire this client or serve it elsewhere")
+            if (query.streams)
+                try self.mark(query.path, .blocked, "`_stream` subscriptions are not served; subscribe to the rows, or retire this client")
             else
                 try self.mark(query.path, if (query.used) .converted else .ignored, if (query.used) "" else "nothing uses it");
         }
@@ -2064,20 +2067,23 @@ const Converter = struct {
         return hook;
     }
 
-    fn queryRoots(self: *Converter, object: *Fields) Allocator.Error!?[]const schema.metadata.QueryRoot {
-        const value = try object.take("query_root_fields") orelse return null;
+    fn rootFields(self: *Converter, object: *Fields, name: []const u8) Allocator.Error!?[]const schema.metadata.QueryRoot {
+        const live = std.mem.eql(u8, name, "subscription_root_fields");
+        const value = try object.take(name) orelse return null;
         if (value == .null) return null;
         var out: std.ArrayListUnmanaged(schema.metadata.QueryRoot) = .empty;
         if (value == .array) {
             for (value.array.items) |item| {
+                // Not offered to any role, so taken from none.
+                if (live and item == .string and std.mem.eql(u8, item.string, "select_stream")) continue;
                 const root = if (item == .string) std.meta.stringToEnum(schema.metadata.QueryRoot, item.string) else null;
                 try out.append(self.arena, root orelse break);
             } else {
-                try object.mark("query_root_fields", .converted, "");
+                try object.mark(name, .converted, "");
                 return out.items;
             }
         }
-        try object.mark("query_root_fields", .blocked, "expected root field names");
+        try object.mark(name, .blocked, "expected root field names");
         return null;
     }
 
@@ -2119,8 +2125,8 @@ const Converter = struct {
             }
         }
         grant.columns = granted.items;
-        grant.query_root_fields = try self.queryRoots(&object);
-        try object.ignore("subscription_root_fields", "subscriptions are not provided");
+        grant.query_root_fields = try self.rootFields(&object, "query_root_fields");
+        grant.subscription_root_fields = try self.rootFields(&object, "subscription_root_fields");
         try object.finish();
 
         var allowed: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -2530,24 +2536,17 @@ fn isSession(text: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(text, "x-hasura-");
 }
 
-/// Whether a definition starts with `subscription`, which the parser refuses
-/// without saying which query it was.
-fn subscribes(arena: Allocator, text: []const u8) error{OutOfMemory}!bool {
-    var lexer: graphql_parser.Lexer = .init(arena, text);
-    var depth: usize = 0;
-    var starts = true;
-    while (true) {
-        const token = lexer.next() catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
-        switch (token.type) {
-            .eof => return false,
-            .brace_l => depth += 1,
-            .brace_r => depth -|= 1,
-            .name => if (starts and std.mem.eql(u8, token.text, "subscription")) return true,
-            else => {},
+/// Whether a query subscribes to one of v2's `_stream` roots, which read past a
+/// cursor of each client's own.
+fn streams(arena: Allocator, text: []const u8) error{OutOfMemory}!bool {
+    const document = graphql_parser.parse(arena, text) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
+    for (document.operations) |operation| {
+        if (operation.operation_type != .subscription) continue;
+        for (operation.selection_set) |selection| {
+            if (selection == .field and std.mem.endsWith(u8, selection.field.name, "_stream")) return true;
         }
-        // The next definition follows the brace that closes this one.
-        starts = token.type == .brace_r and depth == 0;
     }
+    return false;
 }
 
 fn oneOf(value: []const u8, allowed: []const []const u8) bool {

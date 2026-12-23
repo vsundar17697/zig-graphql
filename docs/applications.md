@@ -323,6 +323,60 @@ which runs but is not kept. Sending both requires them to match. Documents are
 part of the bundle digest. This is not an allowlist: other text still runs, unless
 [`allowlist`](#api-controls) is set.
 
+## Subscriptions
+
+```graphql
+subscription { todo(where: {done: {_eq: false}}, order_by: {id: asc}) { id title } }
+```
+
+A subscription is a query that is read again every second and sent when its answer
+changes. Every query root has one: lists, `_by_pk`, `_aggregate` and functions
+that read. Permissions, tenants, page limits, the allow list and rate limits apply
+as to the query. It selects one root field.
+
+Clients connect to `/v1/graphql` by WebSocket with the `graphql-transport-ws`
+protocol, as the `graphql-ws` package, Apollo's `GraphQLWsLink` and urql do.
+Queries and mutations run over it too.
+
+```js
+import { createClient } from "graphql-ws";
+const client = createClient({
+  url: "wss://api.example.com/v1/graphql",
+  connectionParams: async () => ({ headers: { Authorization: `Bearer ${await token()}` } }),
+});
+```
+
+- **Who is connected.** The headers of the connection itself count, then those in
+  `connectionParams`, which cannot replace them. A browser's page must be listed in
+  `PG_GQL_CORS_ORIGINS`. Identity is proved again about every 22 seconds, so an auth
+  hook is called that often for each connection. An expired token closes the
+  connection with 4401 or 4403, and a changed role or claim with 1012.
+- **After a disconnection** the client connects again and gets the whole answer,
+  so nothing is lost. `graphql-ws` retries by itself, but not after 4401 or 4403
+  unless `shouldRetry` says so: give it a function for `connectionParams`, as above,
+  so that it sends a new token.
+- **Changes** show the state, not each step: one undone within a second is not seen.
+- **Cost.** Subscribers with the same document, variables, role, tenant and values
+  of the claims their rules read share one read. 1,000 clients on shared rows cost
+  one query a second; 1,000 each on their own rows cost 1,000, on two database
+  connections at most.
+
+| Setting | Default | |
+|---|---|---|
+| `PG_GQL_SUBSCRIPTION_INTERVAL_MS` | 1000 | Time between two reads |
+| `PG_GQL_HTTP_QUEUE_CAPACITY` | 512 | Connections held, these included. Raise it, and `ulimit -n`, for more clients |
+
+A connection holds up to 100 subscriptions and answers its requests one at a time.
+A message is at most 64 KiB. The server pings every 25 seconds, so a proxy that
+closes idle connections must allow longer than that, and must pass `Upgrade`. On
+shutdown connections close with 1001, and clients move to another replica.
+
+`/metrics` has `pg_gql_websockets_active`, `pg_gql_subscriptions_active`,
+`pg_gql_subscription_queries_active` (reads after sharing),
+`pg_gql_subscription_reads_total` and `pg_gql_subscription_updates_total`. Reads a
+second well below the queries active, over the interval, mean the two readers cannot
+keep up and updates are late.
+
 ## API controls
 
 Metadata bounds what a role may ask. The administrator is exempt.
@@ -438,7 +492,7 @@ with its checksum and signature; `scripts/verify-release.sh <dir>
 <allowed-signers>` checks both before you unpack. The binaries use the host's
 libpq and need its C library or a later one: build on the oldest system you
 run. A tag `v<version>` makes the archives, for Linux and macOS, and the image
-in CI, and leaves the release as a draft. `gh attestation verify <archive>
+in CI, once the unit tests pass on macOS too, and leaves the release as a draft. `gh attestation verify <archive>
 --repo <owner>/<repository>` shows which commit an archive came from.
 `pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
 release runs.
@@ -650,7 +704,7 @@ event to carry across. To go back, stop the new server before `ALTER ROLE
 
 `convert` writes nothing until every dependency is retired or served another way,
 and names each: by its path in the export for metadata (an unsupported feature,
-a second source, a remote relationship, a listed subscription), and by file for
+a second source, a remote relationship, a listed `_stream` subscription), and by file for
 client documents. A client directory with no documents is a missing client,
 unless the clients are the saved REST calls. An unused query is reported as
 `ignored`: without an allow list v2 serves no collection by itself.
@@ -999,6 +1053,8 @@ A write marked `insert_backend_only`, `update_backend_only` or
 secret, names the role and sends `x-hasura-use-backend-only-permissions: true`.
 `query_root_fields` limits the role's query roots to those listed among
 `select`, `select_by_pk` and `select_aggregate`; relationships are unaffected.
+`subscription_root_fields` does the same for [subscriptions](#subscriptions), on
+its own: leave it out for all, or give `[]` for none.
 
 ### Written-row checks
 
@@ -1322,6 +1378,8 @@ role's schema and is put into every object of that type the call sends, at any
 depth; an argument the caller leaves out stays out. Where every field of a type
 is preset, arguments of that type leave the schema too and are always sent. A
 list of such a type is refused.
+
+A service's own subscriptions are not published.
 
 ### A service's field on a table
 

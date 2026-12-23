@@ -74,11 +74,13 @@ REMOTES = [
     ("plain", None, False, {"filled": FILLED}),
     ("ns", {"root_fields_namespace": "ns", "type_names": {"prefix": "Ns_"}}, False, {"other": BY_ID}),
     ("px", {"type_names": {"prefix": "Px_"}, "field_names": [
-        {"parent_type": "query_root", "prefix": "px_"}, {"parent_type": "mutation_root", "prefix": "px_"}]},
+        {"parent_type": "query_root", "prefix": "px_"}, {"parent_type": "mutation_root", "prefix": "px_"},
+        {"parent_type": "subscription_root", "prefix": "px_"}]},
      True, {"user": PX_USER, "again": PX_USER, "other": BY_ID}),
     # Fields of the service's own types renamed, not its root fields alone.
     ("ren", {"type_names": {"prefix": "R_"}, "field_names": [
         {"parent_type": "query_root", "prefix": "r_"}, {"parent_type": "mutation_root", "prefix": "r_"},
+        {"parent_type": "subscription_root", "prefix": "r_"},
         {"parent_type": "author", "mapping": {"name": "title"}},
         {"parent_type": "author_mutation_response", "prefix": "the_"}]},
      False, {"renamed": """schema { query: query_root }

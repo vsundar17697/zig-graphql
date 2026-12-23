@@ -1,0 +1,37 @@
+# Build and unit tests on macOS: every night on main, and before a release
+# publishes anything. Not on pull requests, which would wait for a Mac runner.
+#   gh workflow run macos.yml --ref <branch>
+name: macOS
+
+on:
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: build + unit tests (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Install libpq
+        run: brew install libpq
+
+      - name: Build
+        run: zig build
+
+      - name: Unit tests
+        run: zig build test
+
+      - name: Optimized unit tests with safety checks
+        run: zig build test -Doptimize=safe

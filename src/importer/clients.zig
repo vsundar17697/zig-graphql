@@ -47,7 +47,7 @@ fn inner(name: []const u8, prefix: []const u8, suffix: []const u8) ?[]const u8 {
     return name[prefix.len .. name.len - suffix.len];
 }
 
-const Root = enum { query, mutation, nested };
+const Root = enum { query, mutation, subscription, nested };
 const Edit = struct { start: usize, end: usize, text: []const u8 };
 
 const Walker = struct {
@@ -123,7 +123,12 @@ const Walker = struct {
     fn field(self: *Walker, root: Root, token: Token) Error!void {
         if (root == .nested or std.mem.startsWith(u8, token.text, "__")) return;
         const name = try self.rootName(token.text) orelse token.text;
-        const type_name = if (root == .query) self.types.query_type_name else self.types.mutation_type_name orelse "";
+        const type_name = switch (root) {
+            .query => self.types.query_type_name,
+            .mutation => self.types.mutation_type_name orelse "",
+            .subscription => self.types.subscription_type_name orelse "",
+            .nested => unreachable,
+        };
         const known = if (self.types.types.get(type_name)) |definition| for (definition.object.fields) |candidate| {
             if (std.mem.eql(u8, candidate.name, name)) break true;
         } else false else false;
@@ -245,11 +250,20 @@ const Walker = struct {
                 _ = try self.expect(.name);
                 const on = try self.namedType();
                 try self.directives();
-                const mutation = self.types.mutation_type_name orelse "";
-                try self.selectionSet(if (std.mem.eql(u8, on, self.types.query_type_name)) .query else if (std.mem.eql(u8, on, mutation)) .mutation else .nested);
+                try self.selectionSet(for ([_]Root{ .query, .mutation, .subscription }, [_]?[]const u8{
+                    self.types.query_type_name, self.types.mutation_type_name, self.types.subscription_type_name,
+                }) |root, name| {
+                    if (std.mem.eql(u8, on, name orelse continue)) break root;
+                } else .nested);
                 continue;
             }
-            const root: Root = if (std.mem.eql(u8, keyword, "query")) .query else if (std.mem.eql(u8, keyword, "mutation")) .mutation else blk: {
+            const root: Root = if (std.mem.eql(u8, keyword, "query"))
+                .query
+            else if (std.mem.eql(u8, keyword, "mutation"))
+                .mutation
+            else if (std.mem.eql(u8, keyword, "subscription"))
+                .subscription
+            else blk: {
                 try self.problem("{s} operations are not provided", .{keyword});
                 break :blk .nested;
             };
@@ -289,10 +303,11 @@ test "only roots and types are renamed, wherever they are written" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var types: TypeSystem = .{ .mutation_type_name = "mutation_root" };
+    var types: TypeSystem = .{ .mutation_type_name = "mutation_root", .subscription_type_name = "subscription_root" };
     const unused: graphql_schema.TypeRef = undefined;
     try types.types.put(a, "query_root", .{ .object = .{ .name = "query_root", .fields = &.{.{ .name = "orders", .type = unused }} } });
     try types.types.put(a, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = &.{.{ .name = "insert_orders_one", .type = unused }} } });
+    try types.types.put(a, "subscription_root", .{ .object = .{ .name = "subscription_root", .fields = &.{.{ .name = "orders", .type = unused }} } });
     for ([_][]const u8{ "orders", "orders_order_by", "orders_insert_input", "Int" }) |name| try types.types.put(a, name, .{ .scalar = name });
     var renaming: Renaming = .{ .namespace = "shop", .type_prefix = "s_" };
     try renaming.bases.put(a, "shop_orders", "orders");
@@ -314,6 +329,10 @@ test "only roots and types are renamed, wherever they are written" {
         \\fragment F on orders { id }
         \\mutation($o: orders_insert_input!) {  insert_orders_one(object: $o) { id }  }
     , patched.text);
+
+    const live = try rewrite(a, "subscription { shop { shop_orders { id } } }", &renaming, &types);
+    try std.testing.expectEqual(0, live.problems.len);
+    try std.testing.expectEqualStrings("subscription {  orders { id }  }", live.text);
 
     const unknown = try rewrite(a, "{ invoices { id } }", &renaming, &types);
     try std.testing.expectEqualStrings("no root field invoices", unknown.problems[0]);

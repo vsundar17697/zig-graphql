@@ -112,6 +112,7 @@ pub const Config = struct {
         .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "Time to write one response [10]" },
         .{ .name = "HTTP_MAX_REQUESTS_PER_CONNECTION", .help = "Requests served on one keep-alive connection [32]" },
         .{ .name = "REQUEST_TIMEOUT_MS", .help = "End-to-end budget per request [30000]" },
+        .{ .name = "SUBSCRIPTION_INTERVAL_MS", .help = "How often a subscription's data is read again [1000]" },
         .{ .name = "MAX_ROWS", .help = "Rows one request may read, nested ones included [5000]" },
         .{ .name = "MAX_WRITTEN_ROWS", .help = "Rows one request may write [100000]" },
         .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one request may read [5242880]" },
@@ -351,6 +352,7 @@ pub const Server = struct {
     operators: ?@import("operators.zig").Config = null,
     operator_jwks: ?*@import("jwt").jwks.Store = null,
     refreshing_operators: ?std.Thread = null,
+    live: @import("live.zig").Live = undefined,
     delivering: ?std.Thread = null,
     notifying: ?std.Thread = null,
     workers: []std.Thread = &.{},
@@ -664,6 +666,8 @@ pub const Server = struct {
             .max_requests = try app.positive(u16, "PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION", 32),
         };
 
+        self.live = .{ .server = self, .interval_ms = try app.positive(u32, "PG_GQL_SUBSCRIPTION_INTERVAL_MS", 1000) };
+
         errdefer self.stopServices();
         for (app.services) |service| {
             service.start(service.context) catch |err| {
@@ -726,6 +730,7 @@ pub const Server = struct {
         }
         if (self.signals.metrics_url.len != 0 or self.signals.logs_url.len != 0)
             self.signals.thread = try std.Thread.spawn(.{}, signalWorker, .{self});
+        try self.live.start();
         self.workers = try a.alloc(std.Thread, worker_count);
         for (self.workers) |*worker| {
             worker.* = try std.Thread.spawn(.{}, connectionWorker, .{self});
@@ -1178,6 +1183,8 @@ pub const Server = struct {
         }
         if (self.dispatcher) |*dispatcher| dispatcher.deinit();
         self.dispatcher = null;
+        // After the workers, which have closed every WebSocket.
+        self.live.stop();
         // Calls in flight get a grace to be recorded.
         if (self.delivering) |thread| {
             thread.join();
@@ -1623,7 +1630,7 @@ fn audit(event: *const Event) void {
     std.log.info("audit {s}", .{writer.buffered()});
 }
 
-fn record(self: *Server, io: std.Io, method: std.http.Method) void {
+pub fn record(self: *Server, io: std.Io, method: std.http.Method) void {
     const spans = &pg_gql.pg_wire.trace.spans;
     if (spans.has(.sql)) pg_gql.pg_wire.trace.since(.respond);
     const duration_us = pg_gql.pg_wire.trace.nowUs() -| spans.started_us;
@@ -1653,11 +1660,14 @@ fn connectionWorker(self: *Server) void {
 
     while (true) {
         var conn = self.queue.getOneUncancelable(io) catch return;
-        const keep = handleConnection(self, io, &conn, &self.context, self.timeouts.max_requests) catch |err| failed: {
+        const keep = if (conn.upgraded != null) self.live.serve(io, &conn) else handleConnection(self, io, &conn, &self.context, self.timeouts.max_requests) catch |err| failed: {
             if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
             break :failed false;
         };
-        if (keep) self.dispatcher.?.park(io, conn) else self.dispatcher.?.finish(io, conn);
+        if (keep and self.dispatcher.?.park(io, conn)) continue;
+        if (conn.upgraded) |socket| self.live.close(io, @ptrCast(@alignCast(socket)));
+        conn.upgraded = null;
+        self.dispatcher.?.finish(io, conn);
     }
 }
 
@@ -1740,6 +1750,11 @@ fn handleConnection(
         routes.client_peer = conn.stream.socket.address;
         const method = request.head.method;
         defer record(self, io, method);
+        if (ctx.surface == .public and ctx.graphql and @import("live.zig").asked(&request)) {
+            const socket = try self.live.open(io, &request, conn.stream, ctx) orelse return false;
+            conn.upgraded = socket;
+            return self.live.serve(io, conn);
+        }
         conn.served += 1;
         if (conn.served == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
@@ -1774,6 +1789,27 @@ fn refuseHead(out: *std.Io.Writer, status: []const u8) void {
     out.flush() catch {};
 }
 
+/// `ctx` as the pinned revision serves it.
+pub fn contextOf(ctx: *const routes.ServerContext, generation: *pg_gql.engine.revision.Generation) routes.ServerContext {
+    var pinned = ctx.*;
+    pinned.routing = generation.project.routing;
+    pinned.schema_model = &generation.project.model;
+    pinned.type_system = &generation.project.types;
+    pinned.roles = generation.project.roles;
+    pinned.commands = generation.project.commands;
+    pinned.actions = generation.project.actions;
+    pinned.remotes = generation.project.remotes;
+    pinned.subscriptions = generation.project.subscriptions;
+    pinned.results = &generation.results;
+    pinned.joins = generation.project.joins;
+    pinned.entities = generation.project.entities;
+    pinned.endpoints = generation.project.endpoints;
+    pinned.documents = generation.project.documents;
+    pinned.pages = generation.project.pages;
+    pinned.anonymous_role = generation.anonymous;
+    return pinned;
+}
+
 /// One request sees one revision, from routing to the last byte.
 fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ctx: *const routes.ServerContext) !void {
     // Pins for itself: activation must not wait for its own request.
@@ -1796,22 +1832,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
     }
     const generation = self.revisions.pin(io);
     defer self.revisions.unpin(io, generation);
-    var pinned = ctx.*;
-    pinned.routing = generation.project.routing;
-    pinned.schema_model = &generation.project.model;
-    pinned.type_system = &generation.project.types;
-    pinned.roles = generation.project.roles;
-    pinned.commands = generation.project.commands;
-    pinned.actions = generation.project.actions;
-    pinned.remotes = generation.project.remotes;
-    pinned.subscriptions = generation.project.subscriptions;
-    pinned.results = &generation.results;
-    pinned.joins = generation.project.joins;
-    pinned.entities = generation.project.entities;
-    pinned.endpoints = generation.project.endpoints;
-    pinned.documents = generation.project.documents;
-    pinned.pages = generation.project.pages;
-    pinned.anonymous_role = generation.anonymous;
+    const pinned = contextOf(ctx, generation);
     return routes.handle(self.allocator, io, request, &pinned);
 }
 

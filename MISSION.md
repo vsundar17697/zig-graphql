@@ -9,7 +9,7 @@ Take this repository through G0–G7. Deliver a production-ready, self-hosted Zi
 - REST, GraphQL and embedded callers share one authorized planner and transaction boundary. CLI and console expose the same scoped operations. No model dependency or agent-only privileges.
 - Lock isolation at setup. Verified membership selects storage. Stable client names survive tenant changes. Derive migrations from the locked model.
 - One mandatory standard. Convert existing Hasura v2 projects once. Preserve business outcomes and permissions. Measure coverage against in-scope v2 and self-hosted Enterprise capabilities. No legacy runtime switches.
-- Keep first-class workflows on the [horizon](docs/production/horizon.md). Exclude streaming, subscriptions, analytics, OLAP and scheduling. Retain operational telemetry and transactional effects.
+- Keep first-class workflows on the [horizon](docs/production/horizon.md). Subscriptions are served, as queries read again. Exclude data streaming, analytics, OLAP and scheduling. Retain operational telemetry and transactional effects.
 
 ## Start or resume
 

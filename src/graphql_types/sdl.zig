@@ -135,6 +135,11 @@ pub fn renderFederated(allocator: std.mem.Allocator, ts: *const TypeSystem, keys
         try buf.appendSlice(allocator, mutation_name);
         try buf.append(allocator, '\n');
     }
+    if (ts.subscription_type_name) |subscription_name| {
+        try buf.appendSlice(allocator, "  subscription: ");
+        try buf.appendSlice(allocator, subscription_name);
+        try buf.append(allocator, '\n');
+    }
     try buf.appendSlice(allocator, "}\n\n");
 
     for (names.items) |name| {

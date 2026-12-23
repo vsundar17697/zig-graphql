@@ -25,13 +25,13 @@
   "run": true
  },
  "getOnlineUsers": {
-  "excluded": "a subscription: streaming is out of scope",
+  "excluded": "a subscription: the migration subscribes to it",
   "from": "tutorials/frontend/nextjs/app-final/components/OnlineUsers/OnlineUsersWrapper.js",
   "kind": "subscription",
   "run": false
  },
  "notifyNewPublicTodos": {
-  "excluded": "a subscription: streaming is out of scope",
+  "excluded": "a subscription: the migration subscribes to it",
   "from": "tutorials/frontend/nextjs/app-final/components/Todo/TodoPublicList.js",
   "kind": "subscription",
   "run": false

@@ -106,7 +106,7 @@ pub const pages = @import("pages.zig");
 pub const identity = @import("identity.zig");
 
 fn planPageRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) anyerror!ndc_ir.Query {
-    return planRead(arena, model, field, session);
+    return planRead(arena, model, .query, field, session);
 }
 
 /// `planRead` for a `<table>_by_global_id` root.
@@ -241,10 +241,10 @@ pub const Session = commands.Session;
 
 /// Lowers, authorizes and renders one query root. Touches no database, so a
 /// rejected request never takes a connection.
-pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
+pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, operation: graphql_parser.OperationType, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
     try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
-    const lowered = try graphql_parser.lowerRootField(arena, field, visible);
+    const lowered = try graphql_parser.lowerRootField(arena, operation, field, visible);
     var query = lowered;
     if (session) |bound|
         query = try executor.select_policy.applyRole(arena, &query, model, bound.role.grants, bound.claims);
@@ -284,7 +284,7 @@ pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, fie
     const visible = if (session) |bound| &bound.role.schema_model else model;
     if (visible.functions.get(field.name)) |function| if (function.mutation) {
         const query = try arena.create(ndc_ir.Query);
-        query.* = try planRead(arena, model, field, session);
+        query.* = try planRead(arena, model, .query, field, session);
         return .{ .name = field.name, .call = query };
     };
     // `insert_<t>_one` is `insert_<t>` with one row.
@@ -549,7 +549,7 @@ fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.
 pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.Query {
     const resolved = try resolveDocument(arena, admin_types, text, session);
     if (resolved.operation_type != .query or resolved.root_fields.len != 1) return error.ExpectedOneQueryRoot;
-    return planRead(arena, model, resolved.root_fields[0], session);
+    return planRead(arena, model, .query, resolved.root_fields[0], session);
 }
 
 fn surfaceRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.Query {

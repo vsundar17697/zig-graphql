@@ -10,7 +10,7 @@
 
 App commands own business decisions. Keep the core responsible for policy, transaction boundaries, durable intents and replay. The [workflow horizon](horizon.md) builds reusable, versioned state machines and test coverage on these primitives. Current delivery requires no workflow runtime.
 
-Requests return bounded results. Cursor pages and scoped counts support transactional screens. Diagnostics describe engine health. Streaming, subscriptions, data pipelines, analytics and OLAP queries belong to independent systems. No warehouse adapters or dependency on those systems.
+Requests return bounded results. Cursor pages and scoped counts support transactional screens. Diagnostics describe engine health. A subscription is a query read again, under the same policy ([0034](../decisions/0034-subscriptions-are-queries-read-again.md)). Streaming, data pipelines, analytics and OLAP queries belong to independent systems. No warehouse adapters or dependency on those systems.
 
 ## One standard at every entry point
 

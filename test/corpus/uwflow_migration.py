@@ -211,13 +211,17 @@ def main():
                 page = cli("describe", converted / "project/metadata.json", catalog, "--role", role, "--limit", 500, *after)
                 for root in page["roots"]:
                     roots[(root["operation"], root["name"])] = sorted(root["arguments"])
+                    if root["subscription"]:
+                        roots[("subscription", root["name"])] = sorted(root["arguments"])
                 if not page.get("next"):
                     break
                 after = ["--after", page["next"]]
             types = json.loads((CASE / "saved/roles" / f"{role}.schema.json").read_text())["types"]
             published = {}
-            for kind, type_name in (("query", "query_root"), ("mutation", "mutation_root")):
+            for kind, type_name in (("query", "query_root"), ("mutation", "mutation_root"), ("subscription", "subscription_root")):
                 for name, signature in types.get(type_name, {}).get("fields", {}).items():
+                    if kind == "subscription" and name.endswith("_stream"):
+                        continue
                     arguments = signature[1:signature.index(")")]
                     published[(kind, name)] = sorted(a.split(":")[0].strip() for a in arguments.split(", ") if a)
             assert roots.keys() == published.keys(), (role, sorted(roots.keys() ^ published.keys()))

@@ -73,6 +73,8 @@ pub const ServerContext = struct {
     cursor_seconds: u32 = 24 * 60 * 60,
     /// Set for a loopback-bound management listener.
     open_metrics: bool = false,
+    /// Set to learn who sent a request without serving it.
+    identify: ?*@import("live.zig").Identify = null,
     /// What calls to other services are made with.
     environment: @import("handler_call.zig").Environment = .{},
 };
@@ -114,6 +116,8 @@ pub const Access = struct {
     role: *const engine.Role,
     signed_claims: ?std.json.ObjectMap = null,
     tenant: ?engine.tenancy.Pinned = null,
+    /// When what identified the caller stops doing so, in Unix seconds.
+    expires: ?i64 = null,
 };
 
 /// A request also ends within its role's time limit, and within the time its
@@ -132,7 +136,8 @@ const cache = @import("cache.zig");
 
 /// Where an operation's answer goes: the response, or its place in a batch.
 const Reply = struct {
-    request: *std.http.Server.Request,
+    /// None where the answer goes to a `slot`.
+    request: ?*std.http.Server.Request,
     media: Media,
     gzip: bool = false,
     slot: ?*std.json.Value = null,
@@ -170,7 +175,11 @@ fn joining(
 ) ![]const pg_gql.graphql_parser.Field {
     if (ctx.joins.count() == 0) return root_fields;
     const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
-    const root = if (operation == .query) types.query_type_name else types.mutation_type_name orelse return root_fields;
+    const root = switch (operation) {
+        .query => types.query_type_name,
+        .mutation => types.mutation_type_name orelse return root_fields,
+        .subscription => types.subscription_type_name.?,
+    };
     const rewritten = try engine.joins.rewrite(a, types, &ctx.joins, unset, root, root_fields);
     if (rewritten.uses.len == 0) return root_fields;
     const joined = try a.create(Joined);
@@ -235,7 +244,35 @@ const Work = struct {
     ctx: *const ServerContext,
     session: ?Session,
     deadline: i64,
+    /// Set where a subscription can be answered, and to whether this was one.
+    subscribed: ?*bool = null,
+    /// Read again for a subscription, which was counted when it was made.
+    again: bool = false,
 };
+
+/// What an operation sent over a WebSocket answers now.
+pub fn answerNow(
+    a: std.mem.Allocator,
+    io: std.Io,
+    ctx: *const ServerContext,
+    access: ?Access,
+    parameters: std.json.ObjectMap,
+    again: bool,
+    subscribed: *bool,
+) !std.json.Value {
+    const session: ?Session = if (access) |scoped| .{ .role = scoped.role, .tenant = scoped.tenant, .claims = .{ .signed = scoped.signed_claims.? } } else null;
+    var envelope: std.json.Value = .null;
+    try execute(.{
+        .a = a,
+        .io = io,
+        .ctx = ctx,
+        .session = session,
+        .deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access),
+        .subscribed = subscribed,
+        .again = again,
+    }, .{ .request = null, .media = .graphql, .slot = &envelope }, parameters, false);
+    return envelope;
+}
 
 /// Runs each entry in order, each in its own transaction, and answers in the
 /// same order. One entry's errors stay in its place.
@@ -285,7 +322,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     const session = work.session;
     const media = reply.media;
 
-    if (session) |scoped| switch (rate.take(work.io, ctx, scoped)) {
+    if (session) |scoped| if (!work.again) switch (rate.take(work.io, ctx, scoped)) {
         .admitted => {},
         .limited => return respondCodedError(reply, a, .too_many_requests, "rate-limit-exceeded", "rate limit exceeded"),
         .unavailable => return respondCodedError(reply, a, .service_unavailable, "rate-limit-unavailable", "the rate limit cannot be checked"),
@@ -329,7 +366,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "failed to select operation", err));
         };
         if (operation.operation_type == .mutation) {
-            return routes.methodNotAllowed(reply.request, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
+            return routes.methodNotAllowed(reply.request.?, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
         }
     }
     if (pg_gql.graphql_parser.selectOperation(&document, operation_name)) |operation| {
@@ -347,6 +384,14 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
 
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |refusal|
         return respondCodedError(reply, a, refused, "validation-failed", refusalMessage(refusal));
+    if (resolved.operation_type == .subscription) {
+        const subscribed = work.subscribed orelse
+            return respondCodedError(reply, a, refused, "validation-failed", "subscriptions are answered over a WebSocket");
+        if (resolved.root_fields.len != 1 or isIntrospectionField(resolved.root_fields[0]))
+            return respondCodedError(reply, a, refused, "validation-failed", "a subscription selects one field");
+        subscribed.* = true;
+        return handleQueryOperation(a, work.io, reply, ctx, .subscription, resolved.root_fields, resolved.unset_variables, session, work.deadline);
+    }
     var selects_action = false;
     for (resolved.root_fields) |field| selects_action = selects_action or ctx.actions.find(field.name) != null;
     if (selects_action) {
@@ -437,7 +482,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             answering.keep = .{ .io = work.io, .results = results, .key = key, .expires_ms = now + options.ttl_ms };
         }
     }
-    return handleQueryOperation(a, work.io, answering, ctx, resolved.root_fields, resolved.unset_variables, session, work.deadline);
+    return handleQueryOperation(a, work.io, answering, ctx, .query, resolved.root_fields, resolved.unset_variables, session, work.deadline);
 }
 
 fn refusalMessage(refusal: engine.controls.Controls.Refusal) []const u8 {
@@ -572,7 +617,7 @@ fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
 
 /// What a caller's queries read: that of the first route to match, otherwise
 /// the replica.
-fn routedTo(ctx: *const ServerContext, session: ?Session) []const u8 {
+pub fn routedTo(ctx: *const ServerContext, session: ?Session) []const u8 {
     for (ctx.routing) |route| {
         if (takes(route, session)) return route.to;
     }
@@ -626,13 +671,15 @@ fn handleQueryOperation(
     io: std.Io,
     given: Reply,
     ctx: *const ServerContext,
+    /// Of a subscription: its fields are all rows of the database.
+    operation: pg_gql.graphql_parser.OperationType,
     selected: []const pg_gql.graphql_parser.Field,
     unset: []const []const u8,
     session: ?Session,
     deadline: i64,
 ) !void {
     var reply = given;
-    const root_fields = try joining(a, io, &reply, ctx, .query, selected, unset, session, deadline, false);
+    const root_fields = try joining(a, io, &reply, ctx, operation, selected, unset, session, deadline, false);
     var remote_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
@@ -640,7 +687,9 @@ fn handleQueryOperation(
     var object_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var federation_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     for (root_fields) |field| {
-        if (isIntrospectionField(field))
+        if (operation == .subscription)
+            try data_fields.append(a, field)
+        else if (isIntrospectionField(field))
             try introspection_fields.append(a, field)
         else if (ctx.entities.count() != 0 and (std.mem.eql(u8, field.name, engine.federation.service_field) or
             std.mem.eql(u8, field.name, engine.federation.entities_field)))
@@ -673,7 +722,7 @@ fn handleQueryOperation(
 
     const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
     for (data_fields.items, queries) |field, *query| {
-        query.* = engine.planRead(a, ctx.schema_model, field, session) catch |err| {
+        query.* = engine.planRead(a, ctx.schema_model, operation, field, session) catch |err| {
             return respondPlanError(reply, a, err);
         };
     }
@@ -757,7 +806,7 @@ fn handleQueryOperation(
                 }
             }
             try codes.append(a, databaseCode(err));
-            non_null_failed = non_null_failed or isNonNullRoot(types, field.name);
+            non_null_failed = non_null_failed or isNonNullRoot(types, if (operation == .subscription) types.subscription_type_name.? else types.query_type_name, field.name);
             break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try readMessage(a, ctx, err) };
         };
         try outcomes.append(a, outcome);
@@ -894,7 +943,7 @@ fn planEntities(
                 .read = .{
                     .table = found.table,
                     .field = found.field,
-                    .query = try engine.planRead(a, ctx.schema_model, found.field, session),
+                    .query = try engine.planRead(a, ctx.schema_model, .query, found.field, session),
                     // Each item's fields are the selection's, so the key is its values.
                     .key = try std.json.Stringify.valueAlloc(a, .{ field.responseKey(), found.table, found.field.arguments }, .{}),
                 },
@@ -1172,8 +1221,8 @@ fn pageRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSys
     return parameters;
 }
 
-fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, name: []const u8) bool {
-    const root = types.types.get(types.query_type_name) orelse return false;
+fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, root_name: []const u8, name: []const u8) bool {
+    const root = types.types.get(root_name) orelse return false;
     for (root.object.fields) |field| {
         if (std.mem.eql(u8, field.name, name)) return field.type == .non_null;
     }
@@ -1585,6 +1634,7 @@ fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, 
     const keep = if (status == .ok and reply.joined == null and envelope.object.get("errors") == null) reply.keep else null;
     if (reply.slot) |slot| {
         slot.* = envelope;
+        routes.observed.status = @intCast(@backingInt(status));
         if (keep) |kept| kept.results.put(kept.io, kept.key, try std.json.Stringify.valueAlloc(a, envelope, .{}), kept.expires_ms);
         return;
     }
@@ -1617,7 +1667,7 @@ fn write(reply: Reply, a: std.mem.Allocator, status: std.http.Status, content_ty
         .{ .name = "cache-control", .value = "no-store" },
         .{ .name = "content-encoding", .value = "gzip" },
     };
-    return routes.respond(reply.request, if (compressed) try gzip(a, text) else text, .{
+    return routes.respond(reply.request.?, if (compressed) try gzip(a, text) else text, .{
         .status = status,
         .extra_headers = headers[0..if (compressed) 4 else 3],
     });
@@ -1730,7 +1780,7 @@ pub fn handleEndpoint(
             const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope, .resource = true };
             if (endpoint.mutation) {
                 try handleMutationOperation(a, io, reply, ctx, resolved.root_fields, session, deadline, false);
-            } else try handleQueryOperation(a, io, reply, ctx, resolved.root_fields, resolved.unset_variables, session, deadline);
+            } else try handleQueryOperation(a, io, reply, ctx, .query, resolved.root_fields, resolved.unset_variables, session, deadline);
             if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
             break :blk envelope.object.get("data").?.object.get(root.responseKey()).?;
         },

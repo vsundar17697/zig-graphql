@@ -30,7 +30,7 @@ capability target, current limitations and validation results.
 | [Engine](docs/production/architecture.md) | Shared grants, planning, limits, transactions and telemetry |
 | PostgreSQL | Qualified SQL, libpq adapter and database constraints |
 
-Choose one isolation model at setup. It permanently defines migration scope. CLI and console manage one revision. [One mandatory standard](docs/production/standards.md) applies to every project. Migrate existing clients once. No Relay or legacy runtime mode. Streaming data, subscriptions, analytics and OLAP queries belong to independent systems. Scheduling, user directories and managed hosting remain outside the engine.
+Choose one isolation model at setup. It permanently defines migration scope. CLI and console manage one revision. [One mandatory standard](docs/production/standards.md) applies to every project. Migrate existing clients once. No Relay or legacy runtime mode. Streaming data, analytics and OLAP queries belong to independent systems. Scheduling, user directories and managed hosting remain outside the engine.
 
 ## Try the current server
 

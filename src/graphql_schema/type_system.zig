@@ -851,7 +851,7 @@ pub fn buildScoped(
 fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, built: TypeSystem) Error!TypeSystem {
     var ts = built;
     if (schema_model.root_names.count() == 0) return ts;
-    for ([_]?[]const u8{ ts.query_type_name, ts.mutation_type_name }) |root| {
+    for ([_]?[]const u8{ ts.query_type_name, ts.mutation_type_name, ts.subscription_type_name }) |root| {
         const definition = ts.types.getPtr(root orelse continue) orelse continue;
         const fields = try allocator.dupe(ObjectField, definition.object.fields);
         for (fields) |*field| {
@@ -1008,22 +1008,25 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     }
 
     var query_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
+    var live_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
     for (collection_names) |collection_name| {
-        if (schema_model.collections.get(collection_name).?.logical or !readable(writes, collection_name)) continue;
-        const roots = schema_model.collections.get(collection_name).?.roots;
-        if (roots.select) try query_fields.append(allocator, .{
+        const collection = schema_model.collections.get(collection_name).?;
+        if (collection.logical or !readable(writes, collection_name)) continue;
+        const rows: ObjectField = .{
             .name = collection_name,
             .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(collection_name)))),
             .arguments = try collectionArguments(allocator, &ts, collection_name),
-        });
-        if (roots.aggregate and aggregatesAllowed(scoped, collection_name)) try query_fields.append(allocator, .{
-            .name = try concatName(allocator, "{s}_aggregate", .{collection_name}),
-            .type = try nonNull(allocator, named(try concatName(allocator, "{s}_aggregate", .{collection_name}))),
-            .arguments = try collectionArguments(allocator, &ts, collection_name),
-        });
+        };
+        if (collection.roots.select) try query_fields.append(allocator, rows);
+        if (collection.live_roots.select) try live_fields.append(allocator, rows);
+        if (aggregatesAllowed(scoped, collection_name)) {
+            const name = try concatName(allocator, "{s}_aggregate", .{collection_name});
+            const aggregate: ObjectField = .{ .name = name, .type = try nonNull(allocator, named(name)), .arguments = rows.arguments };
+            if (collection.roots.aggregate) try query_fields.append(allocator, aggregate);
+            if (collection.live_roots.aggregate) try live_fields.append(allocator, aggregate);
+        }
         const by_pk = try concatName(allocator, "{s}" ++ schema.by_pk_suffix, .{collection_name});
-        if (roots.by_pk and schema.primaryKeyCollection(schema_model, by_pk) != null) {
-            const collection = schema_model.collections.get(collection_name).?;
+        if (schema.primaryKeyCollection(schema_model, by_pk) != null) {
             const object = schema_model.object_types.get(collection.object_type).?;
             const args = try allocator.alloc(FieldArgument, collection.primary_key.len);
             for (collection.primary_key, args) |column, *arg| {
@@ -1032,14 +1035,18 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
                     .type = try nonNull(allocator, try columnType(allocator, object.fields.get(column).?)),
                 };
             }
-            try query_fields.append(allocator, .{
-                .name = by_pk,
-                .type = named(collection_name),
-                .arguments = args,
-            });
+            const row: ObjectField = .{ .name = by_pk, .type = named(collection_name), .arguments = args };
+            if (collection.roots.by_pk) try query_fields.append(allocator, row);
+            if (collection.live_roots.by_pk) try live_fields.append(allocator, row);
         }
     }
+    const tables = query_fields.items.len;
     try appendFunctions(allocator, &query_fields, &ts, schema_model, false, scoped);
+    try live_fields.appendSlice(allocator, query_fields.items[tables..]);
+    if (live_fields.items.len != 0) {
+        ts.subscription_type_name = "subscription_root";
+        try ts.register(allocator, "subscription_root", .{ .object = .{ .name = "subscription_root", .fields = try live_fields.toOwnedSlice(allocator) } });
+    }
     // A query type may not be empty. v2 publishes the same placeholder.
     if (query_fields.items.len == 0 and scoped != null)
         try query_fields.append(allocator, .{ .name = "no_queries_available", .type = try nonNull(allocator, named("String")) });

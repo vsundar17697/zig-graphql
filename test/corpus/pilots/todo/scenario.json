@@ -29,8 +29,8 @@
     {"id": "after-all", "op": "getMyTodos", "as": "alice", "expect": "data"}
   ],
   "excluded": [
-    {"op": "getOnlineUsers", "why": "a subscription: streaming is out of scope"},
-    {"op": "notifyNewPublicTodos", "why": "a subscription: streaming is out of scope"}
+    {"op": "getOnlineUsers", "why": "a subscription: the migration subscribes to it"},
+    {"op": "notifyNewPublicTodos", "why": "a subscription: the migration subscribes to it"}
   ],
   "hidden": [{"role": "user", "type": "users", "field": "password"}],
   "tables": [

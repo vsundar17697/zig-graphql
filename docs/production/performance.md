@@ -188,3 +188,21 @@ machine was stopped from outside. A longer one is `.github/workflows/soak.yml`.
 
 **Not yet shown:** a dedicated host, 24 hours of the current build, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.
+
+## Subscriptions
+
+Release build, 1,000 WebSocket connections, each a user of its own with one
+subscription, read every second; client, server and PostgreSQL 16 on one
+4-core machine. 23 December 2026.
+
+| | Rows all share | Each user's own 20 rows |
+|---|---:|---:|
+| Queries a second | 1 | 966 |
+| Server CPU | 0.7% of a core | 8.4% of a core |
+| Memory, from 21 MB idle | 27 MB | 30 MB |
+| Threads, at 1,000 connections as at none | 25 | 25 |
+| A change has reached the last client after | 0.93 s | 1.13 s |
+
+Read as often as they can be, two readers answered 5,740 of the second column's
+queries a second, with 42% of a core. Beyond that, or with slower queries, updates
+come later than each second.

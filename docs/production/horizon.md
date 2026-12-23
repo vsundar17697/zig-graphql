@@ -8,7 +8,7 @@
 |---|---|---|
 | Current roadmap | Authorized CRUD, app-owned commands, transactions and durable effects. | Create a reservation and enforce seat capacity. |
 | Horizon | Declare versioned business state machines. Generate validation, test cases and coverage reports from each definition. | Confirm or release a held seat. Prove only one outcome can win. |
-| Independent systems | Streaming data, subscriptions, live queries, analytics, warehouse and OLAP queries. No delivery phase or runtime dependency. | A separate service owns a live feed or a sales dashboard. |
+| Independent systems | Streaming data, analytics, warehouse and OLAP queries. No delivery phase or runtime dependency. | A separate service owns an event stream or a sales dashboard. |
 
 **When to promote.** First prove the command boundary, tenant isolation and transaction recovery. Use two different apps to identify repeatable rules. Compare implementation effort, DB calls and latency against handwritten commands. Keep workflow work outside G0–G7 counts.
 

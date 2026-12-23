@@ -78,6 +78,7 @@ pub const Remotes = struct {
         return switch (operation) {
             .query => self.query.get(name),
             .mutation => self.mutation.get(name),
+            .subscription => null,
         };
     }
 };
@@ -104,8 +105,7 @@ fn publishedRef(arena: Allocator, remote: *const Remote, ref: TypeRef) Error!Typ
     switch (ref) {
         .named => |name| {
             // Its root types are not published, so nothing may lead to one.
-            if (std.mem.eql(u8, name, remote.own.query_type_name)) return error.InvalidRemoteSchema;
-            if (remote.own.mutation_type_name) |root| if (std.mem.eql(u8, name, root)) return error.InvalidRemoteSchema;
+            if (isRoot(&remote.own, name)) return error.InvalidRemoteSchema;
             return .{ .named = mapped(remote, name) };
         },
         inline .list, .non_null => |inner, tag| {
@@ -194,8 +194,10 @@ fn publishedType(arena: Allocator, remote: *const Remote, name: []const u8, defi
 }
 
 fn isRoot(own: *const Types, name: []const u8) bool {
-    if (std.mem.eql(u8, name, own.query_type_name)) return true;
-    return if (own.mutation_type_name) |root| std.mem.eql(u8, name, root) else false;
+    for ([_]?[]const u8{ own.query_type_name, own.mutation_type_name, own.subscription_type_name }) |root| {
+        if (std.mem.eql(u8, name, root orelse continue)) return true;
+    }
+    return false;
 }
 
 fn isBuiltin(name: []const u8) bool {
@@ -650,10 +652,10 @@ fn sameType(one: TypeDef, other: TypeDef) bool {
 }
 
 /// The services' own names of their query and mutation types.
-pub fn rootNames(arena: Allocator, sdl: []const u8) error{ OutOfMemory, InvalidRemoteSchema }!struct { query: []const u8, mutation: ?[]const u8 } {
+pub fn rootNames(arena: Allocator, sdl: []const u8) error{ OutOfMemory, InvalidRemoteSchema }!struct { query: []const u8, mutation: ?[]const u8, subscription: ?[]const u8 } {
     const own = graphql_schema.readSdl(arena, sdl) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
-    return .{ .query = own.query_type_name, .mutation = own.mutation_type_name };
+    return .{ .query = own.query_type_name, .mutation = own.mutation_type_name, .subscription = own.subscription_type_name };
 }
 
 /// What is sent to a service.
@@ -871,6 +873,7 @@ pub fn document(
     const parent = switch (operation) {
         .query => remote.own.query_type_name,
         .mutation => remote.own.mutation_type_name orelse return error.InvalidRemoteSchema,
+        .subscription => return error.InvalidRemoteSchema,
     };
     for (fields) |field| {
         const key = if (namespace.len == 0) field.name else try std.mem.concat(arena, u8, &.{ namespace, ".", field.name });

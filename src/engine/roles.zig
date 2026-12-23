@@ -184,14 +184,8 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
         }
         var scoped_collection = collection;
         scoped_collection.computed = computed.items;
-        if (grant.query_root_fields) |offered| {
-            scoped_collection.roots = .{ .select = false, .by_pk = false, .aggregate = false };
-            for (offered) |root| switch (root) {
-                .select => scoped_collection.roots.select = true,
-                .select_by_pk => scoped_collection.roots.by_pk = true,
-                .select_aggregate => scoped_collection.roots.aggregate = true,
-            };
-        }
+        scoped_collection.roots = offered(grant.query_root_fields);
+        scoped_collection.live_roots = offered(grant.subscription_root_fields);
         try visible.collections.put(arena, grant.collection, scoped_collection);
         try visible.object_types.put(arena, collection.object_type, projection);
         if (grant.allow_aggregates) try aggregate_collections.append(arena, grant.collection);
@@ -236,6 +230,16 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
         .schema_model = visible,
         .type_system = try graphql_schema.buildScopedTypeSystem(arena, &visible, aggregate_collections.items, writes),
     };
+}
+
+fn offered(named: ?[]const schema.metadata.QueryRoot) schema.Roots {
+    var out: schema.Roots = .{ .select = false, .by_pk = false, .aggregate = false };
+    for (named orelse return .{}) |root| switch (root) {
+        .select => out.select = true,
+        .select_by_pk => out.by_pk = true,
+        .select_aggregate => out.aggregate = true,
+    };
+    return out;
 }
 
 fn readable(grants: std.StringHashMapUnmanaged(Grant), collection: []const u8) bool {

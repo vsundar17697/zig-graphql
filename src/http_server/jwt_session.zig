@@ -137,6 +137,8 @@ pub const Session = struct {
     role: []const u8,
     claims: std.json.ObjectMap,
     subject: ?[]const u8 = null,
+    /// When the token stops being accepted, in Unix seconds.
+    expires: i64,
 };
 
 pub const Error = std.mem.Allocator.Error || error{ InvalidToken, InvalidRole };
@@ -165,7 +167,7 @@ pub fn verify(
     if (!selected_allowed or std.mem.eql(u8, selected, "admin")) return error.InvalidRole;
 
     const subject: ?[]const u8 = if (payload.get("sub")) |value| if (value == .string) value.string else null else null;
-    return .{ .role = selected, .claims = session, .subject = subject };
+    return .{ .role = selected, .claims = session, .subject = subject, .expires = payload.get("exp").?.integer +| config.token.skew_seconds };
 }
 
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;

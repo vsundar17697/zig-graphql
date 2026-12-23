@@ -207,7 +207,7 @@ pub fn check(
     const query = try arena.dupe(u8, declaration.query);
     const document = graphql_parser.parse(arena, query) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEndpointDocument;
-    if (document.operations.len != 1) return error.InvalidEndpointDocument;
+    if (document.operations.len != 1 or document.operations[0].operation_type == .subscription) return error.InvalidEndpointDocument;
     const mutation = document.operations[0].operation_type == .mutation;
     // The method says which: only a read is a GET.
     if (mutation == (method == .GET)) return error.UnsafeEndpoint;
@@ -255,7 +255,7 @@ pub fn check(
     for (roots) |field| {
         // Introspection has its own route.
         if (std.mem.startsWith(u8, field.name, "__")) return error.InvalidEndpointDocument;
-        if (!mutation) _ = graphql_parser.lowerRootField(arena, field, model) catch |err|
+        if (!mutation) _ = graphql_parser.lowerRootField(arena, .query, field, model) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEndpoint;
     }
     return endpoint;

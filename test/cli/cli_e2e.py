@@ -84,6 +84,7 @@ def main():
         assert roots == sorted(roots) and "todo" in roots and not [r for r in roots if r.startswith(("insert", "delete"))], roots
         operator = [root["name"] for root in cli("describe", first, catalog, "--limit", 100)["roots"]]
         assert "delete_todo" in operator, operator
+        assert page["roots"][-1]["subscription"] and len(operator) == len(set(operator)), "a query is listed once, subscriptions with it"
         stale = cli("describe", second, catalog, "--role", "user", "--after", token, expect=2)
         assert stale == {"error": "StalePageToken"}, stale
         assert cli("describe", first, catalog, "--role", "nobody", expect=2) == {"error": "UnknownRole"}

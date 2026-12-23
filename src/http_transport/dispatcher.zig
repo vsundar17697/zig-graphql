@@ -15,6 +15,10 @@ pub const Conn = struct {
     spent_ms: i64 = 0,
     /// Answered before its body was read, so the client may still be sending.
     unread: bool = false,
+    /// Set once the connection speaks another protocol: what it is to the
+    /// worker, which is given it whenever bytes arrive, and at `due_ms`.
+    upgraded: ?*anyopaque = null,
+    due_ms: i64 = 0,
 };
 
 pub const Queue = std.Io.Queue(Conn);
@@ -119,19 +123,22 @@ pub fn admit(self: *Dispatcher, io: std.Io, stream: std.Io.net.Stream) bool {
     deadline.setNonblocking(stream.socket.handle) catch return false;
     _ = self.open.fetchAdd(1, .acq_rel);
     _ = self.outcome.active.fetchAdd(1, .monotonic);
-    self.park(io, .{ .stream = stream });
+    const conn: Conn = .{ .stream = stream };
+    if (!self.park(io, conn)) self.close(io, conn);
     return true;
 }
 
-/// Hands back a connection a worker has answered on.
-pub fn park(self: *Dispatcher, io: std.Io, conn: Conn) void {
+/// Hands back a connection a worker has answered on. False once stopped: it is
+/// then the caller's to close.
+pub fn park(self: *Dispatcher, io: std.Io, conn: Conn) bool {
     self.mutex.lockUncancelable(io);
     defer self.mutex.unlock(io);
-    if (self.closed) return self.close(io, conn);
+    if (self.closed) return false;
     // Every open connection is counted against `limit`, so there is room.
     self.incoming.appendAssumeCapacity(conn);
     // A full pipe already wakes the poll.
     _ = std.c.write(self.wake[1], "w", 1);
+    return true;
 }
 
 pub fn close(self: *Dispatcher, io: std.Io, conn: Conn) void {
@@ -146,7 +153,7 @@ pub fn close(self: *Dispatcher, io: std.Io, conn: Conn) void {
 /// discarded unread.
 pub fn finish(self: *Dispatcher, io: std.Io, conn: Conn) void {
     if (!conn.unread or std.c.shutdown(conn.stream.socket.handle, std.c.SHUT.WR) != 0) return self.close(io, conn);
-    self.park(io, conn);
+    if (!self.park(io, conn)) self.close(io, conn);
 }
 
 /// Throws away what has arrived. False when the client has closed.
@@ -285,8 +292,8 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
             if (entry.polled()) self.fds.appendAssumeCapacity(.{ .fd = entry.conn.stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 });
             switch (entry.state) {
                 .idle, .ending => {
-                    const allowed = if (entry.state == .idle) self.idle_ms else linger_ms;
-                    wait_ms = @max(@min(wait_ms, entry.since_ms + allowed - now), 0);
+                    const until = if (entry.state == .ending) entry.since_ms + linger_ms else if (entry.conn.upgraded != null) entry.conn.due_ms else entry.since_ms + self.idle_ms;
+                    wait_ms = @max(@min(wait_ms, until - now), 0);
                 },
                 .partial => wait_ms = @max(@min(wait_ms, if (entry.waited_on) entry.since_ms + self.read_ms - now else partial_ms), 0),
                 .ready => wait_ms = @min(wait_ms, partial_ms),
@@ -304,6 +311,10 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
             if (entry.polled()) polled += 1;
             const keep = switch (entry.state) {
                 .idle => blk: {
+                    if (entry.conn.upgraded != null) {
+                        if (news or now >= entry.conn.due_ms) entry.state = .ready;
+                        break :blk true;
+                    }
                     if (news) break :blk self.examine(entry, &buffer, now);
                     break :blk now - entry.since_ms < self.idle_ms;
                 },
@@ -326,10 +337,11 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
         self.closed = true;
     }
     self.takeIncoming(io, deadline.nowMs(io));
-    // A stop ends an idle connection; one with bytes waiting is served.
+    // A stop ends an idle connection; one with bytes waiting is served, and an
+    // upgraded one is its worker's to end.
     for (self.parked.items) |entry| {
         if (entry.told != 0) _ = wakeAt(entry.conn, 1);
-        const waiting = if (entry.state == .ending) false else if (peek(entry.conn, &buffer)) |bytes| bytes.len != 0 else false;
+        const waiting = if (entry.state == .ending) false else if (entry.conn.upgraded != null) true else if (peek(entry.conn, &buffer)) |bytes| bytes.len != 0 else false;
         if (!waiting) {
             self.close(io, entry.conn);
         } else if ((self.queue.put(io, &.{entry.conn}, 1) catch 0) == 0) {

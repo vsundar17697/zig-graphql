@@ -59,6 +59,7 @@ pub fn validateArguments(
     const root = switch (operation.operation_type) {
         .query => types.query_type_name,
         .mutation => types.mutation_type_name orelse return error.UnknownOutputField,
+        .subscription => types.subscription_type_name orelse return error.UnknownOutputField,
     };
     if (operation.validation_fields) |fields| {
         _ = try validateFields(allocator, types, root, fields, operation, 0);

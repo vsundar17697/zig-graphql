@@ -66,7 +66,7 @@ fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const en
     defer lease.release(io);
     lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + server.context.request_timeout_ms;
     for (resolved.root_fields, statements) |field, *statement| {
-        const query = try engine.planRead(a, &project.model, field, session);
+        const query = try engine.planRead(a, &project.model, .query, field, session);
         const found = pg_gql.executor.explain(a, lease.conn, &query, &project.model) catch |err| {
             lease.markBrokenUnless(err);
             return err;

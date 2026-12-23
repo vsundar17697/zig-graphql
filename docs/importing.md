@@ -238,7 +238,8 @@ Clients that relied on these need a change:
 | A variable the operation does not declare | Refused | Ignored |
 | Object relationship type | Non-null when the key is | Nullable, since a row filter can hide the target |
 | Errors | `extensions.path` and `code` | Same common codes, no `extensions.path`, other messages |
-| `@cached`, subscription and stream types | Offered | Absent |
+| `@cached` and `<table>_stream` subscriptions, with their types | Offered | Absent; other [subscriptions](applications.md#subscriptions) are served |
+| The older `graphql-ws` WebSocket subprotocol | Accepted | Refused: use `graphql-transport-ws` |
 
 A converted project does not promise identical responses. Error bodies differ,
 `update_*_many` is absent, and [other known differences](../test/replay/expected.json)

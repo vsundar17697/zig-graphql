@@ -111,6 +111,7 @@ pub const TypeSystem = struct {
     open_scalars: std.StringHashMapUnmanaged(void) = .empty,
     query_type_name: []const u8 = "query_root",
     mutation_type_name: ?[]const u8 = null,
+    subscription_type_name: ?[]const u8 = null,
     /// Published root field name to the generated one that lowering reads.
     root_names: std.StringHashMapUnmanaged([]const u8) = .{},
     /// Types a value can be more than one of. A fragment on one of them may
