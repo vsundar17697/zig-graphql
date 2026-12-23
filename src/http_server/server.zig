@@ -1362,7 +1362,7 @@ fn startupHint(err: anyerror) []const u8 {
     return switch (err) {
         error.UnconfiguredAuthentication => " (set PG_GQL_ADMIN_SECRET, or PG_GQL_DEV_MODE=true on a loopback listener)",
         error.UnknownSetting => " (a PG_GQL_* variable is misspelled or retired; see --help)",
-        error.ConnectionFailed => " (PostgreSQL unreachable or refused the login; check PG_GQL_DB_*)",
+        error.ConnectionFailed => " (PostgreSQL unreachable or refused the login; check PG_GQL_DB_*, and docs/applications.md for a pooler)",
         error.InvalidPositiveConfiguration, error.InvalidCharacter, error.Overflow => " (a numeric PG_GQL_* setting is malformed or zero; see --help)",
         error.AddressInUse => " (PG_GQL_LISTEN_PORT or PG_GQL_MANAGEMENT_PORT is taken)",
         error.InsecureJwkSetUrl => " (an identity provider must be https, or http on this machine's loopback address)",

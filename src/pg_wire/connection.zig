@@ -234,6 +234,13 @@ pub const Connection = struct {
             log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
             return Error.ConnectionFailed;
         }
+        // A pooler may drop what was pinned above, and PostgreSQL would then read
+        // the quotes in generated SQL another way.
+        const strings = c.PQparameterStatus(pg, "standard_conforming_strings");
+        if (strings == null or !std.mem.eql(u8, std.mem.span(strings), "on")) {
+            log.warn("postgres connection refused trace={s} category=standard-conforming-strings-off", .{trace.id()});
+            return Error.ConnectionFailed;
+        }
 
         const self = try allocator.create(Connection);
         self.* = .{
@@ -397,7 +404,10 @@ pub const Connection = struct {
         defer c.PQclear(res);
         if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) {
             const err = self.resultFailure(res);
-            return if (err == error.ServerError) false else err;
+            if (err != error.ServerError) return err;
+            // Another session prepared it here: a pooler shares this connection.
+            if (std.mem.eql(u8, &(trace.sqlstate() orelse return false), "42P05")) kept.usable = false;
+            return false;
         }
         kept.list[slot] = .{ .name = name, .since_ms = now_ms };
         return true;
@@ -695,6 +705,7 @@ fn connectionFailure(message: [*c]const u8) []const u8 {
         .{ "certificate", "tls" },
         .{ "SSL", "tls" },
         .{ "timeout expired", "timeout" },
+        .{ "startup parameter", "pooler-refuses-a-setting" },
         .{ "does not exist", "missing-database-or-role" },
     }) |known| if (std.mem.indexOf(u8, text, known[0]) != null) return known[1];
     return "unreachable";

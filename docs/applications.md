@@ -499,6 +499,28 @@ Both are `Authorization: Bearer`. Every change is written to
 server's database role needs `SELECT, INSERT, UPDATE` on that table
 ([0027](decisions/0027-operators-have-scopes-and-changes-a-record.md)).
 
+## Behind PgBouncer
+
+pg-gql pools connections itself, so one server needs no pooler. Many servers may,
+and transaction mode works. PgBouncer 1.22 is tested:
+
+```ini
+pool_mode = transaction
+ignore_startup_parameters = statement_timeout
+max_prepared_statements = 200
+```
+
+- Without the second line PgBouncer refuses the connection, and the server's log says
+  `pooler-refuses-a-setting`. PgBouncer then drops the timeout instead of setting it:
+  set `statement_timeout` on the role. `PG_GQL_REQUEST_TIMEOUT_MS` still ends a
+  request that takes too long.
+- Do not ignore `options`: it carries `standard_conforming_strings`, which the SQL
+  pg-gql writes is only safe with. The server refuses a connection where it is off.
+- Without the third repeated reads are not prepared, and cost PostgreSQL more. Each
+  connection notices that by itself; answers are the same.
+- Run migrations and `pg-gql` commands against PostgreSQL itself: they hold a lock
+  for a session.
+
 ## Read replicas and rotated secrets
 
 With `PG_GQL_REPLICA_HOST` (and `PG_GQL_REPLICA_PORT`), queries read a streaming

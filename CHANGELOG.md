@@ -36,5 +36,6 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   started before it frees what they use.
 - PostgreSQL keeps repeated reads prepared, and spends about half the CPU on small
   ones. Its log no longer names the request for those.
+- PgBouncer in transaction mode is tested and [documented](docs/applications.md#behind-pgbouncer).
 - Memory taken by large answers is given back within seconds. A server that idled
   at 18 MB stayed at 212 after them.
