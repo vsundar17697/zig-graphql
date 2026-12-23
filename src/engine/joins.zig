@@ -214,9 +214,11 @@ fn declare(
     if (!try add(arena, types, namespace, join)) return error.InvalidRemoteRelationship;
     var roles = registry.iterator();
     while (roles.next()) |role| {
-        _ = try add(arena, &role.value_ptr.type_system, namespace, join);
+        if (try add(arena, &role.value_ptr.type_system, namespace, join)) role.value_ptr.joins_remotes = true;
         // Allocated by `roles.compile` for this project alone, and not yet served.
-        if (role.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, namespace, join);
+        if (role.value_ptr.backend) |backend| {
+            if (try add(arena, &@constCast(backend).type_system, namespace, join)) @constCast(backend).joins_remotes = true;
+        }
     }
 }
 

@@ -363,7 +363,8 @@ const client = createClient({
   so that it sends a new token.
 - **Changes** show the state, not each step: one undone within a second is not seen.
 - **Cost.** Subscribers with the same document, variables, role, tenant and values
-  of the claims their rules read share one read. 1,000 clients on shared rows cost
+  of the claims their rules read share one read, unless the role can select a
+  remote join. 1,000 clients on shared rows cost
   one query a second; 1,000 each on their own rows cost 1,000, on two database
   connections at most.
 

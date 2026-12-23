@@ -10,6 +10,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
   100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
   for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- **A subscription that selects a remote join is one caller's.** Two users of a
+  role whose own rules read no claim shared one read, so one could be sent what
+  the service had answered the other. Builds of 23 December 2026 only.
 - An answer over 16 KB on a connection in steady use no longer waits up to 40 ms
   for the client to acknowledge its first part.
 - Rows of a nested list that link to nothing further are inserted together, 100 to

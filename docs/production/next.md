@@ -1,29 +1,60 @@
-# Next stages
+# Roadmap
 
-What comes next, in order. One line says why, one what ends it. Work moves
-to the [journal](journal.md) when done. Set 23 December 2026.
+From here to the first release, in iterations. One is worked at a time, in order.
+Set 23 December 2026. No essential feature is missing for one PostgreSQL
+database; what is missing is proof.
+
+| # | Iteration | Why | Done when | Needs the owner |
+|---|---|---|---|---|
+| 1 | **Security review of our own** | One missed rule shows a user another's rows | Every part named in the [threat model](../../.oss-scanner/threat_model.md) is read and attacked in the lab; each finding is fixed with a test that fails without the fix; 200,000 fuzz runs a target find nothing | |
+| 2 | **A long run** | The current build has had no long run, and no run held a subscription open | One hour of queries, writes and subscriptions, with the database restarted and the metadata changed on the way: no wrong answer, no lost subscription, memory level. A quiet subscription costs the database at most twice v2's (now 4.1% of a core against 1.4%) | |
+| 3 | **A real application, whole** | The pilot applications ran in part | Every screen of UW Flow, its reviews among them, does the same on v2 and here | |
+| 4 | **Release rehearsal** | Publishing and upgrading have never run | `v0.1.0-rc1` is published, then upgraded to `rc2` and taken back under load with no failed request; the archives and the image are each started once | Approves the tags |
+| 5 | **Pilot** | Only real traffic finds what tests do not think of | One application of the owner's runs on it for two weeks; its database is restored from a backup once; every fault is fixed | Names the application and where it runs |
+| 6 | **`v0.1.0`** | | An outside review ([OSS Scanner](https://github.com/anthropics/oss-scanner) or another) is answered; 24 hours of `soak.yml` and the published figures come from an idle machine | Enrols, supplies the machine, approves the tag |
+
+**How one goes.** A branch and a draft pull request. "Done when" is measured, not
+argued, and goes to the [journal](journal.md) with its figures. An iteration
+that waits for the owner does not hold up the next. What turns up on the way is
+fixed if it breaks "done when", and otherwise goes to the list below.
+
+**Where 1 stands.** Read: permissions for reads and writes, roles, remote joins,
+pages, cached answers, subscriptions. Found and fixed: a subscription with a
+remote join could show one user what a service answered another. Still to read:
+commands, actions, tenancy, SQL generation, sign-in, transport, outbound calls.
+
+**The owner's, any day before 4:** protect `main`, and turn on private
+vulnerability reporting. Both are repository settings.
+
+## After the first release
+
+Ordered again after the pilot, by what it lacked.
+
+| Work | Why | Done when |
+|---|---|---|
+| **Tenants that share tables** | They can be set up and migrated but not served. Goes ahead of 4 if the pilot needs it | A tenant's rows are out of reach of another's under every query rule |
+| **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so memory cannot be bounded from outside | Every suite passes on it, TLS and SCRAM among them; an answer is held once |
+| **Other databases** (G7) | Only PostgreSQL is certified | [Phases](phases.md) |
+| **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped |
+| **A memory pool** | Set aside by the owner: with page limits the worst case is 238 MB, most of it libpq's | Taken up if memory must be guaranteed at start. Design below |
+| **Smaller parts** | `engine` and the server's routes are still whole | Only where [a split earns its place](../modules.md#when-to-split) |
+
+Analytics and scheduling stay out of scope ([standard](../standard.md)).
+
+## Done
 
 | # | Stage | Why | Done when | State |
 |---|---|---|---|---|
 | 1a | **Give memory back** | A server of 18 MB stayed at 212 after large answers | Back within 20 MB of idle, with no more CPU | Done: [18.5 MB after 12 s](performance.md) |
 | 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Done |
-| 1c | **A memory pool for requests** | Set aside 23 December. With 1a and 1b the worst case is 238 MB, two thirds of it libpq's, which a pool cannot hold | Taken up again if memory must be guaranteed at start. Design below | Set aside, by the owner |
 | 2 | **Prepared statements** | PostgreSQL spent twice v2's CPU on a point read, planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Done: [below v2](performance.md) |
 | 3 | **Subscriptions** | Screens that follow the data without a refresh, and v2 clients that use them | Real clients follow changes under every query rule; 1,000 connections on one small server | Done: [how](../applications.md#subscriptions), [figures](performance.md) |
 | 3a | **`<table>_stream` subscriptions** | A client that wants each new row once, from a cursor of its own | v2's cursor semantics, compared with v2 | Done: [how](../applications.md#streams) |
 | 3b | **Managing metadata, object by object** | A tool that tracks one table must send the whole of it today. Our own shape, not v2's `/v1/metadata`: typed changes to the bundle, over the management listener, the CLI and the console alike | Every per-object change v2 has can be made, checked and undone | Done: [how](../applications.md#changing-a-part). The console's Routes tab sends its route alone; Access edits the document as text, so it sends it whole. Both say what would change first |
-| 3c | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so neither memory nor copies can be bounded from outside. Saving copies within libpq is dropped for it | Every suite passes on it, TLS and SCRAM among them; an answer is held once | Later, by the owner |
-| 4 | **First release** | Publishing has never run | `v0.1.0` tagged; archives, checksums and image on a draft release, each started once | Later, by the owner |
-| 4a | **A security review from outside** | Only we have tested the permissions and sign-in | [OSS Scanner](https://github.com/anthropics/oss-scanner) has scanned `main` and what it found is fixed or answered | [Files ready](../../.oss-scanner/threat_model.md); the owner enrols |
-| 5 | **Figures to publish** | Hosted runners are shared | `benchmark.yml` and a 24-hour `soak.yml` on an idle machine of our own | Waits for the machine |
 | 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
 | 6a | **A larger application of our own** | Todo has two tables and no private data | One client, unchanged on v2 and here, with queries, mutations and subscriptions | Done: [photos](../../examples/photos/README.md), in CI |
-| 7 | **Mac checks that run** | GitHub often has no machine for them, so a pull request ends without its answer | They run nightly and before a release, or have a runner | Open |
-| 8 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped | Owner decides |
-| 9 | **Connectors** (G7) | Only PostgreSQL is certified | [Phases](phases.md) | After 8 |
-| 10 | **Smaller parts** | The [modules](../modules.md) can be taken alone. Still whole: `engine` (8,300 lines: roles, endpoints, actions and remote schemas read one another) and the routes of `pg_gql_server` | Remote schemas and roles each work without the other | Events, tenants and GraphQL types done. The rest only if [a split earns its place](../modules.md#when-to-split) |
 
-Analytics and scheduling stay out of scope ([standard](../standard.md)).
+Mac checks run nightly and before a release.
 
 ## Page limits
 
