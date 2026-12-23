@@ -22,7 +22,7 @@ const DEFAULT_DOCUMENT = `# Pick a root field from the explorer, or write a docu
 export function QueryRunnerPage() {
   const [document, setDocument] = useState(DEFAULT_DOCUMENT)
   const [variables, setVariables] = useState("")
-  const { state, run } = useQueryExecution()
+  const { state, run, stop } = useQueryExecution()
 
   const runNow = useCallback(() => run(document, variables), [run, document, variables])
 
@@ -42,9 +42,16 @@ export function QueryRunnerPage() {
       <section className="flex min-h-0 flex-col border-r">
         <div className="flex items-center justify-between border-b px-3 py-1.5">
           <span className="text-xs font-medium text-muted-foreground">Document</span>
-          <Button size="sm" onClick={runNow} disabled={state.status === "running"}>
-            {state.status === "running" ? "Running…" : "Run ▶"}
-          </Button>
+          <div className="flex gap-2">
+            {state.status === "live" && (
+              <Button size="sm" variant="outline" onClick={stop}>
+                Stop
+              </Button>
+            )}
+            <Button size="sm" onClick={runNow} disabled={state.status === "running"}>
+              {state.status === "running" ? "Running…" : "Run ▶"}
+            </Button>
+          </div>
         </div>
         <Textarea
           value={document}
@@ -75,11 +82,18 @@ export function QueryRunnerPage() {
       <section className="flex min-h-0 flex-col">
         <div className="flex h-[41px] items-center gap-2 border-b px-3">
           <span className="text-xs font-medium text-muted-foreground">Result</span>
+          {state.status === "live" && (
+            <Badge variant="outline" className="text-[10px]" role="status">
+              live, {state.count} received
+            </Badge>
+          )}
           {state.status === "done" && (
             <>
-              <Badge variant="outline" className="text-[10px]">
-                {state.result.durationMs.toFixed(0)} ms
-              </Badge>
+              {state.result.durationMs !== null && (
+                <Badge variant="outline" className="text-[10px]">
+                  {state.result.durationMs.toFixed(0)} ms
+                </Badge>
+              )}
               {state.result.response.errors?.length ? (
                 <Badge variant="destructive" className="text-[10px]">
                   {state.result.response.errors.length} error(s)
@@ -110,6 +124,12 @@ function ResultBody({ state }: { state: ReturnType<typeof useQueryExecution>["st
             {state.message}
           </AlertDescription>
         </Alert>
+      )
+    case "live":
+      return (
+        <pre className="p-3 font-mono text-xs leading-relaxed">
+          {state.response ? JSON.stringify(state.response, null, 2) : "Waiting for the first rows…"}
+        </pre>
       )
     case "done":
       return (
