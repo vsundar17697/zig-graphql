@@ -68,7 +68,7 @@ fn clientAddress(ctx: *const ServerContext) []const u8 {
 }
 
 fn count(io: std.Io, ctx: *const ServerContext, rate: *engine.controls.Rate, session: engine.Session, now: i64) !engine.rate_store.Taken {
-    var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const bucket = try bucketName(arena.allocator(), ctx, rate, session);
     var lease = try ctx.pool.acquire(io);

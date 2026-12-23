@@ -1,0 +1,140 @@
+# Two replicas of the image the root Dockerfile builds. Replace REGISTRY/pg-gql
+# with it, by digest, and the values marked "set". Run `pg-gql setup` and
+# `pg-gql migrate` first, with a role that may change the schema: the server's
+# own role should not.
+#
+# The Secret it reads (`kubectl create secret generic pg-gql --from-file=...`):
+#   pgpass         one libpq passfile line, host:port:database:user:password
+#   ca.crt         the authority that signed the database's certificate
+#   admin-secret   openssl rand -hex 32
+# and the ConfigMap, what it serves and to whom:
+#   kubectl create configmap pg-gql --from-file=metadata.json
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pg-gql
+  labels: {app: pg-gql}
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: pg-gql}
+  template:
+    metadata:
+      labels: {app: pg-gql}
+    spec:
+      automountServiceAccountToken: false
+      # Else Kubernetes sets PG_GQL_SERVICE_HOST and the like for the Service
+      # below, and the server refuses PG_GQL_ names it does not know.
+      enableServiceLinks: false
+      # Over the request budget (PG_GQL_REQUEST_TIMEOUT_MS) and the pause below.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: pg-gql}
+      # libpq ignores a passfile that others can read, and a mounted Secret
+      # is group readable for this user.
+      initContainers:
+        - name: passfile
+          image: REGISTRY/pg-gql
+          command: ["install", "-m", "0600", "/secret/pgpass", "/run/pg-gql/pgpass"]
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: secret, mountPath: /secret, readOnly: true}
+            - {name: run, mountPath: /run/pg-gql}
+      containers:
+        - name: pg-gql
+          image: REGISTRY/pg-gql
+          securityContext: *locked
+          env:
+            - {name: PG_GQL_DB_HOST, value: db.example.internal} # set
+            - {name: PG_GQL_DB_PORT, value: "5432"}
+            - {name: PG_GQL_DB_NAME, value: app} # set
+            - {name: PG_GQL_DB_USER, value: app_api} # set
+            - {name: PG_GQL_DB_PASSFILE, value: /run/pg-gql/pgpass}
+            - {name: PG_GQL_DB_SSLMODE, value: verify-full}
+            - {name: PG_GQL_DB_SSLROOTCERT, value: /secret/ca.crt}
+            - {name: PG_GQL_METADATA_FILE, value: /metadata/metadata.json}
+            # Every replica, one more during a rollout, holds this many.
+            - {name: PG_GQL_POOL_SIZE, value: "10"}
+            - {name: PG_GQL_MANAGEMENT_HOST, value: 0.0.0.0}
+            - {name: PG_GQL_MANAGEMENT_PORT, value: "8081"}
+            - name: PG_GQL_ADMIN_SECRET
+              valueFrom:
+                secretKeyRef: {name: pg-gql, key: admin-secret}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: management, containerPort: 8081}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 30
+          # Alive without the database: a restart would not bring that back.
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          lifecycle:
+            preStop: # new connections stop arriving before the listener closes
+              exec: {command: ["sleep", "5"]}
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: secret, mountPath: /secret, readOnly: true}
+            - {name: metadata, mountPath: /metadata, readOnly: true}
+            - {name: run, mountPath: /run/pg-gql}
+      volumes:
+        - name: metadata
+          configMap: {name: pg-gql}
+        - name: secret
+          secret: {secretName: pg-gql, defaultMode: 0440}
+        - name: run
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+---
+# Clients. End TLS in front of it: the server speaks plain HTTP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-gql
+spec:
+  selector: {app: pg-gql}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+# Operators and Prometheus only. Do not expose it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg-gql-management
+  labels: {app: pg-gql}
+spec:
+  selector: {app: pg-gql}
+  ports:
+    - {name: management, port: 8081, targetPort: management}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pg-gql
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: pg-gql}

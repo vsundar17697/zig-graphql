@@ -1,0 +1,28 @@
+# Changelog
+
+## 0.1.0 (not released)
+
+First version, under the [Apache License 2.0](LICENSE). What it serves and lacks:
+[docs/standard.md](docs/standard.md).
+
+Before you upgrade from a build of `main` made before 22 December 2026:
+
+- A request head that two HTTP parsers could frame differently is refused with
+  400, and one too large with 431.
+- Release archives run on any CPU of their architecture. They used the
+  builder's own instructions before, and stopped with an illegal instruction on
+  older machines.
+- A `json` value stored with a key given twice is read with the last one, as
+  `jsonb` would keep it. It failed the whole query before.
+- A client at the connection limit that connects again the moment its last
+  connection ends is no longer turned away.
+- A request refused before its body was read (401, 411, 413 and others) no longer
+  resets a client that is still sending: it gets the answer.
+- Connections to the management listener no longer count against the public
+  connection limit.
+- A request whose head and body come in separate packets, as many clients send
+  them, no longer waits up to 20 ms before it is noticed.
+- Large results cost the server about a quarter of the CPU they did.
+- A release server's memory no longer creeps up under steady load: it uses libc's
+  allocator. Small requests take less memory with it (30 MB against 50), a run of
+  815 KB answers more (79 MB against 41).

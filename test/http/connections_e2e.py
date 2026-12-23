@@ -5,6 +5,7 @@ idle keep-alive clients, half-sent heads and half-sent bodies, with two workers.
 """
 import contextlib
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -30,6 +31,17 @@ def main():
         database_port = port(db, 5432)
         bind("pggql", "127.0.0.1", database_port, "pggql", password)
 
+        pids = {}
+
+        def cpu_seconds(address):
+            """Read from ps where there is no /proc, which counts more coarsely."""
+            stat = Path(f"/proc/{pids[address]}/stat")
+            if stat.exists():
+                fields = stat.read_text().rpartition(")")[2].split()
+                return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+            text = subprocess.check_output(["ps", "-o", "time=", "-p", str(pids[address])], text=True)
+            return sum(float(part) * 60 ** power for power, part in enumerate(reversed(text.strip().split(":"))))
+
         @contextlib.contextmanager
         def serve(**settings):
             listen, management = free_port(), free_port()
@@ -41,6 +53,7 @@ def main():
             try:
                 wait(lambda: process.poll() is not None or http_ok("http://127.0.0.1:" + listen + "/readyz"), "server")
                 assert process.poll() is None, log.read_text()
+                pids[int(listen)] = process.pid
                 yield int(listen), management
                 assert process.poll() is None, log.read_text()
             finally:
@@ -97,6 +110,39 @@ def main():
             assert status == 200 and json.loads(body) == {"data": {"item": []}}, (status, body)
             assert took < limit, f"a request waited {took:.1f}s behind quiet connections"
 
+        # Refused from the head alone while the body is still being sent: the
+        # client gets the status, not a reset, and holds no worker meanwhile.
+        with serve(PG_GQL_HTTP_WORKERS="1") as (address, management):
+            head = "POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            admin = f"x-hasura-admin-secret: {secret}\r\n"
+            for lines, expected in ((head + "Content-Length: 900000\r\n\r\n", 401),
+                                    (head + admin + "Content-Length: 900000000\r\n\r\n", 413),
+                                    (head + admin + "Content-Length: 5\r\nContent-Length: 6\r\n\r\n", 400)):
+                with connect(address) as connection:
+                    connection.sendall(lines.encode())
+                    for _ in range(8):
+                        time.sleep(0.05)
+                        connection.sendall(b"x" * 50000)
+                    status, answer, _ = response(connection)
+                    assert status == expected and b"connection: close" in answer.lower(), (expected, status, answer)
+                    assert connection.recv(1) == b"", "more after the answer"
+            # One that never stops is cut off, and what it sends is not a request.
+            with connect(address) as connection:
+                connection.sendall((head + "Content-Length: 900000\r\n\r\n").encode())
+                assert response(connection)[0] == 401
+                timed(address)
+                started = time.monotonic()
+                try:
+                    while time.monotonic() - started < 10:
+                        connection.sendall(request())
+                        time.sleep(0.05)
+                    raise AssertionError("an ended connection stayed open")
+                except OSError:
+                    pass
+                assert 1 < time.monotonic() - started < 5
+            # The request that asks is one.
+            wait(lambda: metrics(management)["pg_gql_http_connections_active"] == "1", "every connection closed")
+
         with serve(PG_GQL_HTTP_WORKERS="2", PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="8", PG_GQL_HTTP_READ_TIMEOUT_SECONDS="4") as (address, management):
             with contextlib.ExitStack() as clients:
                 # Idle after one request each: the common keep-alive client.
@@ -129,6 +175,33 @@ def main():
                         slow.sendall(part)
                         time.sleep(0.3)
                     assert response(slow)[0] == 200
+                # Many clients send the head and the body apart. The rest is
+                # noticed when it comes, not at the next look some 20 ms on.
+                head, _, body = whole.partition(b"\r\n\r\n")
+                with connect(address) as split:
+                    split.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    took = []
+                    for part in range(24):
+                        first, rest = (head + b"\r\n\r\n", body) if part % 2 else (whole[:20], whole[20:])
+                        split.sendall(first)
+                        time.sleep(0.003)
+                        began = time.perf_counter()
+                        split.sendall(rest)
+                        assert response(split)[0] == 200
+                        took.append((time.perf_counter() - began) * 1000)
+                    assert sorted(took)[12] < 8, took
+                # One byte at a time is still one request, and one that closes
+                # its side halfway costs no more than any other.
+                with connect(address) as dribble, connect(address) as gone:
+                    dribble.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    gone.sendall(whole[:-5])
+                    gone.shutdown(socket.SHUT_WR)
+                    before = cpu_seconds(address)
+                    for byte in whole:
+                        dribble.sendall(bytes([byte]))
+                        time.sleep(0.002)
+                    assert response(dribble)[0] == 200
+                    assert cpu_seconds(address) - before < 0.3, cpu_seconds(address) - before
                 # A client that waits for 100 before its body is not kept waiting.
                 with connect(address) as polite:
                     head, _, body = whole.partition(b"\r\n\r\n")

@@ -1,0 +1,47 @@
+# pg-gql, Hasura v2 and plain SQL side by side: by hand, or by putting the label
+# `benchmark` on a pull request. The table is on the run's page. A hosted runner
+# is shared, so compare the engines within a run, not one run with another. For
+# figures to publish, start it by hand with the label of a machine of your own.
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label. An idle machine of your own for real figures
+        default: ubuntu-latest
+      seconds:
+        description: Seconds for each measurement
+        default: "60"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark'
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      # `postgresql` brings pgbench. Its own server would only be a neighbour.
+      - run: |
+          sudo apt-get update && sudo apt-get install -y libpq-dev postgresql
+          sudo systemctl stop postgresql
+      - run: zig build -Doptimize=safe -Dcpu=baseline
+      - name: Measure
+        env:
+          BASELINE_SECONDS: ${{ inputs.seconds || '60' }}
+        run: |
+          python3 test/perf/baseline.py baseline.json
+          python3 test/perf/table.py baseline.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: baseline
+          path: baseline.json

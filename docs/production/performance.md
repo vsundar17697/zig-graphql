@@ -31,19 +31,82 @@ Sequential p50 (one connection): point 0.14 SQL, 0.59 v2, 0.32 pg-gql; large
 for large JSON). First request after restarting PostgreSQL and the engine: point
 4.3 v2, 1.8 pg-gql; large 95 v2, 91 pg-gql. The OS page cache stayed warm.
 
+## Linux, 22 December 2026
+
+The same workloads on a 4-CPU x86-64 Linux virtual machine, all three engines on
+one kernel ([raw report](../../test/perf/baseline-linux-x86_64.json)). Still not
+a dedicated host: the load generator shares it and the neighbours are unknown.
+
+| Workload, rate | Engine | p50 / p95 / p99 | Engine CPU ms | DB CPU ms | RSS MB |
+|---|---|---|---|---|---|
+| Point read, 200/s | v2 | 1.4 / 2.1 / 3.5 | 0.80 | 0.17 | 166 |
+| | pg-gql | 1.0 / 1.5 / 2.5 | 0.26 | 0.29 | 27 |
+| Hot tenant, 100/s | v2 | 2.0 / 2.9 / 4.2 | 1.06 | 0.36 | 166 |
+| | pg-gql | 1.3 / 1.8 / 2.6 | 0.33 | 0.41 | 27 |
+| Uneven join, 100/s | v2 | 2.3 / 3.7 / 5.0 | 1.27 | 0.49 | 166 |
+| | pg-gql | 1.7 / 2.6 / 4.2 | 0.39 | 0.72 | 27 |
+| Large JSON (815 KB), 5/s | v2 | 33 / 47 / 57 | 4.8 | 32.0 | 176 |
+| | pg-gql | 33 / 46 / 55 | 4.5 | 29.0 | 40 |
+
+**All four workloads meet the 10% target at p95.** Three runs of the large one,
+two of them before the last change below, gave pg-gql a p95 of 44, 46 and 46
+against 50, 50 and 47. Its p50 went from 5% behind v2 to 21% ahead of it, so
+read that one as level. Two things changed since the runs above:
+
+- PostgreSQL's JSON is turned into the answer in one pass, with no tree between
+  them (`src/graphql_schema/shape.zig`). One large answer costs 4.5 ms of CPU,
+  from 31 at first and 15 after a faster parser. An answer with an aggregate or
+  a remote join in it, a REST answer and a batch still go through the tree.
+- A request whose head and body arrive in separate packets was only looked at
+  again after up to 20 ms. That was about 1% of requests here, and put p99 on
+  small reads at 6 ms.
+
+PostgreSQL still spends more on small reads than under v2, because statements
+are not prepared.
+
+## Run it again
+
+| What | In GitHub Actions now | On your own machine later |
+|---|---|---|
+| This table | label `benchmark` on a pull request (`benchmark.yml`) | start **Benchmark** by hand with your runner's label |
+| Rehearsal and soak | label `soak`: 5 hours, the most a hosted runner allows (`soak.yml`) | start **Soak** by hand with your runner's label, `hours` 24 |
+
+A workflow can be started by hand once it is on `main`. Your machine needs Docker,
+Python 3, `sudo` and 4 CPUs or more, and nothing else running. This repository is
+public: a pull request can change what a workflow runs, so require approval for
+every outside contributor (Settings, Actions, General) before you register it,
+and remove the runner afterwards.
+
+## Memory of one request
+
+Measured on 23 December 2026 with one worker: a request holds at its peak three
+times its answer (0.9 MB: 2.5; 7.2 MB: 22; 16 MB: 49). Two of the three are
+libpq's: the buffer it reads into, and the result it makes of it. Small ones do
+not show. So with the defaults (32 MB answers, 16 workers)
+the worst case is about 1.5 GB, if every worker builds the largest at once.
+`PG_GQL_MAX_RESULT_BYTES` and `PG_GQL_HTTP_WORKERS` set it.
+
+Memory also stays after large answers. With 16 MB ones on four connections, a
+server of 17 MB stays at 212, and does not grow from there over 140 more. libpq
+never shrinks a connection's buffer: 4 × 16 MB, gone once the connections are
+replaced. The other 129 MB is free memory `malloc` keeps for itself. With
+`MALLOC_MMAP_THRESHOLD_=1048576` in the server's environment (glibc) it gives
+that back, and the server stays at 83. It costs no CPU that shows: 4.3
+to 4.7 ms for the 815 KB answer in four runs, 4.7 and 4.9 without. Its p95 was too
+uneven to compare: 50 to 64 ms, against 49 and 50.
+
 ## Findings
 
 - **Large results cost pg-gql 4.6 times v2's CPU** and put p95 37% above it,
-  outside the 10% target in [delivery](delivery.md). Likely cause, not profiled:
-  the executor parses PostgreSQL's JSON into a value tree and serializes it
-  again.
+  outside the 10% target in [delivery](delivery.md). Fixed since (above): the
+  executor parsed PostgreSQL's JSON into a value tree and serialized it again.
 - **pg-gql costs PostgreSQL about twice v2's CPU on small reads.** Likely cause:
   its queries are not prepared, so each one is planned.
 - **Fixed:** the server used the debug allocator in release builds. Switching
   release builds to `smp_allocator` cut CPU on a point read from 0.58 to 0.33 ms
   in a 5 s run.
 
-Not measured here: writes and concurrency 64; no dedicated host. Targets stay
+Not measured in either run: writes and concurrency 64; no dedicated host. Targets stay
 uncalibrated until then. Mixed load and overload are below.
 
 ## Release rehearsal limits
@@ -79,5 +142,26 @@ clients with no failure (5 s); a 20 s database outage clean in 10 s; schema
 drift in 5 s; a restore with equal rows and answers. The 14 December table
 above (3,417 req/s) was an earlier build under heavier host load.
 
-**Not yet shown:** a dedicated host, Linux, and more
+**On Linux, 22 December,** the 4-CPU virtual machine above, release build
+`6f794d10011a`, pool of 10: 2,278 req/s sustained with the load generator on the
+same CPUs, 3,413 served at the limit (p99 0.63 s); a
+burst at 4,556 offered served at 3,284 with p99 17 s, every answer 200, back to
+baseline in 31 s; 200 slow clients with no failure; a 20 s database outage clean
+in 10 s; schema drift in 5 s; a restore with equal rows and answers. The soak
+lasted only 15 minutes: 89,948 requests, none failed, 43 MB from start to end.
+
+**Memory, found by a longer run the same day.** After the drills one server grew
+from 51 to 90 MB in 40 minutes at 100 req/s and was stopped; other runs of the
+same build stayed flat. The memory was free but not reused: Zig's
+`smp_allocator` keeps what a thread frees for the threads that share its slot,
+and threads change slots when they collide. A program of 16 threads that share
+nothing grew by half in a minute on it, and not at all on libc's `malloc`, which
+release builds now use. The same load, at 1,000 req/s, takes 30 MB with it
+against 50, at the same latency. A hundred 815 KB answers in a row take more, 79
+MB against 41: each worker's thread keeps what its largest request needed. The
+large-result memory in the table above is from before. A run of the
+build with `malloc` held 30 MB for 54 minutes, no request failed, and then its
+machine was stopped from outside. A longer one is `.github/workflows/soak.yml`.
+
+**Not yet shown:** a dedicated host, 24 hours of the current build, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.

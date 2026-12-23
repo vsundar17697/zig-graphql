@@ -681,7 +681,7 @@ pub const Server = struct {
             connectionLimit(@as(usize, worker_count) + queue_capacity, @as(usize, pool_size) + 64, worker_count),
             self.timeouts.idle_ms,
             self.timeouts.read_ms,
-            .{ .open = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
+            .{ .active = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
         );
         var observed_by = app.observer;
         const collector_headers = try collectorHeaders(a, app.get("PG_GQL_OTLP_HEADERS"));
@@ -1367,13 +1367,16 @@ fn startupHint(err: anyerror) []const u8 {
 /// `PG_GQL_*` environment variables.
 pub fn run(app: Config) !void {
     // Debug builds keep leak and use-after-free detection; release builds
-    // must not pay for it on every allocation.
+    // must not pay for it on every allocation. Theirs is libc's: what is
+    // freed goes back to where it came from. `smp_allocator` keeps it for the
+    // freeing thread's slot, and threads change slots when they collide, so
+    // the free memory can sit where nobody looks and the process grow.
     const debug = @import("builtin").mode == .debug;
     var gpa: std.heap.DebugAllocator(.{}) = .{};
     defer if (debug) {
         _ = gpa.deinit();
     };
-    const server = try Server.start(if (debug) gpa.allocator() else std.heap.smp_allocator, app) orelse return;
+    const server = try Server.start(if (debug) gpa.allocator() else std.heap.c_allocator, app) orelse return;
     stopOnSignal(&server.stopping);
     server.wait();
     server.stop();
@@ -1633,7 +1636,7 @@ fn connectionWorker(self: *Server) void {
             if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
             break :failed false;
         };
-        if (keep) self.dispatcher.?.park(io, conn) else self.dispatcher.?.close(io, conn);
+        if (keep) self.dispatcher.?.park(io, conn) else self.dispatcher.?.finish(io, conn);
     }
 }
 
@@ -1702,11 +1705,13 @@ fn handleConnection(
             const status = refusal orelse return err;
             _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
             refuseHead(&stream_writer.interface, status);
+            conn.unread = true;
             return false;
         };
         if (!@import("head.zig").wellFormed(request.head_buffer)) {
             _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
             refuseHead(&stream_writer.interface, "400 Bad Request");
+            conn.unread = true;
             return false;
         }
         _ = ctx.metrics.requests.fetchAdd(1, .monotonic);
@@ -1719,6 +1724,7 @@ fn handleConnection(
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
             try routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
+            conn.unread = true;
             return false;
         }
         serveRequest(self, io, &request, ctx) catch |err| {
@@ -1729,7 +1735,10 @@ fn handleConnection(
             return err;
         };
         if (DeadlineReader.timedOut(&stream_reader.interface)) _ = ctx.metrics.read_timeouts.fetchAdd(1, .monotonic);
-        if (!request.head.keep_alive or http_server.reader.state != .ready) return false;
+        if (!request.head.keep_alive or http_server.reader.state != .ready) {
+            conn.unread = routes.observed.unread;
+            return false;
+        }
         // Pipelined requests are already here; anything else is waited for elsewhere.
         if (stream_reader.interface.buffered().len == 0) return true;
     }

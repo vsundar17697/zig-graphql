@@ -9,6 +9,7 @@ pub const select_policy = @import("select_policy.zig");
 pub const write_policy = @import("write_policy.zig");
 pub const insert_policy = write_policy;
 pub const run = run_mod.run;
+pub const ask = run_mod.ask;
 pub const explain = run_mod.explain;
 pub const runWithVariables = run_mod.runWithVariables;
 pub const Error = run_mod.Error;

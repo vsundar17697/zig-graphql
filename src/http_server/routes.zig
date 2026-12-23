@@ -769,6 +769,8 @@ pub const Observed = struct {
     status: u16 = 0,
     errors: u32 = 0,
     write: bool = false,
+    /// Answered without reading all of the request's body.
+    unread: bool = false,
     parent_span: ?[16]u8 = null,
     /// For the audit record only: never an event or a metric label.
     role: []const u8 = "",
@@ -874,6 +876,7 @@ pub fn respond(request: *std.http.Server.Request, body: []const u8, options: std
         else => false,
     };
     if (!reusable) {
+        observed.unread = true;
         request.head.keep_alive = false;
         request.head.expect = null;
     }

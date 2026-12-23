@@ -403,12 +403,44 @@ first. The combined file can be undone only if each file could. A database first
 migrated from it cannot use the directory it replaced. A shared (`once`) step
 and an earlier squash are not squashed again.
 
+## Running in production
+
+The root `Dockerfile` builds an image with the server and `pg-gql`: no root, no
+writable disk needed, `/healthz` as its health check.
+[`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) runs two of them.
+`test/operations/kubernetes_e2e.py` applies it to a cluster: a rollout and an
+eviction lose no request, and a database outage restarts nothing.
+
+Before the first request:
+
+| | |
+|---|---|
+| Database role | Its own, without ownership of the tables or the right to change the schema. `pg-gql migrate` uses another |
+| Connection | `PG_GQL_DB_HOST`, `_PORT`, `_NAME` and `_USER` all set, `verify-full` with the authority's certificate, the password in a passfile |
+| Connections | Replicas during a rollout × `PG_GQL_POOL_SIZE`, plus migrations and operators, below `max_connections` |
+| Sign-in | A provider ([Authentication](#authentication)). The admin secret is for operators, never in a client |
+| TLS | Ended by the proxy in front; the server speaks plain HTTP |
+| Management port | Reached by operators and Prometheus only |
+| Limits | [Controls](#api-controls) for depth, rate and size, or registered operations alone |
+| Watching | Scrape `/metrics`, load [`deploy/monitoring`](../deploy/monitoring), keep standard error: it is the audit record |
+| Recovery | Backups of the database, restored once as a rehearsal. The server keeps nothing itself |
+
+`/healthz` answers while the process is well, `/readyz` only while it can reach
+a database it may serve. Restart on the first, route on the second. In
+Kubernetes set `enableServiceLinks: false`: for a Service named `pg-gql` it
+otherwise adds `PG_GQL_…` variables, and the server refuses names it does not
+know.
+
 ## Releases, upgrades and restores
 
 `scripts/package.sh <dir> <ssh-signing-key>` builds `pg-gql-<version>-<os>-<arch>.tar.gz`
 with its checksum and signature; `scripts/verify-release.sh <dir>
 <allowed-signers>` checks both before you unpack. The binaries use the host's
-libpq. `pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
+libpq and need its C library or a later one: build on the oldest system you
+run. A tag `v<version>` makes the archives, for Linux and macOS, and the image
+in CI, and leaves the release as a draft. `gh attestation verify <archive>
+--repo <owner>/<repository>` shows which commit an archive came from.
+`pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
 release runs.
 
 - **Upgrade and go back.** Run `pg-gql setup` with the new release: it only adds

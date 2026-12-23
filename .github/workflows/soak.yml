@@ -1,0 +1,48 @@
+# The release rehearsal, then a soak: by hand, or by putting the label `soak` on
+# a pull request. A hosted runner ends a job at 6 hours, so 5 is the most there.
+# For 24, start it by hand with the label of your own runner.
+name: Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label. Your own machine for more than 5 hours
+        default: ubuntu-latest
+      hours:
+        description: Length of the soak
+        default: "5"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'soak'
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: ${{ (inputs.runner || 'ubuntu-latest') == 'ubuntu-latest' && 355 || 1560 }}
+    # On the job: any other label starts this workflow too, and must not end a soak.
+    concurrency:
+      group: soak-job-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - run: sudo apt-get update && sudo apt-get install -y libpq-dev lsof
+      - run: zig build -Doptimize=safe -Dcpu=baseline
+      - name: Rehearse
+        env:
+          HOURS: ${{ inputs.hours || '5' }}
+        run: python3 test/soak/rehearsal.py --bin zig-out/bin --out soak --hours "$HOURS"
+      # Not the server's log: it is large, and one audit line per write.
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: soak
+          path: |
+            soak/report.json
+            soak/windows.jsonl

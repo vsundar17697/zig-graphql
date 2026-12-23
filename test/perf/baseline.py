@@ -175,7 +175,10 @@ def pgbench(env, directory, name, connections, rate=None, seconds=None, count=No
 
 
 def container_cpu(container):
-    text = docker("exec", container, "cat", "/sys/fs/cgroup/cpu.stat")
+    text = docker("exec", container, "sh", "-c",
+                  "cat /sys/fs/cgroup/cpu.stat 2>/dev/null || cat /sys/fs/cgroup/cpuacct/cpuacct.usage")
+    if "usage_usec" not in text:  # cgroup v1: nanoseconds
+        return int(text) / 1e9
     return int(dict(line.split() for line in text.splitlines())["usage_usec"]) / 1e6
 
 
@@ -186,6 +189,10 @@ def container_rss_mb(container):
 
 
 def process_usage(pid):
+    if sys.platform == "linux":  # ps there counts whole seconds
+        fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        return ((int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
+                round(int(fields[21]) * os.sysconf("SC_PAGE_SIZE") / 2**20, 1))
     cpu, rss = subprocess.check_output(["ps", "-o", "time=,rss=", "-p", str(pid)], text=True).split()
     seconds = 0.0
     for part in cpu.split(":"):
