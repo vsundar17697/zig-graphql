@@ -1,4 +1,4 @@
-# CI (roadmap-v1.md milestone 5): unit tests on both platforms, plus the
+# CI (roadmap-v1.md milestone 5): unit tests, plus the
 # Postgres-backed integration suite against a service container that mirrors
 # docker-compose.yml's fixture (same credentials, trust auth, port, seed).
 name: CI
@@ -18,12 +18,9 @@ concurrency:
 
 jobs:
   unit:
-    name: build + unit tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # On macOS too, in macos.yml.
+    name: build + unit tests (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -32,13 +29,8 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Install libpq (Linux)
-        if: runner.os == 'Linux'
+      - name: Install libpq
         run: sudo apt-get update && sudo apt-get install -y libpq-dev
-
-      - name: Install libpq (macOS)
-        if: runner.os == 'macOS'
-        run: brew install libpq
 
       - name: Check toolchain and formatting
         run: |

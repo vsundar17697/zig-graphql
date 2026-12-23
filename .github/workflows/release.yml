@@ -1,6 +1,6 @@
 # A tag `v<version>` builds, tests and publishes that version: archives with
 # checksums on a draft GitHub release, and an image on ghcr.io. Pull requests
-# that touch packaging run all of it but the publishing.
+# that touch packaging run all of it but the publishing and the parts on macOS.
 #   git tag v0.1.0 && git push origin v0.1.0
 name: Release
 
@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest Ubuntu here, so that the archive runs on later systems.
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-22.04", "ubuntu-22.04-arm", "macos-latest"]' || '["ubuntu-22.04", "ubuntu-22.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -60,6 +60,10 @@ jobs:
           name: archive-${{ matrix.os }}
           path: dist/*.tar.gz
           if-no-files-found: error
+
+  macos:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/macos.yml
 
   image:
     name: image (${{ matrix.arch }})
@@ -92,7 +96,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [archive, image]
+    needs: [archive, macos, image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

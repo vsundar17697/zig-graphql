@@ -492,7 +492,7 @@ with its checksum and signature; `scripts/verify-release.sh <dir>
 <allowed-signers>` checks both before you unpack. The binaries use the host's
 libpq and need its C library or a later one: build on the oldest system you
 run. A tag `v<version>` makes the archives, for Linux and macOS, and the image
-in CI, and leaves the release as a draft. `gh attestation verify <archive>
+in CI, once the unit tests pass on macOS too, and leaves the release as a draft. `gh attestation verify <archive>
 --repo <owner>/<repository>` shows which commit an archive came from.
 `pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
 release runs.
