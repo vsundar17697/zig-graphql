@@ -189,7 +189,7 @@ def schema_differences(wanted):
              for engine in ("hasura", "zig")}
     failed = []
     for name, v2 in types["hasura"].items():
-        if name.startswith("__") or name.endswith(surface_compare.STREAMING) or v2["kind"] == "SCALAR":
+        if name.startswith("__") or v2["kind"] == "SCALAR":
             continue
         want = surface_compare.members(v2)
         got = surface_compare.members(types["zig"].get(name, {}))

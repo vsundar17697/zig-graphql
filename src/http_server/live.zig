@@ -2,8 +2,9 @@
 //! subscriptions held on it. A connection waits with the others in the
 //! dispatcher and takes a worker only to read what it sent. A subscription is
 //! its query read again at an interval, and sent when the answer changes;
-//! subscriptions that read the same for the same permissions are read once. See
-//! docs/decisions/0034.
+//! subscriptions that read the same for the same permissions are read once. A
+//! stream is read from its cursor on, and each batch sent once. See
+//! docs/decisions/0034 and 0036.
 
 const std = @import("std");
 const pg_gql = @import("pg_gql");
@@ -126,6 +127,23 @@ const Ordered = struct {
 
 const Key = [std.crypto.hash.sha2.Sha256.digest_length]u8;
 
+/// An operation as it is read again.
+const Asked = struct {
+    parameters: []const u8,
+    /// What sets it apart from others: a stream's cursor does so by itself.
+    asks: []const u8,
+    /// How far a stream has got, as JSON.
+    cursor: ?[]const u8 = null,
+
+    fn copy(self: Asked, a: std.mem.Allocator) !Asked {
+        return .{
+            .parameters = try a.dupe(u8, self.parameters),
+            .asks = try a.dupe(u8, self.asks),
+            .cursor = if (self.cursor) |cursor| try a.dupe(u8, cursor) else null,
+        };
+    }
+};
+
 /// One query read again for everyone subscribed to it.
 const Watch = struct {
     arena: std.heap.ArenaAllocator,
@@ -139,7 +157,7 @@ const Watch = struct {
     caller: Caller,
     head: []const u8,
     peer: std.Io.net.IpAddress,
-    parameters: []const u8,
+    asked: Asked,
     subscribers: std.ArrayListUnmanaged(Subscriber) = .empty,
 };
 
@@ -508,30 +526,35 @@ pub const Live = struct {
         defer self.server.revisions.unpin(io, generation);
         const ctx = @import("server.zig").contextOf(&self.server.context, generation);
         const access = caller.access(&ctx) catch return error.Forbidden;
-        var subscribed = false;
-        const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, false, &subscribed);
+        var subscribed: graphql_route.Subscribed = .{};
+        const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, null, &subscribed);
         if (refusal(&envelope)) |errors|
             return self.say(io, socket, .text, &.{ "{\"type\":\"error\",\"id\":", quoted, ",\"payload\":", try std.json.Stringify.valueAlloc(a, errors, .{}), "}" });
         const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
-        if (!subscribed) {
+        if (!subscribed.is) {
             try self.say(io, socket, .text, &.{ "{\"type\":\"next\",\"id\":", quoted, ",\"payload\":", text, "}" });
             return self.say(io, socket, .text, &.{ "{\"type\":\"complete\",\"id\":", quoted, "}" });
         }
         if (held >= max_subscriptions)
             return self.say(io, socket, .text, &.{ "{\"type\":\"error\",\"id\":", quoted, ",\"payload\":[{\"message\":\"a connection holds 100 subscriptions\"}]}" });
 
-        const asked_for = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = parameters }, .{});
+        const sent = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = parameters }, .{});
+        const asked_for: Asked = if (subscribed.stream) |stream|
+            .{ .parameters = sent, .asks = stream.asks, .cursor = stream.cursor }
+        else
+            .{ .parameters = sent, .asks = sent };
         const key = try watchKey(a, &ctx, access, asked_for);
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         // Together, so that no reader answers in between.
         try self.join(socket, id, key, asked_for, digest(text), nowMs() + self.interval_ms);
+        if (subscribed.stream) |stream| if (stream.rows == 0 and envelope.object.get("errors") == null) return;
         try self.send(socket, .text, &.{ "{\"type\":\"next\",\"id\":", quoted, ",\"payload\":", text, "}" });
     }
 
     /// Adds a subscriber to the watch of `key`, made for it if there is none.
     /// `id` is copied. Holds `mutex`.
-    fn join(self: *Live, socket: *Socket, id: []const u8, key: Key, parameters: []const u8, seen: u64, due_ms: i64) !void {
+    fn join(self: *Live, socket: *Socket, id: []const u8, key: Key, asked_for: Asked, seen: u64, due_ms: i64) !void {
         const gpa = self.server.allocator;
         const own = try gpa.dupe(u8, id);
         errdefer gpa.free(own);
@@ -540,12 +563,12 @@ pub const Live = struct {
         const watch = self.watches.get(key) orelse blk: {
             const made = try gpa.create(Watch);
             errdefer gpa.destroy(made);
-            made.* = .{ .arena = .init(gpa), .key = key, .due_ms = due_ms, .caller = undefined, .head = undefined, .peer = socket.peer, .parameters = undefined };
+            made.* = .{ .arena = .init(gpa), .key = key, .due_ms = due_ms, .caller = undefined, .head = undefined, .peer = socket.peer, .asked = undefined };
             errdefer made.arena.deinit();
             const a = made.arena.allocator();
             made.caller = try socket.caller.?.copy(a);
             made.head = try a.dupe(u8, socket.head);
-            made.parameters = try a.dupe(u8, parameters);
+            made.asked = try asked_for.copy(a);
             try made.subscribers.ensureUnusedCapacity(gpa, 1);
             self.watches.putAssumeCapacityNoClobber(key, made);
             self.schedule(made);
@@ -785,16 +808,16 @@ pub const Live = struct {
         const generation = self.server.revisions.pin(io);
         defer self.server.revisions.unpin(io, generation);
         const ctx = @import("server.zig").contextOf(&self.server.context, generation);
-        const parameters = (try pg_gql.ndc_ir.numbers.parse(a, watch.parameters)).object;
+        const parameters = (try pg_gql.ndc_ir.numbers.parse(a, watch.asked.parameters)).object;
         const access = watch.caller.access(&ctx) catch {
             try self.end(io, watch, "[{\"message\":\"requested role is unavailable\"}]");
             return false;
         };
-        var subscribed = false;
-        const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, true, &subscribed);
+        var subscribed: graphql_route.Subscribed = .{};
+        const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, .{ .cursor = watch.asked.cursor }, &subscribed);
         // Another revision may tell apart callers this one did not. Asked
         // before anything is sent, and after the read has named its operation.
-        if (!std.mem.eql(u8, &watch.key, &try watchKey(a, &ctx, access, watch.parameters))) {
+        if (!std.mem.eql(u8, &watch.key, &try watchKey(a, &ctx, access, watch.asked))) {
             try self.separate(io, a, &ctx, watch);
             return false;
         }
@@ -806,18 +829,37 @@ pub const Live = struct {
         watch.failures = if (envelope.object.get("errors") == null) 0 else watch.failures +| 1;
         const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
         const seen = digest(text);
+        const stream = if (envelope.object.get("errors") == null) subscribed.stream else null;
+        var further = watch.asked;
+        if (stream) |found| further.cursor = found.cursor;
+        const next_key = try watchKey(a, &ctx, access, further);
 
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         const now = nowMs();
-        for (watch.subscribers.items) |*entry| {
-            // One that is behind gets the newest once it has caught up.
-            if (entry.seen == seen or now >= entry.socket.until_ms or entry.socket.unsent.items.len != 0 or self.unsent > max_unsent) continue;
+        var index: usize = 0;
+        while (index < watch.subscribers.items.len) {
+            const entry = &watch.subscribers.items[index];
+            index += 1;
+            if (stream) |found| if (found.rows == 0) {
+                entry.seen = seen;
+                continue;
+            };
+            // One that is behind gets the newest once it has caught up, or of a
+            // stream the same rows: it stays at this cursor.
+            if ((entry.seen == seen and stream == null) or now >= entry.socket.until_ms or entry.socket.unsent.items.len != 0 or self.unsent > max_unsent) continue;
             const quoted = try std.json.Stringify.valueAlloc(a, entry.id, .{});
             // A client that has gone is its worker's to close.
             self.send(entry.socket, .text, &.{ "{\"type\":\"next\",\"id\":", quoted, ",\"payload\":", text, "}" }) catch continue;
             entry.seen = seen;
             _ = self.server.metrics.subscription_updates.fetchAdd(1, .monotonic);
+            if (stream == null) continue;
+            // On to the read of those that have got as far.
+            const socket = entry.socket;
+            const id = try a.dupe(u8, entry.id);
+            index -= 1;
+            self.leave(socket, id);
+            try self.join(socket, id, next_key, further, seen, now + self.interval_ms);
         }
         return true;
     }
@@ -845,9 +887,9 @@ pub const Live = struct {
             const entry = watch.subscribers.items[0];
             const id = try a.dupe(u8, entry.id);
             // Its role is there: it is the watch's.
-            const key = try watchKey(a, ctx, entry.socket.caller.?.access(ctx) catch unreachable, watch.parameters);
+            const key = try watchKey(a, ctx, entry.socket.caller.?.access(ctx) catch unreachable, watch.asked);
             self.leave(entry.socket, entry.id);
-            try self.join(entry.socket, id, key, watch.parameters, entry.seen, nowMs());
+            try self.join(entry.socket, id, key, watch.asked, entry.seen, nowMs());
         }
     }
 };
@@ -875,7 +917,7 @@ fn described(a: std.mem.Allocator, caller: *const Caller) ![]const u8 {
 /// What an answer depends on: the operation, the role and tenant, where it is
 /// read, and the claims the role's rules name. A claim no rule names, such as
 /// the user's ID where rows are not the user's, lets others share the read.
-fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_route.Access, parameters: []const u8) !Key {
+fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_route.Access, asked_for: Asked) !Key {
     var claims: std.json.ObjectMap = .empty;
     var role: []const u8 = "";
     var session: ?engine.Session = null;
@@ -894,7 +936,8 @@ fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_ro
         .tenant = if (access) |scoped| if (scoped.tenant) |pinned| .{ pinned.id, pinned.epoch } else null else null,
         .read_from = graphql_route.routedTo(ctx, session),
         .primary = routes.primary_reads,
-        .parameters = parameters,
+        .asks = asked_for.asks,
+        .cursor = asked_for.cursor,
     }, .{});
     var key: Key = undefined;
     std.crypto.hash.sha2.Sha256.hash(text, &key, .{});

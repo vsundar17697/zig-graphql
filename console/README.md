@@ -18,11 +18,13 @@ must accept that client as audience: `PG_GQL_OPERATOR_JWT_AUDIENCE` for the
 Access and Routes tabs, `PG_GQL_JWT_AUDIENCE` for data. The token is not
 refreshed; sign in again when it expires.
 
-- **GraphiQL** runs documents beside a schema explorer.
+- **GraphiQL** runs documents beside a schema explorer, and follows a subscription
+  until you stop it.
 - **Data** pages rows by their whole primary key and inserts, edits and deletes
   them. A field sends its text, null, or (on insert) nothing. Numbers a browser
   would round are kept as written.
-- **Access** edits the active metadata and activates it; the revision is the one
+- **Access** edits the active metadata and activates it, once it has said which
+  roles and operations that changes; the revision is the one
   `pg-gql apply` gives for the same metadata. It needs
   `PG_GQL_CONSOLE_ORIGIN` on the server.
 

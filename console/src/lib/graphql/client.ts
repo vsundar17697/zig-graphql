@@ -1,4 +1,5 @@
 import { parseJsonExact } from "./json"
+import { subscribe, type Subscriber } from "./subscription"
 import { TransportError, type ExecuteResult, type GraphQLResponse } from "./types"
 
 export interface ExecuteOptions {
@@ -24,6 +25,11 @@ export class GraphQLClient {
   constructor(endpoint: string, headers: Record<string, string> = {}) {
     this.endpoint = endpoint
     this.headers = headers
+  }
+
+  /** Follows a subscription until the returned function is called, or it ends. */
+  subscribe(options: Pick<ExecuteOptions, "query" | "variables">, to: Subscriber): () => void {
+    return subscribe(this.endpoint, this.headers, { query: options.query, variables: options.variables }, to)
   }
 
   async execute<TData = unknown>(options: ExecuteOptions): Promise<ExecuteResult<TData>> {

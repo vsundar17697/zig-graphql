@@ -13,8 +13,8 @@ tested for each change; 18 and 19 passed every suite before the PostGIS merge.
 
 Not built, and not planned in this revision:
 
-- data streams, v2's `<table>_stream` subscriptions among them
-  ([subscriptions](applications.md#subscriptions) are served);
+- data streams from logs or brokers
+  ([subscriptions](applications.md#subscriptions), `<table>_stream` among them, are served);
 - analytics and OLAP sources;
 - scheduling: cron triggers and one-off scheduled events.
 

@@ -129,6 +129,8 @@ pub const Query = struct {
     order_by: []OrderByElement = &.{},
     distinct_on: []const []const u8 = &.{},
     limit: ?u32 = null,
+    /// Whether rows that order the same as the last are read past `limit`.
+    with_ties: bool = false,
     offset: ?u32 = null,
     relationships: RelationshipMap = .{},
     /// Reserved slot per docs/roadmap.md's milestone 1 promise: adding

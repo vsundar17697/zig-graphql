@@ -18,6 +18,7 @@ pub const Error = request.Error || error{
     NotAMutationDocument,
     UnsupportedReturningField,
     ExpectedSingleRootField,
+    ExpectedOneCursorColumn,
 };
 
 fn expectInt(value: ast.Value) Error!i64 {
@@ -586,6 +587,7 @@ pub fn lowerRootField(allocator: std.mem.Allocator, operation: ast.OperationType
         if (schema_model.collections.get(name)) |found| if (!offered(found, operation).by_pk) return Error.UnknownCollection;
         return lowerPrimaryKeyField(allocator, root, name, schema_model);
     }
+    if (operation == .subscription) if (streamed(schema_model, root.name)) |collection| return lowerStreamField(allocator, root, collection, schema_model);
     if (std.mem.endsWith(u8, root.name, aggregate_suffix)) {
         const collection = root.name[0 .. root.name.len - aggregate_suffix.len];
         if (schema_model.collections.get(collection)) |found| if (!offered(found, operation).aggregate) return Error.UnknownCollection;
@@ -597,6 +599,74 @@ pub fn lowerRootField(allocator: std.mem.Allocator, operation: ast.OperationType
 
 fn offered(collection: schema.Collection, operation: ast.OperationType) schema.Roots {
     return if (operation == .subscription) collection.live_roots else collection.roots;
+}
+
+/// The collection whose rows a subscription's root field streams, if it does.
+pub fn streamed(schema_model: *const schema.SchemaModel, name: []const u8) ?[]const u8 {
+    if (!std.mem.endsWith(u8, name, schema.stream_suffix) or schema_model.collections.contains(name) or schema_model.functionRoot(name) != null) return null;
+    const collection = name[0 .. name.len - schema.stream_suffix.len];
+    const found = schema_model.collections.get(collection) orelse return null;
+    return if (found.logical or !found.live_roots.stream) null else collection;
+}
+
+/// Where a stream has got to.
+pub const Cursor = struct { column: []const u8, after: ast.Value, descending: bool };
+
+/// The one column a stream is read along, from its `cursor` argument.
+pub fn streamCursor(root: ast.Field) Error!Cursor {
+    var found: ?Cursor = null;
+    for (root.arguments) |argument| {
+        if (!std.mem.eql(u8, argument.name, "cursor")) continue;
+        const entries = if (argument.value == .list) argument.value.list else &.{argument.value};
+        for (entries) |entry| {
+            if (entry == .null_) continue;
+            var values: []const ast.ObjectField = &.{};
+            var descending = false;
+            for (try expectObject(entry)) |field| {
+                if (std.mem.eql(u8, field.name, "initial_value")) values = try expectObject(field.value);
+                if (std.mem.eql(u8, field.name, "ordering")) descending = field.value == .enum_ and std.mem.eql(u8, field.value.enum_, "DESC");
+            }
+            for (values) |value| {
+                if (found != null or value.value == .null_) return Error.ExpectedOneCursorColumn;
+                found = .{ .column = value.name, .after = value.value, .descending = descending };
+            }
+        }
+    }
+    return found orelse Error.ExpectedOneCursorColumn;
+}
+
+/// The `cursor` argument that names it.
+pub fn cursorArgument(allocator: std.mem.Allocator, cursor: Cursor) Error!ast.Argument {
+    return .{ .name = "cursor", .value = .{ .object = try allocator.dupe(ast.ObjectField, &.{
+        .{ .name = "initial_value", .value = try oneField(allocator, cursor.column, cursor.after) },
+        .{ .name = "ordering", .value = .{ .enum_ = if (cursor.descending) "DESC" else "ASC" } },
+    }) } };
+}
+
+/// The rows past the cursor in its order. Those that share the last one's value
+/// come with it: the next read starts past them all.
+fn lowerStreamField(allocator: std.mem.Allocator, root: ast.Field, collection: []const u8, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+    const cursor = try streamCursor(root);
+    var conditions: std.ArrayListUnmanaged(ast.Value) = .empty;
+    var arguments: std.ArrayListUnmanaged(ast.Argument) = .empty;
+    for (root.arguments) |argument| {
+        if (std.mem.eql(u8, argument.name, "where") and argument.value != .null_) try conditions.append(allocator, argument.value);
+        if (std.mem.eql(u8, argument.name, "batch_size")) try arguments.append(allocator, .{ .name = "limit", .value = argument.value });
+    }
+    if (arguments.items.len != 1 or arguments.items[0].value == .null_) return Error.InvalidArgumentType;
+    const past = try oneField(allocator, if (cursor.descending) "_lt" else "_gt", cursor.after);
+    try conditions.append(allocator, try oneField(allocator, cursor.column, past));
+    try arguments.append(allocator, .{ .name = "where", .value = try oneField(allocator, "_and", .{ .list = conditions.items }) });
+    try arguments.append(allocator, .{ .name = "order_by", .value = try oneField(allocator, cursor.column, .{ .enum_ = if (cursor.descending) "desc" else "asc" }) });
+    var field = root;
+    field.arguments = arguments.items;
+    var query = try lowerField(allocator, field, collection, schema_model);
+    query.with_ties = true;
+    return query;
+}
+
+fn oneField(allocator: std.mem.Allocator, name: []const u8, value: ast.Value) Error!ast.Value {
+    return .{ .object = try allocator.dupe(ast.ObjectField, &.{.{ .name = name, .value = value }}) };
 }
 
 /// A function root: the returned collection's selection and arguments, read
@@ -1191,4 +1261,30 @@ test "primary-key roots require all typed key components" {
     }) |source| {
         try std.testing.expectError(Error.InvalidPrimaryKeyArgument, lower(a, try parser.parse(a, source), &model));
     }
+}
+
+test "a stream reads past its cursor, ties and all" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var object: schema.ObjectType = .{};
+    try object.fields.put(arena, "id", .{ .scalar_type = "Int", .nullable = false });
+    var model: schema.SchemaModel = .{};
+    try model.object_types.put(arena, "event", object);
+    try model.collections.put(arena, "event", .{ .db_schema = "public", .db_table = "event", .object_type = "event" });
+
+    const start = try oneField(arena, "id", .{ .int = 7 });
+    const cursor = try cursorArgument(arena, .{ .column = "id", .after = start.object[0].value, .descending = true });
+    var arguments = [_]ast.Argument{ .{ .name = "batch_size", .value = .{ .int = 2 } }, cursor };
+    const field: ast.Field = .{ .name = "event_stream", .arguments = &arguments, .selection_set = &.{.{ .name = "id" }} };
+    const query = try lowerRootField(arena, .subscription, field, &model);
+    try std.testing.expect(query.with_ties and query.limit == 2);
+    try std.testing.expectEqualStrings("event", query.collection);
+    try std.testing.expectEqual(.desc, query.order_by[0].direction);
+    // Only a subscription streams, and only along one column.
+    try std.testing.expectError(Error.UnknownCollection, lowerRootField(arena, .query, field, &model));
+    var twice = [_]ast.Argument{ arguments[0], cursor, cursor };
+    var wrong = field;
+    wrong.arguments = &twice;
+    try std.testing.expectError(Error.ExpectedOneCursorColumn, lowerRootField(arena, .subscription, wrong, &model));
 }

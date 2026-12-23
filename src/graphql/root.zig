@@ -29,6 +29,7 @@ pub const RequestError = request.Error;
 pub const ResolvedOperation = request.ResolvedOperation;
 pub const resolveOperation = request.resolveOperation;
 pub const resolveOperationWithInputs = request.resolveOperationWithInputs;
+pub const fromJson = request.jsonValueToAstValue;
 pub const coerceBuiltinInput = request.coerceBuiltinInput;
 
 test {

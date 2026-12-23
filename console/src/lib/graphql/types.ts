@@ -17,7 +17,8 @@ export interface GraphQLResponse<TData = unknown> {
 export interface ExecuteResult<TData = unknown> {
   response: GraphQLResponse<TData>
   /** Round-trip latency in milliseconds, for the status bar. */
-  durationMs: number
+  /** Null for what a subscription left. */
+  durationMs: number | null
 }
 
 /** Anything that prevented getting a GraphQL envelope back at all:

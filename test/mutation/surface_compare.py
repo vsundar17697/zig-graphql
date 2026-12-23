@@ -19,8 +19,6 @@ REF = "type { kind name " + "ofType { kind name " * 5 + "}" * 6
 QUERY = ("{ __schema { types { kind name fields { name args { name defaultValue %s } %s } "
          "inputFields { name defaultValue %s } enumValues { name } } } }") % (REF, REF, REF)
 ROLES = {"admin": {}, "writer": {"x-hasura-role": "writer", "x-hasura-user": "u1"}}
-# `_stream` subscriptions are not served.
-STREAMING = ("_stream_cursor_input", "_stream_cursor_value_input", "cursor_ordering")
 
 
 def spelled(type_ref):
@@ -41,8 +39,6 @@ def members(definition):
     for value in definition.get("inputFields") or []:
         out[value["name"]] = typed(value)
     for field in definition.get("fields") or []:
-        if definition["name"] == "subscription_root" and field["name"].endswith("_stream"):
-            continue
         arguments = sorted(f"{a['name']}: {typed(a)}" for a in field["args"])
         out[field["name"]] = f"({', '.join(arguments)}) {spelled(field['type'])}"
     for value in definition.get("enumValues") or []:
@@ -76,7 +72,7 @@ def main():
         compared = 0
         for name, v2 in types["hasura"].items():
             # Scalars are G3.06's, and aggregate ordering is covered above.
-            if name.startswith("__") or name.endswith(STREAMING) or v2["kind"] == "SCALAR":
+            if name.startswith("__") or v2["kind"] == "SCALAR":
                 continue
             ours = types["zig"].get(name)
             if ours is None:

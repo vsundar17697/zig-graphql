@@ -46,6 +46,6 @@ been unmaintained for years and is refused.
 - An update arrives up to an interval late, and a change undone within one is not
   seen. This is state, not a log of events.
 - A subscription selects one root field. Actions and remote schemas have none.
-- v2's `<table>_stream` is not served.
+- `<table>_stream` is [decision 0036](0036-streams-follow-a-cursor.md).
 - Two threads bound the reads. When they cannot keep up, updates come later
   instead of the database being asked for more.

@@ -749,6 +749,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         .order_by = order_by,
         .distinct_on = distinct_on,
         .limit = query.limit,
+        .with_ties = query.with_ties,
         .offset = query.offset,
     };
 

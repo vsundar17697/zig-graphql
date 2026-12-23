@@ -343,7 +343,7 @@ pub fn coerceBuiltinInput(type_name: []const u8, value: ast.Value) Error!?ast.Va
     return if (valid) value else Error.InvalidVariableValue;
 }
 
-fn jsonValueToAstValue(allocator: std.mem.Allocator, value: std.json.Value) Error!ast.Value {
+pub fn jsonValueToAstValue(allocator: std.mem.Allocator, value: std.json.Value) Error!ast.Value {
     return switch (value) {
         .null => .null_,
         .bool => |b| .{ .boolean = b },

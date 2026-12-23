@@ -1,15 +1,21 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { digest, operationsOf, withRoute } from "../src/features/routes/routes.ts"
-import { refusal } from "../src/lib/management.ts"
+import { digest, operationsOf, routeBody } from "../src/features/routes/routes.ts"
+import { consequence, refusal } from "../src/lib/management.ts"
 
-test("a route is added, or replaces the one of the same name", () => {
-  const metadata = JSON.stringify({ version: 1, endpoints: [{ name: "a", method: "GET", path: "/api/v1/a", query: "{ a }" }] })
-  const added = withRoute(metadata, { name: "b", path: "/api/v1/b", query: "{ b }" })
-  assert.deepEqual(JSON.parse(added).endpoints.map((e: { name: string }) => e.name), ["a", "b"])
-  const replaced = withRoute(added, { name: "a", path: "/api/v1/a", query: "{ a }" })
-  assert.deepEqual(JSON.parse(replaced).endpoints.at(-1), { method: "GET", name: "a", path: "/api/v1/a", query: "{ a }" })
-  assert.throws(() => withRoute('{"limit": 9223372036854775807}', { name: "a", path: "/api/v1/a", query: "{ a }" }))
+test("a route is sent alone, against the revision it was read from", () => {
+  assert.deepEqual(JSON.parse(routeBody("abc", { name: "a", path: "/api/v1/a", query: "{ a }" })), {
+    expected: "abc",
+    changes: [{ set: ["endpoints", "a"], value: { method: "GET", name: "a", path: "/api/v1/a", query: "{ a }" } }],
+  })
+})
+
+test("a check says what an activation would do", () => {
+  const answer = (over: object) => consequence(JSON.stringify({ revision: "b", previous: "a", roles: [], breaking: [], ...over }))
+  assert.match(answer({ revision: "a" }), /changes nothing/)
+  assert.match(answer({}), /No role's/)
+  assert.match(answer({ roles: [{ path: "user", change: "changed" }, { path: "auditor", change: "added" }] }), /user \(changed\), auditor \(added\)\.$/)
+  assert.match(answer({ breaking: ["GET /api/v1/a"] }), /breaks GET \/api\/v1\/a, so it will be refused/)
 })
 
 test("the document lists its operations and has one digest", async () => {

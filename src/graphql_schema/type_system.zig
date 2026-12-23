@@ -523,6 +523,31 @@ fn selectColumnList(allocator: std.mem.Allocator, ts: *const TypeSystem, collect
     return try listOf(allocator, try nonNull(allocator, named(type_name)));
 }
 
+/// What a stream of a collection's rows takes, and the types of its cursor.
+fn streamArguments(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: *const schema.SchemaModel, collection_name: []const u8) Error![]const FieldArgument {
+    const columns = schema_model.object_types.get(schema_model.collections.get(collection_name).?.object_type).?;
+    var values: std.ArrayListUnmanaged(InputField) = .empty;
+    var entries = columns.fields.iterator();
+    while (entries.next()) |entry| {
+        if (!isGraphQLSafeName(entry.key_ptr.*)) continue;
+        try values.append(allocator, .{ .name = entry.key_ptr.*, .type = try columnType(allocator, entry.value_ptr.*) });
+    }
+    const value = try concatName(allocator, "{s}_stream_cursor_value_input", .{collection_name});
+    const cursor = try concatName(allocator, "{s}_stream_cursor_input", .{collection_name});
+    try ts.register(allocator, value, .{ .input_object = .{ .name = value, .fields = try values.toOwnedSlice(allocator) } });
+    try ts.register(allocator, cursor, .{ .input_object = .{ .name = cursor, .fields = try allocator.dupe(InputField, &.{
+        .{ .name = "initial_value", .type = try nonNull(allocator, named(value)) },
+        .{ .name = "ordering", .type = named("cursor_ordering") },
+    }) } });
+    if (!ts.types.contains("cursor_ordering"))
+        try ts.register(allocator, "cursor_ordering", .{ .enum_ = .{ .name = "cursor_ordering", .values = &.{ "ASC", "DESC" } } });
+    return allocator.dupe(FieldArgument, &.{
+        .{ .name = "batch_size", .type = try nonNull(allocator, named("Int")) },
+        .{ .name = "cursor", .type = try nonNull(allocator, try listOf(allocator, named(cursor))) },
+        .{ .name = "where", .type = named(try concatName(allocator, "{s}_bool_exp", .{collection_name})) },
+    });
+}
+
 /// Shared arguments for root collections, aggregate roots, and array relationships.
 pub fn collectionArguments(allocator: std.mem.Allocator, ts: *const TypeSystem, collection_name: []const u8) Error![]const FieldArgument {
     const distinct_on = try selectColumnList(allocator, ts, collection_name);
@@ -1019,6 +1044,10 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         };
         if (collection.roots.select) try query_fields.append(allocator, rows);
         if (collection.live_roots.select) try live_fields.append(allocator, rows);
+        const stream = try concatName(allocator, "{s}" ++ schema.stream_suffix, .{collection_name});
+        // A table or function of that name keeps it.
+        if (collection.live_roots.stream and !schema_model.collections.contains(stream) and schema_model.functionRoot(stream) == null)
+            try live_fields.append(allocator, .{ .name = stream, .type = rows.type, .arguments = try streamArguments(allocator, &ts, schema_model, collection_name) });
         if (aggregatesAllowed(scoped, collection_name)) {
             const name = try concatName(allocator, "{s}_aggregate", .{collection_name});
             const aggregate: ObjectField = .{ .name = name, .type = try nonNull(allocator, named(name)), .arguments = rows.arguments };

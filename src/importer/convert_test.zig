@@ -250,7 +250,7 @@ test "backend-only writes and query root fields convert" {
     const todo = metadata.roles[0].select[1];
     try std.testing.expect(todo.delete_backend_only and !todo.insert_backend_only);
     try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{.select_by_pk}, todo.query_root_fields.?);
-    try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{.select}, todo.subscription_root_fields.?);
+    try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{ .select, .select_stream }, todo.subscription_root_fields.?);
 }
 
 test "v2's api limits are restated in this build's measures, or block" {
@@ -387,6 +387,7 @@ test "custom column and root field names convert, and grants follow the columns"
     for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
     const metadata = try schema.metadata.parse(arena, report.metadata.?);
     try std.testing.expectEqualStrings("userId", metadata.column_names.map.get("todo").?.map.get("user_id").?);
+    try std.testing.expectEqualStrings("s", metadata.root_fields.map.get("todo").?.map.get("select_stream").?);
     try std.testing.expectEqualStrings("removeTodo", metadata.root_fields.map.get("todo").?.map.get("delete_by_pk").?);
     const todo = metadata.roles[0].select[1];
     try std.testing.expectEqualStrings("userId", todo.columns[1]);
@@ -614,16 +615,10 @@ test "every excluded dependency is named by path and blocks the cutover" {
     try std.testing.expectEqual(.converted, try Probe.class(open, "query_collections[0].definition.queries[0]"));
     try std.testing.expectEqual(.ignored, try Probe.class(open, "query_collections[0].definition.queries[1]"));
     try std.testing.expectEqual(.ignored, try Probe.class(open, "query_collections[0].definition.queries[2]"));
-    // With one, a client may be subscribing: that is a dependency.
+    // With one, both are served.
     const listed = try Probe.report(arena, collections ++ ",\"allowlist\":[{\"collection\":\"c\"}]", base);
-    try std.testing.expect(listed.metadata == null);
-    try std.testing.expectEqual(1, listed.blocked());
-    try std.testing.expectEqual(.blocked, try Probe.class(listed, "query_collections[0].definition.queries[1]"));
-    // Other subscriptions are answered here.
-    const watched = try std.mem.replaceOwned(u8, arena, collections, "todo_stream(batch_size: 1, cursor: {initial_value: {id: 0}})", "todo");
-    const live = try Probe.report(arena, try std.mem.concat(arena, u8, &.{ watched, ",\"allowlist\":[{\"collection\":\"c\"}]" }), base);
-    try std.testing.expectEqual(0, live.blocked());
-    try std.testing.expect(std.mem.indexOf(u8, live.metadata.?, "subscription { todo { id } }") != null);
+    try std.testing.expectEqual(0, listed.blocked());
+    try std.testing.expect(std.mem.indexOf(u8, listed.metadata.?, "subscription { todo_stream(") != null);
 
     // A join between sources which stays in this one is a mapping of its own.
     const local = try std.mem.replaceOwned(u8, arena, base,

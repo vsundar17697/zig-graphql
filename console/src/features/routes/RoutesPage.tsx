@@ -5,13 +5,11 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useConnection } from "@/features/connection/connection-context"
 import { identityHeaders } from "@/lib/graphql/identity"
-import { defaultManagement, manage, MANAGEMENT_STORAGE_KEY } from "@/lib/management"
-import { activationBody } from "@/features/access/policy"
-import { digest, operationsOf, withRoute, type Operation } from "./routes"
+import { consequences, defaultManagement, manage, MANAGEMENT_STORAGE_KEY } from "@/lib/management"
+import { digest, operationsOf, routeBody, type Operation } from "./routes"
 
 interface Loaded {
   revision: string
-  metadata: string
   roles: string[]
   document: string
   digest: string
@@ -56,7 +54,6 @@ export function RoutesPage() {
     const { roles = [] } = JSON.parse(metadata) as { roles?: { name: string }[] }
     setLoaded({
       revision,
-      metadata,
       roles: roles.map((r) => r.name),
       document,
       digest: await digest(document),
@@ -67,9 +64,10 @@ export function RoutesPage() {
 
   const create = () =>
     attempt(async () => {
-      const next = withRoute(loaded!.metadata, { name, path, query })
-      if (!window.confirm(`Activate the route ${path} on ${url}?`)) return
-      await manage(url, identity, "/revision", activationBody(loaded!.revision, next))
+      const body = routeBody(loaded!.revision, { name, path, query })
+      const would = await consequences(url, identity, body)
+      if (!window.confirm(`Activate the route ${path} on ${url}?\n\n${would}`)) return
+      await manage(url, identity, "/revision", body)
       await load(loaded!.role)
       return `Route ${name} is served.`
     })

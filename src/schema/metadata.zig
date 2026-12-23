@@ -34,7 +34,7 @@ pub const Limits = struct {
     timeout_seconds: ?u32 = null,
 };
 
-pub const QueryRoot = enum { select, select_by_pk, select_aggregate };
+pub const QueryRoot = enum { select, select_by_pk, select_aggregate, select_stream };
 
 /// A webhook asked about a write's input before anything is written, as v2's
 /// `validate_input`. See `engine.validation`.
@@ -384,6 +384,7 @@ pub const root_operations = [_]struct { key: []const u8, prefix: []const u8, suf
     .{ .key = "select", .prefix = "", .suffix = "" },
     .{ .key = "select_by_pk", .prefix = "", .suffix = model.by_pk_suffix },
     .{ .key = "select_aggregate", .prefix = "", .suffix = "_aggregate" },
+    .{ .key = "select_stream", .prefix = "", .suffix = model.stream_suffix },
     .{ .key = "insert", .prefix = "insert_", .suffix = "" },
     .{ .key = "insert_one", .prefix = "insert_", .suffix = "_one" },
     .{ .key = "update", .prefix = "update_", .suffix = "" },

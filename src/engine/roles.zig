@@ -184,6 +184,8 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
         }
         var scoped_collection = collection;
         scoped_collection.computed = computed.items;
+        // Only a subscription streams.
+        for (grant.query_root_fields orelse &.{}) |root| if (root == .select_stream) return error.InvalidGrant;
         scoped_collection.roots = offered(grant.query_root_fields);
         scoped_collection.live_roots = offered(grant.subscription_root_fields);
         try visible.collections.put(arena, grant.collection, scoped_collection);
@@ -233,11 +235,12 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
 }
 
 fn offered(named: ?[]const schema.metadata.QueryRoot) schema.Roots {
-    var out: schema.Roots = .{ .select = false, .by_pk = false, .aggregate = false };
+    var out: schema.Roots = .{ .select = false, .by_pk = false, .aggregate = false, .stream = false };
     for (named orelse return .{}) |root| switch (root) {
         .select => out.select = true,
         .select_by_pk => out.by_pk = true,
         .select_aggregate => out.aggregate = true,
+        .select_stream => out.stream = true,
     };
     return out;
 }
