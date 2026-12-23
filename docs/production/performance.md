@@ -80,10 +80,18 @@ and remove the runner afterwards.
 ## Memory of one request
 
 Measured on 23 December 2026 with one worker: a request holds at its peak three
-times its answer (0.9 MB: 2.5; 7.2 MB: 22; 16 MB: 49), one of the three inside
-libpq. Small ones do not show. So with the defaults (32 MB answers, 16 workers)
+times its answer (0.9 MB: 2.5; 7.2 MB: 22; 16 MB: 49). Two of the three are
+libpq's: the buffer it reads into, and the result it makes of it. Small ones do
+not show. So with the defaults (32 MB answers, 16 workers)
 the worst case is about 1.5 GB, if every worker builds the largest at once.
 `PG_GQL_MAX_RESULT_BYTES` and `PG_GQL_HTTP_WORKERS` set it.
+
+Memory also stays after large answers. With 16 MB ones on four connections, a
+server of 17 MB stays at 212, and does not grow from there over 140 more. libpq
+never shrinks a connection's buffer: 4 × 16 MB, gone once the connections are
+replaced. The other 129 MB is free memory `malloc` keeps for itself. With
+`MALLOC_MMAP_THRESHOLD_=1048576` in the server's environment (glibc) it gives
+that back, and the server stays at 83. What that costs in CPU is not measured.
 
 ## Findings
 
