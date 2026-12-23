@@ -459,11 +459,10 @@ fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const Se
     const available = ctx.pool.acquireIfAvailable(io) catch
         return respondJson(request, unavailable, .service_unavailable);
     var lease = available orelse return respondJson(request, unavailable, .service_unavailable);
-    defer lease.release(io);
-    if (!lease.conn.ping()) {
-        lease.broken = true;
-        return respondJson(request, unavailable, .service_unavailable);
-    }
+    const alive = lease.conn.ping();
+    lease.broken = !alive;
+    lease.release(io);
+    if (!alive) return respondJson(request, unavailable, .service_unavailable);
     return respondJson(request, "{\"status\":\"ok\"}", .ok);
 }
 
@@ -709,6 +708,8 @@ fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serv
             return respondJson(request, message, .internal_server_error);
         };
     defer result.deinit();
+    // Not held while a slow client reads.
+    lease.release(io);
 
     const text = std.json.Stringify.valueAlloc(a, result.value, .{}) catch {
         return respondJson(request, "{\"error\":\"failed to serialize result\"}", .internal_server_error);
@@ -743,6 +744,8 @@ fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.S
         return respondJson(request, message, .internal_server_error);
     };
     defer result.deinit();
+    // Not held while a slow client reads.
+    lease.release(io);
 
     const text = std.json.Stringify.valueAlloc(a, result.value, .{}) catch {
         return respondJson(request, "{\"error\":\"failed to serialize result\"}", .internal_server_error);

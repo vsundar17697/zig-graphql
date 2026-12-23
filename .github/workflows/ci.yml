@@ -193,6 +193,7 @@ jobs:
       - run: python3 test/function/function_compare.py
       - run: python3 test/import/database_logic_e2e.py
       - run: python3 test/http/auth_e2e.py
+      - run: python3 test/http/providers_e2e.py
       - run: python3 test/http/telemetry_e2e.py
       - run: python3 test/http/pages_e2e.py
       - run: python3 test/http/global_ids_e2e.py

@@ -831,11 +831,11 @@ fn handleQueryOperation(
     // A failed field that may not be null takes its parent with it.
     if (non_null_failed) envelope_value.object.getPtr("data").?.* = .null;
 
-    // No connection is held while a service answers.
-    if (reply.joined != null) if (lease) |*connection| {
+    // No connection is held while a service answers or a slow client reads.
+    if (lease) |*connection| {
         connection.release(io);
         lease = null;
-    };
+    }
     return respondEnvelope(reply, a, .ok, envelope_value);
 }
 
@@ -1403,8 +1403,7 @@ fn handleMutationOperation(
     const procedures = try invocation.bind(a, &ctx.commands, operations, session, engine.surface(ctx.schema_model, ctx.type_system));
 
     var lease = ctx.pool.acquire(io) catch |err| return respondConnectionError(reply, a, err);
-    var leased = true;
-    defer if (leased) lease.release(io);
+    defer lease.release(io);
     lease.conn.deadline_ms = deadline;
 
     const executed_result = if (read_only)
@@ -1433,11 +1432,8 @@ fn handleMutationOperation(
         return respondEnvelope(reply, a, .ok, envelope);
     };
     defer result.deinit();
-    // No connection is held while a service answers.
-    if (reply.joined != null) {
-        lease.release(io);
-        leased = false;
-    }
+    // No connection is held while a service answers or a slow client reads.
+    lease.release(io);
     // The writes are durable from here on; a failure below must not look like
     // a rejected mutation in diagnostics.
     respondMutation(a, reply, ctx, root_fields, operations, result.value) catch |err| {
