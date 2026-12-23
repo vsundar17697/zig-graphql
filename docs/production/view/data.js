@@ -1554,6 +1554,14 @@ const project = {
   {
    "date": "2026-12-23",
    "kind": "Evidence",
+   "finding": "Ready for Anthropic's OSS Scanner: an image with everything built, a threat model, and a server to attack that runs the photos project without a network. In it 359 unit tests and the integration suite pass, and four people see only the posts they may",
+   "lesson": "An in-repository Dockerfile keeps the root `.dockerignore`, which hid the scanner's own files. A `Dockerfile.dockerignore` beside it takes its place",
+   "link": "../../.oss-scanner/threat_model.md",
+   "id": "G3.09"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Evidence",
    "finding": "CI now fails a change that makes the server slower. It and its base answer the photos operations in turn on one machine, and a slowdown must show twice. A build against itself passes; the build before today's work, offered as the change, fails",
    "lesson": "Compare two builds on one machine: no figure holds across shared runners",
    "link": "../../test/perf/compare.py",
