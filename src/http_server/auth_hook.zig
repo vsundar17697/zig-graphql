@@ -1,7 +1,7 @@
 //! Authentication by the operator's webhook, as v2's: the request's headers go
 //! to the hook, and it names the caller's role and session variables.
 const std = @import("std");
-const outbound = @import("outbound.zig");
+const outbound = @import("http_client");
 const Cache = @import("pg_gql").engine.cache.Cache;
 
 /// However long the hook says, an answer is asked for again within this.

@@ -4,6 +4,7 @@
 //! before the project that declares them is served.
 
 const std = @import("std");
+const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
 const transform = @import("transform.zig");
@@ -156,7 +157,7 @@ pub fn plan(arena: Allocator, model: *const schema.SchemaModel, declarations: []
     var out: std.ArrayListUnmanaged(Trigger) = .empty;
     var names: std.StringHashMapUnmanaged(void) = .empty;
     for (declarations) |declared| {
-        errdefer std.log.warn("event trigger {s} on {s} is invalid", .{ declared.name, declared.table });
+        errdefer log.warn("event trigger {s} on {s} is invalid", .{ declared.name, declared.table });
         if (!isName(declared.name) or (try names.getOrPut(arena, declared.name)).found_existing) return error.InvalidEventTrigger;
         const collection = model.collections.get(declared.table) orelse return error.InvalidEventTrigger;
         if (collection.logical) return error.InvalidEventTrigger;
@@ -331,6 +332,6 @@ pub fn verify(arena: Allocator, connection: *pg_wire.Connection, wanted: []const
 }
 
 fn refuse(err: Refusal, namespace: []const u8, table: []const u8, name: []const u8) Refusal {
-    std.log.err("{t}: {s} on {s}.{s}; install what `pg-gql event-triggers` writes", .{ err, name, namespace, table });
+    log.err("{t}: {s} on {s}.{s}; install what `pg-gql event-triggers` writes", .{ err, name, namespace, table });
     return err;
 }

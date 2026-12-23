@@ -3,6 +3,7 @@
 //! accepts. Nothing updates it: another model is another project.
 
 const std = @import("std");
+const log = std.log.scoped(.engine);
 const pg_wire = @import("pg_wire");
 const tenancy = @import("tenancy.zig");
 
@@ -215,7 +216,7 @@ pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []co
     try connection.begin();
     errdefer connection.rollback() catch {};
     // Once this commits, no write checked against an earlier placement can.
-    try run(connection, "SELECT pg_advisory_xact_lock(" ++ pg_wire.placement_lock ++ ")", &.{});
+    try run(connection, "SELECT pg_advisory_xact_lock(" ++ @import("executor").placement_lock ++ ")", &.{});
     var listed: std.ArrayListUnmanaged([]const u8) = .empty;
     for (placements) |placement| {
         try listed.append(arena, placement.scope);
@@ -349,7 +350,7 @@ fn enter(arena: std.mem.Allocator, connection: *Connection, scope: []const u8) !
 fn execute(connection: *Connection, name: []const u8, sql: []const u8) !void {
     connection.script(sql) catch |err| {
         // The operator wrote this SQL and has to fix it.
-        std.log.warn("{s}: {s}", .{ name, connection.lastMessage() });
+        log.warn("{s}: {s}", .{ name, connection.lastMessage() });
         return err;
     };
     // A script that committed for itself may be half applied; say so.

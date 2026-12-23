@@ -48,7 +48,7 @@ fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const en
         if (!server.has_tenancy) break :session claimed;
         const providers = server.context.jwt;
         if (providers.len == 0) return error.TenantRequired;
-        const issuer = body.issuer orelse if (providers.len == 1) providers[0].issuer else return error.IssuerRequired;
+        const issuer = body.issuer orelse if (providers.len == 1) providers[0].token.issuer else return error.IssuerRequired;
         break :session try engine.tenancy.pin(a, &server.tenancy, .{ .issuer = issuer, .subject = body.subject orelse "" }, claimed);
     } else null;
     const types = if (session) |bound| &bound.role.type_system else &project.types;

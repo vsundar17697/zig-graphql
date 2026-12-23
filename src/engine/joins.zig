@@ -4,6 +4,7 @@
 //! distinct key.
 
 const std = @import("std");
+const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
@@ -172,7 +173,7 @@ pub fn publish(
     var joins: Joins = .empty;
     for (declarations) |declared| {
         declare(arena, model, composed, types, registry, declared, &joins) catch |err| {
-            std.log.warn("remote relationship {s}.{s}: {t}", .{ declared.source, declared.name, err });
+            log.warn("remote relationship {s}.{s}: {t}", .{ declared.source, declared.name, err });
             return err;
         };
     }

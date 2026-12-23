@@ -4,6 +4,7 @@
 //! apply to it.
 
 const std = @import("std");
+const log = std.log.scoped(.engine);
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const executor = @import("executor");
@@ -724,13 +725,13 @@ pub const Invocation = struct {
         outcome catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                std.log.warn("command {s} failed trace={s}: {t}", .{ command.name, context.trace_id, err });
+                log.warn("command {s} failed trace={s}: {t}", .{ command.name, context.trace_id, err });
                 return error.CommandFailed;
             },
         };
 
         if (context.if_match != null and !context.checked) {
-            std.log.warn("command {s} takes If-Match and never checked it trace={s}", .{ command.name, context.trace_id });
+            log.warn("command {s} takes If-Match and never checked it trace={s}", .{ command.name, context.trace_id });
             return error.CommandFailed;
         }
         if (receipt) |*at| {

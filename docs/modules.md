@@ -1,0 +1,54 @@
+# Using one part on its own
+
+Each part is a named Zig module of this package. Import only what you need: a
+module you do not import is not built, and only `pg_wire` and what stands on it
+needs libpq.
+
+```zig
+// build.zig
+const pg_gql = b.dependency("pg_gql", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("jwt", pg_gql.module("jwt"));
+```
+
+[`test/zig-consumer/modules.zig`](../test/zig-consumer/modules.zig) is a signed-in
+GraphQL endpoint made of the general modules, with no database. CI runs it from a
+package of its own.
+
+## General: nothing of this project in them
+
+| Module | Gives | Imports |
+|---|---|---|
+| `graphql` | GraphQL text to a syntax tree; which fields merge. No schema | `json_numbers` |
+| `json_numbers` | JSON numbers that keep every digit | |
+| `jwt` | Verifies a token's signature, issuer, audience and times, by a shared key or a JWK set that refreshes | `http_client` |
+| `http_client` | One HTTP call, bounded in time and size | |
+| `http_transport` | What `std.http.Server` lacks: idle clients that hold no thread, deadlines on reads and writes, strict request heads | libc |
+| `ttl_cache` | Values kept until they expire, bounded in bytes | |
+| `pg_wire` | PostgreSQL through libpq: connections, parameters, a pool, cancel | libpq |
+
+## The engine's
+
+| Module | Gives | Imports |
+|---|---|---|
+| `ndc_ir` | A query or mutation as data | `json_numbers` |
+| `schema` | Tables, types and relationships as data; project metadata | `ndc_ir` |
+| `sql_gen` | A query as SQL and parameters. No I/O | `ndc_ir`, `schema` |
+| `query_builder` | Queries written in Zig | `ndc_ir`, `schema` |
+| `graphql_parser` | GraphQL operations as queries | `graphql`, `ndc_ir`, `schema` |
+| `graphql_schema` | The GraphQL types of a database, introspection, SDL | `graphql_parser`, `ndc_ir`, `schema` |
+| `executor` | Runs queries and mutations | `sql_gen`, `pg_wire`, `ndc_ir`, `schema` |
+| `engine` | Roles, tenants, commands, events, endpoints | all of these but `query_builder` |
+| `importer` | Hasura v2 metadata as a project | `engine` and what it reads |
+| `pg_gql` | All of the above under one name ([embedding](embedding.md)) | |
+| `pg_gql_server` | The HTTP server, to start with features of your own ([applications](applications.md)) | `pg_gql`, general modules |
+
+## Rules
+
+- `build.zig` lists what a module may import. Anything else does not compile, and
+  each module's tests are built with that list alone.
+- A module is given its allocator, `std.Io` and settings. It reads no environment
+  variable and picks no allocator. The server, the CLI and the C ABI do that.
+- Log lines carry the module's name as their scope, so `std_options` can filter them.
+- One state is not passed in: `pg_wire.trace` holds the current request's trace id
+  for its thread. Leave it unset and it does nothing.
+- Names may change before 0.1.0.

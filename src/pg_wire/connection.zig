@@ -2,6 +2,7 @@
 //! which supersedes the native wire-protocol client of ADRs 0001/0002).
 
 const std = @import("std");
+const log = std.log.scoped(.pg_wire);
 const trace = @import("trace.zig");
 
 const c = @import("libpq");
@@ -215,7 +216,7 @@ pub const Connection = struct {
         // deliberately.
         if (c.PQstatus(pg) != c.CONNECTION_OK) {
             // libpq's message can name hosts, users and databases.
-            std.log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
+            log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
             return Error.ConnectionFailed;
         }
 
@@ -413,7 +414,7 @@ pub const Connection = struct {
         const handle = self.cancel_handle orelse return;
         var err_buf: [256]u8 = undefined;
         if (c.PQcancel(handle, &err_buf, err_buf.len) == 0) {
-            std.log.warn("postgres cancel request failed trace={s}", .{trace.id()});
+            log.warn("postgres cancel request failed trace={s}", .{trace.id()});
         }
     }
 
@@ -502,7 +503,7 @@ pub const Connection = struct {
         const sqlstate = c.PQresultErrorField(res, c.PG_DIAG_SQLSTATE);
         if (sqlstate) |code| trace.databaseFailed(std.mem.span(code));
         // Never the message or detail: they quote row values.
-        std.log.warn("postgres error trace={s} sqlstate={s}", .{
+        log.warn("postgres error trace={s} sqlstate={s}", .{
             trace.id(),
             if (sqlstate != null) std.mem.span(@as([*:0]const u8, @ptrCast(sqlstate))) else "-----",
         });
@@ -510,7 +511,7 @@ pub const Connection = struct {
     }
 
     fn transportFailure(_: *Connection) Error {
-        std.log.warn("postgres connection lost trace={s}", .{trace.id()});
+        log.warn("postgres connection lost trace={s}", .{trace.id()});
         return Error.ConnectionLost;
     }
 };

@@ -9,7 +9,7 @@ const relationship = @import("relationship.zig");
 const aggregate = @import("aggregate.zig");
 const mutation = @import("mutation.zig");
 
-pub const numbers = @import("numbers.zig");
+pub const numbers = @import("json_numbers");
 pub const Query = query.Query;
 pub const FunctionCall = query.FunctionCall;
 pub const TemplatePart = query.TemplatePart;

@@ -3,7 +3,7 @@
 [![CI](https://github.com/vsundar17697/zig-graphql/actions/workflows/ci.yml/badge.svg)](https://github.com/vsundar17697/zig-graphql/actions/workflows/ci.yml)
 
 A PostgreSQL-backed GraphQL engine written in Zig, with a standalone HTTP
-server, reusable Zig modules, an experimental C ABI and a React console.
+server, [reusable Zig modules](docs/modules.md), an experimental C ABI and a React console.
 The working implementation supports schema snapshots, role-aware GraphQL
 queries and mutations, and a separate NDC-style HTTP surface. PostgreSQL
 access uses libpq ([ADR 0016](docs/decisions/0016-adopt-libpq.md)).

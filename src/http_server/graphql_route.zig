@@ -55,7 +55,7 @@ pub const ServerContext = struct {
     /// False serves REST bindings only.
     graphql: bool = true,
     /// The token providers; empty where tokens are not accepted.
-    jwt: []const @import("jwt.zig").Config = &.{},
+    jwt: []const @import("jwt_session.zig").Config = &.{},
     auth_hook: ?@import("auth_hook.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
@@ -1229,7 +1229,7 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
         .session_variables = try engine.sessionVariables(a, session),
         .data = std.json.Value{ .object = data },
     }, .{});
-    const answer = @import("outbound.zig").fetch(io, a, .{
+    const answer = @import("http_client").fetch(io, a, .{
         .url = call.hook.url,
         .headers = headers,
         .payload = payload,

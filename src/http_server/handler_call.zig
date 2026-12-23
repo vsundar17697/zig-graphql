@@ -5,7 +5,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const routes = @import("routes.zig");
-const outbound = @import("outbound.zig");
+const outbound = @import("http_client");
 const Declared = pg_gql.schema.metadata.Validation.Header;
 
 /// A larger answer from a handler is a failed call.

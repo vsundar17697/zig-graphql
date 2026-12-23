@@ -1,6 +1,6 @@
 const std = @import("std");
-const ast = @import("ast.zig");
-const field_merge = @import("field_merge.zig");
+const ast = @import("graphql").ast;
+const field_merge = @import("graphql").field_merge;
 
 pub const Error = field_merge.Error || error{
     UnknownOperation,
@@ -368,7 +368,7 @@ fn jsonValueToAstValue(allocator: std.mem.Allocator, value: std.json.Value) Erro
     };
 }
 
-const parser = @import("parser.zig");
+const parser = @import("graphql").parser;
 
 test "resolves a simple document with no fragments/directives/variables unchanged" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

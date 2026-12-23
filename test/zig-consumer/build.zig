@@ -15,4 +15,15 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run against the fixture database").dependOn(&run.step);
+
+    // The general modules, each on its own: no database and no libpq.
+    const alone = b.addExecutable(.{ .name = "modules", .root_module = b.createModule(.{
+        .root_source_file = b.path("modules.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    for ([_][]const u8{ "graphql", "http_client", "http_transport", "json_numbers", "jwt", "ttl_cache" }) |name|
+        alone.root_module.addImport(name, pg_gql.module(name));
+    b.step("modules", "Run a small server made of the general modules").dependOn(&b.addRunArtifact(alone).step);
+    b.installArtifact(alone);
 }

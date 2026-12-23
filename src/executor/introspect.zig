@@ -1,4 +1,5 @@
 const std = @import("std");
+const log = std.log.scoped(.executor);
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
 
@@ -182,7 +183,7 @@ fn readNativeColumns(allocator: std.mem.Allocator, connection: *pg_wire.Connecti
     var rows: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
     for (probes) |probe| {
         var result = connection.query(probe.sql, &.{}) catch |err| {
-            std.log.err("native query {s} is not valid: {t}", .{ probe.query, err });
+            log.err("native query {s} is not valid: {t}", .{ probe.query, err });
             return err;
         };
         defer result.deinit();
@@ -342,7 +343,7 @@ const Quoted = struct {
 };
 
 pub fn reportUnsupported(table: schema.TableRow, column: schema.ColumnRow) void {
-    std.log.warn("unsupported PostgreSQL type {s} at {s}.{s}.{s}", .{
+    log.warn("unsupported PostgreSQL type {s} at {s}.{s}.{s}", .{
         column.type_display orelse column.pg_type, table.schema_name, table.table_name, column.column_name,
     });
 }

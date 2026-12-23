@@ -2,9 +2,9 @@
 //! schema-aware lowering pass. See docs/architecture.md: this and query_builder are
 //! the two producers that must both target the exact same ndc_ir.Query shape.
 
-const lexer = @import("lexer.zig");
-pub const ast = @import("ast.zig");
-const parser = @import("parser.zig");
+const lexer = @import("graphql").lexer;
+pub const ast = @import("graphql").ast;
+const parser = @import("graphql").parser;
 const to_ir = @import("to_ir.zig");
 const request_mod = @import("request.zig");
 pub const selectOperation = request_mod.selectOperation;

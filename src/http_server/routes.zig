@@ -8,7 +8,7 @@ const rest_route = @import("rest_route.zig");
 const telemetry = @import("telemetry.zig");
 const admin_auth = @import("admin_auth.zig");
 const auth_hook = @import("auth_hook.zig");
-const jwt = @import("jwt.zig");
+const jwt = @import("jwt_session.zig");
 const startup_policy = @import("startup_policy.zig");
 
 pub const ServerContext = graphql_route.ServerContext;
@@ -607,7 +607,7 @@ fn handleBearer(
     if (ctx.tenancy) |tenancy| {
         // Pinned before the request is read or a connection is taken.
         const pinned = pg_gql.engine.tenancy.pin(arena.allocator(), tenancy, .{
-            .issuer = config.issuer,
+            .issuer = config.token.issuer,
             .subject = session.subject orelse "",
         }, .{ .role = role, .claims = .{ .signed = session.claims } }) catch |err| {
             std.log.warn("tenant resolution failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
@@ -656,7 +656,7 @@ pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request
     if (content_length > body_buf.len) return error.TooLarge;
     const body_reader = request.readerExpectContinue(&body_buf) catch return error.ReadFailed;
     const body_text = body_reader.take(@intCast(content_length)) catch {
-        if (@import("deadline_reader.zig").timedOut(request.server.reader.in)) return error.ReadTimedOut;
+        if (@import("http_transport").DeadlineReader.timedOut(request.server.reader.in)) return error.ReadTimedOut;
         return error.ReadFailed;
     };
 
@@ -927,5 +927,6 @@ pub fn respondJson(request: *std.http.Server.Request, body: []const u8, status: 
 test {
     _ = admin_auth;
     _ = jwt;
+    _ = auth_hook;
     _ = jwt.layout;
 }
