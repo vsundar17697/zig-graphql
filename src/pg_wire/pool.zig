@@ -95,16 +95,17 @@ pub fn PoolOf(comptime Conn: type) type {
             return .{ .allocator = allocator, .options = options, .max = max };
         }
 
-        /// Gives back to the database what has sat idle past `max_idle_ms`.
+        /// Gives back to the database what has sat idle past `max_idle_ms`, and
+        /// the memory of what no longer needs it.
         pub fn reap(self: *Self, io: std.Io) void {
-            if (self.max_idle_ms == 0) return;
             const now = Conn.now();
             while (true) {
                 const found: *Conn = found: {
                     self.mutex.lockUncancelable(io);
                     defer self.mutex.unlock(io);
                     for (self.idle.items, 0..) |entry, index| {
-                        if (now - entry.idle_since_ms <= self.max_idle_ms) continue;
+                        const unused = self.max_idle_ms != 0 and now - entry.idle_since_ms > self.max_idle_ms;
+                        if (!unused and !entry.conn.swollen(now)) continue;
                         const removed = self.idle.orderedRemove(index);
                         self.open_count -= 1;
                         break :found removed.conn;
@@ -274,7 +275,7 @@ pub fn PoolOf(comptime Conn: type) type {
         fn releaseConnection(self: *Self, io: std.Io, conn: *Conn, broken: bool) void {
             // A lease returned mid-transaction or with a dead socket is never
             // reused, whatever error the borrower reported.
-            const discard = broken or !conn.isIdle();
+            const discard = broken or !conn.isIdle() or conn.swollen(Conn.now());
             conn.deadline_ms = null;
             conn.row_budget = null;
             self.mutex.lockUncancelable(io);
@@ -309,6 +310,7 @@ const FakeConn = struct {
     created_ms: i64,
     deadline_ms: ?i64 = null,
     row_budget: ?*u32 = null,
+    large: bool = false,
 
     fn now() i64 {
         return clock;
@@ -331,6 +333,9 @@ const FakeConn = struct {
     }
     fn isIdle(_: *FakeConn) bool {
         return true;
+    }
+    fn swollen(self: *const FakeConn, _: i64) bool {
+        return self.large;
     }
 };
 
@@ -357,4 +362,26 @@ test "an unreachable database is redialed after a pause, not by every caller" {
     var second = try pool.acquire(io);
     second.release(io);
     first.release(io);
+}
+
+test "a connection holding a large buffer is not kept" {
+    const io = std.testing.io;
+    var pool: PoolOf(FakeConn) = .init(std.testing.allocator, .{}, 1);
+    defer pool.deinit();
+    for ([_]bool{ false, true }) |large| {
+        var lease = try pool.acquire(io);
+        lease.conn.large = large;
+        lease.release(io);
+        try std.testing.expectEqual(@as(usize, if (large) 0 else 1), pool.idle.items.len);
+    }
+    // Its place is free for a new one.
+    var next = try pool.acquire(io);
+    try std.testing.expect(!next.conn.large);
+    next.release(io);
+    // Nor while nobody asks for one.
+    pool.reap(io);
+    try std.testing.expectEqual(1, pool.idle.items.len);
+    pool.idle.items[0].conn.large = true;
+    pool.reap(io);
+    try std.testing.expectEqual(0, pool.open_count);
 }

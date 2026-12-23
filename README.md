@@ -88,7 +88,7 @@ zig build test-integration   # Postgres-backed integration tests
 ```
 
 `zig build test-integration` connects to the Postgres started by `docker-compose.yml`
-(`postgres://pggql:pggql@localhost:55432/pggql`).
+(`postgres://pggql:pggql@localhost:15432/pggql`).
 
 ## Selecting tables for startup discovery
 

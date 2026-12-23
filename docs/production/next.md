@@ -5,7 +5,7 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 
 | # | Stage | Why | Done when | State |
 |---|---|---|---|---|
-| 1a | **Give memory back** | A server of 17 MB stays at 212 after large answers ([measured](performance.md)) | `malloc` returns large blocks (17 to 83 MB, no more CPU: 4.3 to 4.7 ms against 4.7 to 4.9); a connection that carried a large answer is closed; back within 20 MB of idle | Agreed, after PR 5 |
+| 1a | **Give memory back** | A server of 18 MB stayed at 212 after large answers | Back within 20 MB of idle, with no more CPU | Done: [18.5 MB after 12 s](performance.md) |
 | 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Agreed, after 1a |
 | 1c | **A memory pool for requests** | At today's limits six of the largest answers at once pass the 512 MB of `deploy/kubernetes.yaml`, and the server is killed with every request in it | Load of the largest answers never passes the pool; small requests are served throughout; none waits for another that waits | Agreed, after 1b. Design below |
 | 2 | **Prepared statements** | PostgreSQL spends 1.2 to 2.2 times v2's CPU on small reads, likely on planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Open |

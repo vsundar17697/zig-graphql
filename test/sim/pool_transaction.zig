@@ -123,6 +123,10 @@ const FakeConn = struct {
         return !self.dead and !self.in_transaction;
     }
 
+    pub fn swollen(_: *const FakeConn, _: i64) bool {
+        return false;
+    }
+
     pub fn expired(self: *const FakeConn) bool {
         return if (self.deadline_ms) |deadline| world.clock >= deadline else false;
     }

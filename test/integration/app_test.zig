@@ -200,6 +200,8 @@ test "lifecycle: a failed start stops what started, in reverse order" {
         .services = &.{database.service()},
     }));
     try std.testing.expectEqualStrings("a - a ", events.slice());
+    // Nothing it started runs on: the threads wake every 200 ms.
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(500), .awake);
 
     try std.testing.expectError(error.ReservedRoute, server.Server.start(allocator, .{
         .environment = &env,

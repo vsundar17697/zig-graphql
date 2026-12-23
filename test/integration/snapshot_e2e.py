@@ -33,7 +33,7 @@ SERVER = Path(__file__).resolve().parents[2] / "zig-out/bin/pg-gql-server"
 
 def connection_settings():
     defaults = {
-        "HOST": "127.0.0.1", "PORT": "55432", "USER": "pggql",
+        "HOST": "127.0.0.1", "PORT": "15432", "USER": "pggql",
         "PASSWORD": "", "DATABASE": "pggql",
     }
     return {key: os.getenv(f"PGGQL_TEST_{key}", value) for key, value in defaults.items()}

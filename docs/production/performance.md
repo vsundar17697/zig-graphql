@@ -86,14 +86,21 @@ not show. So with the defaults (32 MB answers, 16 workers)
 the worst case is about 1.5 GB, if every worker builds the largest at once.
 `PG_GQL_MAX_RESULT_BYTES` and `PG_GQL_HTTP_WORKERS` set it.
 
-Memory also stays after large answers. With 16 MB ones on four connections, a
-server of 17 MB stays at 212, and does not grow from there over 140 more. libpq
-never shrinks a connection's buffer: 4 × 16 MB, gone once the connections are
-replaced. The other 129 MB is free memory `malloc` keeps for itself. With
-`MALLOC_MMAP_THRESHOLD_=1048576` in the server's environment (glibc) it gives
-that back, and the server stays at 83. It costs no CPU that shows: 4.3
-to 4.7 ms for the 815 KB answer in four runs, 4.7 and 4.9 without. Its p95 was too
-uneven to compare: 50 to 64 ms, against 49 and 50.
+Large answers leave nothing behind. After 90 of 16 MB, four at a time, a server
+that idles at 18 MB:
+
+| | Before | Now |
+|---|---:|---:|
+| Peak | 383 MB | 215 MB |
+| Just after | 212 MB | 84 MB |
+| 12 seconds later | 212 MB | 18.5 MB |
+
+`malloc` now maps blocks of a megabyte or more by themselves, so freeing one gives
+it back (glibc only; other systems keep their own rule). A connection keeps the
+buffer that held its largest row, so one is closed when no row over a megabyte has
+used it for 10 seconds. Closing it at once doubled the time of a 1.25 MB answer, 24
+to 47 ms: signing in takes that long. As it is, answers of 0.8 to 2 MB take the same
+time and CPU as before.
 
 ## Findings
 
@@ -162,6 +169,10 @@ MB against 41: each worker's thread keeps what its largest request needed. The
 large-result memory in the table above is from before. A run of the
 build with `malloc` held 30 MB for 54 minutes, no request failed, and then its
 machine was stopped from outside. A longer one is `.github/workflows/soak.yml`.
+**It passed for 5 hours** ([run](https://github.com/vsundar17697/zig-graphql/actions/runs/51179450942),
+23 December, after every drill above): 1.8 million requests at 100/s, none failed,
+28.7 MB in the first minute and 29.1 in the last, p99 2.8 and 2.6 ms. Not yet run for
+24 hours: that takes a machine of our own.
 
 **Not yet shown:** a dedicated host, 24 hours of the current build, and more
 connections than the held limit under load. **Incident owner: platform on-call**, chosen by the user on 17 December. It owns the alerts, rollback and restore in `delivery.md`, and re-measures these limits on its own hardware.

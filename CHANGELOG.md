@@ -26,3 +26,7 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - A release server's memory no longer creeps up under steady load: it uses libc's
   allocator. Small requests take less memory with it (30 MB against 50), a run of
   815 KB answers more (79 MB against 41).
+- A server that cannot start, as when its port is taken, stops the threads it had
+  started before it frees what they use.
+- Memory taken by large answers is given back within seconds. A server that idled
+  at 18 MB stayed at 212 after them.

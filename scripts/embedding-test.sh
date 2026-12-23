@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 [ -d /opt/homebrew/opt/libpq/bin ] && export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
 
-export PGHOST="${PGGQL_TEST_HOST:-127.0.0.1}" PGPORT="${PGGQL_TEST_PORT:-55432}"
+export PGHOST="${PGGQL_TEST_HOST:-127.0.0.1}" PGPORT="${PGGQL_TEST_PORT:-15432}"
 export PGUSER=pggql PGPASSWORD=pggql PGDATABASE=pggql
 sql() { psql -q -X -v ON_ERROR_STOP=1 -f "$1" >/dev/null; }
 
