@@ -402,11 +402,53 @@ const NestedPlan = struct {
     /// Each row is its own statement, so a request has only so many.
     remaining: usize = 10_000,
 
+    const together_rows = 100;
+    const together_values = 30_000;
+
+    /// Whether every row sets its own columns and nothing else. Mistakes are
+    /// left for `rows` to name.
+    fn allPlain(_: *NestedPlan, visible: *const schema.SchemaModel, collection: []const u8, values: []const graphql_parser.Value, linked: []const ndc_ir.InsertLink.Key) bool {
+        for (values) |value| {
+            if (value != .object) return false;
+            for (value.object) |entry| {
+                if (relationshipFor(visible, collection, entry.name) != null) return false;
+                for (linked) |key| if (std.mem.eql(u8, key.to, entry.name)) return false;
+            }
+        }
+        return values.len != 0;
+    }
+
+    /// `values` in as few statements as PostgreSQL's parameter limit allows.
+    fn together(self: *NestedPlan, collection: []const u8, values: []const graphql_parser.Value) anyerror![]const ndc_ir.InsertRow {
+        var out: std.ArrayListUnmanaged(ndc_ir.InsertRow) = .empty;
+        var start: usize = 0;
+        while (start < values.len) {
+            var end = start;
+            var count: usize = 0;
+            while (end < values.len and end - start < together_rows) : (end += 1) {
+                count += values[end].object.len;
+                if (count > together_values and end > start) break;
+            }
+            const arguments = try self.arena.alloc(graphql_parser.Argument, 1);
+            arguments[0] = .{ .name = "objects", .value = .{ .list = try self.arena.dupe(graphql_parser.Value, values[start..end]) } };
+            try out.append(self.arena, .{ .insert = try planWrite(self.arena, self.model, .{
+                .name = try std.fmt.allocPrint(self.arena, "insert_{s}", .{collection}),
+                .arguments = arguments,
+            }, self.session) });
+            start = end;
+        }
+        return out.items;
+    }
+
     /// `linked` are columns a relationship will set, so the caller may not.
     fn rows(self: *NestedPlan, collection: []const u8, values: []const graphql_parser.Value, on_conflict: ?graphql_parser.Value, returning: []const graphql_parser.Field, linked: []const ndc_ir.InsertLink.Key, depth: usize) anyerror![]const ndc_ir.InsertRow {
         if (depth >= 64 or values.len > self.remaining) return error.UnsupportedArgumentValue;
         self.remaining -= values.len;
         const visible = if (self.session) |bound| &bound.role.schema_model else self.model;
+        // Rows below the first that end their branch go in together, as under v2.
+        // One statement may not touch a row twice, so upserts stay apart.
+        if (depth > 0 and linked.len != 0 and on_conflict == null and self.allPlain(visible, collection, values, linked))
+            return self.together(collection, values);
         const out = try self.arena.alloc(ndc_ir.InsertRow, values.len);
         for (values, out) |value, *row| {
             if (value != .object) return error.InvalidArgumentType;

@@ -254,7 +254,7 @@ const Written = struct {
     affected: usize = 0,
 
     /// Writes `row` and everything linked to it, returning its own result and
-    /// the row itself, if one was written.
+    /// the row itself, if one was written and something needs it.
     fn insert(self: *Written, connection: anytype, row: *const ndc_ir.InsertRow, keys: std.json.ObjectMap) Error!struct { result: std.json.Value, row: ?std.json.ObjectMap } {
         const a = self.a;
         var values = try keys.clone(a);
@@ -265,15 +265,18 @@ const Written = struct {
 
         var operation = row.insert;
         const given = operation.arguments.get("objects") orelse return Error.UnexpectedResultShape;
-        if (given != .array or given.array.items.len != 1 or given.array.items[0] != .object) return Error.UnexpectedResultShape;
-        var record = try given.array.items[0].object.clone(a);
-        for (values.keys(), values.values()) |column, value| {
-            // A linked key is set by the link and nothing else.
-            if (record.contains(column)) return Error.LinkedColumnAssigned;
-            try record.put(a, column, value);
-        }
+        if (given != .array or given.array.items.len == 0) return Error.UnexpectedResultShape;
         var records: std.json.Array = .init(a);
-        try records.append(.{ .object = record });
+        for (given.array.items) |item| {
+            if (item != .object) return Error.UnexpectedResultShape;
+            var record = try item.object.clone(a);
+            for (values.keys(), values.values()) |column, value| {
+                // A linked key is set by the link and nothing else.
+                if (record.contains(column)) return Error.LinkedColumnAssigned;
+                try record.put(a, column, value);
+            }
+            try records.append(.{ .object = record });
+        }
         operation.arguments = try operation.arguments.clone(a);
         try operation.arguments.put(a, "objects", .{ .array = records });
 
@@ -284,6 +287,7 @@ const Written = struct {
         const result = try runWrite(a, connection, &operation, write);
         try countWritten(&self.affected, result, self.max_rows);
 
+        if (!operation.wants_rows) return .{ .result = result, .row = null };
         if (result != .object) return Error.UnexpectedResultShape;
         const rows = result.object.get("rows") orelse return Error.UnexpectedResultShape;
         if (rows != .string) return Error.UnexpectedResultShape;

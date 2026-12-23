@@ -146,14 +146,15 @@ pub fn PoolOf(comptime Conn: type) type {
             /// distinguish "probably still fine" from "definitely broken"
             /// beyond that one case -- closing and reconnecting is cheap;
             /// silently reusing a corrupted connection for the next request is
-            /// not. OR's into `broken` rather than overwriting it -- safe to
+            /// not. `error.WriteCheckFailed` is the executor's: the database
+            /// answered in full and the write was rolled back. OR's into `broken` rather than overwriting it -- safe to
             /// call once per operation on a lease shared across several
             /// operations (e.g. one `/graphql` request's several root fields);
             /// once broken, stays broken regardless of what a later, unrelated
             /// operation on the same lease reports.
             pub fn markBrokenUnless(self: *Lease, err: anyerror) void {
                 self.broken = self.broken or switch (err) {
-                    error.ServerError, error.ResultTooLarge, error.TooManyValues, error.CommandRejected => false,
+                    error.ServerError, error.ResultTooLarge, error.TooManyValues, error.CommandRejected, error.WriteCheckFailed => false,
                     else => true,
                 };
             }
@@ -340,6 +341,14 @@ const FakeConn = struct {
         return self.large;
     }
 };
+
+test "a refused write keeps its connection, a lost one does not" {
+    var lease: Pool.Lease = .{ .pool = undefined, .conn = undefined };
+    lease.markBrokenUnless(error.WriteCheckFailed);
+    try std.testing.expect(!lease.broken);
+    lease.markBrokenUnless(error.ConnectionLost);
+    try std.testing.expect(lease.broken);
+}
 
 test "an unreachable database is redialed after a pause, not by every caller" {
     const io = std.testing.io;

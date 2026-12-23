@@ -10,6 +10,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
   100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
   for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- Rows of a nested list that link to nothing further are inserted together, 100 to
+  a statement, as v2 does, unless they carry `on_conflict`. A statement-level
+  trigger on their table runs once for each statement, not once for each row.
 - `PG_GQL_MAX_ROWS` no longer limits writes. `PG_GQL_MAX_WRITTEN_ROWS` does, still
   100,000.
 - A request head that two HTTP parsers could frame differently is refused with

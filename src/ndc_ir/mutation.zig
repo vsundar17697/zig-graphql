@@ -46,7 +46,7 @@ pub const MutationOperation = struct {
     wants_rows: bool = false,
     /// `update_<t>_many`: these run in order and `arguments` is empty.
     batch: ?[]const MutationOperation = null,
-    /// An insert through relationships: these rows are written one at a time,
+    /// An insert through relationships: these rows are written in order,
     /// and `arguments` is empty.
     nested: ?[]const InsertRow = null,
     /// A function exposed as a mutation: this read runs in the transaction.
@@ -81,6 +81,7 @@ pub const MutationOperation = struct {
 /// One row of a nested insert: the rows it points at, the row, then the rows
 /// that point at it.
 pub const InsertRow = struct {
+    /// Holds one row, or several that nothing further is linked to.
     insert: MutationOperation,
     before: []const InsertLink = &.{},
     after: []const InsertLink = &.{},

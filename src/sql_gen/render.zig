@@ -236,7 +236,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
         },
         .exists => |sub_select| {
             try bufs.sql.appendSlice(allocator, "EXISTS (");
-            try renderSelect(bufs, allocator, sub_select);
+            try renderExists(bufs, allocator, sub_select);
             try bufs.sql.appendSlice(allocator, ")");
         },
         .aggregate_exists => |aggregate| {
@@ -366,6 +366,44 @@ fn renderRelatedOrderScan(bufs: *Buffers, allocator: std.mem.Allocator, related:
     try writeIdent(&bufs.sql, allocator, related.from.alias);
     try bufs.sql.appendSlice(allocator, " WHERE ");
     try renderExpr(bufs, allocator, related.where);
+}
+
+/// A source with only the computed fields its condition reads: PostgreSQL
+/// plans every one that is offered. They are written once the condition is,
+/// and hold no parameters, so nothing is rendered twice.
+fn renderExists(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast.Select) Error!void {
+    const table = select.from;
+    if (table.computed.len == 0 or table.mask != null or table.function != null or table.template != null or select.items.len != 0) return renderSelect(bufs, allocator, select);
+    var bare = select.*;
+    bare.from.computed = &.{};
+    const start = bufs.sql.items.len;
+    try renderSelect(bufs, allocator, &bare);
+
+    var used: std.ArrayListUnmanaged(@import("schema").ComputedField) = .empty;
+    defer used.deinit(allocator);
+    var needle: std.ArrayListUnmanaged(u8) = .empty;
+    defer needle.deinit(allocator);
+    const text = bufs.sql.items[start..];
+    for (table.computed) |field| {
+        needle.clearRetainingCapacity();
+        try writeColumnRef(&needle, allocator, .{ .table_alias = table.alias, .column = field.name });
+        if (std.mem.indexOf(u8, text, needle.items) != null) try used.append(allocator, field);
+    }
+    needle.clearRetainingCapacity();
+    try writeColumnRef(&needle, allocator, .{ .table_alias = table.alias, .column = ast.row_column });
+    if (used.items.len == 0 and std.mem.indexOf(u8, text, needle.items) == null) return;
+
+    var plain: Buffers = .{};
+    defer plain.sql.deinit(allocator);
+    defer plain.params.deinit(allocator);
+    // The source as it was written, and as it should have been.
+    try writeSource(&plain, allocator, bare.from);
+    const before = plain.sql.items.len;
+    var full = table;
+    full.computed = if (used.items.len != 0) used.items else table.computed;
+    try writeSource(&plain, allocator, full);
+    const prefix = "SELECT NULL FROM ".len;
+    try bufs.sql.replaceRange(allocator, start + prefix, before, plain.sql.items[before..]);
 }
 
 fn renderSelect(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast.Select) Error!void {
@@ -1090,6 +1128,29 @@ test "renders a relationship field as a correlated subquery, forcing LIMIT 1 for
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, ") AS \"Artist\"") != null);
     // The join condition is column-to-column, so it must not consume a parameter slot.
     try std.testing.expectEqual(@as(usize, 0), rendered.params.len);
+}
+
+test "an exists source offers only the computed fields its condition reads" {
+    const allocator = std.testing.allocator;
+    const computed = [_]@import("schema").ComputedField{
+        .{ .name = "headline", .db_schema = "public", .db_name = "post_headline" },
+        .{ .name = "score", .db_schema = "public", .db_name = "post_score" },
+    };
+    for ([_][]const u8{ "id", "score" }) |column| {
+        const inner: ast.Select = .{
+            .items = &.{},
+            .from = .{ .schema = "public", .table = "post", .alias = "post", .computed = &computed },
+            .where = .{ .binary = .{ .column = .{ .table_alias = "post", .column = column }, .op = .eq, .rhs = .{ .value = .{ .integer = 1 } } } },
+        };
+        var bufs: Buffers = .{};
+        defer bufs.sql.deinit(allocator);
+        defer bufs.params.deinit(allocator);
+        try renderExpr(&bufs, allocator, .{ .exists = &inner });
+        try std.testing.expectEqualStrings(if (std.mem.eql(u8, column, "id"))
+            "EXISTS (SELECT NULL FROM \"public\".\"post\" AS \"post\" WHERE \"post\".\"id\" = $1)"
+        else
+            "EXISTS (SELECT NULL FROM (SELECT \"__pg_gql\".*, \"public\".\"post_score\"(\"__pg_gql\".*) AS \"score\", \"__pg_gql\" AS \"__pg_gql_row\" FROM \"public\".\"post\" AS \"__pg_gql\") AS \"post\" WHERE \"post\".\"score\" = $1)", bufs.sql.items);
+    }
 }
 
 test "renders an exists expression as EXISTS (SELECT ... FROM ... WHERE ...)" {
