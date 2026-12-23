@@ -4,7 +4,8 @@ An application owns its executable. It depends on the `pg_gql` package,
 registers its features and serves them with `pg_gql_server.run`. The stock
 server is the same call with nothing registered.
 [`examples/reservations`](../examples/reservations) is a complete one;
-`scripts/app-test.sh` builds and tests it.
+`scripts/app-test.sh` builds and tests it. [`examples/photos`](../examples/photos),
+a small Instagram, needs no executable of its own: the stock server and a browser.
 
 ```zig
 pub fn main(init: std.process.Init.Minimal) u8 {
@@ -301,6 +302,11 @@ triggers and row-level security; an administrator's carries only the role.
 queries. Answers are `Cache-Control: no-store`, and those of 1 KiB or more are
 gzipped for clients that send `Accept-Encoding: gzip`. A request body must not
 be compressed.
+
+A body may hold 1 MiB (`PG_GQL_MAX_REQUEST_BYTES`), 65,535 values, as many as
+PostgreSQL takes in one statement, and lists or objects 500 deep. Over that it is
+refused with 413 before it is read. The documents in it may hold 64 KiB in all, so
+send data as variables, and a bulk load in parts.
 
 **Batches.** A `POST` body may be an array of up to 10 requests. They run in
 order, each in its own transaction, under one request deadline, and the answer

@@ -1,0 +1,12 @@
+{
+ "project": "photos",
+ "isolation": "database",
+ "tenants": [
+  {
+   "id": "main",
+   "target": "main",
+   "epoch": 1,
+   "schema": ""
+  }
+ ]
+}

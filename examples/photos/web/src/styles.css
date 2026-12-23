@@ -1,0 +1,32 @@
+:root { color-scheme: light dark; font: 16px/1.45 system-ui, sans-serif; --line: light-dark(#ddd, #3a3a3a); --soft: light-dark(#f4f4f4, #242424); --accent: light-dark(#0b62c4, #7ab7ff); }
+body { margin: 0; }
+a { color: var(--accent); text-decoration: none; }
+button, input, textarea { font: inherit; }
+button { padding: 0.3rem 0.8rem; border: 1px solid var(--line); border-radius: 0.5rem; background: var(--soft); color: inherit; cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+input:not([type="checkbox"], [type="file"]), textarea { box-sizing: border-box; width: 100%; padding: 0.4rem 0.6rem; border: 1px solid var(--line); border-radius: 0.5rem; background: transparent; color: inherit; }
+nav { position: sticky; top: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); background: Canvas; }
+nav button { margin-left: auto; }
+main { max-width: 32rem; margin: 1rem auto; padding: 0 1rem; }
+.welcome { margin-top: 20vh; text-align: center; }
+.count { margin-left: 0.3rem; padding: 0 0.4rem; border-radius: 1rem; background: #c62828; color: #fff; font-size: 0.75rem; }
+article { margin-bottom: 1.5rem; border: 1px solid var(--line); border-radius: 0.75rem; overflow: hidden; }
+article > :not(img) { padding: 0.5rem 0.9rem; margin: 0; }
+article > img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+article footer, .turn { display: flex; gap: 0.9rem; align-items: center; }
+article header { font-weight: 600; }
+.news { display: block; margin: 0 auto 1rem; border-color: var(--accent); }
+.end { text-align: center; opacity: 0.7; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.4rem; padding: 0; list-style: none; }
+.grid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 0.4rem; }
+.grid span { font-size: 0.8rem; }
+.comments, .people, .notifications, .messages { padding: 0; list-style: none; }
+.comments li, .notifications li { display: flex; gap: 0.5rem; align-items: center; padding: 0.3rem 0; }
+.comments li button { margin-left: auto; }
+.unseen { font-weight: 600; }
+.messages { display: flex; flex-direction: column; gap: 0.4rem; }
+.messages li { align-self: start; max-width: 80%; padding: 0.4rem 0.8rem; border-radius: 1rem; background: var(--soft); overflow-wrap: anywhere; }
+.messages .mine { align-self: end; background: var(--accent); color: Canvas; }
+form { display: flex; flex-direction: column; align-items: start; gap: 0.6rem; margin: 1rem 0; }
+form label { width: 100%; }
+[role="alert"] { color: #c62828; }

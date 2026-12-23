@@ -15,6 +15,7 @@ pub const Pool = pool.Pool;
 pub const PoolOf = pool.PoolOf;
 pub const monotonicMs = connection.monotonicMs;
 pub const libpqVersion = connection.libpqVersion;
+pub const max_values = connection.max_values;
 
 test {
     @import("std").testing.refAllDecls(@This());

@@ -1,0 +1,921 @@
+{
+ "version": 3,
+ "sources": [
+  {
+   "name": "default",
+   "kind": "postgres",
+   "tables": [
+    {
+     "table": {
+      "schema": "public",
+      "name": "comment"
+     },
+     "object_relationships": [
+      {
+       "name": "author",
+       "using": {
+        "foreign_key_constraint_on": "author_id"
+       }
+      },
+      {
+       "name": "post",
+       "using": {
+        "foreign_key_constraint_on": "post_id"
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "post_id",
+         "body"
+        ],
+        "set": {
+         "author_id": "X-Hasura-User-Id"
+        },
+        "check": {
+         "post": {
+          "_or": [
+           {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           },
+           {
+            "author": {
+             "private": {
+              "_eq": false
+             }
+            }
+           },
+           {
+            "author": {
+             "followers": {
+              "follower_id": {
+               "_eq": "X-Hasura-User-Id"
+              },
+              "accepted": {
+               "_eq": true
+              }
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "id",
+         "post_id",
+         "author_id",
+         "body",
+         "created_at"
+        ],
+        "filter": {
+         "post": {
+          "_or": [
+           {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           },
+           {
+            "author": {
+             "private": {
+              "_eq": false
+             }
+            }
+           },
+           {
+            "author": {
+             "followers": {
+              "follower_id": {
+               "_eq": "X-Hasura-User-Id"
+              },
+              "accepted": {
+               "_eq": true
+              }
+             }
+            }
+           }
+          ]
+         }
+        },
+        "allow_aggregations": true
+       }
+      }
+     ],
+     "delete_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "filter": {
+         "_or": [
+          {
+           "author_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          },
+          {
+           "post": {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "follow"
+     },
+     "object_relationships": [
+      {
+       "name": "follower",
+       "using": {
+        "foreign_key_constraint_on": "follower_id"
+       }
+      },
+      {
+       "name": "followee",
+       "using": {
+        "foreign_key_constraint_on": "followee_id"
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "followee_id"
+        ],
+        "set": {
+         "follower_id": "X-Hasura-User-Id"
+        },
+        "check": {
+         "follower_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "follower_id",
+         "followee_id",
+         "accepted",
+         "created_at"
+        ],
+        "filter": {
+         "_or": [
+          {
+           "accepted": {
+            "_eq": true
+           }
+          },
+          {
+           "follower_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          },
+          {
+           "followee_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          }
+         ]
+        },
+        "allow_aggregations": true
+       }
+      }
+     ],
+     "update_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "accepted"
+        ],
+        "filter": {
+         "followee_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        },
+        "check": {
+         "accepted": {
+          "_eq": true
+         }
+        }
+       }
+      }
+     ],
+     "delete_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "filter": {
+         "_or": [
+          {
+           "follower_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          },
+          {
+           "followee_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "message"
+     },
+     "object_relationships": [
+      {
+       "name": "sender",
+       "using": {
+        "foreign_key_constraint_on": "sender_id"
+       }
+      },
+      {
+       "name": "recipient",
+       "using": {
+        "foreign_key_constraint_on": "recipient_id"
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "recipient_id",
+         "body"
+        ],
+        "set": {
+         "sender_id": "X-Hasura-User-Id"
+        },
+        "check": {
+         "sender_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "id",
+         "sender_id",
+         "recipient_id",
+         "body",
+         "created_at"
+        ],
+        "filter": {
+         "_or": [
+          {
+           "sender_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          },
+          {
+           "recipient_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "notification"
+     },
+     "object_relationships": [
+      {
+       "name": "actor",
+       "using": {
+        "foreign_key_constraint_on": "actor_id"
+       }
+      },
+      {
+       "name": "post",
+       "using": {
+        "foreign_key_constraint_on": "post_id"
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "id",
+         "actor_id",
+         "kind",
+         "post_id",
+         "seen",
+         "created_at"
+        ],
+        "filter": {
+         "person_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        },
+        "allow_aggregations": true
+       }
+      }
+     ],
+     "update_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "seen"
+        ],
+        "filter": {
+         "person_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        },
+        "check": {
+         "person_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "person"
+     },
+     "array_relationships": [
+      {
+       "name": "posts",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "author_id",
+         "table": {
+          "schema": "public",
+          "name": "post"
+         }
+        }
+       }
+      },
+      {
+       "name": "followers",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "followee_id",
+         "table": {
+          "schema": "public",
+          "name": "follow"
+         }
+        }
+       }
+      },
+      {
+       "name": "following",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "follower_id",
+         "table": {
+          "schema": "public",
+          "name": "follow"
+         }
+        }
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "username",
+         "name"
+        ],
+        "set": {
+         "id": "X-Hasura-User-Id"
+        },
+        "check": {
+         "id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "id",
+         "username",
+         "name",
+         "bio",
+         "private",
+         "created_at"
+        ],
+        "filter": {}
+       }
+      }
+     ],
+     "update_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "name",
+         "bio",
+         "private"
+        ],
+        "filter": {
+         "id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        },
+        "check": {
+         "id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "photo"
+     },
+     "object_relationships": [
+      {
+       "name": "post",
+       "using": {
+        "foreign_key_constraint_on": "post_id"
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "post_id",
+         "position",
+         "image",
+         "alt"
+        ],
+        "check": {
+         "post": {
+          "author_id": {
+           "_eq": "X-Hasura-User-Id"
+          }
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "post_id",
+         "position",
+         "image",
+         "alt"
+        ],
+        "filter": {
+         "post": {
+          "_or": [
+           {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           },
+           {
+            "author": {
+             "private": {
+              "_eq": false
+             }
+            }
+           },
+           {
+            "author": {
+             "followers": {
+              "follower_id": {
+               "_eq": "X-Hasura-User-Id"
+              },
+              "accepted": {
+               "_eq": true
+              }
+             }
+            }
+           }
+          ]
+         }
+        },
+        "allow_aggregations": true
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "post"
+     },
+     "object_relationships": [
+      {
+       "name": "author",
+       "using": {
+        "foreign_key_constraint_on": "author_id"
+       }
+      }
+     ],
+     "array_relationships": [
+      {
+       "name": "photos",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "post_id",
+         "table": {
+          "schema": "public",
+          "name": "photo"
+         }
+        }
+       }
+      },
+      {
+       "name": "likes",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "post_id",
+         "table": {
+          "schema": "public",
+          "name": "reaction"
+         }
+        }
+       }
+      },
+      {
+       "name": "comments",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "post_id",
+         "table": {
+          "schema": "public",
+          "name": "comment"
+         }
+        }
+       }
+      },
+      {
+       "name": "tags",
+       "using": {
+        "foreign_key_constraint_on": {
+         "column": "post_id",
+         "table": {
+          "schema": "public",
+          "name": "post_tag"
+         }
+        }
+       }
+      }
+     ],
+     "computed_fields": [
+      {
+       "name": "headline",
+       "definition": {
+        "function": {
+         "schema": "public",
+         "name": "post_headline"
+        }
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "caption"
+        ],
+        "set": {
+         "author_id": "X-Hasura-User-Id"
+        },
+        "check": {
+         "author_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "id",
+         "author_id",
+         "caption",
+         "created_at"
+        ],
+        "filter": {
+         "_or": [
+          {
+           "author_id": {
+            "_eq": "X-Hasura-User-Id"
+           }
+          },
+          {
+           "author": {
+            "private": {
+             "_eq": false
+            }
+           }
+          },
+          {
+           "author": {
+            "followers": {
+             "follower_id": {
+              "_eq": "X-Hasura-User-Id"
+             },
+             "accepted": {
+              "_eq": true
+             }
+            }
+           }
+          }
+         ]
+        },
+        "allow_aggregations": true,
+        "computed_fields": [
+         "headline"
+        ]
+       }
+      }
+     ],
+     "update_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "caption"
+        ],
+        "filter": {
+         "author_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        },
+        "check": {
+         "author_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ],
+     "delete_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "filter": {
+         "author_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "post_tag"
+     },
+     "object_relationships": [
+      {
+       "name": "post",
+       "using": {
+        "foreign_key_constraint_on": "post_id"
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "post_id",
+         "tag"
+        ],
+        "filter": {
+         "post": {
+          "_or": [
+           {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           },
+           {
+            "author": {
+             "private": {
+              "_eq": false
+             }
+            }
+           },
+           {
+            "author": {
+             "followers": {
+              "follower_id": {
+               "_eq": "X-Hasura-User-Id"
+              },
+              "accepted": {
+               "_eq": true
+              }
+             }
+            }
+           }
+          ]
+         }
+        },
+        "allow_aggregations": true
+       }
+      }
+     ]
+    },
+    {
+     "table": {
+      "schema": "public",
+      "name": "reaction"
+     },
+     "object_relationships": [
+      {
+       "name": "post",
+       "using": {
+        "foreign_key_constraint_on": "post_id"
+       }
+      },
+      {
+       "name": "person",
+       "using": {
+        "foreign_key_constraint_on": "person_id"
+       }
+      }
+     ],
+     "insert_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "post_id"
+        ],
+        "set": {
+         "person_id": "X-Hasura-User-Id"
+        },
+        "check": {
+         "post": {
+          "_or": [
+           {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           },
+           {
+            "author": {
+             "private": {
+              "_eq": false
+             }
+            }
+           },
+           {
+            "author": {
+             "followers": {
+              "follower_id": {
+               "_eq": "X-Hasura-User-Id"
+              },
+              "accepted": {
+               "_eq": true
+              }
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     ],
+     "select_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "columns": [
+         "post_id",
+         "person_id",
+         "created_at"
+        ],
+        "filter": {
+         "post": {
+          "_or": [
+           {
+            "author_id": {
+             "_eq": "X-Hasura-User-Id"
+            }
+           },
+           {
+            "author": {
+             "private": {
+              "_eq": false
+             }
+            }
+           },
+           {
+            "author": {
+             "followers": {
+              "follower_id": {
+               "_eq": "X-Hasura-User-Id"
+              },
+              "accepted": {
+               "_eq": true
+              }
+             }
+            }
+           }
+          ]
+         }
+        },
+        "allow_aggregations": true
+       }
+      }
+     ],
+     "delete_permissions": [
+      {
+       "role": "user",
+       "permission": {
+        "filter": {
+         "person_id": {
+          "_eq": "X-Hasura-User-Id"
+         }
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "functions": [
+    {
+     "function": {
+      "schema": "public",
+      "name": "search_people"
+     }
+    }
+   ],
+   "configuration": {
+    "connection_info": {
+     "database_url": {
+      "from_env": "HASURA_GRAPHQL_DATABASE_URL"
+     }
+    }
+   }
+  }
+ ]
+}

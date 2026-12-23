@@ -153,7 +153,7 @@ pub fn PoolOf(comptime Conn: type) type {
             /// operation on the same lease reports.
             pub fn markBrokenUnless(self: *Lease, err: anyerror) void {
                 self.broken = self.broken or switch (err) {
-                    error.ServerError, error.ResultTooLarge, error.CommandRejected => false,
+                    error.ServerError, error.ResultTooLarge, error.TooManyValues, error.CommandRejected => false,
                     else => true,
                 };
             }

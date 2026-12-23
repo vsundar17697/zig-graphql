@@ -411,6 +411,7 @@ pub const Live = struct {
         defer arena.deinit();
         const a = arena.allocator();
         // Numbers keep their digits, as in a request's body.
+        if (!routes.withinBounds(text)) return error.BadMessage;
         var parsed = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{ .parse_numbers = false }) catch |err|
             return if (err == error.OutOfMemory) err else error.BadMessage;
         pg_gql.ndc_ir.numbers.restore(&parsed);

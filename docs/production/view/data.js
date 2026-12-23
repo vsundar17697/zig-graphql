@@ -1553,6 +1553,30 @@ const project = {
  "journal": [
   {
    "date": "2026-12-23",
+   "kind": "Evidence",
+   "finding": "A small Instagram of our own, one React build with Apollo Client, runs unchanged on Hasura v2 and on pg-gql. Its v2 metadata converts with nothing blocked. Two people at authentik, 48 steps: the same screens and the same rows. 20 requests its screens never make, most of them for what is private or another's, are answered alike",
+   "lesson": "An application of one's own can use what the pilots do not: private accounts, nested uploads, streams",
+   "link": "../../examples/photos/README.md",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Finding",
+   "finding": "It could not share a photo: a request body stopped at 64 KB, a limit no document named and no setting moved. At 1 MB, 490,000 numbers in one filter took 4.4 GB over 16 workers, and 65,000 nested lists ended the process. Bodies are now also held to 65,535 values, 500 levels and 64 KB of documents; the worst is 660 MB",
+   "lesson": "A limit may be holding back more than it was made for. Try the worst request before raising one",
+   "link": "../../test/http/graphql_http_e2e.py",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Finding",
+   "finding": "authentik lets a page fetch its own token only from an address listed whole, and our example listed a pattern. Applications with a server could sign in, those in the browser alone could not",
+   "lesson": "Try a sign-in example with each kind of application",
+   "link": "../../examples/auth/README.md",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-23",
    "kind": "Decision",
    "finding": "No hosted identity provider is required. authentik, set up from a file, is the local one to build and compare with; Auth0 is one of several that may be tried by whoever has an account.",
    "lesson": "The Todo client had waited for a tenant since its first run, though its library takes any issuer.",

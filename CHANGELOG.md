@@ -44,5 +44,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `graphql-transport-ws` protocol. Every role that may read may also subscribe;
   `"subscription_root_fields": []` in a grant takes it away. The importer carries
   v2's setting over, and allow-listed subscriptions.
+- A request body may hold 1 MB, and `PG_GQL_MAX_REQUEST_BYTES` sets it. It was 64 KB,
+  fixed. It may hold 65,535 values, 500 deep. More values in one statement than
+  PostgreSQL takes now say so; they were reported as a lost connection.
 - Memory taken by large answers is given back within seconds. A server that idled
   at 18 MB stayed at 212 after them.

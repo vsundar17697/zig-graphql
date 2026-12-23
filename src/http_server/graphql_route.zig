@@ -49,6 +49,8 @@ pub const ServerContext = struct {
     documents: engine.persisted.Documents = .empty,
     /// A batch stops executing once its answers reach this many bytes.
     batch_response_limit: usize = 32 * 1024 * 1024,
+    /// The most one request body may hold. The tree it parses into is larger.
+    max_request_bytes: usize = 1024 * 1024,
     routes: []const Route = &.{},
     /// Non-null requires a signed identity and a pinned tenant.
     tenancy: ?*const engine.tenancy.Tenancy = null,
@@ -230,7 +232,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         "{\"errors\":[{\"message\":\"send the request body without Content-Encoding\"}]}",
         .unsupported_media_type,
     );
-    const parsed = try routes.readJsonBody(a, request) orelse return;
+    const parsed = try routes.readJsonBody(a, request, ctx.max_request_bytes) orelse return;
     switch (parsed.value) {
         .object => |object| return execute(work, reply, object, false),
         .array => |entries| return executeBatch(work, reply, entries.items),
@@ -303,8 +305,14 @@ fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void
         return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{limit}));
     if (routes.idempotency_key != null) return respondRequestError(reply, a, .bad_request, "an Idempotency-Key covers one request");
     // All shapes first: a malformed batch runs nothing.
-    for (entries) |entry| if (entry != .object)
-        return respondRequestError(reply, a, .bad_request, "every batch entry must be a JSON object");
+    var documents: usize = 0;
+    for (entries) |entry| {
+        if (entry != .object) return respondRequestError(reply, a, .bad_request, "every batch entry must be a JSON object");
+        if (entry.object.get("query")) |text| if (text == .string) {
+            documents += text.string.len;
+        };
+    }
+    if (documents > max_document) return respondRequestError(reply, a, .bad_request, document_too_long);
 
     var body: std.ArrayListUnmanaged(u8) = .empty;
     try body.append(a, '[');
@@ -356,6 +364,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         if (value != .string) return respondRequestError(reply, a, .bad_request, "\"query\" must be a string");
         if (named) |hash| if (!std.mem.eql(u8, hash, &engine.persisted.hash(value.string)))
             return respondRequestError(reply, a, .bad_request, "provided sha does not match query");
+        if (value.string.len > max_document) return respondRequestError(reply, a, .bad_request, document_too_long);
         break :blk value.string;
     } else blk: {
         const hash = named orelse return respondRequestError(reply, a, .bad_request, "missing \"query\"");
@@ -615,6 +624,7 @@ fn respondConnectionError(reply: Reply, allocator: std.mem.Allocator, err: anyer
 }
 
 fn errMessage(a: std.mem.Allocator, prefix: []const u8, err: anyerror) ![]const u8 {
+    if (err == error.TooManyValues) return std.fmt.allocPrint(a, "{s}: over {d} values in one statement, send it in parts", .{ prefix, routes.max_values });
     return std.fmt.allocPrint(a, "{s}: {t}", .{ prefix, err });
 }
 
@@ -1304,6 +1314,10 @@ fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, root_name: []co
     return false;
 }
 
+/// Data goes in variables: every value written here becomes a node to check.
+const max_document = 64 * 1024;
+const document_too_long = "\"query\" is over 64 KiB, all of a batch counted: send its values as variables";
+
 /// Hasura v2's code for a database refusal. The message never quotes a row.
 fn databaseCode(err: anyerror) ?[]const u8 {
     if (err == error.ResultTooLarge) return "result-too-large";
@@ -1817,7 +1831,7 @@ pub fn handleEndpoint(
         // Never dropped in silence.
         if (!request.head.method.requestHasBody()) return rest_route.problem(request, .bad_request, "invalid_body");
         if (!hasJsonContentType(request)) return rest_route.problem(request, .unsupported_media_type, "unsupported_media_type");
-        const parsed = try routes.readJsonBody(a, request) orelse return;
+        const parsed = try routes.readJsonBody(a, request, ctx.max_request_bytes) orelse return;
         if (parsed.value != .object) return rest_route.problem(request, .bad_request, "invalid_body");
         body = parsed.value.object;
     }

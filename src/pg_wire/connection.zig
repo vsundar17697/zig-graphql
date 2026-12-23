@@ -49,6 +49,8 @@ pub const Error = std.mem.Allocator.Error || error{
     /// The statement's result exceeded `max_result_bytes`. The connection
     /// stays healthy.
     ResultTooLarge,
+    /// More values than PostgreSQL takes in one statement. Nothing was sent.
+    TooManyValues,
     /// The request's deadline passed. A statement may still be running, so the
     /// connection must not be reused.
     DeadlineExceeded,
@@ -685,7 +687,11 @@ fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![
 
 /// libpq wants each text param as a NUL-terminated C string, which
 /// []const u8 slices don't carry; everything lands in `scratch`.
-fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) std.mem.Allocator.Error![]const [*c]const u8 {
+/// The protocol counts them in 16 bits.
+pub const max_values = std.math.maxInt(u16);
+
+fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) error{ OutOfMemory, TooManyValues }![]const [*c]const u8 {
+    if (params.len > max_values) return error.TooManyValues;
     const values = try scratch.alloc([*c]const u8, params.len);
     for (params, 0..) |param, i| {
         values[i] = switch (param) {

@@ -96,7 +96,8 @@ spec:
               exec: {command: ["sleep", "5"]}
           resources:
             requests: {cpu: 250m, memory: 128Mi}
-            limits: {memory: 512Mi}
+            # Every worker at once with the largest request allowed took 660 MB.
+            limits: {memory: 1Gi}
           volumeMounts:
             - {name: secret, mountPath: /secret, readOnly: true}
             - {name: metadata, mountPath: /metadata, readOnly: true}
