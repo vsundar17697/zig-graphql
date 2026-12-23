@@ -1,0 +1,6 @@
+# Used in place of ../.dockerignore, which lets in only what the shipped image needs.
+# Everything here is for the scan: tests, documents and history too.
+**/.zig-cache
+**/zig-out
+**/node_modules
+**/__pycache__
