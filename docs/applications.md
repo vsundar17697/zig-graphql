@@ -514,8 +514,9 @@ max_prepared_statements = 200
   `pooler-refuses-a-setting`. PgBouncer then drops the timeout instead of setting it:
   set `statement_timeout` on the role. `PG_GQL_REQUEST_TIMEOUT_MS` still ends a
   request that takes too long.
-- Do not ignore `options`: it carries `standard_conforming_strings`, which the SQL
-  pg-gql writes is only safe with. The server refuses a connection where it is off.
+- Before 1.20 PgBouncer cannot pass on `standard_conforming_strings`, which the SQL
+  pg-gql writes is only safe with. It is on unless a role or database turns it off;
+  the server refuses a connection where it is.
 - Without the third repeated reads are not prepared, and cost PostgreSQL more. Each
   connection notices that by itself; answers are the same.
 - Run migrations and `pg-gql` commands against PostgreSQL itself: they hold a lock

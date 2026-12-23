@@ -12,9 +12,11 @@ from pathlib import Path
 import random
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
@@ -24,6 +26,24 @@ from bind import bind  # noqa: E402
 
 TABLES = [f"t{number}" for number in range(12)]
 CONNECTIONS = 16
+
+
+def drop_setting(listener, database):
+    """Passes one connection on with standard_conforming_strings off."""
+    client, _ = listener.accept()
+    server = socket.create_connection(("127.0.0.1", database))
+
+    def pass_on(source, target):
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                target.sendall(data.replace(b"standard_conforming_strings=on", b"standard_conforming_strings=0 "))
+            target.shutdown(socket.SHUT_WR)
+
+    back = threading.Thread(target=pass_on, args=(server, client), daemon=True)
+    back.start()
+    with client, server:
+        pass_on(client, server)
+        back.join()
 
 
 def main():
@@ -111,14 +131,16 @@ def main():
             assert process.wait(timeout=30) != 0
             assert "pooler-refuses-a-setting" in log.read_text(), log.read_text()
 
-        # One that drops the setting the generated SQL is only safe with is refused.
-        subprocess.run(["docker", "exec", db, "psql", "-XAtqU", "pggql", "-c",
-                        "ALTER DATABASE pggql SET standard_conforming_strings = off"], check=True)
-        with serve("drops", "ignore_startup_parameters = options", starts=False) as (_, process, log):
-            assert process.wait(timeout=30) != 0
-            assert "standard-conforming-strings-off" in log.read_text(), log.read_text()
-        with serve("keeps", ignored) as (listen, _, _):
-            right(listen, 1)
+        # One that drops the setting the generated SQL is only safe with, as old
+        # ones do, is refused.
+        listener = scope.enter_context(socket.create_server(("127.0.0.1", 0)))
+        threading.Thread(target=drop_setting, args=(listener, int(port(db, 5432))), daemon=True).start()
+        done = subprocess.run(
+            [str(ROOT / "zig-out/bin/pg-gql-server")], capture_output=True, text=True, timeout=30,
+            env=dict(clean, PG_GQL_DB_HOST="127.0.0.1", PG_GQL_DB_PORT=str(listener.getsockname()[1]),
+                     PG_GQL_DB_PASSWORD=password, PG_GQL_ADMIN_SECRET=secret, PG_GQL_TRACKED_TABLES=",".join(TABLES),
+                     PG_GQL_LISTEN_PORT=free_port()))
+        assert done.returncode != 0 and "standard-conforming-strings-off" in done.stderr, done.stderr
     print("pooler e2e passed")
 
 
