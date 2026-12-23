@@ -2,7 +2,8 @@
 
 ## 0.1.0 (not released)
 
-First version. What it serves and lacks: [docs/standard.md](docs/standard.md).
+First version, under the [Apache License 2.0](LICENSE). What it serves and lacks:
+[docs/standard.md](docs/standard.md).
 
 Before you upgrade from a build of `main` made before 22 December 2026:
 

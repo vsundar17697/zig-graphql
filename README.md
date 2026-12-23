@@ -415,3 +415,7 @@ every nested read. A filtered object relationship can return `null`. The
 generated GraphQL filter inputs include granted relationships. Reads, filtered
 writes, and conflict updates apply the related table’s row policy when
 evaluating relationship filters.
+
+## Licence
+
+[Apache License 2.0](LICENSE).

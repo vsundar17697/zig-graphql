@@ -64,6 +64,27 @@ read that one as level. Two things changed since the runs above:
 PostgreSQL still spends more on small reads than under v2, because statements
 are not prepared.
 
+## Run it again
+
+| What | In GitHub Actions now | On your own machine later |
+|---|---|---|
+| This table | label `benchmark` on a pull request (`benchmark.yml`) | start **Benchmark** by hand with your runner's label |
+| Rehearsal and soak | label `soak`: 5 hours, the most a hosted runner allows (`soak.yml`) | start **Soak** by hand with your runner's label, `hours` 24 |
+
+A workflow can be started by hand once it is on `main`. Your machine needs Docker,
+Python 3, `sudo` and 4 CPUs or more, and nothing else running. This repository is
+public: a pull request can change what a workflow runs, so require approval for
+every outside contributor (Settings, Actions, General) before you register it,
+and remove the runner afterwards.
+
+## Memory of one request
+
+Measured on 23 December 2026 with one worker: a request holds at its peak three
+times its answer (0.9 MB: 2.5; 7.2 MB: 22; 16 MB: 49), one of the three inside
+libpq. Small ones do not show. So with the defaults (32 MB answers, 16 workers)
+the worst case is about 1.5 GB, if every worker builds the largest at once.
+`PG_GQL_MAX_RESULT_BYTES` and `PG_GQL_HTTP_WORKERS` set it.
+
 ## Findings
 
 - **Large results cost pg-gql 4.6 times v2's CPU** and put p95 37% above it,

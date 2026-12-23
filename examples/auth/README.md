@@ -43,6 +43,11 @@ application use the authorization code flow with PKCE, not the password grant.
 
 Keycloak and Dex are tested. The others follow each provider's documentation and
 have not been run against a live tenant: decode one of your tokens and compare.
+`test/http/live_provider.py` signs in at yours once and checks the rest; the
+workflow `provider.yml` does it in GitHub Actions and lists the settings. With
+Auth0: an API (its identifier is `LIVE_AUDIENCE`) and an application allowed to
+use it. That is enough for the application's own sign-in; for a person's, turn on
+the Password grant and set the tenant's default directory.
 
 | Provider | Issuer | Audience | Roles |
 | --- | --- | --- | --- |

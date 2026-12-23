@@ -1,0 +1,34 @@
+# A real sign-in at your own identity provider, such as an Auth0 tenant. By hand
+# only, with these set under Settings, Secrets and variables, Actions:
+#   secrets    LIVE_CLIENT_SECRET, LIVE_USERNAME, LIVE_PASSWORD (what applies)
+#   variables  LIVE_ISSUER, LIVE_AUDIENCE, LIVE_CLIENT_ID,
+#              LIVE_AUDIENCE_CLAIM, LIVE_SCOPE (if needed)
+# Use a tenant and a user made for tests.
+name: Live provider
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - run: sudo apt-get update && sudo apt-get install -y libpq-dev
+      - run: zig build
+      - env:
+          LIVE_ISSUER: ${{ vars.LIVE_ISSUER }}
+          LIVE_AUDIENCE: ${{ vars.LIVE_AUDIENCE }}
+          LIVE_AUDIENCE_CLAIM: ${{ vars.LIVE_AUDIENCE_CLAIM }}
+          LIVE_CLIENT_ID: ${{ vars.LIVE_CLIENT_ID }}
+          LIVE_SCOPE: ${{ vars.LIVE_SCOPE }}
+          LIVE_CLIENT_SECRET: ${{ secrets.LIVE_CLIENT_SECRET }}
+          LIVE_USERNAME: ${{ secrets.LIVE_USERNAME }}
+          LIVE_PASSWORD: ${{ secrets.LIVE_PASSWORD }}
+        run: python3 test/http/live_provider.py

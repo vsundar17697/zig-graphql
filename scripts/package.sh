@@ -16,6 +16,7 @@ trap 'rm -rf "$stage"' EXIT
 (cd "$root" && zig build -Doptimize=safe -Dcpu="$cpu" -p "$stage/$name")
 mkdir -p "$stage/$name/docs" "$out"
 cp "$root/docs/applications.md" "$root/docs/importing.md" "$root/docs/standard.md" "$stage/$name/docs/"
+cp "$root/LICENSE" "$stage/$name/"
 # What was built, with what, and what it links. TLS is libpq's.
 if command -v otool >/dev/null; then
     linked=$(otool -L "$stage/$name/bin/pg-gql-server" | tail -n +2 | awk '{print $1}')

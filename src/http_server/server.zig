@@ -1367,10 +1367,10 @@ fn startupHint(err: anyerror) []const u8 {
 /// `PG_GQL_*` environment variables.
 pub fn run(app: Config) !void {
     // Debug builds keep leak and use-after-free detection; release builds
-    // must not pay for it on every allocation. Theirs is libc's: what one
-    // thread frees goes back to where it came from. `smp_allocator` keeps it
-    // for the thread that freed it, so a server whose threads hand memory on
-    // grew by a megabyte a minute, for as long as it ran.
+    // must not pay for it on every allocation. Theirs is libc's: what is
+    // freed goes back to where it came from. `smp_allocator` keeps it for the
+    // freeing thread's slot, and threads change slots when they collide, so
+    // the free memory can sit where nobody looks and the process grow.
     const debug = @import("builtin").mode == .debug;
     var gpa: std.heap.DebugAllocator(.{}) = .{};
     defer if (debug) {

@@ -1,13 +1,16 @@
-# The release rehearsal with a soak as long as a hosted runner allows (6 hours a
-# job). Hours of one machine, so only when asked: by hand, or by putting the
-# label `soak` on a pull request. A 24-hour one needs a machine of your own.
+# The release rehearsal, then a soak: by hand, or by putting the label `soak` on
+# a pull request. A hosted runner ends a job at 6 hours, so 5 is the most there.
+# For 24, start it by hand with the label of your own runner.
 name: Soak
 
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: Runner label. Your own machine for more than 5 hours
+        default: ubuntu-latest
       hours:
-        description: Length of the soak, up to 5
+        description: Length of the soak
         default: "5"
   pull_request:
     types: [labeled]
@@ -15,15 +18,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: soak-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   soak:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'soak'
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: ${{ (inputs.runner || 'ubuntu-latest') == 'ubuntu-latest' && 355 || 1560 }}
+    # On the job: any other label starts this workflow too, and must not end a soak.
+    concurrency:
+      group: soak-job-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1

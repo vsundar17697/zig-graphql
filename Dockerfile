@@ -20,6 +20,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libpq5 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/bin/pg-gql-server /out/bin/pg-gql /usr/local/bin/
+COPY LICENSE /usr/share/doc/pg-gql/LICENSE
+LABEL org.opencontainers.image.licenses=Apache-2.0
 # A number, so that Kubernetes can check runAsNonRoot.
 USER 65532:65532
 ENV PG_GQL_LISTEN_HOST=0.0.0.0
