@@ -23,6 +23,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   See [console](console/README.md).
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
   differ only in their parameters are asked about in one statement.
+- A variable of type `Int`, `smallint` or `Boolean` may arrive as text (`"1"`,
+  `"true"`), as browser storage and form fields hold it and as v2 takes it. It was
+  refused.
 - `GET /inconsistencies` no longer reports a computed field as a missing column.
 - The management listener serves four connections at once, so one that sends
   nothing no longer holds up the next.

@@ -48,6 +48,8 @@ pub const LowerError = to_ir.Error;
 pub const resolveOperation = request_mod.resolveOperation;
 pub const resolveOperationWithInputs = request_mod.resolveOperationWithInputs;
 pub const coerceBuiltinInput = request_mod.coerceBuiltinInput;
+pub const fromText = request_mod.fromText;
+pub const wholeNumber = request_mod.wholeNumber;
 pub const ResolvedOperation = request_mod.ResolvedOperation;
 pub const RequestError = request_mod.Error;
 

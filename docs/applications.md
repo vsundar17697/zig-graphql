@@ -137,6 +137,8 @@ Domains use their base type, arrays are lists of their element's type, and the
 `citext`, `ltree` and `hstore` extensions are supported. `numeric` answers as a
 string, and long decimals keep every digit both ways, including inside `jsonb`.
 An array element may be null.
+A variable may send an `Int`, `smallint`, `bigint` or `Boolean` as text (`"42"`,
+`"true"`).
 
 Any other type, extension and range types among them, is a scalar of its own
 name, as v2 publishes it: it reads as PostgreSQL writes it to JSON, is written

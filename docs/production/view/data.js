@@ -1348,10 +1348,10 @@ const project = {
     },
     {
      "id": "G4.06",
-     "state": "Partial",
+     "state": "Verified",
      "name": "Client certification",
      "test": "Verify Todo ownership, CRUD and paging plus UW Flow search, reviews and upgrades with migrated clients.",
-     "edge": "Hidden fields, conditional upsert, stale schema. Left: UW Flow's review screens; Todo is done."
+     "edge": "Hidden fields, conditional upsert, stale schema. Both run whole, in a browser."
     },
     {
      "id": "G4.08",
@@ -1551,6 +1551,30 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-23",
+   "kind": "Evidence",
+   "finding": "UW Flow whole, its own client and Go service built as they are for Hasura v2 and with the import's two changes for pg-gql. A guest, two students and a newcomer use every screen: search and sorting, reviews posted, changed and deleted, votes, favourites, seat alerts, section swaps, shared classes, a pasted schedule, a transcript, sign-up and account deletion. 98 screens and steps show the same text; the rows left in ten tables are the same",
+   "lesson": "Its race when an invitation is accepted looks like a stale read and is not one: the list was asked for before the acceptance committed",
+   "link": "../../test/corpus/uwflow_app.py",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Finding",
+   "finding": "Votes, seat alerts and a new address were refused: the client keeps a user's number in browser storage and sends `\"1\"` for an `Int`. v2 takes it, no document shows it, so no import report could say so. Variables now take numbers and truth values as text",
+   "lesson": "A check of documents cannot see what a client sends. Run the client",
+   "link": "../../src/graphql/request.zig",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Finding",
+   "finding": "The client patch the import guide led to did not compile: it had run only under jest, which drops types. And one more place needed it: a rating tested with `? :`, where `\"0\"` counts as true",
+   "lesson": "Build a client as it ships before calling its change tested",
+   "link": "../../test/corpus/pilots/uwflow-client/numeric-ratings.patch",
+   "id": "G4.06"
+  },
   {
    "date": "2026-12-23",
    "kind": "Evidence",
