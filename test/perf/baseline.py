@@ -257,7 +257,8 @@ def main():
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
         zig_env = dict(clean, PG_GQL_DB_PORT=db_port, PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME="pggql",
                        PG_GQL_ADMIN_SECRET=key, PG_GQL_TRACKED_TABLES="orders,order_line",
-                       PG_GQL_POOL_SIZE=str(CONNECTIONS), PG_GQL_LISTEN_HOST="127.0.0.1",
+                       PG_GQL_POOL_SIZE=str(CONNECTIONS), PG_GQL_MAX_ROWS="20000",
+                       PG_GQL_LISTEN_HOST="127.0.0.1",
                        PG_GQL_LISTEN_PORT=zig_port)
 
         def start_zig():

@@ -278,6 +278,7 @@ pub fn PoolOf(comptime Conn: type) type {
             const discard = broken or !conn.isIdle() or conn.swollen(Conn.now());
             conn.deadline_ms = null;
             conn.row_budget = null;
+            conn.byte_budget = null;
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
 
@@ -310,6 +311,7 @@ const FakeConn = struct {
     created_ms: i64,
     deadline_ms: ?i64 = null,
     row_budget: ?*u32 = null,
+    byte_budget: ?*u32 = null,
     large: bool = false,
 
     fn now() i64 {

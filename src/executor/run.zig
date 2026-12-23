@@ -128,7 +128,7 @@ pub fn runInTransaction(
     const params = try arena.alloc(pg_wire.QueryParam, rendered.params.len);
     const none: ndc_ir.VariableSet = .{};
     for (rendered.params, params) |value, *param| param.* = try resolveQueryParam(arena, value, &none);
-    const sql = try sql_gen.bounded(arena, rendered, transaction.max_result_bytes);
+    const sql = try sql_gen.bounded(arena, rendered, transaction.max_answer_bytes);
     const row_set = try executeAndDecodeOne(arena, transaction, sql, params);
     var budget = transaction.max_result_rows;
     try countRows(query, row_set, &budget);
@@ -237,8 +237,11 @@ pub fn ask(
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
     for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
 
-    const sql = try sql_gen.bounded(a, rendered, connection.max_result_bytes);
-    return .{ .result = try connection.query(sql, params), .connection = connection, .query = query };
+    const sql = try sql_gen.bounded(a, rendered, connection.byte_budget orelse connection.max_answer_bytes);
+    var result = try connection.query(sql, params);
+    errdefer result.deinit();
+    if (connection.byte_budget) |*left| left.* -|= (try rowSetText(&result)).len;
+    return .{ .result = result, .connection = connection, .query = query };
 }
 
 pub const Explained = struct { sql: []const u8, plan: []const u8 };
@@ -289,10 +292,11 @@ pub fn runWithVariables(
     }
     const ha = heap_arena.allocator();
 
-    const prepared = try connection.prepare(try sql_gen.bounded(a, rendered, connection.max_result_bytes));
+    const prepared = try connection.prepare(try sql_gen.bounded(a, rendered, connection.max_answer_bytes));
     var own_budget = connection.max_result_rows;
     const budget = if (connection.row_budget) |*shared| shared else &own_budget;
 
+    var bytes: usize = 0;
     var response_array = try std.json.Array.initCapacity(ha, variable_sets.len);
     for (variable_sets) |*variables| {
         const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
@@ -300,6 +304,8 @@ pub fn runWithVariables(
 
         var result = try prepared.query(params);
         defer result.deinit();
+        bytes += (try rowSetText(&result)).len;
+        if (bytes > connection.max_answer_bytes) return Error.ResultTooLarge;
         const row_set = try decodeRowSet(ha, &result);
         try countRows(query, row_set, budget);
         try response_array.append(row_set);

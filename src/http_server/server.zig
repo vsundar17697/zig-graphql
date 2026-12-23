@@ -111,8 +111,9 @@ pub const Config = struct {
         .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "Time to write one response [10]" },
         .{ .name = "HTTP_MAX_REQUESTS_PER_CONNECTION", .help = "Requests served on one keep-alive connection [32]" },
         .{ .name = "REQUEST_TIMEOUT_MS", .help = "End-to-end budget per request [30000]" },
-        .{ .name = "MAX_ROWS", .help = "Rows one request may read or write [100000]" },
-        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one statement may return [33554432]" },
+        .{ .name = "MAX_ROWS", .help = "Rows one request may read, nested ones included [5000]" },
+        .{ .name = "MAX_WRITTEN_ROWS", .help = "Rows one request may write [100000]" },
+        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one request may read [5242880]" },
         .{ .name = "PostgreSQL", .help = null },
         .{ .name = "DB_HOST", .help = "Primary host [127.0.0.1]" },
         .{ .name = "DB_PORT", .help = "Primary port [15432] (development fixture default: set it in production)" },
@@ -498,6 +499,7 @@ pub const Server = struct {
             requested_ssl_mode,
             ssl_root_cert,
         );
+        const max_answer_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 5 * 1024 * 1024);
         const db_options = Options{
             .host = db_host,
             .port = db_port,
@@ -510,8 +512,11 @@ pub const Server = struct {
             .ssl_root_cert = ssl_root_cert,
             // Always bounded: there is no "no timeout" setting.
             .statement_timeout_ms = try app.positive(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
-            .max_result_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
-            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 100_000),
+            // Stored metadata and events may be larger than a page.
+            .max_result_bytes = @max(max_answer_bytes, 32 * 1024 * 1024),
+            .max_answer_bytes = max_answer_bytes,
+            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 5_000),
+            .max_written_rows = try app.positive(u32, "PG_GQL_MAX_WRITTEN_ROWS", 100_000),
         };
 
         self.pool = .init(allocator, db_options, pool_size);
@@ -633,7 +638,7 @@ pub const Server = struct {
             .client_ip_header = try a.dupe(u8, app.get("PG_GQL_CLIENT_IP_HEADER") orelse ""),
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             // A batch answers no more than one request may, plus its last entry.
-            .batch_response_limit = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
+            .batch_response_limit = max_answer_bytes,
             .dev_mode = dev_mode,
             .receipt_seconds = try app.positive(u32, "PG_GQL_RECEIPT_TTL_SECONDS", 24 * 60 * 60),
             .cursor_keys = try cursorKeys(a, app.getOr("PG_GQL_CURSOR_KEYS", "")),

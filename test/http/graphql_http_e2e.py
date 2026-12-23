@@ -203,6 +203,43 @@ def main():
         assert status == 200 and all("data" in answer for answer in answers[:3]), answers[:3]
         assert "not run" in message(answers[3]) and "data" not in answers[3] and count() == 42, answers[3]
 
+        # A read over the page limits says so, and never answers a part of it.
+        # What a request may write is a limit of its own.
+        listen = serve(PG_GQL_MAX_ROWS="20", PG_GQL_MAX_WRITTEN_ROWS="30")
+        assert len(data({"query": "{ todo(limit: 20) { id } }"})["todo"]) == 20
+        for media in (JSON, GRAPHQL):
+            _, _, answer = send(big, headers={"Accept": media})
+            assert "over 20 rows" in message(answer) and "smaller page" in message(answer), answer
+            assert answer["errors"][0]["extensions"]["code"] == "result-too-large" and not answer.get("data"), answer
+
+        def add(first, number):
+            rows = ",".join(f"{{id: {i}}}" for i in range(first, first + number))
+            return send({"query": f"mutation {{ insert_todo(objects: [{rows}]) {{ affected_rows }} }}"})[2]
+
+        assert add(1000, 30)["data"]["insert_todo"]["affected_rows"] == 30
+        answer = add(2000, 31)
+        assert "over 30 rows written" in message(answer) and count() == 72, answer
+        psql("DELETE FROM todo WHERE id >= 1000")
+
+        # With no setting, 5,000 rows and 5 MB. The database keeps what is over.
+        listen = serve()
+        psql("INSERT INTO todo SELECT n, 2, 'x', false FROM generate_series(10001, 15001) n")
+        two = {"x-hasura-user-id": "2"}
+        assert len(data({"query": "{ todo(limit: 5000) { id } }"}, headers=two)["todo"]) == 5000
+        assert "over 5000 rows" in message(send(big, headers=two)[2])
+        psql("UPDATE todo SET title = repeat('x', 1100) WHERE user_id = 2")
+        assert "5242880 bytes" in message(send({"query": "{ todo(limit: 5000) { title } }"}, headers=two)[2])
+        assert len(data({"query": "{ todo(limit: 4000) { title } }"}, headers=two)["todo"]) == 4000
+        # Root fields share both.
+        halves = "{ a: todo(limit: 2400) { title } b: todo(limit: 2400) { title } }"
+        assert "5242880 bytes" in message(send({"query": halves}, headers=two)[2])
+        assert len(data({"query": halves.replace("2400", "2000")}, headers=two)["b"]) == 2000
+        # A write that only counts its rows is held to neither.
+        admin = {"x-hasura-role": None, "x-hasura-user-id": None}
+        many = "mutation { update_todo(where: {user_id: {_eq: 2}}, _set: {done: true}) { affected_rows } }"
+        assert data({"query": many}, headers=admin)["update_todo"]["affected_rows"] == 5001
+        psql("DELETE FROM todo WHERE user_id = 2")
+
         # A failed field answers null where the schema allows it, and takes
         # the whole data with it where it does not.
         psql("DROP TABLE gone")

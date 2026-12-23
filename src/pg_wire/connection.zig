@@ -81,12 +81,16 @@ pub const Connection = struct {
     allocator: std.mem.Allocator,
     pg: *c.PGconn,
     max_result_bytes: usize,
+    max_answer_bytes: usize,
     max_result_rows: usize,
+    max_written_rows: usize,
     /// When the current borrower must have its answers, on `monotonicMs`.
     /// Null is unbounded, for startup and tooling.
     deadline_ms: ?i64 = null,
     /// Rows the current request may still read. Null gives each call its own.
     row_budget: ?usize = null,
+    /// Bytes the current request may still be answered, likewise.
+    byte_budget: ?usize = null,
     /// Created once at connect so `cancel` never has to touch live
     /// connection state from another thread.
     cancel_handle: ?*c.PGcancel,
@@ -119,12 +123,16 @@ pub const Connection = struct {
         /// Against a network-reachable Postgres use `.verify_full` plus
         /// `ssl_root_cert` -- anything weaker accepts a MITM's certificate.
         ssl_mode: SslMode = .prefer,
-        /// Largest result accepted from one statement, in value bytes. Generated
-        /// statements have PostgreSQL withhold a larger one (`sql_gen.bounded`);
-        /// for others this only bounds the copies made after libpq has it.
+        /// Largest result accepted from any one statement, in value bytes. It
+        /// bounds the copies made after libpq has the result.
         max_result_bytes: usize = 32 * 1024 * 1024,
-        /// Largest number of rows one request may read or write.
+        /// Largest answer to one request. PostgreSQL withholds what a generated
+        /// statement has over it (`sql_gen.bounded`). At most `max_result_bytes`.
+        max_answer_bytes: usize = 32 * 1024 * 1024,
+        /// Rows one request may read, nested ones included.
         max_result_rows: usize = 100_000,
+        /// Rows one request may write.
+        max_written_rows: usize = 100_000,
         /// CA certificate path for verifying the server (libpq
         /// `sslrootcert`). `.verify_ca`/`.verify_full` need it unless
         /// ~/.postgresql/root.crt exists.
@@ -230,7 +238,9 @@ pub const Connection = struct {
             .allocator = allocator,
             .pg = pg,
             .max_result_bytes = options.max_result_bytes,
+            .max_answer_bytes = options.max_answer_bytes,
             .max_result_rows = options.max_result_rows,
+            .max_written_rows = options.max_written_rows,
             .cancel_handle = c.PQgetCancel(pg),
             .created_ms = monotonicMs(),
         };

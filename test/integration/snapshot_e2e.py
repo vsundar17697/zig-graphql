@@ -680,7 +680,7 @@ def verify_limits(port):
 
 def verify_request_budgets(env, snapshot, db):
     """A request has one deadline and a row budget, and leaves no partial write."""
-    env = dict(env, PG_GQL_REQUEST_TIMEOUT_MS="700", PG_GQL_MAX_ROWS="2")
+    env = dict(env, PG_GQL_REQUEST_TIMEOUT_MS="700", PG_GQL_MAX_ROWS="2", PG_GQL_MAX_WRITTEN_ROWS="2")
     sql(db, """
         CREATE FUNCTION slow_probe() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$;

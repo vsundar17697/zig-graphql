@@ -75,8 +75,10 @@ const FakeConn = struct {
     created_ms: i64,
     deadline_ms: ?i64 = null,
     row_budget: ?usize = null,
-    max_result_bytes: usize = 1 << 20,
+    byte_budget: ?usize = null,
+    max_answer_bytes: usize = 1 << 20,
     max_result_rows: usize = 100,
+    max_written_rows: usize = 100,
     closed: bool = false,
     /// The socket is gone; the server has discarded any open transaction.
     dead: bool = false,

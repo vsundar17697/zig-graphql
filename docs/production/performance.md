@@ -82,8 +82,9 @@ and remove the runner afterwards.
 Measured on 23 December 2026 with one worker: a request holds at its peak three
 times its answer (0.9 MB: 2.5; 7.2 MB: 22; 16 MB: 49). Two of the three are
 libpq's: the buffer it reads into, and the result it makes of it. Small ones do
-not show. So with the defaults (32 MB answers, 16 workers)
-the worst case is about 1.5 GB, if every worker builds the largest at once.
+not show. So with the defaults (5 MB answers, 16 workers)
+the worst case is about 240 MB, if every worker builds the largest at once. It
+was 1.5 GB with the former limit of 32 MB.
 `PG_GQL_MAX_RESULT_BYTES` and `PG_GQL_HTTP_WORKERS` set it.
 
 Large answers leave nothing behind. After 90 of 16 MB, four at a time, a server
