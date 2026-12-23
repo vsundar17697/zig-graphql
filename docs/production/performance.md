@@ -84,32 +84,33 @@ Milliseconds.
 
 | Operation, rate | v2 p50 / p95 | pg-gql p50 / p95 | Engine CPU, v2 / pg-gql | DB CPU, v2 / pg-gql |
 |---|---|---|---|---|
-| Own profile, by key, 200/s | 2.15 / 3.25 | 1.24 / 2.03 | 1.05 / 0.34 | 0.35 / 0.23 |
-| Feed page, 100/s | 9.48 / 12.86 | 2.8 / 3.7 | 4.4 / 0.71 | 4.3 / 1.4 |
-| One post, 200/s | 6.11 / 8.57 | 1.59 / 2.2 | 3.12 / 0.54 | 2.3 / 0.4 |
-| Profile, 100/s | 4.92 / 6.44 | 2.11 / 2.75 | 2.46 / 0.47 | 1.75 / 0.89 |
-| One tag, most liked, 40/s | 11.26 / 14.9 | 4.8 / 6.79 | 3.65 / 0.85 | 6.83 / 3.0 |
-| Everything, most liked, 1/s | 1489.74 / 1961.08 | 704.03 / 869.69 | 13.55 / 2.67 | 1549.27 / 706.1 |
-| People search, 100/s | 3.35 / 4.37 | 2.35 / 3.44 | 1.34 / 0.41 | 1.17 / 1.12 |
-| Like, 100/s | 4.47 / 5.76 | 4.17 / 5.62 | 1.73 / 0.61 | 1.66 / 2.08 |
-| Comment, 100/s | 4.61 / 6.18 | 3.99 / 5.42 | 1.74 / 0.55 | 1.76 / 2.07 |
-| Share 4 photos (160 KB), 20/s | 11.51 / 14.3 | 13.52 / 16.4 | 6.12 / 3.33 | 4.16 / 7.46 |
+| Own profile, by key, 200/s | 1.96 / 3.02 | 1.05 / 1.48 | 0.99 / 0.28 | 0.33 / 0.15 |
+| Feed page, 100/s | 7.56 / 10.59 | 2.79 / 3.8 | 3.6 / 0.66 | 3.72 / 1.39 |
+| One post, 200/s | 5.56 / 8.69 | 1.56 / 2.05 | 2.83 / 0.5 | 2.33 / 0.37 |
+| Profile, 100/s | 4.54 / 6.02 | 2.16 / 3.09 | 2.25 / 0.46 | 1.63 / 0.91 |
+| One tag, most liked, 40/s | 10.52 / 14.32 | 5.14 / 7.19 | 3.43 / 0.88 | 6.83 / 3.24 |
+| Everything, most liked, 1/s | 1280.51 / 1783.22 | 552.7 / 870.99 | 10.93 / 2.0 | 1323.1 / 611.16 |
+| People search, 100/s | 2.67 / 4.04 | 1.99 / 2.74 | 1.03 / 0.33 | 0.98 / 0.95 |
+| Like, 100/s | 3.6 / 4.72 | 3.21 / 4.37 | 1.36 / 0.47 | 1.3 / 1.64 |
+| Comment, 100/s | 3.64 / 4.95 | 2.91 / 4.02 | 1.35 / 0.42 | 1.37 / 1.47 |
+| Comment refused, 100/s | 3.05 / 4.17 | 2.73 / 3.72 | 1.19 / 0.41 | 1.24 / 1.5 |
+| Share 4 photos (160 KB), 20/s | 10.26 / 12.51 | 6.35 / 8.3 | 5.53 / 1.5 | 3.76 / 3.1 |
 
 The most each answers a second, asked by 32 connections at once:
 
 | Operation | v2 | pg-gql |
 |---|---:|---:|
-| Own profile, by key | 1,579 | 8,245 |
-| Feed page | 245 | 407 |
-| One post | 375 | 4,269 |
-| Like | 850 | 1,269 |
+| Own profile, by key | 1,831 | 9,787 |
+| Feed page | 299 | 519 |
+| One post | 545 | 5,209 |
+| Like | 1,042 | 1,814 |
 
-- **Memory:** v2 166 to 186 MB, pg-gql 30 to 32; with 200 subscribers 204 and 46.
+- **Memory:** v2 168 to 189 MB, pg-gql 30 to 33; with 200 subscribers 207 and 44.
 - **Live:** 200 people following comments hear of one after 0.6 s on both, for both
-  look once a second. Waiting costs each engine 2.7% of a core, and PostgreSQL 2.1%
-  under v2 against 3.7% here.
-- **Writes are where it is behind.** They cost PostgreSQL 18 to 80% more than under
-  v2, and sharing photos takes 2 ms longer.
+  look once a second. Waiting costs v2 2.3% of a core and pg-gql 2.7%, and
+  PostgreSQL 1.4% under v2 against 4.1% here.
+- **Behind on:** what a small write (a like, a comment, one refused) and waiting
+  subscribers cost PostgreSQL.
 - "Everything, most liked" counts the likes of every post. Neither can serve that
   often: such a page needs a kept count.
 

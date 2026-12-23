@@ -1553,6 +1553,14 @@ const project = {
  "journal": [
   {
    "date": "2026-12-23",
+   "kind": "Finding",
+   "finding": "Writes cost PostgreSQL more than under v2. A refused one threw its healthy connection away; nested children went in one by one, each read back whole, images too; a permission check planned computed fields it did not read. Sharing four photos went from 13.5 to 6.4 ms, v2 10.3",
+   "lesson": "Read what the database is sent, statement by statement, before guessing",
+   "link": "performance.md",
+   "id": "G0.08"
+  },
+  {
+   "date": "2026-12-23",
    "kind": "Evidence",
    "finding": "A small Instagram of our own, one React build with Apollo Client, runs unchanged on Hasura v2 and on pg-gql. Its v2 metadata converts with nothing blocked. Two people at authentik, 48 steps: the same screens and the same rows. 20 requests its screens never make, most of them for what is private or another's, are answered alike",
    "lesson": "An application of one's own can use what the pilots do not: private accounts, nested uploads, streams",

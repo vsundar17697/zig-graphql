@@ -198,6 +198,12 @@ state("updates")
 # Nested inserts.
 m("nested array", 'insert_author_one(object: {name: "Gil", books: {data: [{title: "G1"}, {title: "G2", price: 4}]}}) '
   "{ %s books(order_by: {id: asc}) { %s } }" % (AUTHOR, BOOK))
+m("nested array, columns differ", 'insert_author_one(object: {name: "Gus", books: {data: [{title: "V1"}, {title: "V2", price: 4}, '
+  '{price: 6, title: "V3"}, {title: "V4", price: null}]}}) { books(order_by: {title: asc}) { title price } }')
+m("nested array of many", 'insert_author(objects: [{name: "Lot", books: {data: [%s]}}]) '
+  "{ affected_rows returning { books_aggregate { aggregate { count } } } }" % ", ".join('{title: "L%03d"}' % n for n in range(205)))
+m("nested array of many, last fails", 'insert_author(objects: [{name: "Lou", books: {data: [%s]}}]) '
+  "{ affected_rows }" % ", ".join('{title: "L%03d"}' % (n % 204) for n in range(205)))
 m("nested object", 'insert_book(objects: [{title: "H1", writer: {data: {name: "Hal"}}}, '
   '{title: "I1", writer: {data: {name: "Ivy", rating: 3}}}]) '
   "{ affected_rows returning { title writer { name rating } } }")
@@ -235,6 +241,8 @@ writer("role nested", 'insert_author_one(object: {name: "Xan", books: {data: [{t
   "{ name books { title } }")
 writer("role nested child check fails", 'insert_author_one(object: {name: "Yul", books: {data: [{title: "Y1", price: 500}]}}) '
   "{ id }")
+writer("role nested children, one fails", 'insert_author_one(object: {name: "Yan", books: {data: [{title: "Y2", price: 3}, '
+  '{title: "Y3", price: 500}]}}) { id }')
 writer("role book for another owner", 'insert_book_one(object: {author_id: 2, title: "Z1"}) { id }')
 writer("role nested review", 'insert_book_one(object: {author_id: 1, title: "W1", reviews: {data: [{body: "ok"}]}}) '
   "{ title reviews { body book_id } }")

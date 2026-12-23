@@ -58,10 +58,11 @@ LOADS = {
     "People search": ("SEARCH", 100, lambda r, me: {"text": f"on.{r.randrange(10, 200)}"}),
     "Like": ("LIKE", 100, lambda r, me: {"id": 10 + r.randrange(POSTS // 10) * 10}),
     "Comment": ("SAY", 100, lambda r, me: {"id": 10 + r.randrange(POSTS // 10) * 10, "body": "Nice"}),
+    "Comment refused": ("SAY", 100, lambda r, me: {"id": 1 + r.randrange(POSTS // 10) * 10, "body": "Nice"}),
     "Share 4 photos (160 KB)": ("SHARE", 20, lambda r, me: {"caption": "New #new", "photos": [
         {"position": n, "image": IMAGE, "alt": ""} for n in range(4)]}),
 }
-WRITES = {"Like", "Comment", "Share 4 photos (160 KB)"}
+WRITES = {"Like", "Comment", "Comment refused", "Share 4 photos (160 KB)"}
 FASTEST = ("Own profile, by key", "Feed page", "One post", "Like")
 
 
@@ -78,8 +79,16 @@ class Person(PLAIN):
         me = f"p{rng.randrange(1, PEOPLE + 1)}"
         self.headers["x-hasura-user-id"] = me
         document, _, variables = LOADS[self.load]
-        raw = super().request(json.dumps({"query": self.documents[document], "variables": variables(rng, me)}).encode())
-        if b'"errors"' in raw[:200]:
+        body = json.dumps({"query": self.documents[document], "variables": variables(rng, me)}).encode()
+        try:
+            raw = super().request(body)
+            failed = b'"errors"' in raw[:200]
+        except RuntimeError as error:
+            # The answer this load is after; a few of its people follow the author.
+            if self.load == "Comment refused" and "heck" in str(error):
+                return b""
+            raise
+        if failed:
             raise RuntimeError(raw[:300])
         return raw
 
