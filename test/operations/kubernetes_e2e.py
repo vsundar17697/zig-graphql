@@ -5,10 +5,15 @@ the pods out of service without restarting them.
 
     docker build -t pg-gql . && python3 test/operations/kubernetes_e2e.py pg-gql
 
+Given a second image, of another version, it starts with that one, upgrades to the
+first under load, goes back, and upgrades again: no request fails and every write
+that was answered is there.
+
 The cluster is k3s in one privileged container, removed at the end.
 """
 import collections
 import contextlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -31,12 +36,28 @@ OWN = {"rancher/mirrored-pause:3.6": "sha256:74c4244427b7312c5b901fe0f67cbc53683
        "rancher/mirrored-coredns-coredns:1.12.3": "sha256:1391544c978029fcddc65068f6ad67f396e55585b664ecccd7fefba029b9b706"}
 DATABASE = "database.default.svc"
 NODE_PORT = 30080
+NUMBERS = itertools.count(1)
 
 
 @contextlib.contextmanager
 def traffic(url, headers):
-    """Asks all the time, on a new connection each time, and counts the answers."""
+    """Asks and writes all the time, on a new connection each time, and counts the
+    answers. `seen.written` holds the rows that were answered for."""
     seen, stop = collections.Counter(), threading.Event()
+    seen.written = []
+
+    def write():
+        while not stop.is_set():
+            id = next(NUMBERS)
+            try:
+                answer = replay.post(url, {"query": "mutation($id: Int!) { insert_kept_one(object: {id: $id}) { id } }", "variables": {"id": id}}, headers)
+                good = answer["body"] == {"data": {"insert_kept_one": {"id": id}}}
+                seen["ok" if good else str(answer)] += 1
+                if good:
+                    seen.written.append(id)
+            except OSError as error:
+                seen[repr(error)] += 1
+            time.sleep(0.01)
 
     def ask():
         while not stop.is_set():
@@ -48,7 +69,7 @@ def traffic(url, headers):
                 seen[repr(error)] += 1
             time.sleep(0.01)
 
-    threads = [threading.Thread(target=ask) for _ in range(4)]
+    threads = [threading.Thread(target=ask) for _ in range(4)] + [threading.Thread(target=write)]
     for thread in threads:
         thread.start()
     try:
@@ -59,7 +80,7 @@ def traffic(url, headers):
             thread.join()
 
 
-def main(image):
+def main(image, other=None):
     with contextlib.ExitStack() as scope, tempfile.TemporaryDirectory() as temporary:
         password, secret = secrets.token_hex(16), secrets.token_hex(32)
         work = Path(temporary)
@@ -112,7 +133,8 @@ def main(image):
         (project / "migrations").mkdir(parents=True)
         (project / "migrations/0001_todo.sql").write_text(
             "CREATE TABLE todo (id int PRIMARY KEY, title text NOT NULL); INSERT INTO todo VALUES (1, 'one');"
-            "CREATE TABLE hidden (id int PRIMARY KEY); GRANT SELECT ON todo TO app_api;")
+            "CREATE TABLE hidden (id int PRIMARY KEY); GRANT SELECT ON todo TO app_api;"
+            "CREATE TABLE kept (id int PRIMARY KEY); GRANT SELECT, INSERT ON kept TO app_api;")
         (project / "project.json").write_text(json.dumps({
             "project": "app", "isolation": "database", "tenants": [{"id": "main", "target": "main", "epoch": 1}]}))
         (project / "targets.json").write_text(json.dumps({"main": {
@@ -127,7 +149,12 @@ def main(image):
         for name, digest in OWN.items():
             docker("pull", "-q", f"{name}@{digest}")
             docker("tag", f"{name}@{digest}", name)
-        docker("save", "-o", str(image_file), "docker.io/library/pg-gql:e2e", *OWN)
+        tags = ["docker.io/library/pg-gql:e2e"]
+        if other:
+            tags.append("docker.io/library/pg-gql:other")
+            docker("tag", other, tags[1])
+            scope.callback(docker, "rmi", tags[1])
+        docker("save", "-o", str(image_file), *tags, *OWN)
         with image_file.open("rb") as file:
             subprocess.run(["docker", "exec", "-i", node, "ctr", "-n", "k8s.io", "images", "import", "-"], stdin=file, check=True,
                            capture_output=True, timeout=300)
@@ -137,12 +164,12 @@ def main(image):
               named("Secret", "pg-gql", stringData={
                   "pgpass": f"{DATABASE}:5432:app:app_api:{password}\n", "admin-secret": secret,
                   "ca.crt": (work / "certs/ca.crt").read_text()}),
-              named("ConfigMap", "pg-gql", data={"metadata.json": json.dumps({"version": 1, "tables": ["todo"], "roles": []})}),
+              named("ConfigMap", "pg-gql", data={"metadata.json": json.dumps({"version": 1, "tables": ["todo", "kept"], "roles": []})}),
               # Traffic from outside, balanced as the manifest's own Service is.
               named("Service", "outside", spec={"type": "NodePort", "selector": {"app": "pg-gql"},
                                                 "ports": [{"port": 80, "targetPort": "http", "nodePort": NODE_PORT}]}))
         manifest = (ROOT / "deploy/kubernetes.yaml").read_text()
-        for given, chosen in (("image: REGISTRY/pg-gql", "image: docker.io/library/pg-gql:e2e"), ("value: db.example.internal", f"value: {DATABASE}")):
+        for given, chosen in (("image: REGISTRY/pg-gql", f"image: {tags[-1]}"), ("value: db.example.internal", f"value: {DATABASE}")):
             assert given in manifest, given
             manifest = manifest.replace(given, chosen)
         kubectl("apply", "-f", "-", input=manifest)
@@ -174,14 +201,34 @@ def main(image):
             "get", "service", "pg-gql-management", "-o", "jsonpath={.spec.clusterIP}") + ":8081/healthz")
         assert "ok" in metrics, metrics
 
-        with traffic(url, admin) as seen:
-            time.sleep(1)
-            before = {pod["metadata"]["name"] for pod in pods()}
-            kubectl("rollout", "restart", "deployment/pg-gql")
-            rolled_out()
-            replay.wait(lambda: len(pods()) == 2 and not before & {pod["metadata"]["name"] for pod in pods()}, "new pods")
-            time.sleep(6)  # the old ones pause before they stop
-        assert set(seen) == {"ok"} and seen["ok"] > 200, seen
+        def versions():
+            return {json.loads(kubectl("exec", pod["metadata"]["name"], "-c", "pg-gql", "--", "pg-gql", "version"))["version"] for pod in pods()}
+
+        def roll(*command):
+            """Replaces every pod under load. No request may fail, and no write be lost."""
+            with traffic(url, admin) as seen:
+                time.sleep(1)
+                before = {pod["metadata"]["name"] for pod in pods()}
+                kubectl(*command)
+                rolled_out()
+                replay.wait(lambda: len(pods()) == 2 and not before & {pod["metadata"]["name"] for pod in pods()}, "new pods")
+                time.sleep(6)  # the old ones pause before they stop
+            assert set(seen) == {"ok"} and seen["ok"] > 200, seen
+            kept = docker("exec", db, "psql", "-U", "postgres", "-d", "app", "-Atc", "SELECT id FROM kept")
+            assert set(seen.written) and set(seen.written) <= set(map(int, kept.split())), "a write was answered and is not there"
+            print(f"{' '.join(command[:2])}: {seen['ok']} requests, {len(seen.written)} of them writes, none failed; version {versions()}")
+
+        if other:
+            upgrade = ["set", "image", "deployment/pg-gql", f"pg-gql={tags[0]}", f"passfile={tags[0]}"]
+            old = versions()
+            roll(*upgrade)
+            new = versions()
+            assert len(old) == len(new) == 1 and old != new, (old, new)
+            roll("rollout", "undo", "deployment/pg-gql")
+            assert versions() == old
+            roll(*upgrade)
+            assert versions() == new
+        roll("rollout", "restart", "deployment/pg-gql")
 
         # A node being drained: one pod may go, and the second not before it is replaced.
         def evict(name):
@@ -214,4 +261,4 @@ def main(image):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

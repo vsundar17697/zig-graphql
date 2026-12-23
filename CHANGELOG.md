@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not released)
+## 0.1.0 (not released; `0.1.0-rc1` is a test of releasing it)
 
 First version, under the [Apache License 2.0](LICENSE). What it serves and lacks:
 [docs/standard.md](docs/standard.md).
