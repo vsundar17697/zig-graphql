@@ -114,11 +114,28 @@ The most each answers a second, asked by 32 connections at once:
 - "Everything, most liked" counts the likes of every post. Neither can serve that
   often: such a page needs a kept count.
 
+## Held in CI
+
+- **Every pull request** that touches the server is built beside what it would
+  change, and the two answer the application's operations above in turn on one
+  machine ([`performance.yml`](../../.github/workflows/performance.yml),
+  [`compare.py`](../../test/perf/compare.py)). It fails on 20% more latency, CPU of
+  the engine or of PostgreSQL, or memory at rest, on 20% fewer requests a second, or on one more
+  statement in two requests. What looks slower is measured again first.
+- **A change that has to cost more** gets the label `accept-slower`. The figures
+  stay on the run's page.
+- **Every release** is compared so with the one before, and is not published if slower.
+- **Every Monday** main runs beside Hasura v2 (`benchmark.yml`), and fails if p95
+  is more than 10% behind on anything.
+
+On your own machine, with a built checkout of each:
+`python3 test/perf/compare.py BASE HEAD`.
+
 ## Run it again
 
 | What | In GitHub Actions now | On your own machine later |
 |---|---|---|
-| This table | label `benchmark` on a pull request (`benchmark.yml`) | start **Benchmark** by hand with your runner's label |
+| These tables | Mondays, or label `benchmark` on a pull request (`benchmark.yml`) | start **Benchmark** by hand with your runner's label |
 | Rehearsal and soak | label `soak`: 5 hours, the most a hosted runner allows (`soak.yml`) | start **Soak** by hand with your runner's label, `hours` 24 |
 
 A workflow can be started by hand once it is on `main`. Your machine needs Docker,

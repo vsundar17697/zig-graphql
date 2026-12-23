@@ -190,6 +190,19 @@ def main():
                         assert response(split)[0] == 200
                         took.append((time.perf_counter() - began) * 1000)
                     assert sorted(took)[12] < 8, took
+                # An answer larger than one write is not held until the client
+                # acknowledges its first part, which it may put off for 40 ms.
+                every = "types { name description fields { name type { name kind ofType { name kind } } } }"
+                large = request({"query": "{ a: __schema { %s } b: __schema { %s } }" % (every, every)})
+                with connect(address) as client:
+                    took = []
+                    for _ in range(25):
+                        began = time.perf_counter()
+                        client.sendall(large)
+                        status, _, body = response(client)
+                        took.append((time.perf_counter() - began) * 1000)
+                        assert status == 200 and len(body) > 17000, (status, len(body))
+                    assert sorted(took)[12] < 30, took
                 # One byte at a time is still one request, and one that closes
                 # its side halfway costs no more than any other.
                 with connect(address) as dribble, connect(address) as gone:

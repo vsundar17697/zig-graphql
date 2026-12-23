@@ -65,6 +65,10 @@ jobs:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/macos.yml
 
+  performance:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/performance.yml
+
   image:
     name: image (${{ matrix.arch }})
     strategy:
@@ -96,7 +100,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [archive, macos, image]
+    needs: [archive, macos, performance, image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

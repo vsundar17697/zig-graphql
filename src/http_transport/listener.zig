@@ -32,8 +32,11 @@ pub fn listen(requested: std.Io.net.IpAddress) error{ AddressInUse, ListenFailed
     if (socket < 0) return error.ListenFailed;
     errdefer _ = std.c.close(socket);
     const on: c_int = 1;
+    // Accepted connections inherit NODELAY. Without it the rest of an answer
+    // written in parts waits up to 40 ms for the client to acknowledge the first.
     if (std.c.fcntl(socket, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC)) < 0 or
-        std.c.setsockopt(socket, std.c.SOL.SOCKET, std.c.SO.REUSEADDR, &on, @sizeOf(c_int)) != 0)
+        std.c.setsockopt(socket, std.c.SOL.SOCKET, std.c.SO.REUSEADDR, &on, @sizeOf(c_int)) != 0 or
+        std.c.setsockopt(socket, std.c.IPPROTO.TCP, std.c.TCP.NODELAY, &on, @sizeOf(c_int)) != 0)
         return error.ListenFailed;
     if (std.c.bind(socket, &storage.any, length) != 0)
         return if (std.c.errno(-1) == .ADDRINUSE) error.AddressInUse else error.ListenFailed;

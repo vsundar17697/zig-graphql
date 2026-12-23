@@ -1,0 +1,69 @@
+# Fails a change that makes the server slower. It and what it builds on answer the
+# operations of examples/photos in turn on one machine (test/perf/compare.py), so
+# the machine does not matter. Before a release: that version against the last.
+#
+# A change that has to cost more gets the label `accept-slower`: still measured,
+# with the figures on the run's page, and passed.
+name: Performance
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - src/**
+      - build.zig
+      - build.zig.zon
+      - .zig-version
+      - test/perf/**
+      - examples/photos/**
+      - .github/workflows/performance.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: no slower than before
+    if: github.event.action != 'labeled' || github.event.label.name == 'accept-slower'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: performance-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # A pull request is checked out merged: its first parent is what it would change.
+      - name: Find what to compare with
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then base=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true); else base=HEAD^1; fi
+          if [ -z "$base" ]; then echo "The first release: nothing to compare it with." | tee -a "$GITHUB_STEP_SUMMARY"; exit; fi
+          git worktree add --detach "$RUNNER_TEMP/base" "$base"
+          echo "BASE=$RUNNER_TEMP/base" >> "$GITHUB_ENV"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        if: env.BASE
+        with:
+          version: 0.17.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.BASE
+        with:
+          node-version: "22"
+      - name: Build both
+        if: env.BASE
+        run: |
+          sudo apt-get update && sudo apt-get install -y libpq-dev
+          zig build -Doptimize=safe
+          (cd "$BASE" && zig build -Doptimize=safe)
+          npm ci --no-audit --no-fund --prefix examples/photos/web
+      - name: Compare
+        if: env.BASE
+        env:
+          ACCEPTED: ${{ contains(github.event.pull_request.labels.*.name, 'accept-slower') }}
+        run: |
+          status=0
+          python3 test/perf/compare.py "$BASE" . --report report.md || status=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" = 3 ] && [ "$ACCEPTED" = true ]; then echo "Slower, and accepted by label." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          exit "$status"

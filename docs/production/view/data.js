@@ -1553,6 +1553,22 @@ const project = {
  "journal": [
   {
    "date": "2026-12-23",
+   "kind": "Evidence",
+   "finding": "CI now fails a change that makes the server slower. It and its base answer the photos operations in turn on one machine, and a slowdown must show twice. A build against itself passes; the build before today's work, offered as the change, fails",
+   "lesson": "Compare two builds on one machine: no figure holds across shared runners",
+   "link": "../../test/perf/compare.py",
+   "id": "G0.08"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Finding",
+   "finding": "Its first run showed 48 ms for a page that takes 5 ms of work. Answers over 16 KB went out in two writes, and the second waited for the client to acknowledge the first. Earlier runs, with a pause between requests on each connection, had hidden it. Now 3.4 ms",
+   "lesson": "Measure one client that asks again at once as well as many that pause",
+   "link": "../../test/http/connections_e2e.py",
+   "id": "G0.08"
+  },
+  {
+   "date": "2026-12-23",
    "kind": "Finding",
    "finding": "Writes cost PostgreSQL more than under v2. A refused one threw its healthy connection away; nested children went in one by one, each read back whole, images too; a permission check planned computed fields it did not read. Sharing four photos went from 13.5 to 6.4 ms, v2 10.3",
    "lesson": "Read what the database is sent, statement by statement, before guessing",
