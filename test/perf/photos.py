@@ -112,14 +112,14 @@ def hammer(port, headers, documents, load, connections, seconds, offset, answers
     answers.put((sum(counts), len(failures)))
 
 
-def fastest(port, headers, documents, load, offset):
+def fastest(port, headers, documents, load, offset, seconds=8):
     """As many as it answers, for 32 connections that ask again at once."""
     answers = multiprocessing.Queue()
-    askers = [multiprocessing.Process(target=hammer, args=(port, headers, documents, load, 8, 8, offset + n, answers)) for n in range(4)]
+    askers = [multiprocessing.Process(target=hammer, args=(port, headers, documents, load, 8, seconds, offset + n, answers)) for n in range(4)]
     [p.start() for p in askers]
     found = [answers.get() for _ in askers]
     [p.join() for p in askers]
-    return round(sum(count for count, _ in found) / 8), sum(failed for _, failed in found)
+    return round(sum(count for count, _ in found) / seconds), sum(failed for _, failed in found)
 
 
 def watch(port, headers, documents, usage):

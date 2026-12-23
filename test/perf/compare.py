@@ -1,0 +1,176 @@
+"""Is this build slower than another? The gate of performance.yml.
+
+    python3 test/perf/compare.py BASE HEAD [--report report.md]
+
+BASE and HEAD are checkouts, each built with `zig build -Doptimize=ReleaseSafe`;
+this one needs `npm ci` in examples/photos/web. Both servers answer the operations
+of examples/photos on one PostgreSQL, a database each, taking turns. What looks
+slower is measured again, and fails only if it is slower again (exit code 3).
+
+Machines differ and hosted ones are shared, so nothing is held to a fixed figure.
+"""
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import statistics
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "test/perf"))
+import baseline  # noqa: E402
+import bind as binding  # noqa: E402
+import photos  # noqa: E402
+from replay import POSTGRES, docker, free_port, http_ok, port, wait  # noqa: E402
+
+ROUNDS = 5
+REST = 20  # seconds after which the server has given back what it can
+SECONDS = 1.5  # of each operation, in each round
+FASTEST = ("Own profile, by key", "Feed page")
+# measure: (how much worse fails, as a share; and at least by; more is worse)
+LIMITS = {
+    "statements": (0.0, 0.5, True),
+    "p50 ms": (0.20, 0.2, True),
+    "engine CPU ms": (0.20, 0.05, True),
+    "database CPU ms": (0.20, 0.1, True),
+    "requests/s": (0.20, 50, False),
+    "peak memory MB": (0.35, 15, True),
+    "memory at rest MB": (0.20, 5, True),
+}
+
+
+def worse(measure, pairs):
+    """Slower in the middle round by more than the limit, and in all rounds but one."""
+    share, least, more = LIMITS[measure]
+    sign = 1 if more else -1
+    by = [sign * (head - base) for base, head in pairs]
+    over = [d > max(least, share * base) for d, (base, _) in zip(by, pairs)]
+    return sum(over) * 2 > len(pairs) and sum(d > 0 for d in by) >= len(pairs) - 1
+
+
+class Side:
+    """One checkout's server, with a database of its own."""
+
+    def __init__(self, scope, name, tree, database, key, psql):
+        self.name, self.psql, self.database = name, psql, database
+        psql("pggql", f"CREATE DATABASE {name}")
+        psql(name, (photos.photos_test.PHOTOS / "migrations/0001_photos.sql").read_text() + photos.SEED)
+        psql(name, "CREATE EXTENSION pg_stat_statements")
+        binding.ROOT = tree  # set up by its own command
+        binding.bind(name, "127.0.0.1", port(database, 5432), "pggql", key)
+        self.port = free_port()
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
+        self.process = subprocess.Popen([str(tree / "zig-out/bin/pg-gql-server")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(
+            clean, PG_GQL_DB_PORT=port(database, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME=name, PG_GQL_ADMIN_SECRET=key,
+            PG_GQL_METADATA_FILE=str(tree / "examples/photos/project/metadata.json"), PG_GQL_POOL_SIZE="16",
+            PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=self.port))
+        scope.callback(self.process.wait, timeout=10)
+        scope.callback(self.process.terminate)
+        wait(lambda: self.process.poll() is None and http_ok(f"http://127.0.0.1:{self.port}/readyz"), f"{name} startup")
+        self.headers = {"Content-Type": "application/json", "x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": "p1"}
+        self.client = photos.Person(self.port, self.headers)
+
+    def statements(self):
+        return int(self.psql(self.name, "SELECT coalesce(sum(calls), 0) FROM pg_stat_statements s JOIN pg_database d ON d.oid = dbid "
+                             "WHERE datname = current_database() AND query NOT LIKE '%pg_stat_statements%'"))
+
+    def ask(self, title, count, seed):
+        """`count` requests, one after another: what each took and cost."""
+        photos.Person.load = title
+        statements, engine, database = self.statements(), baseline.process_usage(self.process.pid)[0], baseline.container_cpu(self.database)
+        took = []
+        for n in range(count):
+            began = time.perf_counter()
+            self.client.request(seed * 10**6 + n)
+            took.append((time.perf_counter() - began) * 1000)
+        engine = baseline.process_usage(self.process.pid)[0] - engine
+        database = baseline.container_cpu(self.database) - database
+        found = {"p50 ms": statistics.median(took), "database CPU ms": database * 1000 / count,
+                 "statements": round((self.statements() - statements) / count, 2)}
+        if count >= 50:  # the system counts it in steps of 10 ms
+            found["engine CPU ms"] = engine * 1000 / count
+        return found
+
+    def peak(self):
+        status = Path(f"/proc/{self.process.pid}/status").read_text()
+        return round(int(status.partition("VmHWM:")[2].split()[0]) / 1024, 1)
+
+
+def measure(sides, documents, chosen, offset):
+    """{(operation, measure): [(base, head) for each round]}"""
+    found = {}
+    counts = {}
+    for title in chosen:
+        photos.Person.load = title
+        for side in sides:  # warm up, and see how many fit
+            side.ask(title, 5, 999)
+            counts[title] = max(5, min(1000, int(SECONDS * 1000 / side.ask(title, 5, 998)["p50 ms"])), counts.get(title, 0))
+    for turn in range(ROUNDS):
+        order = sides if turn % 2 == 0 else sides[::-1]
+        for title in chosen:
+            results = {side.name: side.ask(title, counts[title], offset + turn) for side in order}
+            if title in FASTEST:
+                for side in order:
+                    rate, failed = photos.fastest(side.port, side.headers, documents, title, offset + turn, 3)
+                    assert not failed, (title, side.name, failed)
+                    results[side.name]["requests/s"] = rate
+            for name in results["head"]:
+                found.setdefault((title, name), []).append((results["base"][name], results["head"][name]))
+        for side in order:
+            assert side.process.poll() is None, side.name
+    found["All of it", "peak memory MB"] = [tuple(side.peak() for side in sides)]
+    time.sleep(REST)
+    found["All of it", "memory at rest MB"] = [tuple(baseline.process_usage(side.process.pid)[1] for side in sides)]
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("base", type=lambda p: Path(p).resolve())
+    parser.add_argument("head", type=lambda p: Path(p).resolve())
+    parser.add_argument("--report", type=Path)
+    given = parser.parse_args()
+    documents = json.loads(subprocess.run(["node", "--experimental-strip-types", "--input-type=module", "-e", photos.photos_test.DOCUMENTS],
+                                          cwd=photos.photos_test.PHOTOS / "web", check=True, capture_output=True, text=True).stdout)
+    photos.Person.documents = documents
+    key = secrets.token_hex(32)
+    with contextlib.ExitStack() as scope:
+        database = docker("run", "-d", "-p", f"127.0.0.1:{free_port()}:5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + key,
+                          "--shm-size=256m", POSTGRES, "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB",
+                          "-c", "autovacuum=off", "-c", "checkpoint_timeout=1h", "-c", "max_wal_size=8GB")
+        scope.callback(docker, "rm", "-f", "-v", database)
+        wait(lambda: subprocess.run(["docker", "exec", database, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]).returncode == 0, "database startup")
+
+        def psql(name, sql):
+            return subprocess.run(["docker", "exec", "-i", database, "psql", "-qtA", "-v", "ON_ERROR_STOP=1", "-U", "pggql", "-d", name],
+                                  input=sql, text=True, check=True, stdout=subprocess.PIPE, timeout=300).stdout.strip()
+        sides = [Side(scope, name, tree, database, key, psql) for name, tree in (("base", given.base), ("head", given.head))]
+        found = measure(sides, documents, list(photos.LOADS), 1)
+        suspects = {at for at, pairs in found.items() if worse(at[1], pairs)}
+        failed = set()
+        if suspects:
+            print("again:", sorted(suspects), flush=True)
+            again = measure(sides, documents, [t for t in photos.LOADS if any(t == title for title, _ in suspects)] or list(photos.LOADS), 101)
+            failed = {at for at in suspects if worse(at[1], again[at])}
+
+    middle = lambda pairs, side: statistics.median(pair[side] for pair in pairs)
+    lines = ["| Operation | Measure | Base | This | Change | |", "|---|---|---:|---:|---:|---|"]
+    for at, pairs in found.items():
+        base, head = middle(pairs, 0), middle(pairs, 1)
+        verdict = "**slower**" if at in failed else "not confirmed" if at in suspects else ""
+        change = f"{(head / base - 1) * 100:+.0f}%" if base else "–"
+        lines.append(f"| {at[0]} | {at[1]} | {base:.2f} | {head:.2f} | {change} | {verdict} |")
+    summary = f"Slower than its base in {len(failed)}." if failed else "Not slower than its base."
+    text = f"{summary} The middle of {ROUNDS} rounds, taking turns on one machine.\n\n" + "\n".join(lines) + "\n"
+    print(text)
+    if given.report:
+        given.report.write_text(text)
+    sys.exit(3 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

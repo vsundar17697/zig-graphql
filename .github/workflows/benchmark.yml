@@ -1,10 +1,13 @@
-# pg-gql, Hasura v2 and plain SQL side by side: by hand, or by putting the label
-# `benchmark` on a pull request. The table is on the run's page. A hosted runner
+# pg-gql, Hasura v2 and plain SQL side by side: every Monday on main, by hand, or by
+# putting the label `benchmark` on a pull request. Fails if p95 is over the target,
+# within 10% of v2. Whether a change is slower than main is performance.yml's. The table is on the run's page. A hosted runner
 # is shared, so compare the engines within a run, not one run with another. For
 # figures to publish, start it by hand with the label of a machine of your own.
 name: Benchmark
 
 on:
+  schedule:
+    - cron: "17 4 * * 1"
   workflow_dispatch:
     inputs:
       runner:
@@ -21,7 +24,7 @@ permissions:
 
 jobs:
   benchmark:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark'
+    if: github.event_name != 'pull_request' || github.event.label.name == 'benchmark'
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
@@ -35,13 +38,29 @@ jobs:
           sudo systemctl stop postgresql
       - run: zig build -Doptimize=safe -Dcpu=baseline
       - name: Measure
+        shell: bash # so that a failure before `tee` counts
         env:
           BASELINE_SECONDS: ${{ inputs.seconds || '60' }}
         run: |
           python3 test/perf/baseline.py baseline.json
-          python3 test/perf/table.py baseline.json | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 test/perf/table.py baseline.json --check | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: always()
+        with:
+          node-version: "22"
+      - name: Measure a whole application
+        if: always()
+        shell: bash # so that a failure before `tee` counts
+        env:
+          BASELINE_SECONDS: ${{ inputs.seconds || '60' }}
+        run: |
+          npm ci --no-audit --no-fund --prefix examples/photos/web
+          python3 test/perf/photos.py photos.json
+          python3 test/perf/table.py photos.json --check | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: baseline
-          path: baseline.json
+          path: |
+            baseline.json
+            photos.json
