@@ -7,7 +7,6 @@ const http_client = @import("http_client");
 const http_transport = @import("http_transport");
 const json_numbers = @import("json_numbers");
 const jwt = @import("jwt");
-const ttl_cache = @import("ttl_cache");
 
 const Dispatcher = http_transport.Dispatcher;
 const signer: jwt.Config = .{ .key = "a-shared-key-of-at-least-32-bytes", .issuer = "consumer", .audience = "modules" };
@@ -20,8 +19,6 @@ const Service = struct {
     gpa: std.mem.Allocator,
     queue: Dispatcher.Queue,
     dispatcher: Dispatcher = undefined,
-    answers: ttl_cache.Cache,
-    executed: std.atomic.Value(u32) = .init(0),
     active: std.atomic.Value(u64) = .init(0),
     timeouts: std.atomic.Value(u64) = .init(0),
     stopping: std.atomic.Value(bool) = .init(false),
@@ -65,26 +62,18 @@ const Service = struct {
         };
 
         const text = try (try request.readerExpectContinue(&.{})).allocRemaining(a, .limited(4096));
-        var hash: ttl_cache.Key = undefined;
-        std.crypto.hash.sha2.Sha256.hash(text, &hash, .{});
-        const now_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
-        const answer = try self.answers.get(self.io, a, hash, now_ms) orelse blk: {
-            const document = try graphql.parse(a, text);
-            const operation = graphql_types.prepare(a, &document, null, null, &self.types) catch {
-                try request.respond("{}", .{ .status = .bad_request });
-                return true;
-            };
-            const field = operation.root_fields[0];
-            var out: std.Io.Writer.Allocating = .init(a);
-            if (std.mem.eql(u8, field.name, "whoami"))
-                try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), try jwt.stringField(claims, "sub") })
-            else
-                try std.json.Stringify.value(try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{}, &out.writer);
-            _ = self.executed.fetchAdd(1, .monotonic);
-            self.answers.put(self.io, hash, out.written(), now_ms + 60_000);
-            break :blk out.written();
+        const document = try graphql.parse(a, text);
+        const operation = graphql_types.prepare(a, &document, null, null, &self.types) catch {
+            try request.respond("{}", .{ .status = .bad_request });
+            return true;
         };
-        try request.respond(answer, .{});
+        const field = operation.root_fields[0];
+        var out: std.Io.Writer.Allocating = .init(a);
+        if (std.mem.eql(u8, field.name, "whoami"))
+            try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), try jwt.stringField(claims, "sub") })
+        else
+            try std.json.Stringify.value(try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{}, &out.writer);
+        try request.respond(out.written(), .{});
         return true;
     }
 };
@@ -107,8 +96,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
     var held: [4]Dispatcher.Conn = undefined;
-    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl), .io = io, .gpa = init.gpa, .queue = .init(&held), .answers = .{ .gpa = init.gpa } };
-    defer service.answers.deinit();
+    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl), .io = io, .gpa = init.gpa, .queue = .init(&held) };
     service.dispatcher = try .init(init.gpa, &service.queue, held.len, 5000, 5000, .{
         .active = &service.active,
         .read_timeouts = &service.timeouts,
@@ -133,8 +121,6 @@ pub fn main(init: std.process.Init) !void {
     const whoami = "{ me: whoami(as: PLAIN) }";
     for ([_]struct { authorization: []const u8 = "", query: []const u8 = whoami, status: std.http.Status = .ok, body: []const u8 = "{}" }{
         .{ .authorization = good, .body = "{\"me\":\"alice\"}" },
-        // From the cache.
-        .{ .authorization = good, .body = "{\"me\":\"alice\"}" },
         .{ .authorization = good, .query = "{ __type(name: \"Style\") { kind } }", .body = "{\"__type\":{\"kind\":\"ENUM\"}}" },
         .{ .authorization = good, .query = "{ whoami(as: LOUD) }", .status = .bad_request },
         .{ .authorization = "Bearer nobody", .status = .unauthorized },
@@ -151,7 +137,6 @@ pub fn main(init: std.process.Init) !void {
             return error.WrongAnswer;
         }
     }
-    if (service.executed.load(.monotonic) != 2) return error.WrongAnswer;
     if (json_numbers.fitsDouble("0.12345678901234567890")) return error.WrongAnswer;
     std.debug.print("modules: ok\n", .{});
 }

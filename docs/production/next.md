@@ -16,7 +16,7 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 | 7 | **Mac checks that run** | GitHub often has no machine for them, so a pull request ends without its answer | They run nightly and before a release, or have a runner | Open |
 | 8 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped | Owner decides |
 | 9 | **Connectors** (G7) | Only PostgreSQL is certified | [Phases](phases.md) | After 8 |
-| 10 | **Smaller parts** | The [modules](../modules.md) can be taken alone. Still whole: `engine` (8,300 lines: roles, endpoints, actions and remote schemas read one another) and the routes of `pg_gql_server` | Remote schemas and roles each work without the other | Events, tenants, GraphQL types and tracing done |
+| 10 | **Smaller parts** | The [modules](../modules.md) can be taken alone. Still whole: `engine` (8,300 lines: roles, endpoints, actions and remote schemas read one another) and the routes of `pg_gql_server` | Remote schemas and roles each work without the other | Events, tenants and GraphQL types done. The rest only if [a split earns its place](../modules.md#when-to-split) |
 
 Subscriptions, analytics and scheduling stay out of scope ([standard](../standard.md)).
 

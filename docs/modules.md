@@ -24,9 +24,7 @@ package of its own.
 | `jwt` | Verifies a token's signature, issuer, audience and times, by a shared key or a JWK set that refreshes | `http_client` |
 | `http_client` | One HTTP call, bounded in time and size | |
 | `http_transport` | What `std.http.Server` lacks: idle clients that hold no thread, deadlines on reads and writes, strict request heads | libc |
-| `ttl_cache` | Values kept until they expire, bounded in bytes | |
-| `trace` | The current request's trace id, and where its time went | libc |
-| `pg_wire` | PostgreSQL through libpq: connections, parameters, a pool, cancel | `trace`, libpq |
+| `pg_wire` | PostgreSQL through libpq: connections, parameters, a pool, cancel | libpq |
 
 ## The engine's
 
@@ -41,8 +39,6 @@ package of its own.
 | `request_template` | Request bodies, URLs and headers with `{{$path}}` in them | `schema` |
 | `events` | Triggers that record changes with the change, and their delivery | `schema`, `pg_wire`, `request_template` |
 | `tenancy` | Who belongs to which tenant, isolation of a database, migrations | `schema`, `pg_wire` |
-| `action_store` | Calls that finish later, kept in PostgreSQL | `pg_wire` |
-| `rate_store` | Rate limits several servers share | `pg_wire` |
 | `executor` | Runs queries and mutations | `sql_gen`, `pg_wire`, `ndc_ir`, `schema` |
 | `engine` | A project compiled: roles, commands, endpoints, actions, remote schemas | all of these but `query_builder` |
 | `importer` | Hasura v2 metadata as a project | `engine` and what it reads |
@@ -57,8 +53,23 @@ package of its own.
 - A module is given its allocator, `std.Io` and settings. It reads no environment
   variable and picks no allocator. The server, the CLI and the C ABI do that.
 - Log lines carry the module's name as their scope, so `std_options` can filter them.
-- One state is not passed in: `trace` holds the current request's id for its
+- One state is not passed in: `pg_wire.trace` holds the current request's id for its
   thread, so that no call has to carry it. Leave it unset and it does nothing.
-- `events`, `tenancy`, `action_store` and `rate_store` use tables that
-  `pg-gql setup` and `pg-gql event-triggers` write.
+- `events` and `tenancy` use tables that `pg-gql setup` and `pg-gql event-triggers`
+  write.
 - Names may change before 0.1.0.
+
+## When to split
+
+A folder with files is the default. A part becomes a module only when one of these
+is true today, not some day:
+
+- A program without the rest of the engine would want it: `jwt`, `graphql_types`.
+- Two modules need it, and neither should import the other: `json_numbers`.
+- It keeps a dependency out of the rest: `pg_wire` and libpq.
+
+Otherwise it stays a file. One user and a hundred lines is a file. So is a part
+that means nothing without the engine's own tables. The same goes inside a module:
+no interface with one implementation, no wrapper that only passes a call on, no
+setting nobody has asked to change. When a split stops earning its place, fold it
+back.

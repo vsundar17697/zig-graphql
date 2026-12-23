@@ -23,8 +23,8 @@ pub const planCommand = commands.plan;
 pub const planCall = commands.planCall;
 pub const run = commands.run;
 pub const controls = @import("controls.zig");
-pub const rate_store = @import("rate_store");
-pub const cache = @import("ttl_cache");
+pub const rate_store = @import("rate_store.zig");
+pub const cache = @import("cache.zig");
 pub const Role = roles.Role;
 pub const Registry = roles.Registry;
 pub const compileRoles = roles.compile;
@@ -60,7 +60,7 @@ pub const Project = struct {
 pub const actions = @import("actions.zig");
 pub const action_relations = @import("action_relations.zig");
 pub const transform = @import("request_template");
-pub const action_store = @import("action_store");
+pub const action_store = @import("action_store.zig");
 pub const endpoints = @import("endpoints.zig");
 pub const openapi = @import("openapi.zig");
 
@@ -634,6 +634,9 @@ test {
 
 test {
     _ = @import("drift_test.zig");
+    _ = cache;
+    _ = action_store;
+    _ = rate_store;
     _ = @import("bundle_test.zig");
     _ = @import("tenancy_test.zig");
     _ = @import("endpoints_test.zig");

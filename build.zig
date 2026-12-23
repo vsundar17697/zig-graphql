@@ -28,12 +28,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    const ttl_cache = b.addModule("ttl_cache", .{
-        .root_source_file = b.path("src/ttl_cache/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-
     const graphql = b.addModule("graphql", .{
         .root_source_file = b.path("src/graphql/root.zig"),
         .target = target,
@@ -50,13 +44,6 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "graphql", .module = graphql },
         },
-    });
-
-    const trace = b.addModule("trace", .{
-        .root_source_file = b.path("src/trace/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
     });
 
     const http_client = b.addModule("http_client", .{
@@ -116,9 +103,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{
-            .{ .name = "trace", .module = trace },
-        },
     });
     const bindings = b.addTranslateC(.{
         .root_source_file = b.path("src/pg_wire/libpq.h"),
@@ -198,24 +182,6 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    const action_store = b.addModule("action_store", .{
-        .root_source_file = b.path("src/action_store/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "pg_wire", .module = pg_wire },
-        },
-    });
-
-    const rate_store = b.addModule("rate_store", .{
-        .root_source_file = b.path("src/rate_store/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "pg_wire", .module = pg_wire },
-        },
-    });
-
     const tenancy = b.addModule("tenancy", .{
         .root_source_file = b.path("src/tenancy/root.zig"),
         .target = target,
@@ -233,10 +199,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "request_template", .module = request_template },
             .{ .name = "events", .module = events },
-            .{ .name = "action_store", .module = action_store },
-            .{ .name = "rate_store", .module = rate_store },
             .{ .name = "tenancy", .module = tenancy },
-            .{ .name = "ttl_cache", .module = ttl_cache },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "sql_gen", .module = sql_gen },
