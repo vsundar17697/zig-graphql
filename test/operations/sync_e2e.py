@@ -123,6 +123,8 @@ def main():
         assert revision(late) == applied["revision"] and json.loads(old.read_text()) == declared
 
         # One that cannot serve it keeps the old one and leaves service.
+        # The old one is whichever it had: let it have the last.
+        replay.wait(lambda: revision(two) == applied["revision"], "the last one it can serve")
         status, applied = publish(one, dict(declared, pages=["todo"]))
         assert status == 200, applied
         replay.wait(lambda: call(two["management"], "/readyz")[0] == 503, "not ready")
