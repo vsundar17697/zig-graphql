@@ -1,6 +1,6 @@
 # A tag `v<version>` builds, tests and publishes that version: archives with
 # checksums on a draft GitHub release, and an image on ghcr.io. Pull requests
-# that touch packaging run all of it but the publishing.
+# that touch packaging run all of it but the publishing and the parts on macOS.
 #   git tag v0.1.0 && git push origin v0.1.0
 name: Release
 
@@ -34,11 +34,11 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest Ubuntu here, so that the archive runs on later systems.
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-22.04", "ubuntu-22.04-arm", "macos-latest"]' || '["ubuntu-22.04", "ubuntu-22.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -55,11 +55,15 @@ jobs:
           unpacked/*/bin/pg-gql-server --version
           unpacked/*/bin/pg-gql version
           cat unpacked/*/release.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.os }}
           path: dist/*.tar.gz
           if-no-files-found: error
+
+  macos:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/macos.yml
 
   image:
     name: image (${{ matrix.arch }})
@@ -75,7 +79,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build --pull -t pg-gql .
       # The test sets the database up with the image's own command.
       - run: python3 test/operations/container_e2e.py pg-gql
@@ -92,7 +96,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [archive, image]
+    needs: [archive, macos, image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -101,8 +105,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: archive-*
           merge-multiple: true
@@ -110,7 +114,7 @@ jobs:
       - run: cd dist && sha256sum *.tar.gz >SHA256SUMS && cat SHA256SUMS
       # Says that this workflow built these bytes from this commit:
       #   gh attestation verify <archive> --repo <owner>/<repository>
-      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
       - name: One image for both architectures
