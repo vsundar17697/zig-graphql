@@ -31,6 +31,12 @@ could exhaust memory or a worker, and text cut short at a zero byte
 serves them, light, dark, 360 pixels wide and by keyboard. Pictures of each
 page are kept with the run.
 
+**Where 3 stands.** A quiet subscription costs PostgreSQL 1.0% of a core for 200
+subscribers against v2's 1.3% ([figures](performance.md)). The soak now holds 260
+subscriptions and compares what each was sent with the database every minute,
+restarts the database twice and changes the metadata nine times. A run of six
+minutes passes; the hour is still to come.
+
 **The owner's, any day before 5:** protect `main`, and turn on private
 vulnerability reporting. Both are repository settings.
 

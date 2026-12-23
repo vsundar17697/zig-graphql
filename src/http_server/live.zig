@@ -2,7 +2,8 @@
 //! subscriptions held on it. A connection waits with the others in the
 //! dispatcher and takes a worker only to read what it sent. A subscription is
 //! its query read again at an interval, and sent when the answer changes;
-//! subscriptions that read the same for the same permissions are read once. A
+//! subscriptions that read the same for the same permissions are read once, and
+//! those that differ only in their parameters are asked about together. A
 //! stream is read from its cursor on, and each batch sent once. See
 //! docs/decisions/0034 and 0036.
 
@@ -25,6 +26,15 @@ const max_subscriptions = 100;
 const readers = 2;
 /// Every subscription that failed is read again, but ever less often.
 const max_pause_ms = 30_000;
+/// Reads asked about in one statement.
+const max_together = 100;
+/// How long all of those may have taken by themselves.
+const max_together_us = std.time.us_per_s;
+const max_answer_ms = 5_000;
+/// Watches looked at to find them.
+const max_looked_at = 1000;
+/// How long a statement that failed or was slower than its reads is not used.
+const alone_ms = 30_000;
 /// How long a client may take to say who it is.
 const init_ms = 10_000;
 const ping_ms = 25_000;
@@ -158,7 +168,39 @@ const Watch = struct {
     head: []const u8,
     peer: std.Io.net.IpAddress,
     asked: Asked,
+    /// Of the last answer.
+    seen: u64,
+    /// That answer was no news, and every subscriber has it: until something
+    /// changes there is nothing to read, only to ask whether it has.
+    settled: bool = false,
+    /// How that is asked.
+    probe: ?Probe = null,
+    took_us: i64 = 0,
     subscribers: std.ArrayListUnmanaged(Subscriber) = .empty,
+
+    fn askable(self: *const Watch, now: i64) bool {
+        const probe = self.probe orelse return false;
+        return self.settled and now >= probe.statement.alone_until_ms;
+    }
+};
+
+const Probe = struct {
+    arena: std.heap.ArenaAllocator,
+    statement: *Statement,
+    /// Its SQL is the statement's.
+    read: pg_gql.executor.probe.Probe,
+    standby: ?*@import("replica.zig").Replica,
+    revision: engine.bundle.Digest,
+};
+
+/// SQL that watches have in common. Guarded by `Live.mutex`.
+const Statement = struct {
+    key: Key,
+    watches: usize = 0,
+    /// Of one read. Once there have been two, what asks about many.
+    sql: []const u8,
+    ready: bool = false,
+    alone_until_ms: i64 = 0,
 };
 
 const Subscriber = struct {
@@ -217,6 +259,7 @@ pub const Live = struct {
     interval_ms: u32,
     mutex: std.Io.Mutex = .init,
     watches: std.AutoHashMapUnmanaged(Key, *Watch) = .empty,
+    statements: std.AutoHashMapUnmanaged(Key, *Statement) = .empty,
     /// Those not being read, soonest first.
     due: std.DoublyLinkedList = .{},
     /// Sockets whose client has yet to take something.
@@ -237,9 +280,12 @@ pub const Live = struct {
             thread.* = null;
         };
         std.debug.assert(self.watches.count() == 0);
+        std.debug.assert(self.statements.count() == 0);
         self.watches.deinit(self.server.allocator);
+        self.statements.deinit(self.server.allocator);
         self.behind.deinit(self.server.allocator);
         self.watches = .empty;
+        self.statements = .empty;
         self.behind = .empty;
     }
 
@@ -564,7 +610,7 @@ pub const Live = struct {
         const watch = self.watches.get(key) orelse blk: {
             const made = try gpa.create(Watch);
             errdefer gpa.destroy(made);
-            made.* = .{ .arena = .init(gpa), .key = key, .due_ms = due_ms, .caller = undefined, .head = undefined, .peer = socket.peer, .asked = undefined };
+            made.* = .{ .arena = .init(gpa), .key = key, .due_ms = due_ms, .caller = undefined, .head = undefined, .peer = socket.peer, .asked = undefined, .seen = seen };
             errdefer made.arena.deinit();
             const a = made.arena.allocator();
             made.caller = try socket.caller.?.copy(a);
@@ -577,6 +623,7 @@ pub const Live = struct {
             break :blk made;
         };
         try watch.subscribers.append(gpa, .{ .socket = socket, .id = own, .seen = seen });
+        if (seen != watch.seen) watch.settled = false;
         socket.subscriptions.putAssumeCapacityNoClobber(own, watch);
         _ = self.server.metrics.subscriptions.fetchAdd(1, .monotonic);
     }
@@ -602,10 +649,58 @@ pub const Live = struct {
         const gpa = self.server.allocator;
         // Another may have taken its place.
         if (self.watches.get(watch.key) == watch) _ = self.watches.remove(watch.key);
+        self.dropProbe(watch);
         watch.subscribers.deinit(gpa);
         watch.arena.deinit();
         gpa.destroy(watch);
         _ = self.server.metrics.subscription_queries.fetchSub(1, .monotonic);
+    }
+
+    /// Holds `mutex`.
+    fn dropProbe(self: *Live, watch: *Watch) void {
+        const probe = watch.probe orelse return;
+        watch.probe = null;
+        probe.arena.deinit();
+        const statement = probe.statement;
+        statement.watches -= 1;
+        if (statement.watches != 0) return;
+        _ = self.statements.remove(statement.key);
+        self.server.allocator.free(statement.sql);
+        self.server.allocator.destroy(statement);
+    }
+
+    /// Keeps how to ask whether the answer just read has changed.
+    fn keepProbe(self: *Live, io: std.Io, watch: *Watch, found: graphql_route.Subscribed.Probe, revision: engine.bundle.Digest) !void {
+        const gpa = self.server.allocator;
+        if (watch.probe) |*held| {
+            if (held.standby == found.standby and std.mem.eql(u8, &held.read.answer, &found.read.answer) and std.mem.eql(u8, &held.revision, &revision)) return;
+        }
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const params = try arena.allocator().alloc(?[]const u8, found.read.params.len);
+        for (found.read.params, params) |param, *copy| copy.* = if (param) |text| try arena.allocator().dupe(u8, text) else null;
+        var key: Key = undefined;
+        std.crypto.hash.sha2.Sha256.hash(found.read.sql, &key, .{});
+
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const statement = self.statements.get(key) orelse blk: {
+            try self.statements.ensureUnusedCapacity(gpa, 1);
+            const made = try gpa.create(Statement);
+            errdefer gpa.destroy(made);
+            made.* = .{ .key = key, .sql = try gpa.dupe(u8, found.read.sql) };
+            self.statements.putAssumeCapacityNoClobber(key, made);
+            break :blk made;
+        };
+        statement.watches += 1;
+        self.dropProbe(watch);
+        watch.probe = .{
+            .arena = arena,
+            .statement = statement,
+            .read = .{ .sql = "", .params = params, .answer = found.read.answer },
+            .standby = found.standby,
+            .revision = revision,
+        };
     }
 
     /// Puts a watch where it is due. Nearly always last, so it is looked for
@@ -757,7 +852,8 @@ pub const Live = struct {
         const io = threaded.io();
         while (!self.stopping.load(.acquire)) {
             var wait_ms: i64 = 100;
-            const watch: ?*Watch = blk: {
+            var together: [max_together]*Watch = undefined;
+            const taken: []const *Watch = blk: {
                 self.mutex.lockUncancelable(io);
                 defer self.mutex.unlock(io);
                 const now = nowMs();
@@ -770,24 +866,134 @@ pub const Live = struct {
                     // Its worker is told the connection has ended.
                     if (self.giveUp(socket)) _ = std.c.shutdown(socket.stream.socket.handle, std.c.SHUT.RDWR);
                 }
-                const node = self.due.first orelse break :blk null;
+                const node = self.due.first orelse break :blk &.{};
                 const soonest: *Watch = @fieldParentPtr("node", node);
                 if (soonest.due_ms > now) {
                     wait_ms = @min(wait_ms, soonest.due_ms - now);
-                    break :blk null;
+                    break :blk &.{};
                 }
-                self.due.remove(node);
-                soonest.reading = true;
-                break :blk soonest;
+                break :blk self.gather(soonest, now, &together);
             };
-            if (watch) |found| self.refresh(io, found) else io.sleep(.fromMilliseconds(wait_ms), .awake) catch return;
+            if (taken.len > 1) self.askAbout(io, taken) else if (taken.len == 1) self.refresh(io, taken[0]) else io.sleep(.fromMilliseconds(wait_ms), .awake) catch return;
         }
+    }
+
+    /// Takes a watch that is due and, if it can be asked about with others,
+    /// those due soon. They are due together from then on. Holds `mutex`.
+    fn gather(self: *Live, soonest: *Watch, now: i64, together: *[max_together]*Watch) []const *Watch {
+        together[0] = soonest;
+        var count: usize = 1;
+        if (soonest.askable(now)) {
+            const soon = now + self.interval_ms / 4;
+            var took_us = soonest.took_us;
+            var looked_at: usize = 0;
+            var next = soonest.node.next;
+            while (next) |node| : (next = node.next) {
+                const other: *Watch = @fieldParentPtr("node", node);
+                looked_at += 1;
+                if (count == together.len or looked_at > max_looked_at or other.due_ms > soon or took_us > max_together_us) break;
+                if (!other.askable(now) or other.probe.?.statement != soonest.probe.?.statement or other.probe.?.standby != soonest.probe.?.standby) continue;
+                together[count] = other;
+                count += 1;
+                took_us += other.took_us;
+            }
+        }
+        for (together[0..count]) |watch| {
+            self.due.remove(&watch.node);
+            watch.reading = true;
+        }
+        return together[0..count];
+    }
+
+    /// Asks which of the watches have changed. Those that have are due at once.
+    fn askAbout(self: *Live, io: std.Io, watches: []const *Watch) void {
+        var arena: std.heap.ArenaAllocator = .init(self.server.allocator);
+        defer arena.deinit();
+        var same: [max_together]bool = @splat(false);
+        const began = nowMs();
+        var alone = false;
+        self.compare(io, arena.allocator(), watches, same[0..watches.len]) catch |err| {
+            std.log.warn("subscriptions are read one by one for {d} s: {t}", .{ alone_ms / 1000, err });
+            @memset(&same, false);
+            alone = true;
+        };
+        var took_us: i64 = 0;
+        for (watches) |watch| took_us += watch.took_us;
+
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const now = nowMs();
+        // One plan for all may be a bad one.
+        if (alone or now - began > 100 + @divFloor(took_us, 1000)) watches[0].probe.?.statement.alone_until_ms = now + alone_ms;
+        for (watches, same[0..watches.len]) |watch, is_same| {
+            watch.reading = false;
+            if (watch.subscribers.items.len == 0) {
+                self.discard(watch);
+                continue;
+            }
+            watch.settled = watch.settled and is_same;
+            watch.due_ms = if (is_same) now + self.interval_ms else now;
+            self.schedule(watch);
+        }
+    }
+
+    fn compare(self: *Live, io: std.Io, a: std.mem.Allocator, watches: []const *Watch, same: []bool) !void {
+        const first = &watches[0].probe.?;
+        routes.beginRequest(io, watches[0].head);
+        const generation = self.server.revisions.pin(io);
+        defer self.server.revisions.unpin(io, generation);
+        const probes = try a.alloc(*const pg_gql.executor.probe.Probe, watches.len);
+        for (watches, probes) |watch, *probe| {
+            // All are read again: the revision has only just changed.
+            if (!std.mem.eql(u8, &watch.probe.?.revision, &generation.manifest.bundle)) return;
+            probe.* = &watch.probe.?.read;
+        }
+        if (first.standby) |standby| if (!standby.usable.load(.monotonic)) return;
+        var lease = try (if (first.standby) |standby| &standby.pool else self.server.context.pool).acquire(io);
+        defer lease.release(io);
+        lease.conn.deadline_ms = nowMs() + @min(max_answer_ms, self.server.context.request_timeout_ms);
+        _ = self.server.metrics.subscription_reads.fetchAdd(1, .monotonic);
+        if (first.standby != null) _ = self.server.metrics.replica_reads.fetchAdd(1, .monotonic);
+        const asking = self.prepared(io, a, lease.conn, first.statement) catch |err| {
+            lease.markBrokenUnless(err);
+            return err;
+        };
+        pg_gql.executor.probe.compare(a, lease.conn, asking, probes, same) catch |err| {
+            lease.markBrokenUnless(err);
+            return err;
+        };
+    }
+
+    /// The SQL that asks about many reads of a statement, made the first time.
+    fn prepared(self: *Live, io: std.Io, a: std.mem.Allocator, conn: *pg_gql.pg_wire.Connection, statement: *Statement) ![]const u8 {
+        const gpa = self.server.allocator;
+        const sql = blk: {
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            const held = try a.dupe(u8, statement.sql);
+            if (statement.ready) return held;
+            break :blk held;
+        };
+        const asking = try pg_gql.executor.probe.statement(a, conn, sql);
+        const kept = try gpa.dupe(u8, asking);
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        // The other reader may have been first.
+        if (statement.ready) {
+            gpa.free(kept);
+            return asking;
+        }
+        gpa.free(statement.sql);
+        statement.sql = kept;
+        statement.ready = true;
+        return asking;
     }
 
     /// Reads one watch again, and tells its subscribers what has changed.
     fn refresh(self: *Live, io: std.Io, watch: *Watch) void {
         var arena: std.heap.ArenaAllocator = .init(self.server.allocator);
         defer arena.deinit();
+        const began = pg_gql.pg_wire.trace.nowUs();
         const kept = self.reread(io, arena.allocator(), watch) catch |err| kept: {
             std.log.err("subscription failed: {t}", .{err});
             watch.failures +|= 1;
@@ -796,6 +1002,8 @@ pub const Live = struct {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         watch.reading = false;
+        watch.took_us = @intCast(pg_gql.pg_wire.trace.nowUs() - began);
+        if (watch.failures != 0) watch.settled = false;
         if (!kept or watch.subscribers.items.len == 0) return self.discard(watch);
         watch.due_ms = nowMs() + @min(@as(i64, self.interval_ms) << watch.failures, @max(max_pause_ms, self.interval_ms));
         self.schedule(watch);
@@ -834,6 +1042,8 @@ pub const Live = struct {
         var further = watch.asked;
         if (stream) |found| further.cursor = found.cursor;
         const next_key = try watchKey(a, &ctx, access, watch.head, further);
+        const news = seen != watch.seen or watch.failures != 0 or (if (stream) |found| found.rows != 0 else false);
+        if (!news) if (subscribed.probe) |probe| try self.keepProbe(io, watch, probe, generation.manifest.bundle);
 
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
@@ -862,6 +1072,10 @@ pub const Live = struct {
             self.leave(socket, id);
             try self.join(socket, id, next_key, further, seen, now + self.interval_ms);
         }
+        watch.seen = seen;
+        watch.settled = !news and subscribed.probe != null and for (watch.subscribers.items) |entry| {
+            if (entry.seen != seen) break false;
+        } else true;
         return true;
     }
 

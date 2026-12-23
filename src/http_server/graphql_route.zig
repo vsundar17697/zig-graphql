@@ -149,6 +149,8 @@ const Reply = struct {
     joined: ?*const Joined = null,
     /// Where a `@cached` query's answer is to be kept.
     keep: ?cache.Keep = null,
+    /// Whose answer this is, where it is a subscription's.
+    subscribed: ?*Subscribed = null,
 };
 
 const Joined = struct {
@@ -257,6 +259,14 @@ pub const Subscribed = struct {
     /// Whether the operation was one.
     is: bool = false,
     stream: ?Stream = null,
+    /// How to ask whether its answer has changed, if that can be asked.
+    probe: ?Probe = null,
+
+    pub const Probe = struct {
+        read: pg_gql.executor.probe.Probe,
+        /// Where it was read. Null is the primary.
+        standby: ?*@import("replica.zig").Replica,
+    };
 
     pub const Stream = struct {
         /// What it asks for, whatever its cursor.
@@ -291,7 +301,7 @@ pub fn answerNow(
         .deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access),
         .subscribed = subscribed,
         .again = again != null,
-    }, .{ .request = null, .media = .graphql, .slot = &envelope }, parameters, false);
+    }, .{ .request = null, .media = .graphql, .slot = &envelope, .subscribed = subscribed }, parameters, false);
     return envelope;
 }
 
@@ -877,7 +887,10 @@ fn handleQueryOperation(
     const written = reply.slot == null and reply.joined == null;
     for (queries, data_fields.items) |*query, field| {
         const shaped = if (written) try pg_gql.graphql_schema.shape.plan(a, visible, field) else null;
-        const outcome = executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results) catch |first| blk: {
+        // What a service adds to the rows is not PostgreSQL's to compare.
+        const watched = if (operation == .subscription and reply.joined == null) reply.subscribed else null;
+        var digest: pg_gql.executor.probe.Digest = undefined;
+        const outcome = executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results, if (watched != null) &digest else null) catch |first| blk: {
             var err = first;
             lease.?.markBrokenUnless(err);
             // A standby that went away mid-read: a read can be asked again, of
@@ -890,7 +903,7 @@ fn handleQueryOperation(
                 lease.?.conn.deadline_ms = deadline;
                 lease.?.conn.row_budget = lease.?.conn.max_result_rows;
                 lease.?.conn.byte_budget = lease.?.conn.max_answer_bytes;
-                if (executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results)) |answered| {
+                if (executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results, if (watched != null) &digest else null)) |answered| {
                     break :blk answered;
                 } else |again| {
                     err = again;
@@ -902,6 +915,9 @@ fn handleQueryOperation(
             break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try readMessage(a, ctx, err) };
         };
         try outcomes.append(a, outcome);
+        if (watched) |by| if (outcome == .ok) if (try pg_gql.executor.probe.of(a, query, ctx.schema_model, digest)) |read| {
+            by.probe = .{ .read = read, .standby = if (standby) destination(ctx, session) else null };
+        };
     }
 
     var envelope_value = try pg_gql.graphql_schema.buildQueryEnvelope(a, visible, data_fields.items, outcomes.items);
@@ -1361,9 +1377,11 @@ fn executeDataField(
     query: *const pg_gql.ndc_ir.Query,
     shaped: ?pg_gql.graphql_schema.shape.Plan,
     parsed_results: *std.ArrayListUnmanaged(std.json.Parsed(std.json.Value)),
+    digest: ?*pg_gql.executor.probe.Digest,
 ) !pg_gql.graphql_schema.FieldOutcome {
     var answer = try pg_gql.executor.ask(a, conn, query, ctx.schema_model);
     defer answer.deinit();
+    if (digest) |out| out.* = pg_gql.executor.probe.digest(try answer.text());
     if (shaped) |*planned| if (try pg_gql.graphql_schema.shape.write(a, planned, try answer.text())) |found| {
         if (answer.charge(found.rows)) return .{ .shaped = found.text };
     };

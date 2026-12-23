@@ -1,5 +1,7 @@
 """Release rehearsal (G3.14) on disposable containers: capacity, a burst at twice
-it, slow clients, a database outage, schema drift, restore, then a soak.
+it, slow clients, a database outage, schema drift, restore, then a soak. The soak
+has subscribers whose every answer is checked, restarts the database twice and
+changes the metadata every tenth of its length.
 
     zig build -Doptimize=ReleaseSafe --prefix <release>
     python3 test/soak/rehearsal.py --bin <release>/bin --out <directory> --hours 24
@@ -29,7 +31,9 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
+sys.path.insert(0, str(ROOT / "test/soak"))
 from replay import POSTGRES, bind, docker, free_port, http_ok, port, wait  # noqa: E402
+import followers  # noqa: E402
 
 BIN = ROOT / "zig-out/bin"
 SEED = """
@@ -39,16 +43,17 @@ CREATE TABLE item (id bigserial PRIMARY KEY, shop_id int NOT NULL REFERENCES sho
 CREATE INDEX item_shop ON item (shop_id, id);
 INSERT INTO shop SELECT g, 'shop ' || g FROM generate_series(1, 50) g;
 INSERT INTO item (shop_id, title, n) SELECT 1 + g % 50, 'item ' || g, g % 100 FROM generate_series(1, 20000) g;
-"""
+""" + followers.SEED
 COLUMNS = ["id", "shop_id", "title", "n", "loaded"]
 METADATA = {
-    "version": 1, "tables": ["shop", "item"], "pages": ["item"], "global_ids": [{"table": "item", "type": "item"}],
+    "version": 1, "tables": ["shop", "item", "counter", "ledger"], "pages": ["item"], "global_ids": [{"table": "item", "type": "item"}],
     "endpoints": [{"name": "item", "method": "GET", "path": "/api/v1/items/{id}",
                    "query": "query($id: bigint!) { item_by_pk(id: $id) { id title n } }"}],
     "roles": [{"name": "user", "select": [
         {"collection": "shop", "columns": ["id", "name"], "predicate": {}},
         {"collection": "item", "columns": COLUMNS, "predicate": {}, "insert_columns": ["shop_id", "title", "n", "loaded"],
-         "update_columns": ["n"], "allow_delete": True, "relationships": ["shop"]}]}],
+         "update_columns": ["n"], "allow_delete": True, "relationships": ["shop"]},
+        *followers.GRANTS]}],
 }
 
 
@@ -240,6 +245,7 @@ def main():
     arguments.add_argument("--steady", type=float, default=100, help="requests per second for the soak")
     arguments.add_argument("--window", type=float, default=60)
     arguments.add_argument("--bin", default=str(BIN), help="where the server to rehearse was built")
+    arguments.add_argument("--soak-only", action="store_true", help="leave out the drills before it")
     arguments = arguments.parse_args()
     out = Path(arguments.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -260,7 +266,7 @@ def main():
     password, secret = secrets.token_hex(24), secrets.token_hex(32)
     with contextlib.ExitStack() as scope, tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
-        db = docker("run", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + password, POSTGRES)
+        db = docker("run", "-d", "-p", f"127.0.0.1:{free_port()}:5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + password, POSTGRES)
         scope.callback(docker, "rm", "-f", "-v", db)
         wait(lambda: subprocess.run(["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]).returncode == 0, "PostgreSQL")
         database_port = port(db, 5432)
@@ -299,6 +305,18 @@ def main():
             request = urllib.request.Request(management + path, headers={"x-hasura-admin-secret": secret})
             with urllib.request.urlopen(request, timeout=30) as response:
                 return response.read().decode()
+
+        def activate(turn):
+            """The same answers under another revision."""
+            changed = json.loads(metadata.read_text())
+            for grant in changed["roles"][0]["select"]:
+                if grant["collection"] == "counter":
+                    grant["predicate"] = {"id": {"_gt": -turn}}
+            body = {"metadata": changed, "expected": json.loads(operator("/revision"))["revision"], "allow_breaking": True}
+            request = urllib.request.Request(management + "/revision", json.dumps(body).encode(),
+                                             {"x-hasura-admin-secret": secret, "content-type": "application/json"})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.loads(response.read())
 
         def pool():
             lines = operator("/metrics").splitlines()
@@ -348,85 +366,113 @@ def main():
         expect(not baseline["failures"], f"baseline has failures: {baseline['wrong']}")
         note("baseline", baseline)
 
-        sustainable, rate, limited_by = arguments.steady, arguments.steady * 2, "the ramp's end"
-        while rate <= 100000:
-            sample = measure("capacity", 15, rate)
-            if sample["failures"] or sample["per_second"] < 0.95 * rate or sample["p99_ms"] > 500:
-                limited_by = "failures" if sample["failures"] else "latency or throughput, of server or generator"
-                break
-            sustainable, rate = rate, rate * 1.5
-        note("capacity", {"sustainable_per_second": round(sustainable), "limited_by": limited_by,
-                          "at_limit": {key: sample[key] for key in ("offered", "per_second", "p99_ms", "cpu_percent", "failures")}})
-        idle()
+        def drills():
+            sustainable, rate, limited_by = arguments.steady, arguments.steady * 2, "the ramp's end"
+            while rate <= 100000:
+                sample = measure("capacity", 15, rate)
+                if sample["failures"] or sample["per_second"] < 0.95 * rate or sample["p99_ms"] > 500:
+                    limited_by = "failures" if sample["failures"] else "latency or throughput, of server or generator"
+                    break
+                sustainable, rate = rate, rate * 1.5
+            note("capacity", {"sustainable_per_second": round(sustainable), "limited_by": limited_by,
+                              "at_limit": {key: sample[key] for key in ("offered", "per_second", "p99_ms", "cpu_percent", "failures")}})
+            idle()
 
-        burst = measure("burst", 60, sustainable * 2)
-        took = recovers("after-burst")
-        state = idle()
-        expect(state["reserved"] == 0 and state["waiting"] == 0, f"leases after burst: {state}")
-        note("burst", {"rate": round(sustainable * 2), "served_per_second": burst["per_second"], "p99_ms": burst["p99_ms"],
-                       "statuses": burst["statuses"], "recovery_seconds": took, "pool_after": state})
+            burst = measure("burst", 60, sustainable * 2)
+            took = recovers("after-burst")
+            state = idle()
+            expect(state["reserved"] == 0 and state["waiting"] == 0, f"leases after burst: {state}")
+            note("burst", {"rate": round(sustainable * 2), "served_per_second": burst["per_second"], "p99_ms": burst["p99_ms"],
+                           "statuses": burst["statuses"], "recovery_seconds": took, "pool_after": state})
 
-        # Slow clients: half a request each, then silence.
-        slow = []
-        for _ in range(200):
-            with contextlib.suppress(OSError):
-                connection = socket.create_connection(host, timeout=5)
-                connection.sendall(b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
-                slow.append(connection)
-        during = measure("slow-clients", 45, arguments.steady)
-        for connection in slow:
-            connection.close()
-        note("slow_clients", {"opened": len(slow), "failures": during["failures"], "wrong": during["wrong"], "p99_ms": during["p99_ms"],
-                              "statuses": during["statuses"], "recovery_seconds": recovers("after-slow")})
+            # Slow clients: half a request each, then silence.
+            slow = []
+            for _ in range(200):
+                with contextlib.suppress(OSError):
+                    connection = socket.create_connection(host, timeout=5)
+                    connection.sendall(b"POST /v1/graphql HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+                    slow.append(connection)
+            during = measure("slow-clients", 45, arguments.steady)
+            for connection in slow:
+                connection.close()
+            note("slow_clients", {"opened": len(slow), "failures": during["failures"], "wrong": during["wrong"], "p99_ms": during["p99_ms"],
+                                  "statuses": during["statuses"], "recovery_seconds": recovers("after-slow")})
 
-        docker("pause", db)
-        try:
-            during = measure("database-outage", 20, arguments.steady)
-        finally:
-            docker("unpause", db)
-        took = recovers("after-outage")
-        state = idle()
-        expect(state["reserved"] == 0 and state["waiting"] == 0, f"leases after the outage: {state}")
-        note("database_outage", {"seconds": 20, "statuses": during["statuses"], "recovery_seconds": took, "pool_after": state})
+            docker("pause", db)
+            try:
+                during = measure("database-outage", 20, arguments.steady)
+            finally:
+                docker("unpause", db)
+            took = recovers("after-outage")
+            state = idle()
+            expect(state["reserved"] == 0 and state["waiting"] == 0, f"leases after the outage: {state}")
+            note("database_outage", {"seconds": 20, "statuses": during["statuses"], "recovery_seconds": took, "pool_after": state})
 
-        psql("ALTER TABLE item ADD COLUMN added int")
-        added = measure("drift-additive", 15, arguments.steady)
-        additive = json.loads(operator("/revision"))["drift"]
-        psql("ALTER TABLE item RENAME COLUMN title TO renamed")
-        broken = measure("drift-breaking", 10, arguments.steady)
-        breaking = json.loads(operator("/revision"))["drift"]
-        psql("ALTER TABLE item RENAME COLUMN renamed TO title; ALTER TABLE item DROP COLUMN added")
-        took = recovers("after-drift")
-        expect(not added["failures"] and additive == "additive", f"an added column: {additive} {added['wrong']}")
-        expect(breaking == "breaking" and "0" not in broken["statuses"], f"a renamed column: {breaking} {broken['statuses']}")
-        note("schema_drift", {"additive": additive, "breaking": breaking, "statuses_while_broken": broken["statuses"], "recovery_seconds": took})
+            psql("ALTER TABLE item ADD COLUMN added int")
+            added = measure("drift-additive", 15, arguments.steady)
+            additive = json.loads(operator("/revision"))["drift"]
+            psql("ALTER TABLE item RENAME COLUMN title TO renamed")
+            broken = measure("drift-breaking", 10, arguments.steady)
+            breaking = json.loads(operator("/revision"))["drift"]
+            psql("ALTER TABLE item RENAME COLUMN renamed TO title; ALTER TABLE item DROP COLUMN added")
+            took = recovers("after-drift")
+            expect(not added["failures"] and additive == "additive", f"an added column: {additive} {added['wrong']}")
+            expect(breaking == "breaking" and "0" not in broken["statuses"], f"a renamed column: {breaking} {broken['statuses']}")
+            note("schema_drift", {"additive": additive, "breaking": breaking, "statuses_while_broken": broken["statuses"], "recovery_seconds": took})
 
-        idle()
-        psql("CREATE DATABASE restored")
-        subprocess.run(["docker", "exec", db, "sh", "-c", "pg_dump -U pggql -Fc pggql > /tmp/backup && pg_restore -U pggql --exit-on-error -d restored /tmp/backup"],
-                       check=True, capture_output=True, timeout=300)
-        digest = "SELECT count(*) || ':' || md5(string_agg(i::text, ',' ORDER BY i.id)) FROM item i"
-        same_rows = psql(digest) == psql(digest, "restored")
-        copy, other, _ = serve("restored", "restored.log")
+            idle()
+            psql("CREATE DATABASE restored")
+            subprocess.run(["docker", "exec", db, "sh", "-c", "pg_dump -U pggql -Fc pggql > /tmp/backup && pg_restore -U pggql --exit-on-error -d restored /tmp/backup"],
+                           check=True, capture_output=True, timeout=300)
+            digest = "SELECT count(*) || ':' || md5(string_agg(i::text, ',' ORDER BY i.id)) FROM item i"
+            same_rows = psql(digest) == psql(digest, "restored")
+            copy, other, _ = serve("restored", "restored.log")
 
-        def answer(address, path):
-            request = urllib.request.Request(f"http://{address[0]}:{address[1]}{path}", headers={"x-hasura-admin-secret": secret, "x-hasura-role": "user"})
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.read()
+            def answer(address, path):
+                request = urllib.request.Request(f"http://{address[0]}:{address[1]}{path}", headers={"x-hasura-admin-secret": secret, "x-hasura-role": "user"})
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return response.read()
 
-        present = psql("SELECT id FROM item ORDER BY random() LIMIT 200").split()
-        same_answers = all(answer(host, f"/api/v1/items/{row}") == answer(other, f"/api/v1/items/{row}") for row in present)
-        copy.terminate()
-        copy.wait(timeout=40)
-        expect(same_rows and same_answers, "the restored database differs")
-        note("restore", {"rows_equal": same_rows, "answers_equal": same_answers})
+            present = psql("SELECT id FROM item ORDER BY random() LIMIT 200").split()
+            same_answers = all(answer(host, f"/api/v1/items/{row}") == answer(other, f"/api/v1/items/{row}") for row in present)
+            copy.terminate()
+            copy.wait(timeout=40)
+            expect(same_rows and same_answers, "the restored database differs")
+            note("restore", {"rows_equal": same_rows, "answers_equal": same_answers})
+
+        if not arguments.soak_only:
+            drills()
 
         # The soak itself.
-        windows, ends = [], time.monotonic() + arguments.hours * 3600
+        told = followers.Followers(host, secret, psql)
+        length = arguments.hours * 3600
+        windows, begins, ends = [], time.monotonic(), time.monotonic() + length
+        restarts, changes = [length / 3, length * 2 / 3], [length * n / 10 for n in range(1, 10)]
+        heard = {"updates": 0, "written": 0, "unwritten": 0, "refused": 0, "slowest_seconds": 0, "restarts": [], "revisions": 0}
+
+        def hear(label):
+            found = told.check()
+            expect(not found["count"], f"{label}: subscribers {found['wrong']}")
+            for key in ("updates", "written", "unwritten", "refused"):
+                heard[key] += found[key]
+            heard["subscriptions"] = found["subscriptions"]
+            heard["slowest_seconds"] = max(heard["slowest_seconds"], found["caught_up_seconds"])
+
+        hear("soak start")
         while time.monotonic() < ends:
+            if changes and time.monotonic() - begins >= changes[0]:
+                changes.pop(0)
+                heard["revisions"] += 1
+                activate(heard["revisions"])
+            if restarts and time.monotonic() - begins >= restarts[0]:
+                restarts.pop(0)
+                docker("restart", db)
+                heard["restarts"].append(recovers("database-restart"))
+                hear("after a restart")
             windows.append(measure("soak", min(arguments.window, max(ends - time.monotonic(), 1)), arguments.steady))
             latest = windows[-1]
             expect(not latest["failures"], f"soak window {len(windows)}: {latest['failures']} failures, {latest['wrong']}")
+            hear(f"soak window {len(windows)}")
             expect(latest["pool"]["capacity"] == baseline["pool"]["capacity"], "pool capacity changed")
             if len(windows) % max(int(900 / arguments.window), 1) == 0:
                 note("soak_progress", {"hours": round(len(windows) * arguments.window / 3600, 2), "rss_mb": latest["rss_mb"],
@@ -447,7 +493,7 @@ def main():
         note("soak", {"hours": arguments.hours, "windows": len(windows), "requests": sum(w["done"] for w in windows),
                       "rss_mb_first": round(mean(first, "rss_mb"), 1), "rss_mb_last": round(mean(last, "rss_mb"), 1),
                       "rss_mb_peak": max(w["rss_mb"] for w in windows), "descriptors_peak": max(w["descriptors"] for w in windows),
-                      "p99_ms_first": round(mean(first, "p99_ms"), 1), "p99_ms_last": round(mean(last, "p99_ms"), 1), "pool_after": state})
+                      "p99_ms_first": round(mean(first, "p99_ms"), 1), "p99_ms_last": round(mean(last, "p99_ms"), 1), "pool_after": state, "subscribers": heard})
         report["passed"] = not failures
         report["failures"] = failures
         (out / "report.json").write_text(json.dumps(report, indent=1) + "\n")

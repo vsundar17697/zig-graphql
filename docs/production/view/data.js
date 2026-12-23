@@ -1554,6 +1554,14 @@ const project = {
   {
    "date": "2026-12-23",
    "kind": "Evidence",
+   "finding": "Subscriptions that wait are asked about together: up to 100 reads of one SQL text in one statement that answers with a hash each, and only a read whose hash changed is run. 200 people following comments cost PostgreSQL 1.0% of a core (it was 4.1%; v2 1.3%) and the server 0.2% (2.7%; v2 2.4%). The soak gained 260 subscriptions checked against the database, two restarts of it and nine changes of metadata; six minutes pass, 22,484 updates, none wrong",
+   "lesson": "The reason once written down for reading one by one, row security, did not hold: reads bind none. Check a recorded reason before building around it",
+   "link": "../decisions/0034-subscriptions-are-queries-read-again.md",
+   "id": "G3.14"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Evidence",
    "finding": "The console, written again: connect once, then one page each for health, GraphQL, data, SQL, permissions, REST and events. The server can serve it itself, on the management listener, to a page opened under a name for its own machine. `console_e2e.py` does the work of every page in a browser against a real server, in CI, and `axe` finds nothing serious in light, dark or at 360 pixels.",
    "lesson": "Two server faults turned up: computed fields were reported as missing columns, and a connection that sent nothing held up the management listener for 10 s. Both fixed.",
    "link": "../../console/README.md",

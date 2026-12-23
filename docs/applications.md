@@ -367,8 +367,10 @@ const client = createClient({
 - **Cost.** Subscribers with the same document, variables, role, tenant and values
   of the claims their rules read share one read, unless the role can select a
   remote join. 1,000 clients on shared rows cost
-  one query a second; 1,000 each on their own rows cost 1,000, on two database
-  connections at most.
+  one query a second. 1,000 each on their own rows are 1,000 reads, on two database
+  connections at most, and while nothing changes PostgreSQL is asked about up to 100
+  of them in one statement. A log line `subscriptions are read one by one` says that
+  such a statement failed; it is tried again after 30 seconds.
 
 ### Streams
 
@@ -405,9 +407,9 @@ shutdown connections close with 1001, and clients move to another replica.
 
 `/metrics` has `pg_gql_websockets_active`, `pg_gql_subscriptions_active`,
 `pg_gql_subscription_queries_active` (reads after sharing),
-`pg_gql_subscription_reads_total` and `pg_gql_subscription_updates_total`. Reads a
-second well below the queries active, over the interval, mean the two readers cannot
-keep up and updates are late.
+`pg_gql_subscription_reads_total` and `pg_gql_subscription_updates_total`. A
+statement that asks about many counts as one read, so few reads for many queries
+are no sign of trouble.
 
 ## API controls
 

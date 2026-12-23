@@ -21,6 +21,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **The console is new, and the server can serve it.** `PG_GQL_CONSOLE_DIR` puts
   it at `/console/` on the management listener; archives and the image hold it.
   See [console](console/README.md).
+- Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
+  differ only in their parameters are asked about in one statement.
 - `GET /inconsistencies` no longer reports a computed field as a missing column.
 - The management listener serves four connections at once, so one that sends
   nothing no longer holds up the next.

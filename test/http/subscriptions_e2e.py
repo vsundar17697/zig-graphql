@@ -34,6 +34,9 @@ CREATE TABLE notice (id int PRIMARY KEY, body text NOT NULL);
 INSERT INTO notice VALUES (1, 'hello');
 CREATE TABLE large (id int PRIMARY KEY, body text NOT NULL);
 INSERT INTO large SELECT i, repeat('x', 1000000) FROM generate_series(1, 4) i;
+CREATE TYPE mood AS ENUM ('calm', 'loud');
+CREATE TABLE mixed (id int PRIMARY KEY, owner text NOT NULL, code char(3), mood mood, amount numeric, at timestamptz, facts jsonb);
+INSERT INTO mixed SELECT i, 'm' || i, 'abc', 'loud', i + 0.5, '2026-01-01', '{"k": [1]}' FROM generate_series(1, 40) i;
 """
 OWN = {"owner": {"_eq": {"session": "x-hasura-user-id"}}}
 
@@ -373,6 +376,74 @@ def main():
                 held.closes(1001)
             metric.process.wait(timeout=20)
             metric.process.poll = lambda: None
+
+        # Reads that differ only in what they are given are asked about together,
+        # whatever that is, and each answer still goes to its own caller only.
+        declared = {**metadata(), "tables": ["item", "notice", "large", "mixed"]}
+        declared["roles"] = [*declared["roles"], {"name": "mix", "select": [
+            {"collection": "mixed", "columns": ["id", "code", "mood", "amount", "at", "facts"],
+             "predicate": OWN}]}]
+        shapes = {
+            "$v: Int!": ("id: {_eq: $v}", lambda n: n),
+            "$v: [Int!]!": ("id: {_in: $v}", lambda n: [n, 99, n + 1000]),
+            "$v: bpchar!": ("code: {_eq: $v}", lambda n: "abc"),
+            "$v: mood!": ("mood: {_neq: $v}", lambda n: "calm"),
+            "$v: numeric!": ("amount: {_eq: $v}", lambda n: n + 0.5),
+            "$v: timestamptz!": ("at: {_lt: $v}", lambda n: f"2026-02-{n % 28 + 1:02}"),
+            "$v: jsonb!": ("facts: {_contains: $v}", lambda n: {"k": [1]}),
+        }
+        with serve(declared) as (address, metric):
+            for given, (where, value) in shapes.items():
+                held = [client(address, bearer(f"m{n}", "mix")) for n in range(1, 41)]
+                for n, one in enumerate(held, 1):
+                    one.subscribe("s", "subscription (%s) { mixed(where: {%s}) { id amount } }" % (given, where), variables={"v": value(n)})
+                    found = one.next("s")
+                    assert found == {"data": {"mixed": [{"id": n, "amount": str(n + 0.5)}]}}, (given, n, found)
+                assert metric("subscription_queries_active") == 40
+                time.sleep(1.5)
+                before = metric("subscription_reads_total")
+                time.sleep(1)
+                # 400 by themselves.
+                assert metric("subscription_reads_total") - before < 80, (given, metric("subscription_reads_total") - before)
+                sql("UPDATE mixed SET code = 'abc', facts = facts || '{\"n\": 1}', owner = 'nobody' WHERE id = 7")
+                assert held[6].next("s") == {"data": {"mixed": []}}
+                sql("UPDATE mixed SET owner = 'm7' WHERE id = 7")
+                assert held[6].next("s") == {"data": {"mixed": [{"id": 7, "amount": "7.5"}]}}
+                for n, one in enumerate(held, 1):
+                    if n % 13 == 0:
+                        one.silent(0.05)
+                for one in held:
+                    one.socket.close()
+                wait(lambda: metric("subscription_queries_active") == 0, "reads to end")
+
+            # What is hostile in one is data, there and in the others.
+            names = ["u'; DROP TABLE item; --", '{"},{', "\\", "NULL", "$1", "é,\n\t\"", "u1", "u2"]
+            held = [client(address, bearer("u1", "user")) for _ in names]
+            for one, name in zip(held, names):
+                one.subscribe("s", "subscription ($v: String!) { item(where: {label: {_eq: $v}}) { label } }", variables={"v": name})
+                assert one.next("s") == {"data": {"item": []}}
+            time.sleep(1)
+            for one, name in zip(held, names):
+                quoted = "'" + name.replace("'", "''") + "'"
+                sql(f"UPDATE item SET label = {quoted} WHERE id = 1")
+                assert one.next("s") == {"data": {"item": [{"label": name}]}}, name
+                time.sleep(0.4)
+                sql("UPDATE item SET label = 'other' WHERE id = 1")
+                assert one.next("s") == {"data": {"item": []}}, name
+            for one in held:
+                one.silent(0.05)
+
+            # One statement for all that does not come back holds nobody up for
+            # long: they are read one by one until it is tried again.
+            blocked = subprocess.Popen(["docker", "exec", db, "psql", "-qAt", "-U", "pggql", "-c", "BEGIN; LOCK TABLE item; SELECT pg_sleep(7); COMMIT"])
+            blocked.wait()
+            sql("UPDATE item SET label = 'u1' WHERE id = 1")
+            assert held[6].next("s") == {"data": {"item": [{"label": "u1"}]}}
+            assert "read one by one" in metric.log.read_text()
+            sql("UPDATE item SET label = 'a' WHERE id = 1")
+            for one in held:
+                one.socket.close()
+            wait(lambda: metric("subscription_queries_active") == 0, "reads to end")
 
         # Another revision holds for a subscription already made: rows two
         # callers shared are told apart, and a role that goes takes its own.

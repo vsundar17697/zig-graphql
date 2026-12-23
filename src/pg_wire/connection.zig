@@ -436,6 +436,28 @@ pub const Connection = struct {
         return .{ .conn = self, .verb = trace.verbOf(sql) };
     }
 
+    /// The types PostgreSQL gives the parameters of `sql`, as a cast names them.
+    /// Allocated in `arena`.
+    pub fn parameterTypes(self: *Connection, arena: std.mem.Allocator, sql: []const u8) Error![]const []const u8 {
+        _ = try self.prepare(sql);
+        const oids = blk: {
+            const res = try self.receive(c.PQsendDescribePrepared(self.pg, "")) orelse return self.transportFailure();
+            defer c.PQclear(res);
+            if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) return self.resultFailure(res);
+            var list: std.ArrayListUnmanaged(u8) = .empty;
+            for (0..@intCast(c.PQnparams(res))) |index| try list.print(arena, "{s}{d}", .{ if (index == 0) "{" else ",", c.PQparamtype(res, @intCast(index)) });
+            if (list.items.len == 0) return &.{};
+            try list.append(arena, '}');
+            break :blk list.items;
+        };
+        // Without -1 `bpchar` would be named "character", which cuts to one.
+        var named = try self.query("SELECT pg_catalog.format_type(t, -1) FROM pg_catalog.unnest($1::pg_catalog.oid[]) WITH ORDINALITY AS u(t, n) ORDER BY n", &.{.{ .text = oids }});
+        defer named.deinit();
+        const types = try arena.alloc([]const u8, named.rows.len);
+        for (named.rows, types) |row, *name| name.* = try arena.dupe(u8, row.columns[0].?);
+        return types;
+    }
+
     pub const Prepared = struct {
         conn: *Connection,
         verb: trace.Verb,

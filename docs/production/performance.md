@@ -107,10 +107,12 @@ The most each answers a second, asked by 32 connections at once:
 
 - **Memory:** v2 168 to 189 MB, pg-gql 30 to 33; with 200 subscribers 207 and 44.
 - **Live:** 200 people following comments hear of one after 0.6 s on both, for both
-  look once a second. Waiting costs v2 2.3% of a core and pg-gql 2.7%, and
-  PostgreSQL 1.4% under v2 against 4.1% here.
-- **Behind on:** what a small write (a like, a comment, one refused) and waiting
-  subscribers cost PostgreSQL.
+  look once a second. Since quiet subscriptions are asked about together, waiting
+  costs v2 2.4% of a core and pg-gql 0.2%, and PostgreSQL 1.3% under v2 against
+  1.0% here. It was 2.7% and 4.1% before. This line was measured again on another
+  machine; the raw report has the figures before.
+- **Behind on:** what a small write (a like, a comment, one refused) costs
+  PostgreSQL.
 - "Everything, most liked" counts the likes of every post. Neither can serve that
   often: such a page needs a kept count.
 
@@ -259,6 +261,9 @@ subscription, read every second; client, server and PostgreSQL 16 on one
 | Memory, from 21 MB idle | 27 MB | 30 MB |
 | Threads, at 1,000 connections as at none | 25 | 25 |
 | A change has reached the last client after | 0.93 s | 1.13 s |
+
+The second column is from before quiet subscriptions were asked about together:
+it is now what they cost when every one of them changes each second.
 
 Read as often as they can be, two readers answered 5,740 of the second column's
 queries a second, with 42% of a core. Beyond that, or with slower queries, updates
