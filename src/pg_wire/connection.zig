@@ -60,6 +60,9 @@ pub const Row = struct {
     columns: []?[]const u8,
 };
 
+const large_row = 1024 * 1024;
+const keep_large_ms = 10 * std.time.ms_per_s;
+
 pub const QueryResult = struct {
     arena: std.heap.ArenaAllocator,
     fields: []FieldDescription,
@@ -79,18 +82,25 @@ pub const Connection = struct {
     allocator: std.mem.Allocator,
     pg: *c.PGconn,
     max_result_bytes: usize,
+    max_answer_bytes: usize,
     max_result_rows: usize,
+    max_written_rows: usize,
     /// When the current borrower must have its answers, on `monotonicMs`.
     /// Null is unbounded, for startup and tooling.
     deadline_ms: ?i64 = null,
     /// Rows the current request may still read. Null gives each call its own.
     row_budget: ?usize = null,
+    /// Bytes the current request may still be answered, likewise.
+    byte_budget: ?usize = null,
     /// Created once at connect so `cancel` never has to touch live
     /// connection state from another thread.
     cancel_handle: ?*c.PGcancel,
     /// When this connection was dialed; the pool's max-lifetime recycling
     /// reads it (pool.zig). Milliseconds on the `monotonicMs` clock.
     created_ms: i64,
+    /// When a large row last came, on `monotonicMs`. libpq keeps a buffer that
+    /// holds the largest for as long as the connection lives.
+    large_row_ms: ?i64 = null,
 
     pub const Options = struct {
         host: []const u8,
@@ -114,12 +124,16 @@ pub const Connection = struct {
         /// Against a network-reachable Postgres use `.verify_full` plus
         /// `ssl_root_cert` -- anything weaker accepts a MITM's certificate.
         ssl_mode: SslMode = .prefer,
-        /// Largest result accepted from one statement, in value bytes. Generated
-        /// statements have PostgreSQL withhold a larger one (`sql_gen.bounded`);
-        /// for others this only bounds the copies made after libpq has it.
+        /// Largest result accepted from any one statement, in value bytes. It
+        /// bounds the copies made after libpq has the result.
         max_result_bytes: usize = 32 * 1024 * 1024,
-        /// Largest number of rows one request may read or write.
+        /// Largest answer to one request. PostgreSQL withholds what a generated
+        /// statement has over it (`sql_gen.bounded`). At most `max_result_bytes`.
+        max_answer_bytes: usize = 32 * 1024 * 1024,
+        /// Rows one request may read, nested ones included.
         max_result_rows: usize = 100_000,
+        /// Rows one request may write.
+        max_written_rows: usize = 100_000,
         /// CA certificate path for verifying the server (libpq
         /// `sslrootcert`). `.verify_ca`/`.verify_full` need it unless
         /// ~/.postgresql/root.crt exists.
@@ -225,7 +239,9 @@ pub const Connection = struct {
             .allocator = allocator,
             .pg = pg,
             .max_result_bytes = options.max_result_bytes,
+            .max_answer_bytes = options.max_answer_bytes,
             .max_result_rows = options.max_result_rows,
+            .max_written_rows = options.max_written_rows,
             .cancel_handle = c.PQgetCancel(pg),
             .created_ms = monotonicMs(),
         };
@@ -377,6 +393,12 @@ pub const Connection = struct {
         return c.PQstatus(self.pg) == c.CONNECTION_OK and c.PQtransactionStatus(self.pg) == c.PQTRANS_IDLE;
     }
 
+    /// Holds a buffer for large rows that none has used for a while. Not at
+    /// once: signing in again takes as long as reading a megabyte.
+    pub fn swollen(self: *const Connection, now_ms: i64) bool {
+        return now_ms - (self.large_row_ms orelse return false) > keep_large_ms;
+    }
+
     /// True where an idle connection has been closed from the other end, as
     /// after a restart. Looks at what has arrived; sends nothing.
     pub fn dropped(self: *Connection) bool {
@@ -473,10 +495,16 @@ pub const Connection = struct {
 
         const row_count: usize = @intCast(c.PQntuples(res));
         var bytes: usize = 0;
-        for (0..row_count) |r| for (0..field_count) |col| {
-            bytes += @intCast(c.PQgetlength(res, @intCast(r), @intCast(col)));
-            if (bytes > self.max_result_bytes) return Error.ResultTooLarge;
-        };
+        for (0..row_count) |r| {
+            var row_bytes: usize = 0;
+            for (0..field_count) |col| {
+                const length: usize = @intCast(c.PQgetlength(res, @intCast(r), @intCast(col)));
+                row_bytes += length;
+                bytes += length;
+            }
+            if (row_bytes > large_row) self.large_row_ms = monotonicMs();
+        }
+        if (bytes > self.max_result_bytes) return Error.ResultTooLarge;
         const rows = try a.alloc(Row, row_count);
         for (rows, 0..) |*row, r| {
             const columns = try a.alloc(?[]const u8, field_count);

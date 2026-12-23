@@ -91,7 +91,7 @@ jobs:
           # a password (trust is fine for a CI-local throwaway container).
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
-          - 55432:5432
+          - 15432:5432
         options: >-
           --health-cmd "pg_isready -U pggql -d pggql"
           --health-interval 2s
@@ -110,7 +110,7 @@ jobs:
       # docker-compose.yml seeds via an initdb volume mount; service
       # containers can't mount checkout files, so seed explicitly instead.
       - name: Seed fixture schema
-        run: psql "postgres://pggql@localhost:55432/pggql" -f test/fixtures/seed.sql
+        run: psql "postgres://pggql@localhost:15432/pggql" -f test/fixtures/seed.sql
 
       - name: Integration tests
         run: zig build test-integration

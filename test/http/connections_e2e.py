@@ -283,7 +283,8 @@ def main():
         assert time.monotonic() - started < 10 and lingering.recv(1) == b""
         lingering.close()
         # A client that stops reading a large answer keeps no database connection.
-        with serve(PG_GQL_TRACKED_TABLES="item,page", PG_GQL_POOL_SIZE="1", PG_GQL_POOL_WAIT_MS="2000") as (listen, _):
+        with serve(PG_GQL_TRACKED_TABLES="item,page", PG_GQL_POOL_SIZE="1", PG_GQL_POOL_WAIT_MS="2000",
+                   PG_GQL_MAX_RESULT_BYTES="33554432") as (listen, _):
             with connect(listen) as slow, connect(listen) as other:
                 slow.sendall(request({"query": "{ page { body } }"}))
                 assert slow.recv(12) == b"HTTP/1.1 200"

@@ -262,7 +262,7 @@ test "limits: PostgreSQL withholds an oversized result, and row budgets undo wri
     defer arena.deinit();
     const a = arena.allocator();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    conn.max_result_bytes = 200;
+    conn.max_answer_bytes = 200;
 
     var long: [300]u8 = undefined;
     @memset(&long, 'x');
@@ -271,8 +271,9 @@ test "limits: PostgreSQL withholds an oversized result, and row budgets undo wri
     try std.testing.expect(conn.isIdle());
     try std.testing.expectEqual(@as(usize, 0), try count(conn));
 
-    conn.max_result_bytes = 1 << 20;
+    conn.max_answer_bytes = 1 << 20;
     conn.max_result_rows = 1;
+    conn.max_written_rows = 1;
     const two = try insert(a, &.{ "a", "b" });
     try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.runMutation(allocator, conn, &two, &model));
     try std.testing.expectEqual(@as(usize, 0), try count(conn));
@@ -292,10 +293,10 @@ test "limits: PostgreSQL withholds an oversized result, and row budgets undo wri
     var text = try conn.query(rendered.sql, &.{});
     const length = text.rows[0].columns[0].?.len;
     text.deinit();
-    conn.max_result_bytes = length;
+    conn.max_answer_bytes = length;
     var exact = try pg_gql.executor.run(allocator, conn, &nested, &model);
     exact.deinit();
-    conn.max_result_bytes = length - 1;
+    conn.max_answer_bytes = length - 1;
     try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.run(allocator, conn, &nested, &model));
     try std.testing.expect(conn.isIdle());
 }

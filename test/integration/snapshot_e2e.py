@@ -33,7 +33,7 @@ SERVER = Path(__file__).resolve().parents[2] / "zig-out/bin/pg-gql-server"
 
 def connection_settings():
     defaults = {
-        "HOST": "127.0.0.1", "PORT": "55432", "USER": "pggql",
+        "HOST": "127.0.0.1", "PORT": "15432", "USER": "pggql",
         "PASSWORD": "", "DATABASE": "pggql",
     }
     return {key: os.getenv(f"PGGQL_TEST_{key}", value) for key, value in defaults.items()}
@@ -100,6 +100,8 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
     process = subprocess.Popen([SERVER], env=dict(
         env, PG_GQL_SCHEMA_FILE=str(snapshot), PG_GQL_LISTEN_PORT=str(port),
         PG_GQL_MANAGEMENT_PORT=str(management),
+        # Room for an answer that no socket buffers whole.
+        **({"PG_GQL_MAX_RESULT_BYTES": "16777216"} if verify_workers else {}),
     ))
     try:
         deadline = time.monotonic() + 10
@@ -680,7 +682,7 @@ def verify_limits(port):
 
 def verify_request_budgets(env, snapshot, db):
     """A request has one deadline and a row budget, and leaves no partial write."""
-    env = dict(env, PG_GQL_REQUEST_TIMEOUT_MS="700", PG_GQL_MAX_ROWS="2")
+    env = dict(env, PG_GQL_REQUEST_TIMEOUT_MS="700", PG_GQL_MAX_ROWS="2", PG_GQL_MAX_WRITTEN_ROWS="2")
     sql(db, """
         CREATE FUNCTION slow_probe() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$;

@@ -88,7 +88,7 @@ zig build test-integration   # Postgres-backed integration tests
 ```
 
 `zig build test-integration` connects to the Postgres started by `docker-compose.yml`
-(`postgres://pggql:pggql@localhost:55432/pggql`).
+(`postgres://pggql:pggql@localhost:15432/pggql`).
 
 ## Selecting tables for startup discovery
 
@@ -237,13 +237,15 @@ Applications with their own commands: [docs/applications.md](docs/applications.m
 Requests are bounded. Documents may nest 64 levels, expand to 5,000
 selections and name 64 root fields. A request waits `PG_GQL_POOL_WAIT_MS`
 (default 5,000) for a connection, each statement runs at most
-`PG_GQL_DB_STATEMENT_TIMEOUT_MS` (default 30,000) and one statement may
-return `PG_GQL_MAX_RESULT_BYTES` (default 32 MiB), which PostgreSQL enforces
-before sending. One request may read or write `PG_GQL_MAX_ROWS` rows (default
-100,000) and has `PG_GQL_REQUEST_TIMEOUT_MS` (default 30,000) from arrival to
+`PG_GQL_DB_STATEMENT_TIMEOUT_MS` (default 30,000). One request may
+read `PG_GQL_MAX_RESULT_BYTES` (default 5 MiB), which PostgreSQL enforces before
+sending, and `PG_GQL_MAX_ROWS` rows, nested ones included (default 5,000), and
+write `PG_GQL_MAX_WRITTEN_ROWS` (default 100,000). A read
+over its limit is an error with the code `result-too-large`, never a part of the
+answer. A request has `PG_GQL_REQUEST_TIMEOUT_MS` (default 30,000) from arrival to
 the last database answer. A write that runs past either is rolled back. A
 deadline during COMMIT is reported as an unknown outcome. A C connection has
-the row and byte limits and a 30 second statement timeout, without a
+limits of 32 MiB and 100,000 rows, and a 30 second statement timeout, without a
 whole-call deadline.
 
 Every response carries `x-request-id`, taken from a valid `traceparent`

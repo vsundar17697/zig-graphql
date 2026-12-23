@@ -32,7 +32,7 @@ pub const Transaction = struct {
     /// Sticky. PostgreSQL answers COMMIT of a failed transaction with success,
     /// so a failure must end the request even if the command ignores it.
     failed: ?Error = null,
-    max_result_bytes: usize,
+    max_answer_bytes: usize,
     max_result_rows: usize,
 
     pub fn query(self: *Transaction, sql: []const u8, params: []const pg_wire.QueryParam) Error!pg_wire.QueryResult {
@@ -88,7 +88,7 @@ fn transactionOn(comptime Pointer: type, connection: Pointer) Transaction {
     return .{
         .context = connection,
         .run = Adapter.run,
-        .max_result_bytes = connection.max_result_bytes,
+        .max_answer_bytes = connection.max_answer_bytes,
         .max_result_rows = connection.max_result_rows,
     };
 }
@@ -136,16 +136,16 @@ const Read = struct {
     rows: []const usize,
 };
 
-fn prepareWrite(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_result_bytes: usize) Error!Write {
+fn prepareWrite(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_answer_bytes: usize) Error!Write {
     const rendered = try sql_gen.generateMutation(a, operation, schema_model);
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
     for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
 
-    const reads = try prepareReads(a, operation, schema_model, max_result_bytes);
-    return .{ .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params, .reads = reads };
+    const reads = try prepareReads(a, operation, schema_model, max_answer_bytes);
+    return .{ .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .reads = reads };
 }
 
-fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_result_bytes: usize) Error![]const Read {
+fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_answer_bytes: usize) Error![]const Read {
     const reads = try a.alloc(Read, operation.returning.len);
     for (operation.returning, reads) |returning, *read| {
         const query = try sql_gen.generate(a, returning.query, schema_model);
@@ -155,7 +155,7 @@ fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation
             if (value == .written_rows) try rows.append(a, i);
             bound[i] = try toQueryParam(a, value);
         }
-        read.* = .{ .key = returning.key, .sql = try sql_gen.bounded(a, query, max_result_bytes), .params = bound, .rows = rows.items };
+        read.* = .{ .key = returning.key, .sql = try sql_gen.bounded(a, query, max_answer_bytes), .params = bound, .rows = rows.items };
     }
     return reads;
 }
@@ -173,14 +173,14 @@ pub fn runOverRows(
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
     for (rendered.params, params) |value, *param|
         param.* = if (value == .written_rows) .{ .text = rows } else try toQueryParam(a, value);
-    var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_result_bytes), params);
+    var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_answer_bytes), params);
     defer result.deinit();
     return ndc_ir.numbers.parseStored(a, try resultText(&result));
 }
 
 /// Renders every operation before the transaction opens, so a request with one
 /// invalid operation never touches the database.
-fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_result_bytes: usize, procedures: []const Procedure) Error![]const Statement {
+fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationRequest, schema_model: *const schema.SchemaModel, max_answer_bytes: usize, procedures: []const Procedure) Error![]const Statement {
     const statements = try a.alloc(Statement, request.operations.len);
     for (request.operations, statements) |*operation, *statement| {
         if (findProcedure(procedures, operation.name)) |procedure| {
@@ -189,15 +189,15 @@ fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationReques
             const rendered = try sql_gen.generate(a, query, schema_model);
             const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
             for (rendered.params, params) |value, *param| param.* = try toQueryParam(a, value);
-            statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_result_bytes), .params = params, .rows = &.{} } };
+            statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .rows = &.{} } };
         } else if (operation.nested != null) {
-            statement.* = .{ .nested = try prepareReads(a, operation, schema_model, max_result_bytes) };
+            statement.* = .{ .nested = try prepareReads(a, operation, schema_model, max_answer_bytes) };
         } else if (operation.batch) |batch| {
             const writes = try a.alloc(Write, batch.len);
-            for (batch, writes) |*entry, *write| write.* = try prepareWrite(a, entry, schema_model, max_result_bytes);
+            for (batch, writes) |*entry, *write| write.* = try prepareWrite(a, entry, schema_model, max_answer_bytes);
             statement.* = .{ .batch = writes };
         } else {
-            statement.* = .{ .sql = try prepareWrite(a, operation, schema_model, max_result_bytes) };
+            statement.* = .{ .sql = try prepareWrite(a, operation, schema_model, max_answer_bytes) };
         }
     }
     return statements;
@@ -249,7 +249,7 @@ fn executeWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc
 const Written = struct {
     a: std.mem.Allocator,
     model: *const schema.SchemaModel,
-    max_result_bytes: usize,
+    max_answer_bytes: usize,
     max_rows: usize,
     affected: usize = 0,
 
@@ -280,7 +280,7 @@ const Written = struct {
         const rendered = try sql_gen.generateMutation(a, &operation, self.model);
         const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
         for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
-        const write: Write = .{ .sql = try sql_gen.bounded(a, rendered, self.max_result_bytes), .params = params };
+        const write: Write = .{ .sql = try sql_gen.bounded(a, rendered, self.max_answer_bytes), .params = params };
         const result = try runWrite(a, connection, &operation, write);
         try countWritten(&self.affected, result, self.max_rows);
 
@@ -314,7 +314,7 @@ fn copyKeys(a: std.mem.Allocator, into: *std.json.ObjectMap, keys: []const ndc_i
 
 /// One result for all the top rows of a nested insert.
 fn executeNested(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, reads: []const Read, model: *const schema.SchemaModel) Error!std.json.Value {
-    var written: Written = .{ .a = a, .model = model, .max_result_bytes = connection.max_result_bytes, .max_rows = connection.max_result_rows };
+    var written: Written = .{ .a = a, .model = model, .max_answer_bytes = connection.max_answer_bytes, .max_rows = connection.max_written_rows };
     var returning: std.json.Array = .init(a);
     var rows: std.ArrayListUnmanaged(u8) = .empty;
     try rows.append(a, '[');
@@ -326,7 +326,7 @@ fn executeNested(a: std.mem.Allocator, connection: anytype, operation: *const nd
         if (inner.len == 0) continue;
         if (rows.items.len > 1) try rows.append(a, ',');
         try rows.appendSlice(a, inner);
-        if (rows.items.len > connection.max_result_bytes) return Error.ResultTooLarge;
+        if (rows.items.len > connection.max_answer_bytes) return Error.ResultTooLarge;
     }
     try rows.append(a, ']');
 
@@ -349,7 +349,7 @@ pub fn writeInTransaction(
     operation: *const ndc_ir.MutationOperation,
     schema_model: *const schema.SchemaModel,
 ) Error!std.json.Value {
-    const write = try prepareWrite(arena, operation, schema_model, transaction.max_result_bytes);
+    const write = try prepareWrite(arena, operation, schema_model, transaction.max_answer_bytes);
     return executeWrite(arena, transaction, operation, write) catch |err| {
         if (err == error.WriteCheckFailed) transaction.failed = err;
         return err;
@@ -374,19 +374,19 @@ fn executeOperations(
         switch (prepared) {
             .sql => |write| {
                 const decoded = try executeWrite(ha, connection, operation, write);
-                try countWritten(&written, decoded, connection.max_result_rows);
+                try countWritten(&written, decoded, connection.max_written_rows);
                 try results.append(decoded);
             },
             .nested => |reads| {
                 const decoded = try executeNested(ha, connection, operation, reads, schema_model);
-                try countWritten(&written, decoded, connection.max_result_rows);
+                try countWritten(&written, decoded, connection.max_written_rows);
                 try results.append(decoded);
             },
             .batch => |writes| {
                 var batch = try std.json.Array.initCapacity(ha, writes.len);
                 for (operation.batch.?, writes) |*entry, write| {
                     const decoded = try executeWrite(ha, connection, entry, write);
-                    try countWritten(&written, decoded, connection.max_result_rows);
+                    try countWritten(&written, decoded, connection.max_written_rows);
                     try batch.append(decoded);
                 }
                 try results.append(.{ .array = batch });
@@ -520,7 +520,7 @@ fn runTransaction(
     }
     const ha = heap_arena.allocator();
 
-    const statements = try prepareStatements(a, request, schema_model, connection.max_result_bytes, procedures);
+    const statements = try prepareStatements(a, request, schema_model, connection.max_answer_bytes, procedures);
     // Allocated before the transaction: nothing may fail after COMMIT.
     var response_obj: std.json.ObjectMap = .empty;
     try response_obj.ensureTotalCapacity(ha, 1);

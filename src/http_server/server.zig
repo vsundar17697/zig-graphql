@@ -112,11 +112,12 @@ pub const Config = struct {
         .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "Time to write one response [10]" },
         .{ .name = "HTTP_MAX_REQUESTS_PER_CONNECTION", .help = "Requests served on one keep-alive connection [32]" },
         .{ .name = "REQUEST_TIMEOUT_MS", .help = "End-to-end budget per request [30000]" },
-        .{ .name = "MAX_ROWS", .help = "Rows one request may read or write [100000]" },
-        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one statement may return [33554432]" },
+        .{ .name = "MAX_ROWS", .help = "Rows one request may read, nested ones included [5000]" },
+        .{ .name = "MAX_WRITTEN_ROWS", .help = "Rows one request may write [100000]" },
+        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one request may read [5242880]" },
         .{ .name = "PostgreSQL", .help = null },
         .{ .name = "DB_HOST", .help = "Primary host [127.0.0.1]" },
-        .{ .name = "DB_PORT", .help = "Primary port [55432] (development fixture default: set it in production)" },
+        .{ .name = "DB_PORT", .help = "Primary port [15432] (development fixture default: set it in production)" },
         .{ .name = "DB_USER", .help = "User [pggql]" },
         .{ .name = "DB_PASSWORD", .help = "Password; prefer DB_PASSFILE" },
         .{ .name = "DB_PASSFILE", .help = "libpq passfile path" },
@@ -391,7 +392,7 @@ pub const Server = struct {
         const io = self.threaded.io();
 
         const db_host = app.getOr("PG_GQL_DB_HOST", "127.0.0.1");
-        const db_port_str = app.getOr("PG_GQL_DB_PORT", "55432");
+        const db_port_str = app.getOr("PG_GQL_DB_PORT", "15432");
         const db_user = app.getOr("PG_GQL_DB_USER", "pggql");
         const db_password = app.getOr("PG_GQL_DB_PASSWORD", "");
         const db_name = app.getOr("PG_GQL_DB_NAME", "pggql");
@@ -499,6 +500,7 @@ pub const Server = struct {
             requested_ssl_mode,
             ssl_root_cert,
         );
+        const max_answer_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 5 * 1024 * 1024);
         const db_options = Options{
             .host = db_host,
             .port = db_port,
@@ -511,8 +513,11 @@ pub const Server = struct {
             .ssl_root_cert = ssl_root_cert,
             // Always bounded: there is no "no timeout" setting.
             .statement_timeout_ms = try app.positive(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
-            .max_result_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
-            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 100_000),
+            // Stored metadata and events may be larger than a page.
+            .max_result_bytes = @max(max_answer_bytes, 32 * 1024 * 1024),
+            .max_answer_bytes = max_answer_bytes,
+            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 5_000),
+            .max_written_rows = try app.positive(u32, "PG_GQL_MAX_WRITTEN_ROWS", 100_000),
         };
 
         self.pool = .init(allocator, db_options, pool_size);
@@ -634,7 +639,7 @@ pub const Server = struct {
             .client_ip_header = try a.dupe(u8, app.get("PG_GQL_CLIENT_IP_HEADER") orelse ""),
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             // A batch answers no more than one request may, plus its last entry.
-            .batch_response_limit = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
+            .batch_response_limit = max_answer_bytes,
             .dev_mode = dev_mode,
             .receipt_seconds = try app.positive(u32, "PG_GQL_RECEIPT_TTL_SECONDS", 24 * 60 * 60),
             .cursor_keys = try cursorKeys(a, app.getOr("PG_GQL_CURSOR_KEYS", "")),
@@ -668,11 +673,13 @@ pub const Server = struct {
             self.services_started += 1;
         }
 
+        // Before anything they use is freed.
+        errdefer self.drain();
         for (self.standbys.items) |standby| {
             try self.watching.append(a, try std.Thread.spawn(.{}, watchReplica, .{ self, standby }));
         }
         if (self.sync_seconds != 0) self.syncing = try std.Thread.spawn(.{}, followRevisions, .{self});
-        if (self.pool.max_idle_ms != 0) self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
+        self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try http_transport.listen(address);
         self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
@@ -1375,6 +1382,7 @@ pub fn run(app: Config) !void {
     // freeing thread's slot, and threads change slots when they collide, so
     // the free memory can sit where nobody looks and the process grow.
     const debug = @import("builtin").mode == .debug;
+    returnLargeBlocks();
     var gpa: std.heap.DebugAllocator(.{}) = .{};
     defer if (debug) {
         _ = gpa.deinit();
@@ -1383,6 +1391,16 @@ pub fn run(app: Config) !void {
     stopOnSignal(&server.stopping);
     server.wait();
     server.stop();
+}
+
+/// Has glibc map every block of a megabyte or more by itself, so that freeing
+/// one gives it back. It raises that limit to 32 MB as such blocks are freed,
+/// and keeps what is smaller in each thread's heap.
+fn returnLargeBlocks() void {
+    if (!@import("builtin").target.isGnuLibC()) return;
+    const mallopt = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "mallopt" });
+    const mmap_threshold = -3;
+    if (mallopt(mmap_threshold, 1024 * 1024) == 0) std.log.warn("large blocks of memory may be kept", .{});
 }
 
 var signalled: ?*std.atomic.Value(bool) = null;

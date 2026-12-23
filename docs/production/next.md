@@ -5,8 +5,8 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 
 | # | Stage | Why | Done when | State |
 |---|---|---|---|---|
-| 1a | **Give memory back** | A server of 17 MB stays at 212 after large answers ([measured](performance.md)) | `malloc` returns large blocks (17 to 83 MB, no more CPU: 4.3 to 4.7 ms against 4.7 to 4.9); a connection that carried a large answer is closed; back within 20 MB of idle | Agreed, after PR 5 |
-| 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Agreed, after 1a |
+| 1a | **Give memory back** | A server of 18 MB stayed at 212 after large answers | Back within 20 MB of idle, with no more CPU | Done: [18.5 MB after 12 s](performance.md) |
+| 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Done |
 | 1c | **A memory pool for requests** | At today's limits six of the largest answers at once pass the 512 MB of `deploy/kubernetes.yaml`, and the server is killed with every request in it | Load of the largest answers never passes the pool; small requests are served throughout; none waits for another that waits | Agreed, after 1b. Design below |
 | 2 | **Prepared statements** | PostgreSQL spends 1.2 to 2.2 times v2's CPU on small reads, likely on planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Open |
 | 3 | **Copies of a large answer** | A request holds three times its answer, two of them in libpq, one of which its connection keeps. Read libpq's result in place | Peak at most twice the answer; CPU on the 815 KB answer at or under v2's | Open |
@@ -22,18 +22,19 @@ Subscriptions, analytics and scheduling stay out of scope ([standard](../standar
 
 ## Page limits
 
-Both settings exist; the defaults change.
-
-| Setting | Now | Then |
+| Setting | Before | Now |
 |---|---|---|
-| `PG_GQL_MAX_RESULT_BYTES` | 32 MB | 5 MB |
-| `PG_GQL_MAX_ROWS` | 100,000 read or written | 5,000 read. Writes keep 100,000, in a setting of their own, or bulk loads would break |
+| `PG_GQL_MAX_RESULT_BYTES` | 32 MB for each root field | 5 MB for a request |
+| `PG_GQL_MAX_ROWS` | 100,000 read or written | 5,000 read |
+| `PG_GQL_MAX_WRITTEN_ROWS` | | 100,000 written, or bulk loads would break |
 
 - Over a limit the query fails and the error says to ask for a smaller page. It is
   never cut short in silence: a client could not tell a cut list from a whole one.
-- Rows in nested lists count, as they do now: 100 orders with 60 lines each is 6,100.
+- Rows in nested lists count: 100 orders with 60 lines each is 6,100.
 - Whoever needs more sets it higher. It breaks clients that read more today, so it
   goes in before the first release, and the changelog says so.
+- Stored metadata, events and introspection are held to 32 MB still, not to a page.
+- The C library has no settings and keeps 32 MB and 100,000 rows.
 - The worst case falls from about 1.5 GB to 240 MB: 16 workers, 5 MB, three copies.
 - The large benchmark asks for more rows than this and sets its own limit.
 

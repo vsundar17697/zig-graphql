@@ -15,7 +15,7 @@ def bind(database, host=None, port=None, user=None, password=None):
     def setting(value, name, default):
         return str(value if value is not None else os.getenv("PGGQL_TEST_" + name, default))
 
-    target = {"host": setting(host, "HOST", "127.0.0.1"), "port": int(setting(port, "PORT", "55432")),
+    target = {"host": setting(host, "HOST", "127.0.0.1"), "port": int(setting(port, "PORT", "15432")),
               "user": setting(user, "USER", "pggql"), "database": database}
     for key in ("SSLMODE", "SSLROOTCERT"):
         if "PGGQL_TEST_" + key in os.environ:
