@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useConnection } from "@/features/connection/connection-context"
 import { TransportError } from "@/lib/graphql/types"
 import type { CollectionModel } from "./collection-model"
-import { rowsQuery } from "./values"
+import { rowsQuery, type Order } from "./values"
 
 export type Row = Record<string, unknown>
 
@@ -16,7 +16,7 @@ export type RowsState =
  * from the aggregate root field when the schema exposes one. Refetches on
  * collection/page change; `refresh` is for after mutations.
  */
-export function useCollectionRows(collection: CollectionModel, page: number, pageSize: number) {
+export function useCollectionRows(collection: CollectionModel, page: number, pageSize: number, order: Order | null, where: Record<string, unknown> | null) {
   const { client } = useConnection()
   const [state, setState] = useState<RowsState>({ status: "loading" })
   const abortRef = useRef<AbortController | null>(null)
@@ -26,13 +26,13 @@ export function useCollectionRows(collection: CollectionModel, page: number, pag
     const controller = new AbortController()
     abortRef.current = controller
 
-    const query = rowsQuery(collection)
+    const query = rowsQuery(collection, order, where !== null)
 
     setState({ status: "loading" })
     client
       .execute<{ rows: Row[]; total?: { aggregate: { count: number } } }>({
         query,
-        variables: { limit: pageSize, offset: page * pageSize },
+        variables: { limit: pageSize, offset: page * pageSize, ...(where && { where }) },
         signal: controller.signal,
       })
       .then(({ response }) => {
@@ -58,7 +58,7 @@ export function useCollectionRows(collection: CollectionModel, page: number, pag
           message: err instanceof TransportError ? err.message : String(err),
         })
       })
-  }, [client, collection, page, pageSize])
+  }, [client, collection, page, pageSize, order, where])
 
   useEffect(() => {
     load()

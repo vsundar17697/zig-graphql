@@ -107,6 +107,10 @@ jobs:
       - name: Integration tests
         run: zig build test-integration
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
       # The suites that lean on catalogs, triggers, dumps and DDL, on the later majors.
       - name: Migration, isolation, event and release suites
         if: matrix.postgres != 16
@@ -124,10 +128,6 @@ jobs:
       - name: Example application
         run: ./scripts/app-test.sh
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
       - name: Schema snapshot migration workflow and GraphQL HTTP audit
         run: |
           export PGGQL_TEST_HTTP_AUDIT_PREFIX="$RUNNER_TEMP/graphql-http-audit"
@@ -136,7 +136,7 @@ jobs:
           python3 test/integration/snapshot_e2e.py
 
   console:
-    name: console build + lint
+    name: console
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -156,6 +156,30 @@ jobs:
       - run: npm run build
 
       - run: npm run lint
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Install libpq
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+
+      - name: Every page, served by the server, in a browser
+        working-directory: .
+        env:
+          PG_GQL_CHROME: /usr/bin/google-chrome
+          PG_GQL_TEST_SHOTS: ${{ runner.temp }}/console
+        run: |
+          mkdir -p "$PG_GQL_TEST_SHOTS"
+          zig build
+          python3 test/operations/console_e2e.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: console-pages
+          path: ${{ runner.temp }}/console
+          if-no-files-found: ignore
 
   replay:
     name: differential replay against Hasura v2

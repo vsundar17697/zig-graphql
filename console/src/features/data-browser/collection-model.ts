@@ -60,7 +60,8 @@ export function deriveCollections(schema: SchemaModel): CollectionModel[] {
   const mutationNames = new Set(schema.mutationFields.map((f) => f.name))
 
   return schema.queryFields
-    .filter((f) => f.type.isList && !f.name.endsWith("_aggregate"))
+    // A function's rows depend on arguments that nobody has given.
+    .filter((f) => f.type.isList && !f.name.endsWith("_aggregate") && !f.args.some((arg) => arg.name === "args"))
     .map((f) => {
       const typeName = f.type.baseType
       const pkColumns = inputFields(schema, `${typeName}_pk_columns_input`)

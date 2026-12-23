@@ -2,6 +2,14 @@
 #   docker build -t pg-gql .
 # Rebuild for them: nothing here updates itself.
 ARG BASE=ubuntu:24.04
+ARG NODE=node:22-bookworm-slim
+
+FROM ${NODE} AS console
+WORKDIR /console
+COPY console/package.json console/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY console ./
+RUN npm run build
 
 FROM ${BASE} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libpq-dev python3-pip
@@ -20,6 +28,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libpq5 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/bin/pg-gql-server /out/bin/pg-gql /usr/local/bin/
+# Served where PG_GQL_CONSOLE_DIR names it.
+COPY --from=console /console/dist /usr/share/pg-gql/console
 COPY LICENSE /usr/share/doc/pg-gql/LICENSE
 LABEL org.opencontainers.image.licenses=Apache-2.0
 # A number, so that Kubernetes can check runAsNonRoot.

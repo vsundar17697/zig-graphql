@@ -72,7 +72,9 @@ fn inconsistencies(server: *Server, io: std.Io, request: *std.http.Server.Reques
             continue;
         }
         const object = model.object_types.get(collection.object_type) orelse continue;
-        for (object.fields.keys()) |field| {
+        for (object.fields.keys(), object.fields.values()) |field, held| {
+            // A function's, not the table's.
+            if (held.computed) continue;
             const column = collection.dbColumn(field);
             for (rows.columns) |row| {
                 if (std.mem.eql(u8, row.schema_name, collection.db_schema) and
@@ -166,8 +168,9 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     // Without a secret there is no one to authorize, so there is no route.
     const secret = server.context.admin_secret orelse return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
     const refused = "{\"error\":\"admin authentication required\"}";
-    // No browser reaches this but the named console, whose origin was checked.
-    if (browser and server.console_origin.len == 0) return routes.respondJson(request, refused, .unauthorized);
+    // No browser reaches this but a console whose origin was checked.
+    const checked = server.console_origin.len != 0 or (server.console != null and routes.loopbackHost(request));
+    if (browser and !checked) return routes.respondJson(request, refused, .unauthorized);
     var who = std.heap.ArenaAllocator.init(server.allocator);
     defer who.deinit();
     const a = who.allocator();

@@ -1,84 +1,39 @@
 import { useState } from "react"
+import { ChevronLeftIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { ScrollArea } from "@/components/ui/scroll-area"
-import { Separator } from "@/components/ui/separator"
-import { Skeleton } from "@/components/ui/skeleton"
+import { Input } from "@/components/ui/input"
 import { useConnection } from "@/features/connection/connection-context"
 import type { FieldInfo, SchemaModel, TypeInfo } from "@/lib/graphql/introspection"
 
 /**
- * Introspection-driven schema sidebar: root Query/Mutation fields, and a
- * drill-down into any named type. Clicking a root field hands a starter
- * document to the editor via `onInsert`, so the explorer composes with any
- * host page rather than owning editor state itself.
+ * The schema as the caller sees it: root fields, and any type they lead to.
+ * Choosing a root field hands a starter document to `onInsert`, so the page
+ * around it owns the editor.
  */
-export function SchemaExplorer({ onInsert }: { onInsert?: (document: string) => void }) {
-  const { schemaState } = useConnection()
+export function SchemaExplorer({ onInsert }: { onInsert: (document: string) => void }) {
+  const { schema } = useConnection()
   const [openType, setOpenType] = useState<string | null>(null)
-
-  if (schemaState.status === "loading") {
-    return (
-      <div className="space-y-2 p-3">
-        {Array.from({ length: 8 }, (_, i) => (
-          <Skeleton key={i} className="h-5 w-full" />
-        ))}
-      </div>
-    )
-  }
-
-  if (schemaState.status === "error") {
-    return (
-      <div className="p-3 text-xs text-destructive" role="alert">
-        {schemaState.message}
-      </div>
-    )
-  }
-
-  const { schema } = schemaState
+  const [search, setSearch] = useState("")
   const selected = openType ? schema.types.get(openType) : null
 
-  return (
-    <ScrollArea className="h-full">
-      <div className="p-3">
-        {selected ? (
-          <TypeDetail
-            type={selected}
-            onBack={() => setOpenType(null)}
-            onOpenType={(name) => schema.types.has(name) && setOpenType(name)}
-          />
-        ) : (
-          <RootList schema={schema} onOpenType={setOpenType} onInsert={onInsert} />
-        )}
+  if (selected)
+    return (
+      <div className="h-full overflow-y-auto p-3">
+        <TypeDetail type={selected} onBack={() => setOpenType(null)} onOpenType={(name) => schema.types.has(name) && setOpenType(name)} />
       </div>
-    </ScrollArea>
-  )
-}
-
-function RootList({
-  schema,
-  onOpenType,
-  onInsert,
-}: {
-  schema: SchemaModel
-  onOpenType: (name: string) => void
-  onInsert?: (document: string) => void
-}) {
+    )
+  const wanted = search.trim().toLowerCase()
+  const matching = (fields: FieldInfo[]) => fields.filter((field) => field.name.toLowerCase().includes(wanted))
   return (
-    <div className="space-y-4">
-      <FieldGroup
-        heading="Queries"
-        fields={schema.queryFields}
-        onOpenType={onOpenType}
-        onInsert={onInsert && ((f) => onInsert(starterQuery(f, schema)))}
-      />
-      <Separator />
-      <FieldGroup
-        heading="Mutations"
-        fields={schema.mutationFields}
-        onOpenType={onOpenType}
-        onInsert={onInsert && ((f) => onInsert(starterMutation(f)))}
-      />
+    <div className="flex h-full flex-col">
+      <div className="p-2">
+        <Input type="search" aria-label="Find a field" placeholder="Find a field" value={search} onChange={(event) => setSearch(event.target.value)} />
+      </div>
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-3">
+        <FieldGroup heading="Queries" fields={matching(schema.queryFields)} onOpenType={setOpenType} onInsert={(field) => onInsert(starterQuery(field, schema))} />
+        <FieldGroup heading="Mutations" fields={matching(schema.mutationFields)} onOpenType={setOpenType} onInsert={(field) => onInsert(starterMutation(field))} />
+      </div>
     </div>
   )
 }
@@ -92,31 +47,19 @@ function FieldGroup({
   heading: string
   fields: FieldInfo[]
   onOpenType: (name: string) => void
-  onInsert?: (field: FieldInfo) => void
+  onInsert: (field: FieldInfo) => void
 }) {
   return (
     <section>
-      <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-        {heading}
-      </h3>
-      {fields.length === 0 && <p className="text-xs text-muted-foreground">none exposed</p>}
-      <ul className="space-y-0.5">
+      <h2 className="mb-1 text-xs font-medium text-muted-foreground">{heading}</h2>
+      {fields.length === 0 && <p className="text-xs text-muted-foreground">None</p>}
+      <ul>
         {fields.map((f) => (
-          <li key={f.name} className="group flex items-baseline gap-1.5 text-xs">
-            <button
-              type="button"
-              className="truncate font-mono text-foreground hover:underline"
-              title={onInsert ? `Insert a starter document for ${f.name}` : f.name}
-              onClick={() => onInsert?.(f)}
-            >
+          <li key={f.name} className="flex min-h-6 items-center gap-2 font-mono text-xs">
+            <button type="button" className={`truncate ${link}`} title={`Start a document with ${f.name}`} onClick={() => onInsert(f)}>
               {f.name}
             </button>
-            <button
-              type="button"
-              className="shrink-0 font-mono text-muted-foreground hover:text-foreground hover:underline"
-              title={`Open type ${f.type.baseType}`}
-              onClick={() => onOpenType(f.type.baseType)}
-            >
+            <button type="button" className={`ml-auto max-w-[45%] shrink-0 truncate text-muted-foreground ${link}`} title={`Show the type ${f.type.display}`} onClick={() => onOpenType(f.type.baseType)}>
               {f.type.display}
             </button>
           </li>
@@ -125,6 +68,8 @@ function FieldGroup({
     </section>
   )
 }
+
+const link = "rounded py-1 outline-none hover:text-primary hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
 
 function TypeDetail({
   type,
@@ -138,27 +83,27 @@ function TypeDetail({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={onBack} className="h-6 px-2 text-xs">
-          ← back
+        <Button variant="ghost" size="icon-sm" onClick={onBack} aria-label="Back to the root fields">
+          <ChevronLeftIcon />
         </Button>
-        <span className="font-mono text-sm font-semibold">{type.name}</span>
-        <Badge variant="secondary" className="text-[10px]">
+        <span className="min-w-0 truncate font-mono text-[13px] font-semibold">{type.name}</span>
+        <Badge variant="secondary">
           {type.kind.toLowerCase().replace("_", " ")}
         </Badge>
       </div>
       {type.description && <p className="text-xs text-muted-foreground">{type.description}</p>}
 
       {type.fields.length > 0 && (
-        <MemberList label="fields" members={type.fields} onOpenType={onOpenType} />
+        <MemberList label="Fields" members={type.fields} onOpenType={onOpenType} />
       )}
       {type.inputFields.length > 0 && (
-        <MemberList label="input fields" members={type.inputFields} onOpenType={onOpenType} />
+        <MemberList label="Input fields" members={type.inputFields} onOpenType={onOpenType} />
       )}
       {type.enumValues.length > 0 && (
         <section>
-          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            values
-          </h4>
+          <h3 className="mb-1 text-xs font-medium text-muted-foreground">
+            Values
+          </h3>
           <ul className="space-y-0.5 font-mono text-xs">
             {type.enumValues.map((v) => (
               <li key={v}>{v}</li>
@@ -181,16 +126,16 @@ function MemberList({
 }) {
   return (
     <section>
-      <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <h3 className="mb-1 text-xs font-medium text-muted-foreground">
         {label}
-      </h4>
+      </h3>
       <ul className="space-y-0.5">
         {members.map((m) => (
           <li key={m.name} className="flex items-baseline gap-1.5 font-mono text-xs">
             <span>{m.name}:</span>
             <button
               type="button"
-              className="text-muted-foreground hover:text-foreground hover:underline"
+              className={`text-muted-foreground ${link}`}
               onClick={() => onOpenType(m.type.baseType)}
             >
               {m.type.display}

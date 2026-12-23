@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { ErrorNote, Select } from "@/components/page"
 import type { InputFieldModel } from "./collection-model"
 import { entryOf, fieldValue, type Entry } from "./values"
 
@@ -93,13 +94,13 @@ export function RowFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           {description && <DialogDescription>{description}</DialogDescription>}
         </DialogHeader>
         <form
-          className="space-y-3"
+          className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
@@ -124,29 +125,29 @@ export function RowFormDialog({
                     placeholder={entry.mode === "value" ? "empty" : entry.mode}
                     onChange={(e) => set(f.name, { mode: "value", text: e.target.value })}
                     spellCheck={false}
-                    className="font-mono text-xs"
+                    className="font-mono text-[13px]"
                   />
-                  <select
+                  <Select
                     aria-label={`${f.name} sends`}
                     value={entry.mode}
                     onChange={(e) => set(f.name, { ...entry, mode: e.target.value as Entry["mode"] })}
-                    className="rounded-md border bg-background px-1 text-xs"
                   >
                     <option value="value">value</option>
                     {nullable.has(f.name) && <option value="null">null</option>}
                     {!editing && <option value="default">default</option>}
-                  </select>
+                  </Select>
                 </div>
               </div>
             )
           })}
           {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
+<ErrorNote title="Not saved">{error}</ErrorNote>
           )}
           <DialogFooter>
-            <Button type="submit" size="sm" disabled={busy}>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
               {busy ? "Saving…" : submitLabel}
             </Button>
           </DialogFooter>

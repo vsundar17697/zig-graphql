@@ -18,6 +18,12 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   times their fields, and comparing fields of one name is bounded. Over that a
   request is refused with `DocumentTooComplex`. Any earlier build: take this one
   if callers you do not trust can reach it.
+- **The console is new, and the server can serve it.** `PG_GQL_CONSOLE_DIR` puts
+  it at `/console/` on the management listener; archives and the image hold it.
+  See [console](console/README.md).
+- `GET /inconsistencies` no longer reports a computed field as a missing column.
+- The management listener serves four connections at once, so one that sends
+  nothing no longer holds up the next.
 - **Text with a zero byte is refused.** PostgreSQL cannot hold one, and it was
   cut short there: a value stored so, or a claim compared so, was another value.
 - Strings in documents may use `\u`, `\b` and `\f`, and be written as `"""` blocks.

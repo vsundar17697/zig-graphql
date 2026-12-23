@@ -1,100 +1,108 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { toast } from "sonner"
 import { GraphQLClient } from "@/lib/graphql/client"
-import { anonymous, identityHeaders, type Identity } from "@/lib/graphql/identity"
+import { identityHeaders, type Identity } from "@/lib/graphql/identity"
 import { fetchSchema, type SchemaModel } from "@/lib/graphql/introspection"
+import { messageOf } from "@/lib/utils"
+import { defaultAddresses, type Addresses } from "./addresses"
 
-const ENDPOINT_STORAGE_KEY = "pg-gql-console.endpoint"
-const DEFAULT_ENDPOINT = "http://localhost:8080/v1/graphql"
+const STORAGE_KEY = "pg-gql-console.addresses"
 
-export type SchemaState =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; schema: SchemaModel }
+export interface Connection extends Addresses {
+  identity: Identity
+  client: GraphQLClient
+  schema: SchemaModel
+  /** Changes with the server or the identity: remount on it to drop what was fetched. */
+  key: string
+}
 
 interface ConnectionValue {
-  endpoint: string
-  setEndpoint: (endpoint: string) => void
-  identity: Identity
-  setIdentity: (identity: Identity) => void
-  /** Changes with the endpoint or the identity: remount on it to drop what was fetched. */
-  connectionKey: string
-  client: GraphQLClient
-  schemaState: SchemaState
-  /** Re-runs introspection against the current endpoint. */
-  refreshSchema: () => void
+  /** Null until a server has answered with its schema. */
+  connection: Connection | null
+  /** The addresses last connected to. */
+  addresses: Addresses
+  connect: (addresses: Addresses, identity: Identity) => Promise<void>
+  disconnect: () => void
+  refreshSchema: () => Promise<void>
 }
 
 const ConnectionContext = createContext<ConnectionValue | null>(null)
 
-export function ConnectionProvider({ children }: { children: ReactNode }) {
-  const [endpoint, setEndpointState] = useState(
-    () => localStorage.getItem(ENDPOINT_STORAGE_KEY) ?? DEFAULT_ENDPOINT,
-  )
-  const [identity, setIdentity] = useState<Identity>(anonymous)
-  const client = useMemo(
-    () => new GraphQLClient(endpoint, identityHeaders(identity)),
-    [endpoint, identity],
-  )
-  // A schema belongs to the client that fetched it: another one sees "loading",
-  // never what the last identity saw.
-  const [fetched, setFetched] = useState<{ client: GraphQLClient; state: SchemaState } | null>(null)
-  const schemaState = useMemo<SchemaState>(
-    () => (fetched?.client === client ? fetched.state : { status: "loading" }),
-    [fetched, client],
-  )
-  const [generation, setGeneration] = useState<{ client: GraphQLClient; count: number }>({ client, count: 0 })
-  if (generation.client !== client) setGeneration({ client, count: generation.count + 1 })
-  const connectionKey = String(generation.count)
+function remembered(): Addresses {
+  try {
+    return { ...defaultAddresses(window.location), ...(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Addresses>) }
+  } catch {
+    return defaultAddresses(window.location)
+  }
+}
 
-  const setEndpoint = useCallback((next: string) => {
-    localStorage.setItem(ENDPOINT_STORAGE_KEY, next)
-    setEndpointState(next)
+// eslint-disable-next-line react-refresh/only-export-components
+export const rememberAddresses = (to: Addresses) => localStorage.setItem(STORAGE_KEY, JSON.stringify(to))
+
+export function ConnectionProvider({ children }: { children: ReactNode }) {
+  const [connection, setConnection] = useState<Connection | null>(null)
+  const [addresses, setAddresses] = useState(remembered)
+  // Only the newest attempt may change who the console is.
+  const attempt = useRef(0)
+
+  const connect = useCallback(async (to: Addresses, identity: Identity) => {
+    const mine = ++attempt.current
+    const client = new GraphQLClient(to.endpoint, identityHeaders(identity))
+    const schema = await fetchSchema(client)
+    if (mine !== attempt.current) return
+    rememberAddresses(to)
+    setAddresses(to)
+    setConnection({ ...to, identity, client, schema, key: String(mine) })
   }, [])
 
-  // One in-flight introspection at a time; endpoint changes abort the stale one.
-  const abortRef = useRef<AbortController | null>(null)
-  const refreshSchema = useCallback(() => {
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
+  const disconnect = useCallback(() => {
+    attempt.current++
+    setConnection(null)
+  }, [])
 
-    setFetched({ client, state: { status: "loading" } })
-    fetchSchema(client, controller.signal)
-      .then((schema) => setFetched({ client, state: { status: "ready", schema } }))
-      .catch((err) => {
-        if (controller.signal.aborted) return
-        setFetched({
-          client,
-          state: { status: "error", message: err instanceof Error ? err.message : String(err) },
-        })
-      })
-  }, [client])
+  const refreshSchema = useCallback(async () => {
+    if (!connection) return
+    try {
+      const schema = await fetchSchema(connection.client)
+      setConnection((now) => (now?.key === connection.key ? { ...now, schema } : now))
+    } catch (err) {
+      toast.error(`The schema could not be read again: ${messageOf(err)}`)
+    }
+  }, [connection])
 
+  const ends = connection?.identity.expiresAt
   useEffect(() => {
-    refreshSchema()
-    return () => abortRef.current?.abort()
-  }, [refreshSchema])
+    if (!ends) return
+    const timer = setTimeout(
+      () => {
+        disconnect()
+        toast.info("The sign-in expired")
+      },
+      // A timer holds at most 2^31 - 1 ms.
+      Math.min(Math.max(0, ends - Date.now()), 2 ** 31 - 1),
+    )
+    return () => clearTimeout(timer)
+  }, [ends, disconnect])
 
   const value = useMemo(
-    () => ({ endpoint, setEndpoint, identity, setIdentity, connectionKey, client, schemaState, refreshSchema }),
-    [endpoint, setEndpoint, identity, connectionKey, client, schemaState, refreshSchema],
+    () => ({ connection, addresses, connect, disconnect, refreshSchema }),
+    [connection, addresses, connect, disconnect, refreshSchema],
   )
-
   return <ConnectionContext.Provider value={value}>{children}</ConnectionContext.Provider>
 }
 
 // eslint-disable-next-line react-refresh/only-export-components
-export function useConnection(): ConnectionValue {
-  const ctx = useContext(ConnectionContext)
-  if (!ctx) throw new Error("useConnection must be used inside <ConnectionProvider>")
-  return ctx
+export function useConnections(): ConnectionValue {
+  const value = useContext(ConnectionContext)
+  if (!value) throw new Error("useConnections must be used inside <ConnectionProvider>")
+  return value
 }
+
+/** The connection, on pages, which are shown only while there is one. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useConnection(): Connection & Pick<ConnectionValue, "refreshSchema"> {
+  const { connection, refreshSchema } = useConnections()
+  if (!connection) throw new Error("useConnection must be used while connected")
+  return { ...connection, refreshSchema }
+}
+

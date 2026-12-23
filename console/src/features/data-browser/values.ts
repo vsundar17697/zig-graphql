@@ -62,28 +62,79 @@ function parse(field: InputFieldModel, text: string): unknown {
   }
 }
 
+export const operators = {
+  _eq: "is",
+  _neq: "is not",
+  _gt: "is above",
+  _lt: "is below",
+  _ilike: "contains",
+  null: "is null",
+  set: "is not null",
+} as const
+
+export type Operator = keyof typeof operators
+
+export interface Filter {
+  column: string
+  operator: Operator
+  text: string
+}
+
+export interface Order {
+  column: string
+  down: boolean
+}
+
+/** Text alone is searched in; a JSON value has no order. */
+export const operatorsOf = (scalarType: string): Operator[] =>
+  (Object.keys(operators) as Operator[]).filter((operator) =>
+    operator === "_ilike"
+      ? scalarType === "String"
+      : ["json", "jsonb"].includes(scalarType)
+        ? operator === "null" || operator === "set"
+        : scalarType !== "Boolean" || !["_gt", "_lt"].includes(operator),
+  )
+
+/** The filters as one condition. Throws with a message naming the column. */
+export function whereOf(filters: Filter[], columns: { name: string; scalarType: string }[]): Record<string, unknown> {
+  return {
+    _and: filters.map(({ column, operator, text }) => {
+      if (operator === "null" || operator === "set") return { [column]: { _is_null: operator === "null" } }
+      // The text itself is looked for, not a pattern.
+      if (operator === "_ilike") return { [column]: { _ilike: `%${text.replace(/[\\%_]/g, "\\$&")}%` } }
+      const scalarType = columns.find((each) => each.name === column)?.scalarType ?? "String"
+      return { [column]: { [operator]: parse({ name: column, scalarType, required: false }, text) } }
+    }),
+  }
+}
+
 /**
- * One page, ordered by every primary key column so that rows neither repeat nor
- * vanish between pages. Without a key, by every column that can be ordered.
+ * One page. After `order`, by every primary key column, so that rows neither
+ * repeat nor vanish between pages. Without a key, by every column that can be
+ * ordered.
  */
-export function rowsQuery(collection: {
-  name: string
-  columns: { name: string; scalarType?: string }[]
-  pkColumns: { name: string }[]
-  aggregateField: string | null
-}): string {
-  const order = collection.pkColumns.length
-    ? collection.pkColumns
-    : collection.columns.filter((column) => column.scalarType !== "json")
-  const orderArg = order.length
-    ? `, order_by: [${order.map((column) => `{ ${column.name}: asc }`).join(", ")}]`
-    : ""
+export function rowsQuery(
+  collection: {
+    name: string
+    typeName?: string
+    columns: { name: string; scalarType?: string }[]
+    pkColumns: { name: string }[]
+    aggregateField: string | null
+  },
+  order: Order | null = null,
+  filtered = false,
+): string {
+  const keys = (collection.pkColumns.length ? collection.pkColumns : collection.columns.filter((column) => column.scalarType !== "json"))
+    .filter((column) => column.name !== order?.column)
+    .map((column) => `{ ${column.name}: asc }`)
+  if (order) keys.unshift(`{ ${order.column}: ${order.down ? "desc" : "asc"} }`)
+  const orderArg = keys.length ? `, order_by: [${keys.join(", ")}]` : ""
   const columns = collection.columns.map((column) => column.name).join("\n      ")
   const total = collection.aggregateField
-    ? `\n  total: ${collection.aggregateField} { aggregate { count } }`
+    ? `\n  total: ${collection.aggregateField}${filtered ? "(where: $where)" : ""} { aggregate { count } }`
     : ""
-  return `query BrowseRows($limit: Int, $offset: Int) {
-  rows: ${collection.name}(limit: $limit, offset: $offset${orderArg}) {
+  return `query BrowseRows($limit: Int, $offset: Int${filtered ? `, $where: ${collection.typeName ?? collection.name}_bool_exp` : ""}) {
+  rows: ${collection.name}(limit: $limit, offset: $offset${orderArg}${filtered ? ", where: $where" : ""}) {
       ${columns}
   }${total}
 }`

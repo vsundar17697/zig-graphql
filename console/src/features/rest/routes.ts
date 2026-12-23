@@ -29,10 +29,3 @@ export function operationsOf(document: string): Operation[] {
 /** The request that adds `route`, or replaces the one of the same name, and leaves the rest alone. */
 export const routeBody = (expected: string, route: Route): string =>
   JSON.stringify({ expected, changes: [{ set: ["endpoints", route.name], value: { method: "GET", ...route } }] })
-
-export async function digest(document: string): Promise<string> {
-  // Only secure contexts, `localhost` among them, can hash.
-  if (!globalThis.crypto?.subtle) return "unavailable on an insecure origin"
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(document))
-  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("")
-}

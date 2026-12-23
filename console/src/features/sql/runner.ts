@@ -38,7 +38,7 @@ export function applied(result: Authored): { failed: boolean; text: string } {
   if (!result.error) {
     return {
       failed: false,
-      text: `${result.name} is applied. A new table is served once it is tracked under Access, or after \`pg-gql reload\`.`,
+      text: `${result.name} is applied. A new table is served once it is added under Permissions, or after \`pg-gql reload\`.`,
     }
   }
   const after = result.kept

@@ -14,6 +14,7 @@ on:
       - Dockerfile
       - deploy/container/**
       - scripts/package.sh
+      - console/package-lock.json
       - deploy/kubernetes.yaml
       - test/operations/container_e2e.py
       - test/operations/kubernetes_e2e.py
@@ -42,6 +43,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
       - name: The tag names the version being built
         if: github.ref_type == 'tag'
         run: grep -qF ".version = \"${GITHUB_REF_NAME#v}\"" build.zig.zon

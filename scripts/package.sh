@@ -2,7 +2,7 @@
 # Builds a release archive, its checksum and, given a signing key, a signature.
 #   scripts/package.sh <out-dir> [ssh-signing-key]
 # It needs the C library of the machine it was built on, or a later one: build
-# on the oldest system you run. PG_GQL_CPU names a newer CPU than the baseline.
+# on the oldest system you run. The console in it needs Node.js 22 to build. PG_GQL_CPU names a newer CPU than the baseline.
 set -eu
 out=${1:?usage: package.sh <out-dir> [ssh-signing-key]}
 key=${2:-}
@@ -14,7 +14,10 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
 (cd "$root" && zig build -Doptimize=safe -Dcpu="$cpu" -p "$stage/$name")
-mkdir -p "$stage/$name/docs" "$out"
+(cd "$root/console" && npm ci --ignore-scripts --no-audit --no-fund && npm run build) >&2
+mkdir -p "$stage/$name/docs" "$stage/$name/share" "$out"
+# Served where PG_GQL_CONSOLE_DIR names it.
+cp -R "$root/console/dist" "$stage/$name/share/console"
 cp "$root/docs/applications.md" "$root/docs/importing.md" "$root/docs/standard.md" "$stage/$name/docs/"
 cp "$root/LICENSE" "$stage/$name/"
 # What was built, with what, and what it links. TLS is libpq's.
