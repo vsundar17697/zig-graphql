@@ -1,4 +1,5 @@
 const std = @import("std");
+const log = std.log.scoped(.schema);
 const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
 
@@ -536,7 +537,7 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
     const mutation = tracked.exposed_as == .mutation;
     // A volatile function may write, which a query must not.
     if (first.is_volatile and !mutation) {
-        std.log.warn("function {s} is volatile and cannot be exposed as a query", .{tracked.name});
+        log.warn("function {s} is volatile and cannot be exposed as a query", .{tracked.name});
         return Error.VolatileFunction;
     }
 

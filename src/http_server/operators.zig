@@ -4,7 +4,7 @@
 //! docs/decisions/0027.
 const std = @import("std");
 const pg_gql = @import("pg_gql");
-const jwt = @import("jwt.zig");
+const jwt = @import("jwt");
 const admin_auth = @import("admin_auth.zig");
 
 /// `metrics` scrapes, `read` looks, `operate` handles events, `deploy`
@@ -47,7 +47,7 @@ pub fn identify(io: std.Io, arena: std.mem.Allocator, config: Config, authorizat
     const token = authorization["bearer ".len..];
     if (config.path.len != 0) if (try service(io, arena, config.path, token, now)) |actor| return actor;
     const signed = config.jwt orelse return null;
-    const claims = jwt.claims(arena, signed, token, now) catch |err| switch (err) {
+    const claims = jwt.verify(arena, signed, token, now) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };

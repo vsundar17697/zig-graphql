@@ -22,6 +22,7 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   connection limit.
 - A request whose head and body come in separate packets, as many clients send
   them, no longer waits up to 20 ms before it is noticed.
+- Logs of the library name the module they come from: `warning(pg_wire): …`.
 - Large results cost the server about a quarter of the CPU they did.
 - A release server's memory no longer creeps up under steady load: it uses libc's
   allocator. Small requests take less memory with it (30 MB against 50), a run of

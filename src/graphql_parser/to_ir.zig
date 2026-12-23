@@ -1,8 +1,8 @@
 const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
-const ast = @import("ast.zig");
-const request = @import("request.zig");
+const ast = @import("graphql").ast;
+const request = @import("graphql").request;
 
 pub const Error = request.Error || error{
     UnknownCollection,
@@ -898,7 +898,7 @@ fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
     return model;
 }
 
-const parser = @import("parser.zig");
+const parser = @import("graphql").parser;
 
 test "lowers a scalar-only selection into a Query" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

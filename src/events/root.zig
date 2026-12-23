@@ -4,10 +4,11 @@
 //! before the project that declares them is served.
 
 const std = @import("std");
+const log = std.log.scoped(.events);
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
-const transform = @import("transform.zig");
-const validation = @import("validation.zig");
+const request_template = @import("request_template");
+pub const store = @import("store.zig");
 
 const Allocator = std.mem.Allocator;
 const Declaration = schema.metadata.EventTrigger;
@@ -156,7 +157,7 @@ pub fn plan(arena: Allocator, model: *const schema.SchemaModel, declarations: []
     var out: std.ArrayListUnmanaged(Trigger) = .empty;
     var names: std.StringHashMapUnmanaged(void) = .empty;
     for (declarations) |declared| {
-        errdefer std.log.warn("event trigger {s} on {s} is invalid", .{ declared.name, declared.table });
+        errdefer log.warn("event trigger {s} on {s} is invalid", .{ declared.name, declared.table });
         if (!isName(declared.name) or (try names.getOrPut(arena, declared.name)).found_existing) return error.InvalidEventTrigger;
         const collection = model.collections.get(declared.table) orelse return error.InvalidEventTrigger;
         if (collection.logical) return error.InvalidEventTrigger;
@@ -285,10 +286,10 @@ fn checkDelivery(arena: Allocator, declared: Declaration) Error!void {
         if (declared.headers.len != 0 or declared.request_transform != null) return error.InvalidEventTrigger;
         return;
     };
-    if (!validation.secureUrl(url) or !validation.soundHeaders(declared.headers)) return error.InvalidEventTrigger;
+    if (!request_template.secureUrl(url) or !request_template.soundHeaders(declared.headers)) return error.InvalidEventTrigger;
     if (declared.request_transform) |request| {
         if (request.url != null and std.mem.indexOfScalar(u8, url, '?') != null) return error.InvalidEventTrigger;
-        transform.check(arena, request) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEventTrigger;
+        request_template.check(arena, request) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEventTrigger;
     }
 }
 
@@ -331,6 +332,10 @@ pub fn verify(arena: Allocator, connection: *pg_wire.Connection, wanted: []const
 }
 
 fn refuse(err: Refusal, namespace: []const u8, table: []const u8, name: []const u8) Refusal {
-    std.log.err("{t}: {s} on {s}.{s}; install what `pg-gql event-triggers` writes", .{ err, name, namespace, table });
+    log.err("{t}: {s} on {s}.{s}; install what `pg-gql event-triggers` writes", .{ err, name, namespace, table });
     return err;
+}
+
+test {
+    _ = store;
 }

@@ -3,7 +3,7 @@
 //! are counted, never a slower request.
 const std = @import("std");
 const trace = @import("pg_gql").pg_wire.trace;
-const outbound = @import("outbound.zig");
+const outbound = @import("http_client");
 const telemetry = @import("telemetry.zig");
 const logs = @import("logs.zig");
 

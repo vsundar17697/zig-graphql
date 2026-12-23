@@ -277,6 +277,27 @@ pub fn render(arena: Allocator, node: Node, variables: Variables) Error!Value {
 }
 
 /// What an HTTP call becomes.
+/// Inputs and identities leave the process, so only over TLS or loopback.
+pub fn secureUrl(url: []const u8) bool {
+    for ([_][]const u8{ "https://", "http://127.0.0.1:", "http://localhost:", "http://[::1]:" }) |prefix| {
+        if (std.mem.startsWith(u8, url, prefix)) return true;
+    }
+    return false;
+}
+
+/// Headers an outgoing call may carry: each named, with one source of a value.
+pub fn soundHeaders(headers: []const schema.metadata.Validation.Header) bool {
+    for (headers) |header| {
+        if ((header.value == null) == (header.value_from_env == null)) return false;
+        if (header.name.len == 0) return false;
+        // Otherwise metadata could send the server's own secrets anywhere.
+        if (header.value_from_env) |name| if (name.len == 0 or std.mem.startsWith(u8, name, "PG")) return false;
+        for (header.name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return false;
+        if (header.value) |value| if (std.mem.indexOfAny(u8, value, "\r\n") != null) return false;
+    }
+    return true;
+}
+
 pub const Request = struct {
     method: std.http.Method,
     url: []const u8,

@@ -9,7 +9,7 @@ const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
 const roles_mod = @import("roles.zig");
 const validation = @import("validation.zig");
-const transform = @import("transform.zig");
+const transform = @import("request_template");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;

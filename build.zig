@@ -20,12 +20,63 @@ pub fn build(b: *std.Build) void {
 
     const libpq = detectLibpq(b);
 
+    // --- General modules: nothing of this project, for any Zig program ---
+
+    const json_numbers = b.addModule("json_numbers", .{
+        .root_source_file = b.path("src/json_numbers/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const graphql = b.addModule("graphql", .{
+        .root_source_file = b.path("src/graphql/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "json_numbers", .module = json_numbers },
+        },
+    });
+
+    const graphql_types = b.addModule("graphql_types", .{
+        .root_source_file = b.path("src/graphql_types/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "graphql", .module = graphql },
+        },
+    });
+
+    const http_client = b.addModule("http_client", .{
+        .root_source_file = b.path("src/http_client/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const jwt = b.addModule("jwt", .{
+        .root_source_file = b.path("src/jwt/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "http_client", .module = http_client },
+        },
+    });
+
+    const http_transport = b.addModule("http_transport", .{
+        .root_source_file = b.path("src/http_transport/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
     // --- Leaf / core modules, wired per docs/architecture.md's dependency graph ---
 
     const ndc_ir = b.addModule("ndc_ir", .{
         .root_source_file = b.path("src/ndc_ir/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "json_numbers", .module = json_numbers },
+        },
     });
 
     const schema = b.addModule("schema", .{
@@ -70,6 +121,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "graphql", .module = graphql },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
         },
@@ -90,6 +142,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "graphql", .module = graphql },
+            .{ .name = "graphql_types", .module = graphql_types },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "graphql_parser", .module = graphql_parser },
@@ -108,11 +162,44 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const request_template = b.addModule("request_template", .{
+        .root_source_file = b.path("src/request_template/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "schema", .module = schema },
+        },
+    });
+
+    const events = b.addModule("events", .{
+        .root_source_file = b.path("src/events/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "schema", .module = schema },
+            .{ .name = "pg_wire", .module = pg_wire },
+            .{ .name = "request_template", .module = request_template },
+        },
+    });
+
+    const tenancy = b.addModule("tenancy", .{
+        .root_source_file = b.path("src/tenancy/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "schema", .module = schema },
+            .{ .name = "pg_wire", .module = pg_wire },
+        },
+    });
+
     const engine = b.addModule("engine", .{
         .root_source_file = b.path("src/engine/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "request_template", .module = request_template },
+            .{ .name = "events", .module = events },
+            .{ .name = "tenancy", .module = tenancy },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "sql_gen", .module = sql_gen },
@@ -179,7 +266,7 @@ pub fn build(b: *std.Build) void {
 
     // --- C ABI shared library ---
 
-    const c_abi_mod = b.createModule(.{
+    const c_abi_mod = b.addModule("c_abi", .{
         .root_source_file = b.path("src/c_abi/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -210,6 +297,9 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "http_client", .module = http_client },
+            .{ .name = "http_transport", .module = http_transport },
+            .{ .name = "jwt", .module = jwt },
             .{ .name = "pg_gql", .module = pg_gql },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
@@ -230,13 +320,11 @@ pub fn build(b: *std.Build) void {
     // --- Unit tests: pure logic only, no Docker/network. This is `zig build test`. ---
 
     const test_step = b.step("test", "Run pure unit tests (no DB required)");
-    const unit_test_modules = [_]*std.Build.Module{
-        ndc_ir, schema, sql_gen, pg_wire, graphql_parser, query_builder, executor, graphql_schema, engine, importer, pg_gql, c_abi_mod, http_server_mod,
-    };
     // Pin the LLVM backend for coverage instrumentation across CI targets.
     const fuzz_llvm = b.option(bool, "fuzz", "Use LLVM for coverage-guided fuzzing") orelse false;
 
-    for (unit_test_modules) |mod| {
+    // Every module of the package, so a new one cannot be left out.
+    for (b.modules.values()) |mod| {
         const t = b.addTest(.{
             .root_module = mod,
             .use_llvm = if (fuzz_llvm) true else null,

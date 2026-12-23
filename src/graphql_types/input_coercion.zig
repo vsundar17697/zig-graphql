@@ -1,10 +1,24 @@
 const std = @import("std");
-const parser = @import("graphql_parser");
-const schema = @import("type_system.zig");
-const isUuid = @import("schema").isUuid;
+const parser = @import("graphql");
+const schema = @import("types.zig");
 
 const Error = parser.RequestError;
 
+/// One operation of `document`, ready to run: its variables, arguments and
+/// fields all held against `types`. The two steps below are for a caller that
+/// has work between them.
+pub fn prepare(
+    allocator: std.mem.Allocator,
+    document: *const parser.Document,
+    operation_name: ?[]const u8,
+    variables: ?std.json.Value,
+    types: *const schema.TypeSystem,
+) ArgumentError!parser.ResolvedOperation {
+    return validateArguments(allocator, try resolveOperation(allocator, document, operation_name, variables, types), types);
+}
+
+/// The first step: variables are coerced, but a value written in the document
+/// is not checked until `validateArguments`.
 pub fn resolveOperation(
     allocator: std.mem.Allocator,
     document: *const parser.Document,
@@ -310,6 +324,15 @@ fn nullableElements(allocator: std.mem.Allocator, ref: schema.TypeRef) Error!sch
             return .{ .list = relaxed };
         },
     }
+}
+
+fn isUuid(value: []const u8) bool {
+    if (value.len != 36) return false;
+    for (value, 0..) |byte, i| switch (i) {
+        8, 13, 18, 23 => if (byte != '-') return false,
+        else => if (!std.ascii.isHex(byte)) return false,
+    };
+    return true;
 }
 
 test "schema variable coercion validates nested fields, required keys, and enums" {

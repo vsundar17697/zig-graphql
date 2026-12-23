@@ -37,3 +37,6 @@ pub const traceId = @import("pg_wire").trace.id;
 test {
     @import("std").testing.refAllDecls(@This());
 }
+
+/// The advisory lock that orders tenant writes against a change of placement.
+pub const placement_lock = "7308900317717";

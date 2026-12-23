@@ -3,6 +3,7 @@
 //! operation go to it as one document.
 
 const std = @import("std");
+const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
@@ -205,7 +206,7 @@ fn isBuiltin(name: []const u8) bool {
 }
 
 fn taken(remote: *const Remote, what: []const u8, name: []const u8) Error {
-    std.log.warn("remote schema {s}: the {s} {s} is already published", .{ remote.declared.name, what, name });
+    log.warn("remote schema {s}: the {s} {s} is already published", .{ remote.declared.name, what, name });
     return error.RemoteCollision;
 }
 
@@ -223,7 +224,7 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
         if (!validation.secureUrl(declared.url) or !validation.soundHeaders(declared.headers)) return error.InvalidRemoteSchema;
         remote.* = .{ .declared = declared, .own = graphql_schema.readSdl(arena, declared.sdl) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
-            std.log.warn("remote schema {s}: its SDL is not read: {t}", .{ declared.name, err });
+            log.warn("remote schema {s}: its SDL is not read: {t}", .{ declared.name, err });
             return error.InvalidRemoteSchema;
         } };
         const own = &remote.own;
@@ -468,11 +469,11 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
             const role = registry.getPtr(permission.role) orelse return error.UnknownRole;
             var permitted = graphql_schema.readPermissionSdl(arena, permission.sdl) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                std.log.warn("remote schema {s}: the SDL of role {s} is not read: {t}", .{ remote.declared.name, permission.role, err });
+                log.warn("remote schema {s}: the SDL of role {s} is not read: {t}", .{ remote.declared.name, permission.role, err });
                 return error.InvalidRemoteSchema;
             };
             if (!permits(&remote.own, &permitted) or !consistent(&remote.own, &permitted)) {
-                std.log.warn("remote schema {s}: role {s} is permitted what the schema does not hold, or presets that pass each other by", .{ remote.declared.name, permission.role });
+                log.warn("remote schema {s}: role {s} is permitted what the schema does not hold, or presets that pass each other by", .{ remote.declared.name, permission.role });
                 return error.InvalidRemoteSchema;
             }
 

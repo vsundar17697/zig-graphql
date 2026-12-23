@@ -19,7 +19,7 @@ GraphQL's type system at all.
 
 **One `TypeSystem`, two independent pure consumers.** `graphql_schema/type_system.zig`'s
 `build(allocator, *const SchemaModel) -> TypeSystem` derives the full type system once, at
-server startup, into the schema's long-lived arena — never per request. `graphql_schema/sdl.zig`
+server startup, into the schema's long-lived arena — never per request. `graphql_types/sdl.zig`
 renders it to SDL text; milestone 4.5's introspection execution will walk it directly to answer
 `__Type` queries. Neither consumer builds the other's output; `TypeSystem` is the only shared
 artifact. Query-builder codegen (deferred to a later milestone, cut from M4 entirely) will

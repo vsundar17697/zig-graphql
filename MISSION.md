@@ -4,7 +4,7 @@ Take this repository through G0–G7. Deliver a production-ready, self-hosted Zi
 
 ## Product commitments
 
-- PostgreSQL first. Keep libpq behind a replaceable adapter. Use the pinned Zig toolchain, explicit ownership, bounded work, deterministic failure tests and small reusable packages.
+- PostgreSQL first. Keep libpq behind a replaceable adapter. Use the pinned Zig toolchain, explicit ownership, bounded work, deterministic failure tests and small reusable packages. Split only where [a split earns its place](docs/modules.md#when-to-split).
 - The app owns its executable, editable features, business rules and tests. Prove a custom command works in one deployment without a core patch or extra service.
 - REST, GraphQL and embedded callers share one authorized planner and transaction boundary. CLI and console expose the same scoped operations. No model dependency or agent-only privileges.
 - Lock isolation at setup. Verified membership selects storage. Stable client names survive tenant changes. Derive migrations from the locked model.

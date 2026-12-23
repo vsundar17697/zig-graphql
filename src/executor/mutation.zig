@@ -1,4 +1,5 @@
 const std = @import("std");
+const log = std.log.scoped(.executor);
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const sql_gen = @import("sql_gen");
@@ -432,7 +433,7 @@ fn bindSession(connection: anytype, variables: []const u8) Error!void {
 /// what setup committed while this one waited.
 fn checkPlacement(connection: anytype, schema_model: *const schema.SchemaModel) Error!void {
     const fence = schema_model.fence orelse return;
-    var held = try connection.query("SELECT pg_advisory_xact_lock_shared(" ++ pg_wire.placement_lock ++ ")", &.{});
+    var held = try connection.query("SELECT pg_advisory_xact_lock_shared(" ++ @import("root.zig").placement_lock ++ ")", &.{});
     held.deinit();
     var buffer: [24]u8 = undefined;
     var result = try connection.query("SELECT pggql_control.serves($1, $2, $3::bigint)", &.{
@@ -456,7 +457,7 @@ pub fn placed(connection: anytype, schema_model: *const schema.SchemaModel) Erro
 fn rollbackQuietly(connection: anytype) void {
     // A rejected COMMIT has already ended the transaction.
     if (connection.isIdle()) return;
-    connection.rollback() catch |err| std.log.warn("rollback failed trace={s}: {t}", .{ pg_wire.trace.id(), err });
+    connection.rollback() catch |err| log.warn("rollback failed trace={s}: {t}", .{ pg_wire.trace.id(), err });
 }
 
 /// `connection` is a `*pg_wire.Connection`, or the simulator's stand-in.

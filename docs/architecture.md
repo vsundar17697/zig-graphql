@@ -9,6 +9,9 @@ a different connector later, without a rewrite.
 
 ## Module graph
 
+The engine's own modules. [Using one part on its own](modules.md) lists every module,
+the general ones among them, and what each may import.
+
 ```
                      ┌─────────────┐
                      │   ndc_ir    │  (pure data: Query, Expression, OrderBy, Field, Relationship)
@@ -42,7 +45,7 @@ a different connector later, without a rewrite.
 
 ## Why this boundary
 
-- **`ndc_ir` is a dependency-free hub.** It has zero I/O and zero awareness of how a `Query`
+- **`ndc_ir` is the hub, and depends only on `json_numbers`.** It has zero I/O and zero awareness of how a `Query`
   value was produced. That's what makes "GraphQL or a direct Zig API call, same IR" true
   rather than aspirational: both `graphql_parser` and `query_builder` depend on `ndc_ir` and
   `schema` but not on each other, and both must produce structurally identical `ndc_ir.Query`
