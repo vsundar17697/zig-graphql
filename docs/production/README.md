@@ -28,7 +28,7 @@
 |---|---|
 | Application owns the executable | Install editable Zig feature source over pinned engine packages. Add local business logic without another service |
 | CRUD and workflows | Build the transactional foundation first. First-class workflows and built-in state machine coverage belong on the horizon |
-| Independent systems | Exclude streaming, live queries, GraphQL subscriptions, analytics, OLAP and warehouse queries from every phase and from the workflow horizon |
+| Independent systems | Exclude data streaming, analytics, OLAP and warehouse queries from every phase and from the workflow horizon |
 | One mandatory project standard | Use Hasura v2 as the capability baseline. Translate projects and clients once. No alternate runtime dialect, DDN dependency or compatibility flags |
 | Isolation is immutable per project | Pick database, schema or shared rows at setup. Derive migration scope from the locked choice. No in-place switch |
 | Tenant routing belongs in core | Resolve verified tenant identity to an authorized storage binding. Derive stable names independently of placement |

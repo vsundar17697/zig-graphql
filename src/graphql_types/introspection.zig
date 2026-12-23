@@ -75,7 +75,11 @@ fn resolveSchema(allocator: std.mem.Allocator, ts: *const TypeSystem, selection_
                 std.json.Value.null;
             try obj.put(allocator, f.responseKey(), value);
         } else if (std.mem.eql(u8, f.name, "subscriptionType")) {
-            try obj.put(allocator, f.responseKey(), .null);
+            const value = if (ts.subscription_type_name) |name|
+                try resolveTypeRef(allocator, ts, .{ .named = name }, f.selection_set)
+            else
+                std.json.Value.null;
+            try obj.put(allocator, f.responseKey(), value);
         } else if (std.mem.eql(u8, f.name, "types")) {
             var arr = std.json.Array.init(allocator);
             for (try sortedTypeNames(allocator, ts)) |name| {

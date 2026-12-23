@@ -178,6 +178,7 @@ fn merge(arena: std.mem.Allocator, parents: []const Grant) Error!?Grant {
             out.allow_aggregates = added.allow_aggregates;
             out.limit = added.limit;
             out.query_root_fields = added.query_root_fields;
+            out.subscription_root_fields = added.subscription_root_fields;
         }
         try copyWrites(&out, sources);
         return if (readers.items.len == 0 and !writes(out)) null else out;
@@ -245,7 +246,8 @@ pub fn addUp(arena: std.mem.Allocator, grants: []const Grant) std.mem.Allocator.
     }
     out.columns = columns.keys();
     out.relationships = relationships.keys();
-    out.query_root_fields = try rootUnion(arena, grants);
+    out.query_root_fields = try rootUnion(arena, grants, "query_root_fields");
+    out.subscription_root_fields = try rootUnion(arena, grants, "subscription_root_fields");
     return out;
 }
 

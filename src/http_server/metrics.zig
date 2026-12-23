@@ -71,6 +71,12 @@ pub const Metrics = struct {
     cache_misses: Counter = .init(0),
     auth_cache_hits: Counter = .init(0),
     replica_reads: Counter = .init(0),
+    websockets: Counter = .init(0),
+    subscriptions: Counter = .init(0),
+    /// Distinct ones: those that read the same are read once.
+    subscription_queries: Counter = .init(0),
+    subscription_reads: Counter = .init(0),
+    subscription_updates: Counter = .init(0),
 
     /// Counts one finished request.
     pub fn observe(self: *Metrics, event: *const telemetry.Event) void {
@@ -116,6 +122,19 @@ pub const Metrics = struct {
             try writer.print("pg_gql_db_errors_total{{sqlstate_class=\"{s}\"}} {d}\n", .{ class, count.load(.monotonic) });
         try writer.print("# TYPE pg_gql_cache_hits_total counter\npg_gql_cache_hits_total {d}\n# TYPE pg_gql_cache_misses_total counter\npg_gql_cache_misses_total {d}\n", .{ self.cache_hits.load(.monotonic), self.cache_misses.load(.monotonic) });
         try writer.print("# TYPE pg_gql_replica_reads_total counter\npg_gql_replica_reads_total {d}\n", .{self.replica_reads.load(.monotonic)});
+        try writer.print(
+            \\# TYPE pg_gql_websockets_active gauge
+            \\pg_gql_websockets_active {d}
+            \\# TYPE pg_gql_subscriptions_active gauge
+            \\pg_gql_subscriptions_active {d}
+            \\# TYPE pg_gql_subscription_queries_active gauge
+            \\pg_gql_subscription_queries_active {d}
+            \\# TYPE pg_gql_subscription_reads_total counter
+            \\pg_gql_subscription_reads_total {d}
+            \\# TYPE pg_gql_subscription_updates_total counter
+            \\pg_gql_subscription_updates_total {d}
+            \\
+        , .{ self.websockets.load(.monotonic), self.subscriptions.load(.monotonic), self.subscription_queries.load(.monotonic), self.subscription_reads.load(.monotonic), self.subscription_updates.load(.monotonic) });
         try writer.print("# TYPE pg_gql_auth_cache_hits_total counter\npg_gql_auth_cache_hits_total {d}\n", .{self.auth_cache_hits.load(.monotonic)});
         try writer.print("# TYPE pg_gql_rate_limit_outages_total counter\npg_gql_rate_limit_outages_total {d}\n", .{self.limiter_outages.load(.monotonic)});
         try writer.print("# TYPE pg_gql_trace_spans_dropped_total counter\npg_gql_trace_spans_dropped_total {d}\n", .{self.spans_dropped.load(.monotonic)});

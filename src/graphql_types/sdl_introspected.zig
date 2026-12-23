@@ -15,6 +15,7 @@ pub const query =
     \\  __schema {
     \\    queryType { name }
     \\    mutationType { name }
+    \\    subscriptionType { name }
     \\    types {
     \\      kind name
     \\      fields(includeDeprecated: true) { name args { name type { ...Ref } defaultValue } type { ...Ref } }
@@ -99,6 +100,11 @@ pub fn fromIntrospection(arena: Allocator, data: Value) Error![]const u8 {
     if (mutation != .null) {
         try writer.add("\n  mutation: ");
         try writer.add(try nameOf(mutation));
+    }
+    const subscription = member(described, "subscriptionType");
+    if (subscription != .null) {
+        try writer.add("\n  subscription: ");
+        try writer.add(try nameOf(subscription));
     }
     try writer.add("\n}\n");
     const types = try arena.dupe(Value, items(member(described, "types")));

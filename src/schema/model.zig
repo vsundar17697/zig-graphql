@@ -208,6 +208,8 @@ pub const ComputedField = struct {
 
 pub const TrackedComputedField = struct { source: []const u8, name: []const u8, function: []const u8 };
 
+pub const Roots = struct { select: bool = true, by_pk: bool = true, aggregate: bool = true };
+
 pub const Collection = struct {
     db_schema: []const u8,
     db_table: []const u8,
@@ -224,7 +226,9 @@ pub const Collection = struct {
     read_only: bool = false,
     computed: []const ComputedField = &.{},
     /// The query root fields a role's view of this collection publishes.
-    roots: struct { select: bool = true, by_pk: bool = true, aggregate: bool = true } = .{},
+    roots: Roots = .{},
+    /// Those it publishes for subscriptions.
+    live_roots: Roots = .{},
     /// A logical model: rows only a native query produces, with no table.
     logical: bool = false,
     /// Set while generating one statement: which of its masks narrows reads of

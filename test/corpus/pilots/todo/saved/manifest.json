@@ -1,7 +1,7 @@
 {
  "hasura": "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168",
  "inputs": {
-  "scenario.json": "958b8c8df85e9bedd13d5bb90eb5195d3691c02ce89c44f0b73a98b8ceb2dd49",
+  "scenario.json": "1c73af69c0ef50b4eb70dc070ff52300d9e74b0bb55eeaba70cfa37d1035e1e1",
   "seed.sql": "9579ad4dfeade6b546c1597c3b20f1067d5756c57d6aba7c765a81bc110bb9c2"
  },
  "postgres": "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54",

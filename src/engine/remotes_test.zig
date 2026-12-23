@@ -94,6 +94,9 @@ test "what is already published is not replaced" {
             return failed;
         };
     }
+    // A service's subscriptions are not published, so its root for them takes no name.
+    const live = try compiled(a, &.{.{ .name = "a", .url = url, .sdl = "schema { query: Q subscription: subscription_root } type Q { x: Int } type subscription_root { x: Int }" }});
+    try std.testing.expect(live.types.get("subscription_root").?.object.fields[0].arguments.len != 0);
     // Two services with one scalar share it.
     _ = try compiled(a, &.{
         .{ .name = "a", .url = url, .sdl = "type Query { x: When } scalar When" },

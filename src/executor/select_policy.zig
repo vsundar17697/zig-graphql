@@ -126,9 +126,9 @@ pub fn applyRole(
 }
 
 /// Every query root any of the grants offers.
-pub fn rootUnion(arena: std.mem.Allocator, grants: []const Grant) std.mem.Allocator.Error!?[]const schema.metadata.QueryRoot {
+pub fn rootUnion(arena: std.mem.Allocator, grants: []const Grant, comptime which: []const u8) std.mem.Allocator.Error!?[]const schema.metadata.QueryRoot {
     var found = std.enums.EnumArray(schema.metadata.QueryRoot, bool).initFill(false);
-    for (grants) |grant| for (grant.query_root_fields orelse return null) |root| found.set(root, true);
+    for (grants) |grant| for (@field(grant, which) orelse return null) |root| found.set(root, true);
     var out: std.ArrayListUnmanaged(schema.metadata.QueryRoot) = .empty;
     for (std.enums.values(schema.metadata.QueryRoot)) |root| if (found.get(root)) try out.append(arena, root);
     return out.items;
@@ -148,7 +148,8 @@ pub fn readView(arena: std.mem.Allocator, grant: Grant) std.mem.Allocator.Error!
         // The largest limit any parent states, as in v2.
         if (parent.limit) |limit| out.limit = @max(out.limit orelse 0, limit);
     }
-    out.query_root_fields = try rootUnion(arena, parents);
+    out.query_root_fields = try rootUnion(arena, parents, "query_root_fields");
+    out.subscription_root_fields = try rootUnion(arena, parents, "subscription_root_fields");
     out.columns = columns.keys();
     out.relationships = relationships.keys();
     return out;

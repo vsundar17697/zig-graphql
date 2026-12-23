@@ -33,7 +33,7 @@ const Service = struct {
             var conn = self.queue.getOne(self.io) catch return;
             conn.served += 1;
             const kept = self.serve(&conn) catch false;
-            if (kept) self.dispatcher.park(self.io, conn) else self.dispatcher.finish(self.io, conn);
+            if (!kept or !self.dispatcher.park(self.io, conn)) self.dispatcher.finish(self.io, conn);
         }
     }
 

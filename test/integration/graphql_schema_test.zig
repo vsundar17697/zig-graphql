@@ -21,7 +21,7 @@ test "SDL rendered from the live fixture schema has the expected shapes" {
     const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &schema_model);
     const text = try pg_gql.graphql_schema.renderSdl(a, &type_system);
 
-    try std.testing.expect(std.mem.indexOf(u8, text, "schema {\n  query: query_root\n  mutation: mutation_root\n}") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "schema {\n  query: query_root\n  mutation: mutation_root\n  subscription: subscription_root\n}") != null);
 
     // album's forward relationship to artist is non-null (artist_id is NOT NULL).
     try std.testing.expect(std.mem.indexOf(u8, text, "type album {") != null);

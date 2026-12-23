@@ -8,9 +8,11 @@ pub const DeadlineReader = @import("deadline_reader.zig");
 pub const DeadlineWriter = @import("deadline_writer.zig");
 pub const listen = @import("listener.zig").listen;
 pub const wellFormed = @import("head.zig").wellFormed;
+pub const websocket = @import("websocket.zig");
 pub const setNonblocking = @import("socket_deadline.zig").setNonblocking;
 
 test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("head.zig");
+    _ = websocket;
 }

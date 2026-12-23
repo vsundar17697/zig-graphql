@@ -85,6 +85,8 @@ pub const SelectGrant = struct {
     /// The query root fields the role may use; null is all of them. Rows stay
     /// reachable through relationships either way.
     query_root_fields: ?[]const QueryRoot = null,
+    /// The same of subscriptions, whatever queries offer; `[]` is none.
+    subscription_root_fields: ?[]const QueryRoot = null,
     insert_presets: std.json.ArrayHashMap(std.json.Value) = .{},
     insert_session_presets: std.json.ArrayHashMap([]const u8) = .{},
     update_check: FixedRowFilter = .{},

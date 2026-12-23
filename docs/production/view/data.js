@@ -608,8 +608,8 @@ const project = {
       ],
       [
        "Independent systems",
-       "Streaming data, subscriptions, live queries, analytics, warehouse and OLAP queries. No delivery phase or runtime dependency.",
-       "A separate service owns a live feed or a sales dashboard."
+       "Streaming data, analytics, warehouse and OLAP queries. No delivery phase or runtime dependency.",
+       "A separate service owns an event stream or a sales dashboard."
       ]
      ],
      "notes": [
@@ -1365,7 +1365,7 @@ const project = {
      "state": "Verified",
      "name": "Scope check",
      "test": "Report excluded clients and sources by path. Block cutover until each dependency is retired or served independently.",
-     "edge": "Mixed query collection, hidden warehouse join, missing client, unsupported subscription."
+     "edge": "Mixed query collection, hidden warehouse join, missing client, unsupported subscription (`_stream` alone since 23 December)."
     }
    ]
   },

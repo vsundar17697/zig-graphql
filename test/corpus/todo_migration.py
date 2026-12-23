@@ -27,10 +27,12 @@ import sys
 import tempfile
 import time
 
-import pilots
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "http"))
+import pilots  # noqa: E402
 from pilots import normalize, read_documents, metadata_from_directory, PINS, CLAIMS
 import replay
 from replay import docker, free_port, http_ok, port, post, wait
+from subscriptions_e2e import Client
 
 ROOT = pilots.ROOT
 BIN = ROOT / "zig-out/bin"
@@ -116,25 +118,20 @@ def main():
 
         catalog = catalog_now("catalog.json")
 
-        # The application's own documents, less the subscriptions, which are out of scope.
+        # The application's own documents.
         clients = directory / "clients-in"
         clients.mkdir()
         subscriptions = {name for name, doc in documents.items() if doc["kind"] == "subscription"}
         assert subscriptions == {e["op"] for e in scenario["excluded"]}, subscriptions
         for name, doc in documents.items():
-            if name not in subscriptions:
-                (clients / f"{name}.graphql").write_text(doc["text"])
-        refused = cli("convert", write("v2.json", source), catalog, directory / "refused", "--project", "todo",
-                      "--isolation", "database", "--clients", ROOT / "test/corpus/pilots/todo/saved/operations", expect=2)
-        said = refused["problems"] + [c for item in refused["clients"] for c in item["problems"]]
-        assert not refused["ok"] and not (directory / "refused").exists() and any("subscription" in p for p in said), refused
+            (clients / f"{name}.graphql").write_text(doc["text"])
 
         converted = directory / "converted"
         report = cli("convert", write("v2.json", source), catalog, converted, "--project", "todo",
                      "--isolation", "database", "--clients", clients)
         assert report["ok"] and not report["problems"], report
         assert any(e["class"] == "converted" and "read as a boolean" in e["note"] for e in report["entries"]), "string literal"
-        assert {c["path"] for c in report["clients"]} == {f"{n}.graphql" for n in documents if n not in subscriptions}
+        assert {c["path"] for c in report["clients"]} == {f"{n}.graphql" for n in documents}
 
         targets = write("targets.json", {"main": {"host": "127.0.0.1", "port": int(base["PG_GQL_DB_PORT"]),
                                                   "user": "pggql", "database": "app"}})
@@ -221,6 +218,22 @@ def main():
         # An empty select filter is every row, not none, and the owner preset cannot be overridden.
         everyone = ask("{ users(order_by: {id: asc}) { id name } }", None, "alice")
         assert [u["id"] for u in everyone["body"]["data"]["users"]] == ["user-alice", "user-bob"], everyone
+
+        # The application's subscriptions, as its client makes them, are told of what others do.
+        live = Client(int(url.rpartition(":")[2]))
+        live.send({"type": "connection_init", "payload": {"headers": {"Authorization": "Bearer " + token(secret, "user-alice", "user", 3600)}}})
+        assert live.read() == {"type": "connection_ack"}
+        for name in sorted(subscriptions):
+            live.subscribe(name, (converted / "clients" / f"{name}.graphql").read_text())
+            live.next(name)
+        psql("INSERT INTO todos (title, is_public, user_id, created_at) VALUES ('live', true, 'user-bob', '2100-01-01')")
+        newest = live.next("notifyNewPublicTodos")["data"]["todos"]
+        assert len(newest) == 1 and newest[0]["created_at"].startswith("2100-01-01"), newest
+        psql("UPDATE users SET last_seen = now() WHERE id = 'user-bob'")
+        online = live.next("getOnlineUsers")["data"]["online_users"]
+        assert "user-bob" in [entry["id"] for entry in online] and all(entry["user"]["name"] for entry in online), online
+        live.socket.close()
+        psql("DELETE FROM todos WHERE title = 'live'")
 
         # A column added later stays hidden until it is granted.
         psql("ALTER TABLE todos ADD COLUMN pinned boolean NOT NULL DEFAULT false")

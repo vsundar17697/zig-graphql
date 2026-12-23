@@ -39,7 +39,7 @@ test "/v1/graphql pipeline: __typename, object relationship reshaping, and multi
 
     var outcomes: std.ArrayListUnmanaged(pg_gql.graphql_schema.FieldOutcome) = .empty;
     for (resolved.root_fields) |field| {
-        const query = try pg_gql.graphql_parser.lowerRootField(a, field, &schema_model);
+        const query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model);
         var result = try pg_gql.executor.run(allocator, conn, &query, &schema_model);
         defer result.deinit();
         // Deep-copy the row set into the long-lived arena `a` (rather than
@@ -100,7 +100,7 @@ test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
     const resolved = try pg_gql.graphql_parser.resolveOperation(a, &document, null, null);
     const field = resolved.root_fields[0];
 
-    const query = try pg_gql.graphql_parser.lowerRootField(a, field, &schema_model);
+    const query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model);
     var result = try pg_gql.executor.run(allocator, conn, &query, &schema_model);
     defer result.deinit();
 
@@ -130,7 +130,7 @@ test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
     }, [_]usize{ 1, 0 }) |source, expected_rows| {
         const operation = try pg_gql.graphql_parser.parse(a, source);
         const fields = (try pg_gql.graphql_parser.resolveOperation(a, &operation, null, null)).root_fields;
-        const lowered = try pg_gql.graphql_parser.lowerRootField(a, fields[0], &schema_model);
+        const lowered = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &schema_model);
         var row_result = try pg_gql.executor.run(allocator, conn, &lowered, &schema_model);
         defer row_result.deinit();
         const response = try pg_gql.graphql_schema.buildQueryEnvelope(a, &schema_model, fields, &.{.{ .ok = row_result.value.array.items[0] }});
@@ -158,7 +158,7 @@ test "/v1/graphql pipeline: a lowering error for one field becomes a path-tagged
     const resolved = try pg_gql.graphql_parser.resolveOperation(a, &document, null, null);
     const field = resolved.root_fields[0];
 
-    const outcome: pg_gql.graphql_schema.FieldOutcome = if (pg_gql.graphql_parser.lowerRootField(a, field, &schema_model)) |_|
+    const outcome: pg_gql.graphql_schema.FieldOutcome = if (pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model)) |_|
         unreachable
     else |err|
         .{ .err = @errorName(err) };
@@ -214,7 +214,7 @@ test "GraphQL by-primary-key returns one nested object or null" {
     defer for (results[0..count]) |*result| result.deinit();
     var outcomes: [2]pg_gql.graphql_schema.FieldOutcome = undefined;
     for (resolved.root_fields, &results, &outcomes) |field, *result, *outcome| {
-        const query = try pg_gql.graphql_parser.lowerRootField(a, field, &model);
+        const query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &model);
         result.* = try pg_gql.executor.run(allocator, conn, &query, &model);
         count += 1;
         outcome.* = .{ .ok = result.value.array.items[0] };
@@ -410,7 +410,7 @@ test "distinct groups and empty conditional projections preserve response shapes
     for (cases) |case| {
         const document = try pg_gql.graphql_parser.parse(a, case.source);
         const fields = (try pg_gql.graphql_parser.resolveOperation(a, &document, null, null)).root_fields;
-        const query = try pg_gql.graphql_parser.lowerRootField(a, fields[0], &model);
+        const query = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &model);
         var result = try pg_gql.executor.run(allocator, conn, &query, &model);
         defer result.deinit();
         const envelope = try pg_gql.graphql_schema.buildQueryEnvelope(a, &model, fields, &.{.{ .ok = result.value.array.items[0] }});
@@ -445,7 +445,7 @@ test "ordering by a related object hides denied targets from the sort key" {
     );
     const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"order\":[{\"artist\":{\"artist_id\":\"desc_nulls_last\"}},{\"album_id\":\"asc\"}]}", .{});
     const fields = (try pg_gql.graphql_parser.resolveOperation(a, &doc, null, vars)).root_fields;
-    const query = try pg_gql.graphql_parser.lowerRootField(a, fields[0], &model);
+    const query = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &model);
     var admin = try pg_gql.executor.run(allocator, conn, &query, &model);
     defer admin.deinit();
     const admin_rows = admin.value.array.items[0].object.get("rows").?.array.items;

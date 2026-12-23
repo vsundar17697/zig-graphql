@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const OperationType = enum { query, mutation };
+pub const OperationType = enum { query, mutation, subscription };
 
 /// GraphQL input value. `variable` (a `$name` reference) is resolved to a
 /// concrete literal by `request.zig` before `to_ir.zig` ever sees it -- see

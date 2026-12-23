@@ -1,6 +1,6 @@
 # Next stages
 
-What comes after PR 5, in order. One line says why, one what ends it. Work moves
+What comes next, in order. One line says why, one what ends it. Work moves
 to the [journal](journal.md) when done. Set 23 December 2026.
 
 | # | Stage | Why | Done when | State |
@@ -9,7 +9,10 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 | 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Done |
 | 1c | **A memory pool for requests** | Set aside 23 December. With 1a and 1b the worst case is 238 MB, two thirds of it libpq's, which a pool cannot hold | Taken up again if memory must be guaranteed at start. Design below | Set aside, by the owner |
 | 2 | **Prepared statements** | PostgreSQL spent twice v2's CPU on a point read, planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Done: [below v2](performance.md) |
-| 3 | **Copies of a large answer** | A request holds three times its answer, two of them in libpq, one of which its connection keeps. Read libpq's result in place | Peak at most twice the answer; CPU on the 815 KB answer at or under v2's | Open |
+| 3 | **Subscriptions** | Screens that follow the data without a refresh, and v2 clients that use them | Real clients follow changes under every query rule; 1,000 connections on one small server | Done: [how](../applications.md#subscriptions), [figures](performance.md) |
+| 3a | **`<table>_stream` subscriptions** | A client that wants each new row once, from a cursor of its own | v2's cursor semantics, compared with v2 | Open |
+| 3b | **Managing metadata, object by object** | A tool that tracks one table must send the whole of it today. Our own shape, not v2's `/v1/metadata`: typed changes to the bundle, over the management listener, the CLI and the console alike | Every per-object change v2 has can be made, checked and undone | Next, by the owner |
+| 3c | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so neither memory nor copies can be bounded from outside. Saving copies within libpq is dropped for it | Every suite passes on it, TLS and SCRAM among them; an answer is held once | Later, by the owner |
 | 4 | **First release** | Publishing has never run | `v0.1.0` tagged; archives, checksums and image on a draft release, each started once | Later, by the owner |
 | 5 | **Figures to publish** | Hosted runners are shared | `benchmark.yml` and a 24-hour `soak.yml` on an idle machine of our own | Waits for the machine |
 | 6 | **Auth0 and the Todo client** (G4.06, G4.08) | The provider table is from documentation; Todo's own client has not run | `provider.yml` passes on a tenant; Todo signs in and edits in a browser | Waits for the tenant |
@@ -18,7 +21,7 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 | 9 | **Connectors** (G7) | Only PostgreSQL is certified | [Phases](phases.md) | After 8 |
 | 10 | **Smaller parts** | The [modules](../modules.md) can be taken alone. Still whole: `engine` (8,300 lines: roles, endpoints, actions and remote schemas read one another) and the routes of `pg_gql_server` | Remote schemas and roles each work without the other | Events, tenants and GraphQL types done. The rest only if [a split earns its place](../modules.md#when-to-split) |
 
-Subscriptions, analytics and scheduling stay out of scope ([standard](../standard.md)).
+Analytics and scheduling stay out of scope ([standard](../standard.md)).
 
 ## Page limits
 

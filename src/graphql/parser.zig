@@ -78,6 +78,8 @@ pub const Parser = struct {
             var operation_type: ast.OperationType = .query;
             if (std.mem.eql(u8, keyword.text, "mutation")) {
                 operation_type = .mutation;
+            } else if (std.mem.eql(u8, keyword.text, "subscription")) {
+                operation_type = .subscription;
             } else if (!std.mem.eql(u8, keyword.text, "query")) {
                 return Error.UnexpectedToken;
             }

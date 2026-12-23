@@ -576,22 +576,27 @@ fn lowerPrimaryKeyField(
 const aggregate_suffix = "_aggregate";
 
 /// Lowers one already-resolved root field (fragment-free, directive-free,
-/// variable-free -- see `request.zig`) into an `ndc_ir.Query`.
-pub fn lowerRootField(allocator: std.mem.Allocator, root: ast.Field, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
+/// variable-free -- see `request.zig`) into an `ndc_ir.Query`. `operation` is
+/// what it is a root of: a query, or a subscription that reads as one.
+pub fn lowerRootField(allocator: std.mem.Allocator, operation: ast.OperationType, root: ast.Field, schema_model: *const schema.SchemaModel) Error!ndc_ir.Query {
     // A logical model is no root of its own.
     if (schema_model.collections.get(root.name)) |collection| if (collection.logical) return Error.UnknownCollection;
     if (schema_model.functionRoot(root.name)) |found| return lowerFunctionField(allocator, root, found, schema_model);
     if (schema.primaryKeyCollection(schema_model, root.name)) |name| {
-        if (schema_model.collections.get(name)) |found| if (!found.roots.by_pk) return Error.UnknownCollection;
+        if (schema_model.collections.get(name)) |found| if (!offered(found, operation).by_pk) return Error.UnknownCollection;
         return lowerPrimaryKeyField(allocator, root, name, schema_model);
     }
     if (std.mem.endsWith(u8, root.name, aggregate_suffix)) {
         const collection = root.name[0 .. root.name.len - aggregate_suffix.len];
-        if (schema_model.collections.get(collection)) |found| if (!found.roots.aggregate) return Error.UnknownCollection;
+        if (schema_model.collections.get(collection)) |found| if (!offered(found, operation).aggregate) return Error.UnknownCollection;
         return lowerAggregateField(allocator, root, collection, schema_model);
     }
-    if (schema_model.collections.get(root.name)) |found| if (!found.roots.select) return Error.UnknownCollection;
+    if (schema_model.collections.get(root.name)) |found| if (!offered(found, operation).select) return Error.UnknownCollection;
     return lowerField(allocator, root, root.name, schema_model);
+}
+
+fn offered(collection: schema.Collection, operation: ast.OperationType) schema.Roots {
+    return if (operation == .subscription) collection.live_roots else collection.roots;
 }
 
 /// A function root: the returned collection's selection and arguments, read
@@ -716,7 +721,7 @@ pub fn lowerAll(
 
     const out = try allocator.alloc(RootQuery, resolved.root_fields.len);
     for (resolved.root_fields, out) |root, *dst| {
-        dst.* = .{ .response_key = root.responseKey(), .query = try lowerRootField(allocator, root, schema_model) };
+        dst.* = .{ .response_key = root.responseKey(), .query = try lowerRootField(allocator, .query, root, schema_model) };
     }
     return out;
 }

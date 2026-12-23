@@ -244,12 +244,13 @@ test "backend-only writes and query root fields convert" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var text = try (Parts{ .delete = "{\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}},\"backend_only\":true}" }).text(arena);
-    text = try std.mem.replaceOwned(u8, arena, text, "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_by_pk\"]");
+    text = try std.mem.replaceOwned(u8, arena, text, "\"allow_aggregations\":true", "\"allow_aggregations\":true,\"query_root_fields\":[\"select_by_pk\"],\"subscription_root_fields\":[\"select\",\"select_stream\"]");
     const report = try convertText(arena, text);
     const metadata = try schema.metadata.parse(arena, report.metadata.?);
     const todo = metadata.roles[0].select[1];
     try std.testing.expect(todo.delete_backend_only and !todo.insert_backend_only);
     try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{.select_by_pk}, todo.query_root_fields.?);
+    try std.testing.expectEqualSlices(schema.metadata.QueryRoot, &.{.select}, todo.subscription_root_fields.?);
 }
 
 test "v2's api limits are restated in this build's measures, or block" {
@@ -598,11 +599,11 @@ test "every excluded dependency is named by path and blocks the cutover" {
         }
     };
 
-    // One collection holding a saved call, a subscription and a leftover.
+    // One collection holding a saved call, a stream and a leftover.
     const collections =
         \\"query_collections":[{"name":"c","definition":{"queries":[
         \\ {"name":"open","query":"{ todo { id } }"},
-        \\ {"name":"watch","query":"subscription { todo { id } }"},
+        \\ {"name":"watch","query":"subscription { todo_stream(batch_size: 1, cursor: {initial_value: {id: 0}}) { id } }"},
         \\ {"name":"old","query":"{ account { id } }"}]}}],
         \\"rest_endpoints":[{"name":"open","url":"open","methods":["GET"],
         \\ "definition":{"query":{"collection_name":"c","query_name":"open"}}}]
@@ -618,6 +619,11 @@ test "every excluded dependency is named by path and blocks the cutover" {
     try std.testing.expect(listed.metadata == null);
     try std.testing.expectEqual(1, listed.blocked());
     try std.testing.expectEqual(.blocked, try Probe.class(listed, "query_collections[0].definition.queries[1]"));
+    // Other subscriptions are answered here.
+    const watched = try std.mem.replaceOwned(u8, arena, collections, "todo_stream(batch_size: 1, cursor: {initial_value: {id: 0}})", "todo");
+    const live = try Probe.report(arena, try std.mem.concat(arena, u8, &.{ watched, ",\"allowlist\":[{\"collection\":\"c\"}]" }), base);
+    try std.testing.expectEqual(0, live.blocked());
+    try std.testing.expect(std.mem.indexOf(u8, live.metadata.?, "subscription { todo { id } }") != null);
 
     // A join between sources which stays in this one is a mapping of its own.
     const local = try std.mem.replaceOwned(u8, arena, base,

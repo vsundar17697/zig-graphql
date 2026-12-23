@@ -535,6 +535,7 @@ fn serve(
     }
     const tenant = if (access) |scoped| if (scoped.tenant) |pinned| pinned.id else null else null;
     observed.actor(if (access) |scoped| scoped.role.name else "admin", user, tenant);
+    if (ctx.identify) |caller| return caller.take(ctx, request, access);
     if (named.command) |published| return rest_route.handle(allocator, io, request, ctx, published, access);
     if (named.endpoint) |endpoint| return graphql_route.handleEndpoint(allocator, io, request, ctx, endpoint, access);
     if (named.page) |table| return graphql_route.handlePage(allocator, io, request, ctx, table, access);
@@ -603,7 +604,7 @@ fn handleBearer(
         error.OutOfMemory => return err,
     };
     const role = ctx.roles.getPtr(session.role) orelse return respondJson(request, forbidden, .forbidden);
-    var access: graphql_route.Access = .{ .role = role, .signed_claims = session.claims };
+    var access: graphql_route.Access = .{ .role = role, .signed_claims = session.claims, .expires = session.expires };
     if (ctx.tenancy) |tenancy| {
         // Pinned before the request is read or a connection is taken.
         const pinned = pg_gql.engine.pin(arena.allocator(), tenancy, .{

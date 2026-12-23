@@ -1,7 +1,7 @@
 //! Reads a GraphQL schema written in SDL, as a remote service's snapshot is
 //! (ADR 0019), into the same `TypeSystem` the engine builds for its own.
 //!
-//! Descriptions, directives and `subscription` are read past. Extensions are
+//! Descriptions and directives are read past. Extensions are
 //! refused: a snapshot is the whole schema.
 
 const std = @import("std");
@@ -223,6 +223,7 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
     for (builtins) |name| try ts.register(arena, name, .{ .scalar = name });
     var query: ?[]const u8 = null;
     var mutation: ?[]const u8 = null;
+    var subscription: ?[]const u8 = null;
     var declared_roots = false;
     while (true) {
         try reader.description();
@@ -238,7 +239,7 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
                 const operation = try reader.name();
                 try reader.expect(':');
                 const root = try reader.name();
-                if (eql(u8, operation, "query")) query = root else if (eql(u8, operation, "mutation")) mutation = root else if (!eql(u8, operation, "subscription")) return error.InvalidSchema;
+                if (eql(u8, operation, "query")) query = root else if (eql(u8, operation, "mutation")) mutation = root else if (eql(u8, operation, "subscription")) subscription = root else return error.InvalidSchema;
             }
         } else if (eql(u8, keyword, "directive")) {
             try reader.expect('@');
@@ -306,7 +307,8 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
     }
     ts.query_type_name = query orelse return error.InvalidSchema;
     ts.mutation_type_name = mutation;
-    for ([_]?[]const u8{ query, mutation }) |root| {
+    ts.subscription_type_name = subscription;
+    for ([_]?[]const u8{ query, mutation, subscription }) |root| {
         const found = ts.get(root orelse continue) orelse return error.InvalidSchema;
         if (found != .object) return error.InvalidSchema;
     }
