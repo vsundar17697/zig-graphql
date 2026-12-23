@@ -74,6 +74,45 @@ table above, with v2 beside each pair:
 
 The 64 a connection may keep add about 2 MB to its PostgreSQL process.
 
+## A whole application, 23 December 2026
+
+[`examples/photos`](../../examples/photos/README.md) with its own operations and
+permissions, asked as 2,000 people over 50,000 posts, 500,000 likes and 200,000
+comments (`test/perf/photos.py`, [raw report](../../test/perf/photos-linux-x86_64.json)).
+A 4-CPU Linux virtual machine that also makes the load; 15 s each, no failures.
+Milliseconds.
+
+| Operation, rate | v2 p50 / p95 | pg-gql p50 / p95 | Engine CPU, v2 / pg-gql | DB CPU, v2 / pg-gql |
+|---|---|---|---|---|
+| Own profile, by key, 200/s | 2.15 / 3.25 | 1.24 / 2.03 | 1.05 / 0.34 | 0.35 / 0.23 |
+| Feed page, 100/s | 9.48 / 12.86 | 2.8 / 3.7 | 4.4 / 0.71 | 4.3 / 1.4 |
+| One post, 200/s | 6.11 / 8.57 | 1.59 / 2.2 | 3.12 / 0.54 | 2.3 / 0.4 |
+| Profile, 100/s | 4.92 / 6.44 | 2.11 / 2.75 | 2.46 / 0.47 | 1.75 / 0.89 |
+| One tag, most liked, 40/s | 11.26 / 14.9 | 4.8 / 6.79 | 3.65 / 0.85 | 6.83 / 3.0 |
+| Everything, most liked, 1/s | 1489.74 / 1961.08 | 704.03 / 869.69 | 13.55 / 2.67 | 1549.27 / 706.1 |
+| People search, 100/s | 3.35 / 4.37 | 2.35 / 3.44 | 1.34 / 0.41 | 1.17 / 1.12 |
+| Like, 100/s | 4.47 / 5.76 | 4.17 / 5.62 | 1.73 / 0.61 | 1.66 / 2.08 |
+| Comment, 100/s | 4.61 / 6.18 | 3.99 / 5.42 | 1.74 / 0.55 | 1.76 / 2.07 |
+| Share 4 photos (160 KB), 20/s | 11.51 / 14.3 | 13.52 / 16.4 | 6.12 / 3.33 | 4.16 / 7.46 |
+
+The most each answers a second, asked by 32 connections at once:
+
+| Operation | v2 | pg-gql |
+|---|---:|---:|
+| Own profile, by key | 1,579 | 8,245 |
+| Feed page | 245 | 407 |
+| One post | 375 | 4,269 |
+| Like | 850 | 1,269 |
+
+- **Memory:** v2 166 to 186 MB, pg-gql 30 to 32; with 200 subscribers 204 and 46.
+- **Live:** 200 people following comments hear of one after 0.6 s on both, for both
+  look once a second. Waiting costs each engine 2.7% of a core, and PostgreSQL 2.1%
+  under v2 against 3.7% here.
+- **Writes are where it is behind.** They cost PostgreSQL 18 to 80% more than under
+  v2, and sharing photos takes 2 ms longer.
+- "Everything, most liked" counts the likes of every post. Neither can serve that
+  often: such a page needs a kept count.
+
 ## Run it again
 
 | What | In GitHub Actions now | On your own machine later |

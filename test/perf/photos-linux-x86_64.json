@@ -1,0 +1,348 @@
+{
+ "system": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+ "cpus": 4,
+ "load_before": [
+  5.34228515625,
+  4.0205078125,
+  1.9423828125
+ ],
+ "seconds": 15,
+ "loads": {
+  "Own profile, by key": {
+   "rate": 200,
+   "hge": {
+    "n": 3000,
+    "p50": 2.15,
+    "p95": 3.25,
+    "p99": 5.1,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 200.0,
+    "engine_cpu_ms": 1.05,
+    "db_cpu_ms": 0.35,
+    "engine_rss_mb": 165.6
+   },
+   "zig": {
+    "n": 3000,
+    "p50": 1.24,
+    "p95": 2.03,
+    "p99": 3.84,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 200.0,
+    "engine_cpu_ms": 0.34,
+    "db_cpu_ms": 0.23,
+    "engine_rss_mb": 30.0
+   }
+  },
+  "Feed page": {
+   "rate": 100,
+   "hge": {
+    "n": 1500,
+    "p50": 9.48,
+    "p95": 12.86,
+    "p99": 17.28,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 4.4,
+    "db_cpu_ms": 4.3,
+    "engine_rss_mb": 169.0
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 2.8,
+    "p95": 3.7,
+    "p99": 4.58,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 0.71,
+    "db_cpu_ms": 1.4,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "One post": {
+   "rate": 200,
+   "hge": {
+    "n": 3000,
+    "p50": 6.11,
+    "p95": 8.57,
+    "p99": 11.74,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 200.0,
+    "engine_cpu_ms": 3.12,
+    "db_cpu_ms": 2.3,
+    "engine_rss_mb": 175.5
+   },
+   "zig": {
+    "n": 3000,
+    "p50": 1.59,
+    "p95": 2.2,
+    "p99": 3.64,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 200.0,
+    "engine_cpu_ms": 0.54,
+    "db_cpu_ms": 0.4,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "Profile": {
+   "rate": 100,
+   "hge": {
+    "n": 1500,
+    "p50": 4.92,
+    "p95": 6.44,
+    "p99": 8.55,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 2.46,
+    "db_cpu_ms": 1.75,
+    "engine_rss_mb": 177.0
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 2.11,
+    "p95": 2.75,
+    "p99": 4.21,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.1,
+    "engine_cpu_ms": 0.47,
+    "db_cpu_ms": 0.89,
+    "engine_rss_mb": 32.3
+   }
+  },
+  "One tag, most liked": {
+   "rate": 40,
+   "hge": {
+    "n": 600,
+    "p50": 11.26,
+    "p95": 14.9,
+    "p99": 16.55,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 40.0,
+    "engine_cpu_ms": 3.65,
+    "db_cpu_ms": 6.83,
+    "engine_rss_mb": 175.9
+   },
+   "zig": {
+    "n": 600,
+    "p50": 4.8,
+    "p95": 6.79,
+    "p99": 8.51,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 40.1,
+    "engine_cpu_ms": 0.85,
+    "db_cpu_ms": 3.0,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "Everything, most liked": {
+   "rate": 1,
+   "hge": {
+    "n": 15,
+    "p50": 1489.74,
+    "p95": 1961.08,
+    "p99": 1961.08,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 1.0,
+    "engine_cpu_ms": 13.55,
+    "db_cpu_ms": 1549.27,
+    "engine_rss_mb": 171.7
+   },
+   "zig": {
+    "n": 15,
+    "p50": 704.03,
+    "p95": 869.69,
+    "p99": 869.69,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 1.0,
+    "engine_cpu_ms": 2.67,
+    "db_cpu_ms": 706.1,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "People search": {
+   "rate": 100,
+   "hge": {
+    "n": 1500,
+    "p50": 3.35,
+    "p95": 4.37,
+    "p99": 5.98,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 1.34,
+    "db_cpu_ms": 1.17,
+    "engine_rss_mb": 170.9
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 2.35,
+    "p95": 3.44,
+    "p99": 5.38,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 0.41,
+    "db_cpu_ms": 1.12,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "Like": {
+   "rate": 100,
+   "hge": {
+    "n": 1500,
+    "p50": 4.47,
+    "p95": 5.76,
+    "p99": 7.56,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 1.73,
+    "db_cpu_ms": 1.66,
+    "engine_rss_mb": 169.7
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 4.17,
+    "p95": 5.62,
+    "p99": 6.78,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 0.61,
+    "db_cpu_ms": 2.08,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "Comment": {
+   "rate": 100,
+   "hge": {
+    "n": 1500,
+    "p50": 4.61,
+    "p95": 6.18,
+    "p99": 7.75,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 1.74,
+    "db_cpu_ms": 1.76,
+    "engine_rss_mb": 169.8
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 3.99,
+    "p95": 5.42,
+    "p99": 6.96,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 0.55,
+    "db_cpu_ms": 2.07,
+    "engine_rss_mb": 32.4
+   }
+  },
+  "Share 4 photos (160 KB)": {
+   "rate": 20,
+   "hge": {
+    "n": 300,
+    "p50": 11.51,
+    "p95": 14.3,
+    "p99": 18.88,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 20.1,
+    "engine_cpu_ms": 6.12,
+    "db_cpu_ms": 4.16,
+    "engine_rss_mb": 186.4
+   },
+   "zig": {
+    "n": 300,
+    "p50": 13.52,
+    "p95": 16.4,
+    "p99": 18.89,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 20.0,
+    "engine_cpu_ms": 3.33,
+    "db_cpu_ms": 7.46,
+    "engine_rss_mb": 32.3
+   }
+  }
+ },
+ "fastest": {
+  "Own profile, by key": {
+   "hge": [
+    1579,
+    0
+   ],
+   "zig": [
+    8245,
+    0
+   ]
+  },
+  "Feed page": {
+   "hge": [
+    245,
+    0
+   ],
+   "zig": [
+    407,
+    0
+   ]
+  },
+  "One post": {
+   "hge": [
+    375,
+    0
+   ],
+   "zig": [
+    4269,
+    0
+   ]
+  },
+  "Like": {
+   "hge": [
+    850,
+    0
+   ],
+   "zig": [
+    1269,
+    0
+   ]
+  }
+ },
+ "live": {
+  "hge": {
+   "heard_ms": {
+    "n": 200,
+    "p50": 635.68,
+    "p95": 637.73,
+    "p99": 638.05
+   },
+   "engine_core_percent": 2.7,
+   "db_core_percent": 2.1,
+   "engine_rss_mb": 204.0
+  },
+  "zig": {
+   "heard_ms": {
+    "n": 200,
+    "p50": 576.57,
+    "p95": 623.7,
+    "p99": 631.8
+   },
+   "engine_core_percent": 2.7,
+   "db_core_percent": 3.7,
+   "engine_rss_mb": 45.7
+  }
+ }
+}

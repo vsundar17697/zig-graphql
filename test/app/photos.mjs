@@ -173,7 +173,7 @@ try {
   await note("what the server kept", alice, "Inbox2", "Ten at once", "One lake, twice")
   await go(alice, "#/post/10")
   await button(alice, "Delete post").click()
-  await note("she deletes it", alice, "One lake, twice", "!Ten at once")
+  await note("she deletes it", alice, "One lake, twice", "Blue hour", "!Ten at once")
 
   await go(bob, "#/person/alice")
   await button(bob, "Unfollow").click()
