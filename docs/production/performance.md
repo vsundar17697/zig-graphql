@@ -107,10 +107,12 @@ The most each answers a second, asked by 32 connections at once:
 
 - **Memory:** v2 168 to 189 MB, pg-gql 30 to 33; with 200 subscribers 207 and 44.
 - **Live:** 200 people following comments hear of one after 0.6 s on both, for both
-  look once a second. Waiting costs v2 2.3% of a core and pg-gql 2.7%, and
-  PostgreSQL 1.4% under v2 against 4.1% here.
-- **Behind on:** what a small write (a like, a comment, one refused) and waiting
-  subscribers cost PostgreSQL.
+  look once a second. Since quiet subscriptions are asked about together, waiting
+  costs v2 2.4% of a core and pg-gql 0.2%, and PostgreSQL 1.3% under v2 against
+  1.0% here. It was 2.7% and 4.1% before. This line was measured again on another
+  machine; the raw report has the figures before.
+- **Behind on:** what a small write (a like, a comment, one refused) costs
+  PostgreSQL.
 - "Everything, most liked" counts the likes of every post. Neither can serve that
   often: such a page needs a kept count.
 
@@ -240,7 +242,12 @@ build with `malloc` held 30 MB for 54 minutes, no request failed, and then its
 machine was stopped from outside. A longer one is `.github/workflows/soak.yml`.
 **It passed for 5 hours** ([run](https://github.com/vsundar17697/zig-graphql/actions/runs/51179450942),
 23 December, after every drill above): 1.8 million requests at 100/s, none failed,
-28.7 MB in the first minute and 29.1 in the last, p99 2.8 and 2.6 ms. Not yet run for
+28.7 MB in the first minute and 29.1 in the last, p99 2.8 and 2.6 ms.
+**With 260 subscriptions it passed for an hour** ([run](https://github.com/vsundar17697/zig-graphql/actions/runs/51393137158), the same day, `e1927cc`):
+353,633 requests, none wrong; 222,986 updates, each subscriber's compared with the
+database every minute, none wrong or lost, the slowest 0.4 s; two database restarts
+heard again within 10 s and nine changes of metadata; 33.3 MB in the first minute,
+35.5 in the last. Not yet run for
 24 hours: that takes a machine of our own.
 
 **Not yet shown:** a dedicated host, 24 hours of the current build, and more
@@ -259,6 +266,9 @@ subscription, read every second; client, server and PostgreSQL 16 on one
 | Memory, from 21 MB idle | 27 MB | 30 MB |
 | Threads, at 1,000 connections as at none | 25 | 25 |
 | A change has reached the last client after | 0.93 s | 1.13 s |
+
+The second column is from before quiet subscriptions were asked about together:
+it is now what they cost when every one of them changes each second.
 
 Read as often as they can be, two readers answered 5,740 of the second column's
 queries a second, with 42% of a core. Beyond that, or with slower queries, updates

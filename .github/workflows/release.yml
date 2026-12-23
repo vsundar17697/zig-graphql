@@ -136,4 +136,6 @@ jobs:
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md." dist/*
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) candidate=--prerelease ;; *) candidate= ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $candidate --verify-tag --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md." dist/*

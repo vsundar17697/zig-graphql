@@ -225,6 +225,10 @@ jobs:
       - run: npm install --prefix zig-out/playwright --ignore-scripts --no-audit --no-fund playwright@1.63.0
       - run: python3 test/corpus/todo_app.py --sources zig-out/pilots
         env: {CHANNEL: chrome, NODE_PATH: "${{ github.workspace }}/zig-out/playwright/node_modules"}
+      # UW Flow whole: its own client and Go service, which reads transcripts with Poppler.
+      - run: sudo apt-get install -y libpoppler-cpp-dev
+      - run: python3 test/corpus/uwflow_app.py --sources zig-out/pilots
+        env: {CHANNEL: chrome, NODE_PATH: "${{ github.workspace }}/zig-out/playwright/node_modules"}
       # Our own, larger one: private accounts, photos, live comments and messages.
       - run: npm ci --no-audit --no-fund
         working-directory: examples/photos/web

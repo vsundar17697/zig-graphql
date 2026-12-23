@@ -31,6 +31,19 @@ could exhaust memory or a worker, and text cut short at a zero byte
 serves them, light, dark, 360 pixels wide and by keyboard. Pictures of each
 page are kept with the run.
 
+**Where 3 stands.** A quiet subscription costs PostgreSQL 1.0% of a core for 200
+subscribers against v2's 1.3% ([figures](performance.md)). The soak now holds 260
+subscriptions and compares what each was sent with the database every minute,
+restarts the database twice and changes the metadata nine times. The hour
+passed: 353,633 requests with none wrong, 222,986 updates with none wrong or lost,
+33 MB at the start and 36 at the end ([run](https://github.com/vsundar17697/zig-graphql/actions/runs/51393137158)).
+
+**Where 4 stands.** Met. UW Flow's own client and Go service, built twice, do the
+same on v2 and here: 98 screens and steps by a guest, two students and a newcomer,
+and the same rows left in ten tables (`uwflow_app.py`, in CI). It found two faults
+nothing else had ([journal](journal.md)). Not run: signing in through Google or
+Facebook, and resetting a password by mail, which reach no engine.
+
 **The owner's, any day before 5:** protect `main`, and turn on private
 vulnerability reporting. Both are repository settings.
 

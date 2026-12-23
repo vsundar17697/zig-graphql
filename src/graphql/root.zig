@@ -31,6 +31,8 @@ pub const resolveOperation = request.resolveOperation;
 pub const resolveOperationWithInputs = request.resolveOperationWithInputs;
 pub const fromJson = request.jsonValueToAstValue;
 pub const coerceBuiltinInput = request.coerceBuiltinInput;
+pub const fromText = request.fromText;
+pub const wholeNumber = request.wholeNumber;
 
 test {
     _ = lexer;
