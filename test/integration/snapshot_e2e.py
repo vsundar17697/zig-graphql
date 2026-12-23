@@ -100,6 +100,8 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
     process = subprocess.Popen([SERVER], env=dict(
         env, PG_GQL_SCHEMA_FILE=str(snapshot), PG_GQL_LISTEN_PORT=str(port),
         PG_GQL_MANAGEMENT_PORT=str(management),
+        # Room for an answer that no socket buffers whole.
+        **({"PG_GQL_MAX_RESULT_BYTES": "16777216"} if verify_workers else {}),
     ))
     try:
         deadline = time.monotonic() + 10
