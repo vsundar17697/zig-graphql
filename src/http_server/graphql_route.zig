@@ -317,12 +317,18 @@ fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void
     var body: std.ArrayListUnmanaged(u8) = .empty;
     try body.append(a, '[');
     for (entries, 0..) |entry, index| {
+        // What one takes is given back before the next.
+        var scratch: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+        defer scratch.deinit();
+        defer routes.operation_name = "";
+        var alone = work;
+        alone.a = scratch.allocator();
         var slot: std.json.Value = .null;
         var one = reply;
         one.slot = &slot;
         if (body.items.len >= work.ctx.batch_response_limit) {
             try respondRequestError(one, a, .ok, "not run: the batch response limit was reached; send this request alone");
-        } else try execute(work, one, entry.object, false);
+        } else try execute(alone, one, entry.object, false);
         if (index != 0) try body.append(a, ',');
         try body.appendSlice(a, try std.json.Stringify.valueAlloc(a, slot, .{}));
     }
@@ -823,10 +829,11 @@ fn handleQueryOperation(
     // Every representation is planned before any row is read.
     const federated = try a.alloc(Federated, federation_fields.items.len);
     var lookups: usize = 0;
+    var budget: usize = pg_gql.graphql_parser.max_expanded_values;
     for (federation_fields.items, federated) |field, *out| {
         out.* = .{ .field = field };
         if (!std.mem.eql(u8, field.name, engine.federation.entities_field)) continue;
-        out.rows = planEntities(a, ctx, types, field, session) catch |err| return respondPlanError(reply, a, err);
+        out.rows = planEntities(a, ctx, types, field, session, &budget) catch |err| return respondPlanError(reply, a, err);
         for (out.rows) |row| switch (row) {
             .refused => |why| return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "validation-failed", why),
             .read => lookups += 1,
@@ -1014,11 +1021,13 @@ fn planEntities(
     types: *const pg_gql.graphql_schema.TypeSystem,
     field: pg_gql.graphql_parser.Field,
     session: ?Session,
+    budget: *usize,
 ) ![]Representation {
     const given = for (field.arguments) |argument| {
         if (std.mem.eql(u8, argument.name, "representations")) break argument.value;
     } else return error.InvalidArgumentType;
     const items: []const pg_gql.graphql_parser.ast.Value = if (given == .list) given.list else &.{given};
+    if (!engine.federation.spend(budget, items.len, field.selection_set)) return error.DocumentTooComplex;
     const out = try a.alloc(Representation, items.len);
     for (items, out) |item, *row| {
         row.* = switch (try engine.federation.lookup(a, ctx.schema_model, types, item, field.selection_set)) {

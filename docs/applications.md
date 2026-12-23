@@ -306,7 +306,9 @@ be compressed.
 A body may hold 1 MiB (`PG_GQL_MAX_REQUEST_BYTES`), 65,535 values, as many as
 PostgreSQL takes in one statement, and lists or objects 500 deep. Over that it is
 refused with 413 before it is read. The documents in it may hold 64 KiB in all, so
-send data as variables, and a bulk load in parts.
+send data as variables, and a bulk load in parts. A variable counts wherever it is
+used: together an operation's arguments may hold 262,140 values. So may
+`_entities`: its rows times the fields asked of each.
 
 **Batches.** A `POST` body may be an array of up to 10 requests. They run in
 order, each in its own transaction, under one request deadline, and the answer

@@ -69,6 +69,12 @@ test "`_service` is introspection, and each representation counts as a field" {
     try std.testing.expect(limited.check(try operation(a, &role.type_system, two)).? == .nodes);
     limited.limits.nodes = 6;
     try std.testing.expect(limited.check(try operation(a, &role.type_system, two)) == null);
+    // Two fields and the row itself, for each row, out of one budget.
+    const selection = (try operation(a, &role.type_system, two))[0].selection_set;
+    var budget: usize = 31;
+    try std.testing.expect(engine.federation.spend(&budget, 10, selection));
+    try std.testing.expect(!engine.federation.spend(&budget, 1, selection));
+    try std.testing.expect(!engine.federation.spend(&budget, std.math.maxInt(usize), selection));
 }
 
 test "what cannot be an entity stops the project" {

@@ -542,7 +542,7 @@ fn ensureColumnAvailable(
 ) Error![]const u8 {
     for (items.items) |item| {
         switch (item) {
-            .column => |c| if (!c.stringify and std.mem.eql(u8, c.column.column, column_name)) return c.alias,
+            .column => |c| if (!c.stringify and !c.geojson and c.path.len == 0 and std.mem.eql(u8, c.column.column, column_name)) return c.alias,
             .relationship, .call => {},
         }
     }
@@ -1023,4 +1023,19 @@ test "rejects a query against an unknown collection" {
     const query = ndc_ir.Query{ .collection = "nonexistent" };
 
     try std.testing.expectError(Error.UnknownCollection, translate(allocator, &query, &schema_model));
+}
+
+test "an aggregate counts the column, not the part of it a node shows" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var schema_model = schema.SchemaModel{};
+    try schema_model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
+    var query = ndc_ir.Query{ .collection = "album" };
+    try query.fields.put(allocator, "city", .{ .column = .{ .column = "Data", .path = &.{"city"} } });
+    try query.aggregates.put(allocator, "count", .{ .column_count = .{ .column = "Data", .distinct = false } });
+
+    const rsq = try translate(allocator, &query, &schema_model);
+    try std.testing.expectEqualStrings("Data", rsq.aggregates[0].expr.column_count.column_alias);
 }

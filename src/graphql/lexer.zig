@@ -132,6 +132,7 @@ pub const Lexer = struct {
 
     fn readString(self: *Lexer) Error!Token {
         std.debug.assert(self.src[self.pos] == '"');
+        if (std.mem.startsWith(u8, self.src[self.pos..], block_quote)) return self.readBlockString();
         const start = self.pos;
         self.pos += 1;
 
@@ -156,10 +157,19 @@ pub const Lexer = struct {
         var i: usize = 0;
         while (i < raw.len) {
             if (raw[i] == '\\' and i + 1 < raw.len) {
+                if (raw[i + 1] == 'u') {
+                    i += 2;
+                    var bytes: [4]u8 = undefined;
+                    const length = std.unicode.utf8Encode(try readCodepoint(raw, &i), &bytes) catch return Error.InvalidEscape;
+                    try out.appendSlice(self.allocator, bytes[0..length]);
+                    continue;
+                }
                 const escaped: u8 = switch (raw[i + 1]) {
                     '"' => '"',
                     '\\' => '\\',
                     '/' => '/',
+                    'b' => 0x08,
+                    'f' => 0x0c,
                     'n' => '\n',
                     't' => '\t',
                     'r' => '\r',
@@ -174,7 +184,85 @@ pub const Lexer = struct {
         }
         return .{ .type = .string, .text = try out.toOwnedSlice(self.allocator) };
     }
+
+    /// What follows `\\u` at `at`: four hex digits, two such for a character
+    /// beyond them, or any number in braces.
+    fn readCodepoint(raw: []const u8, at: *usize) Error!u21 {
+        if (at.* < raw.len and raw[at.*] == '{') {
+            const end = std.mem.indexOfScalarPos(u8, raw, at.*, '}') orelse return Error.InvalidEscape;
+            const digits = raw[at.* + 1 .. end];
+            at.* = end + 1;
+            return hex(digits);
+        }
+        const first = try hexUnit(raw, at);
+        if (first < 0xd800 or first > 0xdbff) return first;
+        if (!std.mem.startsWith(u8, raw[at.*..], "\\u")) return Error.InvalidEscape;
+        at.* += 2;
+        const second = try hexUnit(raw, at);
+        if (second < 0xdc00 or second > 0xdfff) return Error.InvalidEscape;
+        return 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00);
+    }
+
+    fn hexUnit(raw: []const u8, at: *usize) Error!u21 {
+        if (at.* + 4 > raw.len) return Error.InvalidEscape;
+        defer at.* += 4;
+        return hex(raw[at.*..][0..4]);
+    }
+
+    fn hex(digits: []const u8) Error!u21 {
+        // The integer parser would also take a sign and underscores.
+        for (digits) |digit| if (!std.ascii.isHex(digit)) return Error.InvalidEscape;
+        return std.fmt.parseInt(u21, digits, 16) catch Error.InvalidEscape;
+    }
+
+    /// Lines as written, without the indentation they share and the blank ones
+    /// around them.
+    fn readBlockString(self: *Lexer) Error!Token {
+        self.pos += block_quote.len;
+        var raw: std.ArrayListUnmanaged(u8) = .empty;
+        while (!std.mem.startsWith(u8, self.src[self.pos..], block_quote)) {
+            if (self.pos >= self.src.len) return Error.UnterminatedString;
+            if (std.mem.startsWith(u8, self.src[self.pos..], "\\" ++ block_quote)) {
+                try raw.appendSlice(self.allocator, block_quote);
+                self.pos += 1 + block_quote.len;
+                continue;
+            }
+            // Either kind of line ending is one new line.
+            if (self.src[self.pos] == '\r') {
+                try raw.append(self.allocator, '\n');
+                self.pos += if (std.mem.startsWith(u8, self.src[self.pos..], "\r\n")) 2 else 1;
+                continue;
+            }
+            try raw.append(self.allocator, self.src[self.pos]);
+            self.pos += 1;
+        }
+        self.pos += block_quote.len;
+
+        var shared: usize = std.math.maxInt(usize);
+        var first: ?usize = null;
+        var last: usize = 0;
+        var lines = std.mem.splitScalar(u8, raw.items, '\n');
+        var index: usize = 0;
+        while (lines.next()) |line| : (index += 1) {
+            const indent = std.mem.indexOfNone(u8, line, " \t") orelse continue;
+            if (index != 0) shared = @min(shared, indent);
+            if (first == null) first = index;
+            last = index;
+        }
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        const from = first orelse return .{ .type = .string, .text = "" };
+        lines.reset();
+        index = 0;
+        while (lines.next()) |line| : (index += 1) {
+            if (index < from or index > last) continue;
+            if (index != from) try out.append(self.allocator, '\n');
+            try out.appendSlice(self.allocator, if (index == 0) line else line[@min(shared, line.len)..]);
+        }
+        return .{ .type = .string, .text = try out.toOwnedSlice(self.allocator) };
+    }
 };
+
+const block_quote = "\"\"\"";
 
 test "lexes punctuators, names, numbers and a simple string" {
     var lexer = Lexer.init(std.testing.allocator, "{ album(limit: 10) }");
@@ -248,4 +336,29 @@ test "lexes dollar, at, and spread tokens" {
 test "rejects a lone or double dot" {
     var lexer = Lexer.init(std.testing.allocator, "..");
     try std.testing.expectError(Error.UnexpectedCharacter, lexer.next());
+}
+
+test "strings hold every escape and block form of the specification" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][2][]const u8{
+        .{ "\"\\u00e9\\b\\f\"", "é\x08\x0c" },
+        .{ "\"\\uD83D\\uDE00 \\u{1F600}\"", "😀 😀" },
+        .{ "\"\" ", "" },
+        .{ "\"\"\"\"\"\"", "" },
+        .{ "\"\"\"one \"two\" \\n\"\"\"", "one \"two\" \\n" },
+        .{ "\"\"\"\r\n    a\r\n      b\n\n    \\\"\"\"\n  \"\"\"", "a\n  b\n\n\"\"\"" },
+    }) |case| {
+        var lexer = Lexer.init(arena.allocator(), case[0]);
+        const token = try lexer.next();
+        try std.testing.expectEqual(TokenType.string, token.type);
+        try std.testing.expectEqualStrings(case[1], token.text);
+        try std.testing.expectEqual(TokenType.eof, (try lexer.next()).type);
+    }
+    for ([_][]const u8{ "\"\\u12\"", "\"\\u+123\"", "\"\\uD83D\"", "\"\\uDE00\"", "\"\\uD83Dx\"", "\"\\u{110000}\"", "\"\\u{}\"", "\"\\u{1\"" }) |text| {
+        var lexer = Lexer.init(arena.allocator(), text);
+        try std.testing.expectError(Error.InvalidEscape, lexer.next());
+    }
+    var open = Lexer.init(arena.allocator(), "\"\"\"a\"\"");
+    try std.testing.expectError(Error.UnterminatedString, open.next());
 }

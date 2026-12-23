@@ -8,6 +8,8 @@ const parser = @import("graphql").parser;
 const to_ir = @import("to_ir.zig");
 const request_mod = @import("graphql").request;
 pub const selectOperation = request_mod.selectOperation;
+pub const weight = request_mod.weight;
+pub const max_expanded_values = request_mod.max_expanded_values;
 
 pub const Lexer = lexer.Lexer;
 pub const Token = lexer.Token;

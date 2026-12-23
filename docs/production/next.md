@@ -7,23 +7,26 @@ database; what is missing is proof.
 | # | Iteration | Why | Done when | Needs the owner |
 |---|---|---|---|---|
 | 1 | **Security review of our own** | One missed rule shows a user another's rows | Every part named in the [threat model](../../.oss-scanner/threat_model.md) is read and attacked in the lab; each finding is fixed with a test that fails without the fix; 200,000 fuzz runs a target find nothing | |
-| 2 | **A long run** | The current build has had no long run, and no run held a subscription open | One hour of queries, writes and subscriptions, with the database restarted and the metadata changed on the way: no wrong answer, no lost subscription, memory level. A quiet subscription costs the database at most twice v2's (now 4.1% of a core against 1.4%) | |
-| 3 | **A real application, whole** | The pilot applications ran in part | Every screen of UW Flow, its reviews among them, does the same on v2 and here | |
-| 4 | **Release rehearsal** | Publishing and upgrading have never run | `v0.1.0-rc1` is published, then upgraded to `rc2` and taken back under load with no failed request; the archives and the image are each started once | Approves the tags |
-| 5 | **Pilot** | Only real traffic finds what tests do not think of | One application of the owner's runs on it for two weeks; its database is restored from a backup once; every fault is fixed | Names the application and where it runs |
-| 6 | **`v0.1.0`** | | An outside review ([OSS Scanner](https://github.com/anthropics/oss-scanner) or another) is answered; 24 hours of `soak.yml` and the published figures come from an idle machine | Enrols, supplies the machine, approves the tag |
+| 2 | **A console fit for production** | Operators meet the project here first. Today it is five plain tabs with secrets in the header, shipped with no release | Modern and simple: one way to connect, one place for each job, light and dark, usable by keyboard and on a narrow screen. A server can serve it itself. Every page is driven in a browser by CI against a real server, and `axe` finds nothing serious | |
+| 3 | **A long run** | The current build has had no long run, and no run held a subscription open | One hour of queries, writes and subscriptions, with the database restarted and the metadata changed on the way: no wrong answer, no lost subscription, memory level. A quiet subscription costs the database at most twice v2's (now 4.1% of a core against 1.4%) | |
+| 4 | **A real application, whole** | The pilot applications ran in part | Every screen of UW Flow, its reviews among them, does the same on v2 and here | |
+| 5 | **Release rehearsal** | Publishing and upgrading have never run | `v0.1.0-rc1` is published, then upgraded to `rc2` and taken back under load with no failed request; the archives and the image are each started once | Approves the tags |
+| 6 | **Pilot** | Only real traffic finds what tests do not think of | One application of the owner's runs on it for two weeks; its database is restored from a backup once; every fault is fixed | Names the application and where it runs |
+| 7 | **`v0.1.0`** | | An outside review ([OSS Scanner](https://github.com/anthropics/oss-scanner) or another) is answered; 24 hours of `soak.yml` and the published figures come from an idle machine | Enrols, supplies the machine, approves the tag |
 
 **How one goes.** A branch and a draft pull request. "Done when" is measured, not
 argued, and goes to the [journal](journal.md) with its figures. An iteration
 that waits for the owner does not hold up the next. What turns up on the way is
 fixed if it breaks "done when", and otherwise goes to the list below.
 
-**Where 1 stands.** Read: permissions for reads and writes, roles, remote joins,
-pages, cached answers, subscriptions. Found and fixed: a subscription with a
-remote join could show one user what a service answered another. Still to read:
-commands, actions, tenancy, SQL generation, sign-in, transport, outbound calls.
+**Where 1 stands.** Read in full: permissions, identity, tenancy, SQL generation,
+the parser, transport, outbound calls, deliveries. No way past a permission was
+found beyond the shared subscription already fixed. Fixed since: requests that
+could exhaust memory or a worker, and text cut short at a zero byte
+([journal](journal.md)). Left: a second reader, which the scanner in
+`.oss-scanner` is set up for.
 
-**The owner's, any day before 4:** protect `main`, and turn on private
+**The owner's, any day before 5:** protect `main`, and turn on private
 vulnerability reporting. Both are repository settings.
 
 ## After the first release
@@ -32,7 +35,7 @@ Ordered again after the pilot, by what it lacked.
 
 | Work | Why | Done when |
 |---|---|---|
-| **Tenants that share tables** | They can be set up and migrated but not served. Goes ahead of 4 if the pilot needs it | A tenant's rows are out of reach of another's under every query rule |
+| **Tenants that share tables** | They can be set up and migrated but not served. Goes ahead of 5 if the pilot needs it | A tenant's rows are out of reach of another's under every query rule |
 | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so memory cannot be bounded from outside | Every suite passes on it, TLS and SCRAM among them; an answer is held once |
 | **Other databases** (G7) | Only PostgreSQL is certified | [Phases](phases.md) |
 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped |

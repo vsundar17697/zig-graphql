@@ -132,6 +132,15 @@ fn asKey(model: *const schema.SchemaModel, collection: schema.Collection, key: [
     return .{ .int = std.fmt.parseInt(i64, value.string, 10) catch return value };
 }
 
+/// Whether a request may still plan `rows` representations of `selection`. Each
+/// is planned with a selection of its own, so the two multiply.
+pub fn spend(budget: *usize, rows: usize, selection: []const Field) bool {
+    const cost = rows *| (1 +| graphql_parser.weight(selection));
+    if (cost > budget.*) return false;
+    budget.* -= cost;
+    return true;
+}
+
 /// `representation` is one item of `_entities`, and `selection` what was asked
 /// of `_Entity`. `types` is the caller's schema.
 pub fn lookup(
