@@ -203,15 +203,20 @@ def main():
         lagging.socket.close()
         crowd[0].send({"id": "large", "type": "complete"})
 
-        # Nor does one whose database went away.
-        sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = 'pggql'")
+        # Nor does one whose reads failed for a while, and lost their connection.
+        sql("ALTER TABLE event RENAME TO away")
+        # Each is told of the failure.
+        for held in crowd[1:]:
+            while "errors" not in held.next("s"):
+                pass
+        sql("ALTER TABLE away RENAME TO event; SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = 'pggql'")
         sql("INSERT INTO event (id) SELECT i FROM generate_series(21, 26) i")
         for held in crowd[1:]:
             rows, deadline = [], time.monotonic() + 20
             while [row for row in rows if row > 20] != list(range(21, 27)):
                 found = held.next("s", 20)
                 assert time.monotonic() < deadline, found
-                rows += [row["id"] for row in (found.get("data") or {}).get("events", [])]
+                rows += [row["id"] for row in (found.get("data") or {}).get("events") or []]
 
         # Another revision holds from the cursor on, and ends one that may no
         # longer follow it.
