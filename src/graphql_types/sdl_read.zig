@@ -5,8 +5,8 @@
 //! refused: a snapshot is the whole schema.
 
 const std = @import("std");
-const graphql_parser = @import("graphql_parser");
-const type_system = @import("type_system.zig");
+const graphql_parser = @import("graphql");
+const type_system = @import("types.zig");
 
 const Lexer = graphql_parser.Lexer;
 const Token = graphql_parser.Token;

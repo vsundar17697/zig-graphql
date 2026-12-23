@@ -262,7 +262,7 @@ test "limits: PostgreSQL withholds an oversized result, and row budgets undo wri
     defer arena.deinit();
     const a = arena.allocator();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    conn.max_result_bytes = 200;
+    conn.max_answer_bytes = 200;
 
     var long: [300]u8 = undefined;
     @memset(&long, 'x');
@@ -271,8 +271,9 @@ test "limits: PostgreSQL withholds an oversized result, and row budgets undo wri
     try std.testing.expect(conn.isIdle());
     try std.testing.expectEqual(@as(usize, 0), try count(conn));
 
-    conn.max_result_bytes = 1 << 20;
+    conn.max_answer_bytes = 1 << 20;
     conn.max_result_rows = 1;
+    conn.max_written_rows = 1;
     const two = try insert(a, &.{ "a", "b" });
     try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.runMutation(allocator, conn, &two, &model));
     try std.testing.expectEqual(@as(usize, 0), try count(conn));
@@ -292,10 +293,10 @@ test "limits: PostgreSQL withholds an oversized result, and row budgets undo wri
     var text = try conn.query(rendered.sql, &.{});
     const length = text.rows[0].columns[0].?.len;
     text.deinit();
-    conn.max_result_bytes = length;
+    conn.max_answer_bytes = length;
     var exact = try pg_gql.executor.run(allocator, conn, &nested, &model);
     exact.deinit();
-    conn.max_result_bytes = length - 1;
+    conn.max_answer_bytes = length - 1;
     try std.testing.expectError(error.ResultTooLarge, pg_gql.executor.run(allocator, conn, &nested, &model));
     try std.testing.expect(conn.isIdle());
 }
@@ -324,4 +325,65 @@ test "limits: a deadline that passes during COMMIT is an unknown outcome" {
     try std.testing.expectError(error.CommitUnknown, pg_gql.executor.runMutation(allocator, conn, &late, &model));
     conn.close();
     open = false;
+}
+
+test "kept statements: a repeated read is prepared, and survives what changes under it" {
+    const allocator = std.testing.allocator;
+    const conn = try Connection.connect(allocator, fixture.options());
+    defer conn.close();
+    for ([_][]const u8{ "CREATE TEMP TABLE kept (id int, note text)", "INSERT INTO kept VALUES (1, 'a')" }) |statement| {
+        var done = try conn.query(statement, &.{});
+        done.deinit();
+    }
+    const read = "SELECT note FROM kept WHERE id = $1";
+    const Check = struct {
+        fn note(connection: *Connection, id: []const u8, expected: []const u8) !void {
+            var found = try connection.queryKept(read, &.{.{ .text = id }});
+            defer found.deinit();
+            try std.testing.expectEqualStrings(expected, found.rows[0].columns[0].?);
+        }
+        fn prepared(connection: *Connection) !usize {
+            var found = try connection.query("SELECT count(*) FROM pg_prepared_statements", &.{});
+            defer found.deinit();
+            return std.fmt.parseInt(usize, found.rows[0].columns[0].?, 10);
+        }
+    };
+    try Check.note(conn, "1", "a");
+    try std.testing.expectEqual(@as(usize, 0), try Check.prepared(conn));
+    try Check.note(conn, "1", "a");
+    try Check.note(conn, "1", "a");
+    try std.testing.expectEqual(@as(usize, 1), try Check.prepared(conn));
+
+    // What the caller got wrong stays an error, and the statement stays kept.
+    try std.testing.expectError(error.ServerError, conn.queryKept(read, &.{.{ .text = "one" }}));
+    try Check.note(conn, "1", "a");
+
+    // The parameter was an int. The column no longer is.
+    for ([_][]const u8{ "ALTER TABLE kept ALTER id TYPE bigint", "INSERT INTO kept VALUES (9000000000, 'b')" }) |statement| {
+        var done = try conn.query(statement, &.{});
+        done.deinit();
+    }
+    try Check.note(conn, "9000000000", "b");
+    try Check.note(conn, "9000000000", "b");
+
+    // Another server connection behind a pooler has none of it.
+    var gone = try conn.query("DEALLOCATE ALL", &.{});
+    gone.deinit();
+    try Check.note(conn, "1", "a");
+    try Check.note(conn, "1", "a");
+    try std.testing.expectEqual(@as(usize, 0), try Check.prepared(conn));
+    try std.testing.expect(conn.isIdle());
+
+    // No more than its share, however many reads repeat.
+    const other = try Connection.connect(allocator, fixture.options());
+    defer other.close();
+    for (0..100) |number| {
+        var buffer: [32]u8 = undefined;
+        const statement = try std.fmt.bufPrint(&buffer, "SELECT {d}", .{number});
+        for (0..2) |_| {
+            var done = try other.queryKept(statement, &.{});
+            done.deinit();
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 64), try Check.prepared(other));
 }

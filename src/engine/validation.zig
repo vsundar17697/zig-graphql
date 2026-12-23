@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const schema = @import("schema");
+const request_template = @import("request_template");
 const graphql_parser = @import("graphql_parser");
 
 const Grant = schema.metadata.SelectGrant;
@@ -13,13 +14,8 @@ pub const Grants = std.StringHashMapUnmanaged(Grant);
 
 pub const max_timeout_seconds = 60;
 
-/// Inputs and identities leave the process, so only over TLS or loopback.
-pub fn secureUrl(url: []const u8) bool {
-    for ([_][]const u8{ "https://", "http://127.0.0.1:", "http://localhost:", "http://[::1]:" }) |prefix| {
-        if (std.mem.startsWith(u8, url, prefix)) return true;
-    }
-    return false;
-}
+pub const secureUrl = request_template.secureUrl;
+pub const soundHeaders = request_template.soundHeaders;
 
 /// A hook belongs to a write the grant gives, and says where and how to ask.
 pub fn check(grant: Grant) error{InvalidGrant}!void {
@@ -31,19 +27,6 @@ pub fn check(grant: Grant) error{InvalidGrant}!void {
         if (!secureUrl(hook.url) or hook.timeout_seconds == 0 or hook.timeout_seconds > max_timeout_seconds) return error.InvalidGrant;
         if (!soundHeaders(hook.headers)) return error.InvalidGrant;
     }
-}
-
-/// Headers an outgoing call may carry: each named, with one source of a value.
-pub fn soundHeaders(headers: []const Validation.Header) bool {
-    for (headers) |header| {
-        if ((header.value == null) == (header.value_from_env == null)) return false;
-        if (header.name.len == 0) return false;
-        // Otherwise metadata could send the server's own secrets anywhere.
-        if (header.value_from_env) |name| if (name.len == 0 or std.mem.startsWith(u8, name, "PG")) return false;
-        for (header.name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return false;
-        if (header.value) |value| if (std.mem.indexOfAny(u8, value, "\r\n") != null) return false;
-    }
-    return true;
 }
 
 pub const Call = struct {

@@ -29,7 +29,7 @@ SCRATCH = Path(tempfile.mkdtemp())
 METADATA = shutil.copy(APP / "project/metadata.json", SCRATCH)
 SECRET = "app-test-admin"
 HOST = os.environ.get("PGGQL_TEST_HOST", "127.0.0.1")
-PORT = os.environ.get("PGGQL_TEST_PORT", "55432")
+PORT = os.environ.get("PGGQL_TEST_PORT", "15432")
 DATABASE = f"pggql_app_{os.getpid()}"
 
 

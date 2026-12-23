@@ -92,7 +92,7 @@ fn env(name: [*:0]const u8, fallback: []const u8) []const u8 {
 fn options() pg_gql.pg_wire.Connection.Options {
     return .{
         .host = env("PGGQL_TEST_HOST", "127.0.0.1"),
-        .port = std.fmt.parseInt(u16, env("PGGQL_TEST_PORT", "55432"), 10) catch 55432,
+        .port = std.fmt.parseInt(u16, env("PGGQL_TEST_PORT", "15432"), 10) catch 15432,
         .user = "pggql",
         .password = "pggql",
         .database = "pggql",

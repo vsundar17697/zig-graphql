@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build the engine, then run programs that use it from outside: a C program
 # compiled by the system compiler against zig-out, and a Zig package that
-# depends on this one by path. Needs the fixture database and psql.
+# depends on this one by path, whole and by single modules. Needs the fixture database and psql.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 [ -d /opt/homebrew/opt/libpq/bin ] && export PATH="/opt/homebrew/opt/libpq/bin:$PATH"
 
-export PGHOST="${PGGQL_TEST_HOST:-127.0.0.1}" PGPORT="${PGGQL_TEST_PORT:-55432}"
+export PGHOST="${PGGQL_TEST_HOST:-127.0.0.1}" PGPORT="${PGGQL_TEST_PORT:-15432}"
 export PGUSER=pggql PGPASSWORD=pggql PGDATABASE=pggql
 sql() { psql -q -X -v ON_ERROR_STOP=1 -f "$1" >/dev/null; }
 
@@ -23,4 +23,4 @@ LD_LIBRARY_PATH="$root/zig-out/lib" DYLD_LIBRARY_PATH="$root/zig-out/lib" \
   "$out/consumer" test/embed/owner.json test/embed/auditor.json
 
 sql test/embed/setup.sql
-(cd test/zig-consumer && zig build run -- ../embed/owner.json ../embed/auditor.json)
+(cd test/zig-consumer && zig build modules && zig build run -- ../embed/owner.json ../embed/auditor.json)

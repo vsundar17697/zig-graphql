@@ -28,7 +28,7 @@ static void require(int ok, const char *stage) {
 static PgGqlConnection *connect_fixture(void) {
     PgGqlConnection *conn = pg_gql_connect(
         env_or("PGGQL_TEST_HOST", "127.0.0.1"),
-        (uint16_t)atoi(env_or("PGGQL_TEST_PORT", "55432")),
+        (uint16_t)atoi(env_or("PGGQL_TEST_PORT", "15432")),
         "pggql", "pggql", "pggql");
     require(conn != NULL, "connect");
     return conn;
@@ -109,7 +109,7 @@ static void *call_slow(void *argument) {
 int main(int argc, char **argv) {
     require(argc == 3, "usage: consumer owner.json auditor.json");
     /* Verification fails closed: the fixture offers no TLS. */
-    require(!pg_gql_connect_verified("127.0.0.1", (uint16_t)atoi(env_or("PGGQL_TEST_PORT", "55432")),
+    require(!pg_gql_connect_verified("127.0.0.1", (uint16_t)atoi(env_or("PGGQL_TEST_PORT", "15432")),
                                      "pggql", "pggql", "pggql", argv[1]),
             "unverified connection accepted");
     PgGqlConnection *conn = connect_fixture();

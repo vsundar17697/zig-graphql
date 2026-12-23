@@ -4,6 +4,7 @@
 //! planned and authorized like any other operation of its caller.
 
 const std = @import("std");
+const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
@@ -269,7 +270,7 @@ pub fn compile(
 ) (Error || Allocator.Error)![]const Endpoint {
     const out = try arena.alloc(Endpoint, declarations.len);
     for (declarations, out, 0..) |declaration, *endpoint, index| {
-        errdefer std.log.warn("endpoint \"{s}\" was refused", .{declaration.name});
+        errdefer log.warn("endpoint \"{s}\" was refused", .{declaration.name});
         endpoint.* = try check(arena, model, types, roles, declaration);
         for (out[0..index]) |earlier| {
             if (std.mem.eql(u8, earlier.name, endpoint.name)) return error.DuplicateEndpoint;

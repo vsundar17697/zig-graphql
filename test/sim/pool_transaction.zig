@@ -75,8 +75,10 @@ const FakeConn = struct {
     created_ms: i64,
     deadline_ms: ?i64 = null,
     row_budget: ?usize = null,
-    max_result_bytes: usize = 1 << 20,
+    byte_budget: ?usize = null,
+    max_answer_bytes: usize = 1 << 20,
     max_result_rows: usize = 100,
+    max_written_rows: usize = 100,
     closed: bool = false,
     /// The socket is gone; the server has discarded any open transaction.
     dead: bool = false,
@@ -121,6 +123,10 @@ const FakeConn = struct {
     pub fn isIdle(self: *FakeConn) bool {
         std.debug.assert(!self.closed);
         return !self.dead and !self.in_transaction;
+    }
+
+    pub fn swollen(_: *const FakeConn, _: i64) bool {
+        return false;
     }
 
     pub fn expired(self: *const FakeConn) bool {

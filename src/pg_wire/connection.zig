@@ -2,6 +2,7 @@
 //! which supersedes the native wire-protocol client of ADRs 0001/0002).
 
 const std = @import("std");
+const log = std.log.scoped(.pg_wire);
 const trace = @import("trace.zig");
 
 const c = @import("libpq");
@@ -59,6 +60,9 @@ pub const Row = struct {
     columns: []?[]const u8,
 };
 
+const large_row = 1024 * 1024;
+const keep_large_ms = 10 * std.time.ms_per_s;
+
 pub const QueryResult = struct {
     arena: std.heap.ArenaAllocator,
     fields: []FieldDescription,
@@ -78,18 +82,26 @@ pub const Connection = struct {
     allocator: std.mem.Allocator,
     pg: *c.PGconn,
     max_result_bytes: usize,
+    max_answer_bytes: usize,
     max_result_rows: usize,
+    max_written_rows: usize,
     /// When the current borrower must have its answers, on `monotonicMs`.
     /// Null is unbounded, for startup and tooling.
     deadline_ms: ?i64 = null,
     /// Rows the current request may still read. Null gives each call its own.
     row_budget: ?usize = null,
+    /// Bytes the current request may still be answered, likewise.
+    byte_budget: ?usize = null,
     /// Created once at connect so `cancel` never has to touch live
     /// connection state from another thread.
     cancel_handle: ?*c.PGcancel,
     /// When this connection was dialed; the pool's max-lifetime recycling
     /// reads it (pool.zig). Milliseconds on the `monotonicMs` clock.
     created_ms: i64,
+    /// When a large row last came, on `monotonicMs`. libpq keeps a buffer that
+    /// holds the largest for as long as the connection lives.
+    large_row_ms: ?i64 = null,
+    kept: KeptStatements = .{},
 
     pub const Options = struct {
         host: []const u8,
@@ -113,12 +125,16 @@ pub const Connection = struct {
         /// Against a network-reachable Postgres use `.verify_full` plus
         /// `ssl_root_cert` -- anything weaker accepts a MITM's certificate.
         ssl_mode: SslMode = .prefer,
-        /// Largest result accepted from one statement, in value bytes. Generated
-        /// statements have PostgreSQL withhold a larger one (`sql_gen.bounded`);
-        /// for others this only bounds the copies made after libpq has it.
+        /// Largest result accepted from any one statement, in value bytes. It
+        /// bounds the copies made after libpq has the result.
         max_result_bytes: usize = 32 * 1024 * 1024,
-        /// Largest number of rows one request may read or write.
+        /// Largest answer to one request. PostgreSQL withholds what a generated
+        /// statement has over it (`sql_gen.bounded`). At most `max_result_bytes`.
+        max_answer_bytes: usize = 32 * 1024 * 1024,
+        /// Rows one request may read, nested ones included.
         max_result_rows: usize = 100_000,
+        /// Rows one request may write.
+        max_written_rows: usize = 100_000,
         /// CA certificate path for verifying the server (libpq
         /// `sslrootcert`). `.verify_ca`/`.verify_full` need it unless
         /// ~/.postgresql/root.crt exists.
@@ -215,7 +231,14 @@ pub const Connection = struct {
         // deliberately.
         if (c.PQstatus(pg) != c.CONNECTION_OK) {
             // libpq's message can name hosts, users and databases.
-            std.log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
+            log.warn("postgres connection failed trace={s} category={s}", .{ trace.id(), connectionFailure(c.PQerrorMessage(pg)) });
+            return Error.ConnectionFailed;
+        }
+        // A pooler may drop what was pinned above, and PostgreSQL would then read
+        // the quotes in generated SQL another way.
+        const strings = c.PQparameterStatus(pg, "standard_conforming_strings");
+        if (strings == null or !std.mem.eql(u8, std.mem.span(strings), "on")) {
+            log.warn("postgres connection refused trace={s} category=standard-conforming-strings-off", .{trace.id()});
             return Error.ConnectionFailed;
         }
 
@@ -224,7 +247,9 @@ pub const Connection = struct {
             .allocator = allocator,
             .pg = pg,
             .max_result_bytes = options.max_result_bytes,
+            .max_answer_bytes = options.max_answer_bytes,
             .max_result_rows = options.max_result_rows,
+            .max_written_rows = options.max_written_rows,
             .cancel_handle = c.PQgetCancel(pg),
             .created_ms = monotonicMs(),
         };
@@ -323,6 +348,71 @@ pub const Connection = struct {
         }
     }
 
+    /// `query` for a read that is likely to come again: from the second time on
+    /// PostgreSQL keeps it parsed and planned. The server's log then names the
+    /// statement but not the request, as its text is that of every caller.
+    ///
+    /// Only for a statement that may safely run twice. One that fails is asked
+    /// again as `query` would, in case what was kept no longer fits the schema.
+    pub fn queryKept(self: *Connection, sql: []const u8, params: []const QueryParam) Error!QueryResult {
+        const kept = &self.kept;
+        // Inside a transaction a failure could not be asked again.
+        if (!kept.usable or !self.isIdle()) return self.query(sql, params);
+        const now_ms = monotonicMs();
+        const name = KeptStatements.nameOf(sql);
+        const index = kept.find(name) orelse blk: {
+            if (!kept.again(name)) return self.query(sql, params);
+            const slot = kept.room(now_ms) orelse return self.query(sql, params);
+            break :blk if (try self.keep(slot, name, sql, now_ms)) slot else return self.query(sql, params);
+        };
+        if (now_ms - kept.list[index].?.since_ms >= KeptStatements.keep_ms and !try self.keep(index, name, sql, now_ms))
+            return self.query(sql, params);
+
+        const statement: Prepared = .{ .conn = self, .verb = trace.verbOf(sql), .name = name };
+        return statement.query(params) catch |err| {
+            if (err != error.ServerError or !self.isIdle()) return err;
+            const state = trace.sqlstate() orelse return err;
+            // Cancelled, out of resources, or rolled back: not the statement.
+            for ([_][]const u8{ "40", "53", "57" }) |class| if (std.mem.startsWith(u8, &state, class)) return err;
+            // A pooler gave this session another server connection.
+            if (std.mem.eql(u8, &state, "26000")) kept.usable = false;
+            const answer = try self.query(sql, params);
+            kept.list[index].?.since_ms = now_ms - KeptStatements.keep_ms;
+            return answer;
+        };
+    }
+
+    /// Prepares `sql` into a slot, in place of what it held. False if the server
+    /// would not.
+    fn keep(self: *Connection, slot: usize, name: KeptStatements.Name, sql: []const u8, now_ms: i64) Error!bool {
+        const kept = &self.kept;
+        if (kept.list[slot]) |old| {
+            var buffer: [64]u8 = undefined;
+            const statement = std.fmt.bufPrint(&buffer, "DEALLOCATE \"{s}\"", .{old.name}) catch unreachable;
+            kept.list[slot] = null;
+            var done = self.query(statement, &.{}) catch |err| {
+                if (err != error.ServerError) return err;
+                kept.usable = false;
+                return false;
+            };
+            done.deinit();
+        }
+        const text = try self.allocator.dupeSentinel(u8, sql, 0);
+        defer self.allocator.free(text);
+        try self.checkDeadline();
+        const res = try self.receive(c.PQsendPrepare(self.pg, &name, text.ptr, 0, null)) orelse return self.transportFailure();
+        defer c.PQclear(res);
+        if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) {
+            const err = self.resultFailure(res);
+            if (err != error.ServerError) return err;
+            // Another session prepared it here: a pooler shares this connection.
+            if (std.mem.eql(u8, &(trace.sqlstate() orelse return false), "42P05")) kept.usable = false;
+            return false;
+        }
+        kept.list[slot] = .{ .name = name, .since_ms = now_ms };
+        return true;
+    }
+
     /// Parses `sql` as this connection's *unnamed* server-side prepared
     /// statement and returns a handle for executing it repeatedly with
     /// different parameter bindings -- exactly NDC variable batching's shape
@@ -347,6 +437,7 @@ pub const Connection = struct {
     pub const Prepared = struct {
         conn: *Connection,
         verb: trace.Verb,
+        name: KeptStatements.Name = @splat(0),
 
         /// Executes the prepared statement with these parameter bindings.
         /// Same result contract as `Connection.query`.
@@ -361,7 +452,7 @@ pub const Connection = struct {
             defer trace.add(.sql, self.verb, began);
             return self.conn.collectResult(try self.conn.receive(c.PQsendQueryPrepared(
                 self.conn.pg,
-                "", // the unnamed statement `prepare` parsed
+                &self.name,
                 @intCast(params.len),
                 if (params.len == 0) null else values.ptr,
                 null,
@@ -374,6 +465,12 @@ pub const Connection = struct {
     /// Healthy and outside any transaction: the only state safe to share.
     pub fn isIdle(self: *Connection) bool {
         return c.PQstatus(self.pg) == c.CONNECTION_OK and c.PQtransactionStatus(self.pg) == c.PQTRANS_IDLE;
+    }
+
+    /// Holds a buffer for large rows that none has used for a while. Not at
+    /// once: signing in again takes as long as reading a megabyte.
+    pub fn swollen(self: *const Connection, now_ms: i64) bool {
+        return now_ms - (self.large_row_ms orelse return false) > keep_large_ms;
     }
 
     /// True where an idle connection has been closed from the other end, as
@@ -413,7 +510,7 @@ pub const Connection = struct {
         const handle = self.cancel_handle orelse return;
         var err_buf: [256]u8 = undefined;
         if (c.PQcancel(handle, &err_buf, err_buf.len) == 0) {
-            std.log.warn("postgres cancel request failed trace={s}", .{trace.id()});
+            log.warn("postgres cancel request failed trace={s}", .{trace.id()});
         }
     }
 
@@ -472,10 +569,16 @@ pub const Connection = struct {
 
         const row_count: usize = @intCast(c.PQntuples(res));
         var bytes: usize = 0;
-        for (0..row_count) |r| for (0..field_count) |col| {
-            bytes += @intCast(c.PQgetlength(res, @intCast(r), @intCast(col)));
-            if (bytes > self.max_result_bytes) return Error.ResultTooLarge;
-        };
+        for (0..row_count) |r| {
+            var row_bytes: usize = 0;
+            for (0..field_count) |col| {
+                const length: usize = @intCast(c.PQgetlength(res, @intCast(r), @intCast(col)));
+                row_bytes += length;
+                bytes += length;
+            }
+            if (row_bytes > large_row) self.large_row_ms = monotonicMs();
+        }
+        if (bytes > self.max_result_bytes) return Error.ResultTooLarge;
         const rows = try a.alloc(Row, row_count);
         for (rows, 0..) |*row, r| {
             const columns = try a.alloc(?[]const u8, field_count);
@@ -502,7 +605,7 @@ pub const Connection = struct {
         const sqlstate = c.PQresultErrorField(res, c.PG_DIAG_SQLSTATE);
         if (sqlstate) |code| trace.databaseFailed(std.mem.span(code));
         // Never the message or detail: they quote row values.
-        std.log.warn("postgres error trace={s} sqlstate={s}", .{
+        log.warn("postgres error trace={s} sqlstate={s}", .{
             trace.id(),
             if (sqlstate != null) std.mem.span(@as([*:0]const u8, @ptrCast(sqlstate))) else "-----",
         });
@@ -510,7 +613,7 @@ pub const Connection = struct {
     }
 
     fn transportFailure(_: *Connection) Error {
-        std.log.warn("postgres connection lost trace={s}", .{trace.id()});
+        log.warn("postgres connection lost trace={s}", .{trace.id()});
         return Error.ConnectionLost;
     }
 };
@@ -519,6 +622,58 @@ pub const Connection = struct {
 pub fn libpqVersion() u32 {
     return @intCast(c.PQlibVersion());
 }
+
+/// The reads a connection has PostgreSQL keep.
+const KeptStatements = struct {
+    /// Prepared again after this long. PostgreSQL plans anew when a table
+    /// changes, but holds on to the types its parameters had.
+    const keep_ms = 60 * std.time.ms_per_s;
+    /// A digest of the text. Sessions that a pooler puts on one server
+    /// connection see each other's statements: one name is then one statement.
+    const Name = [32:0]u8;
+    const Kept = struct { name: Name, since_ms: i64 };
+
+    /// Each costs the server a plan's memory. Beyond them reads run as `query`.
+    list: [64]?Kept = @splat(null),
+    /// What came lately, so that a read which comes once is not kept.
+    seen: [256]Name = @splat(@splat(0)),
+    next_seen: u8 = 0,
+    usable: bool = true,
+
+    fn nameOf(sql: []const u8) Name {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(sql, &digest, .{});
+        var name: Name = @splat(0);
+        @memcpy(name[0..32], &std.fmt.bytesToHex(digest[0..16].*, .lower));
+        return name;
+    }
+
+    fn find(self: *const KeptStatements, name: Name) ?usize {
+        for (self.list, 0..) |entry, index| {
+            const kept = entry orelse continue;
+            if (std.mem.eql(u8, &kept.name, &name)) return index;
+        }
+        return null;
+    }
+
+    /// Whether a statement came lately, and that it has now.
+    fn again(self: *KeptStatements, name: Name) bool {
+        for (&self.seen) |*other| if (std.mem.eql(u8, other, &name)) return true;
+        self.seen[self.next_seen] = name;
+        self.next_seen +%= 1;
+        return false;
+    }
+
+    /// An empty slot, or one whose statement is due to be prepared again.
+    fn room(self: *const KeptStatements, now_ms: i64) ?usize {
+        var due: ?usize = null;
+        for (self.list, 0..) |entry, index| {
+            const kept = entry orelse return index;
+            if (now_ms - kept.since_ms >= keep_ms) due = index;
+        }
+        return due;
+    }
+};
 
 /// The statement as PostgreSQL logs it, naming the request that sent it. The
 /// id is 32 hex digits, so it cannot end the comment. It goes last, leaving
@@ -550,6 +705,7 @@ fn connectionFailure(message: [*c]const u8) []const u8 {
         .{ "certificate", "tls" },
         .{ "SSL", "tls" },
         .{ "timeout expired", "timeout" },
+        .{ "startup parameter", "pooler-refuses-a-setting" },
         .{ "does not exist", "missing-database-or-role" },
     }) |known| if (std.mem.indexOf(u8, text, known[0]) != null) return known[1];
     return "unreachable";

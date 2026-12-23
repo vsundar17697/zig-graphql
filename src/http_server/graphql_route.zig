@@ -55,7 +55,7 @@ pub const ServerContext = struct {
     /// False serves REST bindings only.
     graphql: bool = true,
     /// The token providers; empty where tokens are not accepted.
-    jwt: []const @import("jwt.zig").Config = &.{},
+    jwt: []const @import("jwt_session.zig").Config = &.{},
     auth_hook: ?@import("auth_hook.zig").Config = null,
     surface: enum { public, management } = .public,
     /// Comma-separated, validated at startup. Empty serves no browser origin.
@@ -551,6 +551,21 @@ fn errMessage(a: std.mem.Allocator, prefix: []const u8, err: anyerror) ![]const 
     return std.fmt.allocPrint(a, "{s}: {t}", .{ prefix, err });
 }
 
+fn readMessage(a: std.mem.Allocator, ctx: *const ServerContext, err: anyerror) ![]const u8 {
+    if (err != error.ResultTooLarge) return errMessage(a, "execution failed", err);
+    return std.fmt.allocPrint(a, "the result is over {d} rows, nested ones included, or {d} bytes: ask for a smaller page with limit", .{
+        ctx.pool.options.max_result_rows, ctx.pool.options.max_answer_bytes,
+    });
+}
+
+/// A read that failed whole.
+fn respondReadError(reply: Reply, a: std.mem.Allocator, ctx: *const ServerContext, err: anyerror) !void {
+    const message = try readMessage(a, ctx, err);
+    if (err == error.ResultTooLarge)
+        return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "result-too-large", message);
+    return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, message);
+}
+
 fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
     return std.mem.startsWith(u8, field.name, "__");
 }
@@ -703,6 +718,7 @@ fn handleQueryOperation(
     if (lease) |*connection| {
         connection.conn.deadline_ms = deadline;
         connection.conn.row_budget = connection.conn.max_result_rows;
+        connection.conn.byte_budget = connection.conn.max_answer_bytes;
     }
 
     // Every executor.run call owns its own arena (see executor/run.zig) --
@@ -732,6 +748,7 @@ fn handleQueryOperation(
                 lease = ctx.pool.acquire(io) catch |refused| return respondConnectionError(reply, a, refused);
                 lease.?.conn.deadline_ms = deadline;
                 lease.?.conn.row_budget = lease.?.conn.max_result_rows;
+                lease.?.conn.byte_budget = lease.?.conn.max_answer_bytes;
                 if (executeDataField(a, ctx, lease.?.conn, query, shaped, &parsed_results)) |answered| {
                     break :blk answered;
                 } else |again| {
@@ -741,7 +758,7 @@ fn handleQueryOperation(
             }
             try codes.append(a, databaseCode(err));
             non_null_failed = non_null_failed or isNonNullRoot(types, field.name);
-            break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try errMessage(a, "execution failed", err) };
+            break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try readMessage(a, ctx, err) };
         };
         try outcomes.append(a, outcome);
     }
@@ -763,7 +780,7 @@ fn handleQueryOperation(
             if (err == error.CursorTooLarge)
                 return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-page", try errMessage(a, "request rejected", err));
             if (lease) |*connection| connection.markBrokenUnless(err);
-            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "execution failed", err));
+            return respondReadError(reply, a, ctx, err);
         };
         try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
     }
@@ -774,7 +791,7 @@ fn handleQueryOperation(
             if (databaseCode(err)) |code| if (std.mem.eql(u8, code, "data-exception"))
                 return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-global-id", "request rejected: InvalidGlobalId");
             if (lease) |*connection| connection.markBrokenUnless(err);
-            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "execution failed", err));
+            return respondReadError(reply, a, ctx, err);
         };
         try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
     }
@@ -799,9 +816,9 @@ fn handleQueryOperation(
                         const answered = runObject(a, ctx, lease.?.conn, &read.query, read.table, read.field, visible, &parsed_results) catch |err| {
                             if (lease) |*connection| connection.markBrokenUnless(err);
                             // A key of the wrong kind for its column.
-                            if (databaseCode(err)) |code|
+                            if (err != error.ResultTooLarge) if (databaseCode(err)) |code|
                                 return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, code, try errMessage(a, "request rejected", err));
-                            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "execution failed", err));
+                            return respondReadError(reply, a, ctx, err);
                         };
                         try seen.put(a, read.key, answered);
                         break :blk answered;
@@ -1076,7 +1093,7 @@ fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, error
         .too_many_requests
     else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed") or
         // PostgreSQL's class 22: a value the caller sent does not parse.
-        std.mem.eql(u8, code, "data-exception"))
+        std.mem.eql(u8, code, "data-exception") or std.mem.eql(u8, code, "result-too-large"))
         .bad_request
     else if (extensions == null)
         .service_unavailable
@@ -1165,6 +1182,7 @@ fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, name: []const u
 
 /// Hasura v2's code for a database refusal. The message never quotes a row.
 fn databaseCode(err: anyerror) ?[]const u8 {
+    if (err == error.ResultTooLarge) return "result-too-large";
     if (err != error.ServerError) return null;
     const state = pg_gql.pg_wire.trace.sqlstate() orelse return null;
     if (std.mem.eql(u8, state[0..2], "23")) return "constraint-violation";
@@ -1229,7 +1247,7 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
         .session_variables = try engine.sessionVariables(a, session),
         .data = std.json.Value{ .object = data },
     }, .{});
-    const answer = @import("outbound.zig").fetch(io, a, .{
+    const answer = @import("http_client").fetch(io, a, .{
         .url = call.hook.url,
         .headers = headers,
         .payload = payload,
@@ -1425,6 +1443,12 @@ fn handleMutationOperation(
             try std.fmt.allocPrint(a, "command rejected: {s}", .{code})
         else if (err == error.CommitUnknown)
             "mutation outcome unknown: the commit was not confirmed; verify before retrying"
+        else if (read_only)
+            try readMessage(a, ctx, err)
+        else if (err == error.ResultTooLarge)
+            try std.fmt.allocPrint(a, "nothing was written: the mutation is over {d} rows written, or {d} rows or {d} bytes returned", .{
+                ctx.pool.options.max_written_rows, ctx.pool.options.max_result_rows, ctx.pool.options.max_answer_bytes,
+            })
         else
             try errMessage(a, "mutation failed", err);
         const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);

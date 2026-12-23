@@ -7,6 +7,11 @@ First version, under the [Apache License 2.0](LICENSE). What it serves and lacks
 
 Before you upgrade from a build of `main` made before 22 December 2026:
 
+- **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
+  100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
+  for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- `PG_GQL_MAX_ROWS` no longer limits writes. `PG_GQL_MAX_WRITTEN_ROWS` does, still
+  100,000.
 - A request head that two HTTP parsers could frame differently is refused with
   400, and one too large with 431.
 - Release archives run on any CPU of their architecture. They used the
@@ -22,7 +27,15 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   connection limit.
 - A request whose head and body come in separate packets, as many clients send
   them, no longer waits up to 20 ms before it is noticed.
+- Logs of the library name the module they come from: `warning(pg_wire): …`.
 - Large results cost the server about a quarter of the CPU they did.
 - A release server's memory no longer creeps up under steady load: it uses libc's
   allocator. Small requests take less memory with it (30 MB against 50), a run of
   815 KB answers more (79 MB against 41).
+- A server that cannot start, as when its port is taken, stops the threads it had
+  started before it frees what they use.
+- PostgreSQL keeps repeated reads prepared, and spends about half the CPU on small
+  ones. Its log no longer names the request for those.
+- PgBouncer in transaction mode is tested and [documented](docs/applications.md#behind-pgbouncer).
+- Memory taken by large answers is given back within seconds. A server that idled
+  at 18 MB stayed at 212 after them.

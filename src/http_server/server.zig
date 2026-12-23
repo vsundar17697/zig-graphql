@@ -11,14 +11,15 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const startup_policy = @import("startup_policy.zig");
-const DeadlineReader = @import("deadline_reader.zig");
-const DeadlineWriter = @import("deadline_writer.zig");
+const http_transport = @import("http_transport");
+const DeadlineReader = http_transport.DeadlineReader;
+const DeadlineWriter = http_transport.DeadlineWriter;
 const telemetry = @import("telemetry.zig");
 const logs = @import("logs.zig");
 /// An application exports its logs by naming this in its `std_options`.
 pub const logFn = logs.logFn;
 
-const Dispatcher = @import("dispatcher.zig");
+const Dispatcher = http_transport.Dispatcher;
 const ConnectionQueue = Dispatcher.Queue;
 /// How often a blocked listener or idle connection looks for a stop request.
 const stop_check_ms = 50;
@@ -111,11 +112,12 @@ pub const Config = struct {
         .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "Time to write one response [10]" },
         .{ .name = "HTTP_MAX_REQUESTS_PER_CONNECTION", .help = "Requests served on one keep-alive connection [32]" },
         .{ .name = "REQUEST_TIMEOUT_MS", .help = "End-to-end budget per request [30000]" },
-        .{ .name = "MAX_ROWS", .help = "Rows one request may read or write [100000]" },
-        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one statement may return [33554432]" },
+        .{ .name = "MAX_ROWS", .help = "Rows one request may read, nested ones included [5000]" },
+        .{ .name = "MAX_WRITTEN_ROWS", .help = "Rows one request may write [100000]" },
+        .{ .name = "MAX_RESULT_BYTES", .help = "Bytes one request may read [5242880]" },
         .{ .name = "PostgreSQL", .help = null },
         .{ .name = "DB_HOST", .help = "Primary host [127.0.0.1]" },
-        .{ .name = "DB_PORT", .help = "Primary port [55432] (development fixture default: set it in production)" },
+        .{ .name = "DB_PORT", .help = "Primary port [15432] (development fixture default: set it in production)" },
         .{ .name = "DB_USER", .help = "User [pggql]" },
         .{ .name = "DB_PASSWORD", .help = "Password; prefer DB_PASSFILE" },
         .{ .name = "DB_PASSFILE", .help = "libpq passfile path" },
@@ -249,8 +251,8 @@ fn operatorConfig(app: Config) !?@import("operators.zig").Config {
 }
 
 /// The providers as written: the list, or the one the single variables name.
-fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig").Written {
-    const Written = @import("jwt.zig").Written;
+fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt_session.zig").Written {
+    const Written = @import("jwt_session.zig").Written;
     const single = .{
         app.get("PG_GQL_JWT_HS256_KEY"), app.get("PG_GQL_JWT_ISSUER"),               app.get("PG_GQL_JWT_AUDIENCE"),
         app.get("PG_GQL_JWT_JWKS_FILE"), app.get("PG_GQL_JWT_JWKS_URL"),             app.get("PG_GQL_JWT_CLAIMS"),
@@ -266,7 +268,7 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig
             // The text holds keys, so the reason is not repeated.
             else => return error.InvalidJwtConfiguration,
         };
-        if (list.len == 0 or list.len > @import("jwt.zig").max_providers) return error.InvalidJwtConfiguration;
+        if (list.len == 0 or list.len > @import("jwt_session.zig").max_providers) return error.InvalidJwtConfiguration;
         return list;
     }
     if (named == 0) return &.{};
@@ -282,7 +284,7 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt.zig
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidClaimsConfiguration,
     };
-    if (single[6]) |header| written.header = std.json.parseFromSliceLeaky(@import("jwt.zig").WrittenSource, arena, header, .{}) catch |err| switch (err) {
+    if (single[6]) |header| written.header = std.json.parseFromSliceLeaky(@import("jwt_session.zig").WrittenSource, arena, header, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidJwtConfiguration,
     };
@@ -331,7 +333,7 @@ pub const Server = struct {
     standbys: std.ArrayListUnmanaged(*@import("replica.zig").Replica) = .empty,
     watching: std.ArrayListUnmanaged(std.Thread) = .empty,
     /// The key sets of the token providers, each refreshed by its own thread.
-    jwks: std.ArrayListUnmanaged(*@import("jwt.zig").jwks.Store) = .empty,
+    jwks: std.ArrayListUnmanaged(*@import("jwt").jwks.Store) = .empty,
     jwks_refresh_seconds: u32 = 60,
     event_cleanup_seconds: u32 = 60,
     refreshing: std.ArrayListUnmanaged(std.Thread) = .empty,
@@ -347,7 +349,7 @@ pub const Server = struct {
     timeline: std.atomic.Value(u32) = .init(0),
     reaping: ?std.Thread = null,
     operators: ?@import("operators.zig").Config = null,
-    operator_jwks: ?*@import("jwt.zig").jwks.Store = null,
+    operator_jwks: ?*@import("jwt").jwks.Store = null,
     refreshing_operators: ?std.Thread = null,
     delivering: ?std.Thread = null,
     notifying: ?std.Thread = null,
@@ -390,7 +392,7 @@ pub const Server = struct {
         const io = self.threaded.io();
 
         const db_host = app.getOr("PG_GQL_DB_HOST", "127.0.0.1");
-        const db_port_str = app.getOr("PG_GQL_DB_PORT", "55432");
+        const db_port_str = app.getOr("PG_GQL_DB_PORT", "15432");
         const db_user = app.getOr("PG_GQL_DB_USER", "pggql");
         const db_password = app.getOr("PG_GQL_DB_PASSWORD", "");
         const db_name = app.getOr("PG_GQL_DB_NAME", "pggql");
@@ -443,7 +445,7 @@ pub const Server = struct {
         const hook: ?@import("auth_hook.zig").Config = if (app.get("PG_GQL_AUTH_HOOK")) |url| blk: {
             const mode = app.getOr("PG_GQL_AUTH_HOOK_MODE", "GET");
             if (!std.mem.eql(u8, mode, "GET") and !std.mem.eql(u8, mode, "POST")) return error.InvalidAuthHookMode;
-            if (!@import("outbound.zig").secure(url)) return error.InsecureAuthHookUrl;
+            if (!@import("http_client").secure(url)) return error.InsecureAuthHookUrl;
             // One way to identify a caller who holds no admin secret.
             if (admin_secret == null) return error.AuthHookRequiresAdminSecret;
             if (jwt.len != 0) return error.ConflictingAuthentication;
@@ -498,6 +500,7 @@ pub const Server = struct {
             requested_ssl_mode,
             ssl_root_cert,
         );
+        const max_answer_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 5 * 1024 * 1024);
         const db_options = Options{
             .host = db_host,
             .port = db_port,
@@ -510,8 +513,11 @@ pub const Server = struct {
             .ssl_root_cert = ssl_root_cert,
             // Always bounded: there is no "no timeout" setting.
             .statement_timeout_ms = try app.positive(u32, "PG_GQL_DB_STATEMENT_TIMEOUT_MS", 30_000),
-            .max_result_bytes = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
-            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 100_000),
+            // Stored metadata and events may be larger than a page.
+            .max_result_bytes = @max(max_answer_bytes, 32 * 1024 * 1024),
+            .max_answer_bytes = max_answer_bytes,
+            .max_result_rows = try app.positive(u32, "PG_GQL_MAX_ROWS", 5_000),
+            .max_written_rows = try app.positive(u32, "PG_GQL_MAX_WRITTEN_ROWS", 100_000),
         };
 
         self.pool = .init(allocator, db_options, pool_size);
@@ -633,7 +639,7 @@ pub const Server = struct {
             .client_ip_header = try a.dupe(u8, app.get("PG_GQL_CLIENT_IP_HEADER") orelse ""),
             .request_timeout_ms = try app.positive(u32, "PG_GQL_REQUEST_TIMEOUT_MS", 30_000),
             // A batch answers no more than one request may, plus its last entry.
-            .batch_response_limit = try app.positive(u32, "PG_GQL_MAX_RESULT_BYTES", 32 * 1024 * 1024),
+            .batch_response_limit = max_answer_bytes,
             .dev_mode = dev_mode,
             .receipt_seconds = try app.positive(u32, "PG_GQL_RECEIPT_TTL_SECONDS", 24 * 60 * 60),
             .cursor_keys = try cursorKeys(a, app.getOr("PG_GQL_CURSOR_KEYS", "")),
@@ -667,13 +673,15 @@ pub const Server = struct {
             self.services_started += 1;
         }
 
+        // Before anything they use is freed.
+        errdefer self.drain();
         for (self.standbys.items) |standby| {
             try self.watching.append(a, try std.Thread.spawn(.{}, watchReplica, .{ self, standby }));
         }
         if (self.sync_seconds != 0) self.syncing = try std.Thread.spawn(.{}, followRevisions, .{self});
-        if (self.pool.max_idle_ms != 0) self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
+        self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
-        self.listener = try @import("listener.zig").listen(address);
+        self.listener = try http_transport.listen(address);
         self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
         self.dispatcher = try Dispatcher.init(
             self.allocator,
@@ -687,7 +695,7 @@ pub const Server = struct {
         const collector_headers = try collectorHeaders(a, app.get("PG_GQL_OTLP_HEADERS"));
         if (app.get("PG_GQL_OTLP_ENDPOINT")) |url| {
             // Spans name operations and errors: not for the open network.
-            if (!@import("outbound.zig").secure(url)) return error.InsecureOtlpEndpoint;
+            if (!@import("http_client").secure(url)) return error.InsecureOtlpEndpoint;
             const sample = std.fmt.parseFloat(f64, app.get("PG_GQL_TRACE_SAMPLE") orelse "1") catch return error.InvalidTraceSample;
             if (!(sample >= 0 and sample <= 1)) return error.InvalidTraceSample;
             self.collector = .{ .allocator = self.allocator, .url = try a.dupe(u8, url), .next = app.observer, .sample = sample, .headers = collector_headers };
@@ -708,7 +716,7 @@ pub const Server = struct {
             .{ "PG_GQL_OTLP_LOGS_ENDPOINT", &self.signals.logs_url },
         }) |named| if (app.get(named[0])) |url| {
             // Metrics and audit records are not for the open network either.
-            if (!@import("outbound.zig").secure(url)) return error.InsecureOtlpEndpoint;
+            if (!@import("http_client").secure(url)) return error.InsecureOtlpEndpoint;
             named[1].* = try a.dupe(u8, url);
         };
         self.signals.metrics_seconds = try app.positive(u32, "PG_GQL_OTLP_METRICS_SECONDS", 60);
@@ -725,7 +733,7 @@ pub const Server = struct {
         }
         if (management_port) |port| {
             const management_address = try std.Io.net.IpAddress.parse(management_host, port);
-            self.management_listener = try @import("listener.zig").listen(management_address);
+            self.management_listener = try http_transport.listen(management_address);
             // Its own thread, so diagnostics stay reachable when the public queue is full.
             self.managing = try std.Thread.spawn(.{}, managementWorker, .{self});
             std.log.info("management listener on {s}:{d}", .{ management_host, port });
@@ -1209,8 +1217,8 @@ pub const Server = struct {
     }
 
     /// Each provider checked, and its keys fetched, before anything listens.
-    fn openProviders(self: *Server, app: Config, a: std.mem.Allocator) ![]const @import("jwt.zig").Config {
-        const jwt = @import("jwt.zig");
+    fn openProviders(self: *Server, app: Config, a: std.mem.Allocator) ![]const @import("jwt_session.zig").Config {
+        const jwt = @import("jwt_session.zig");
         const written = try jwtProviders(app, a);
         const providers = try a.alloc(jwt.Config, written.len);
         for (written, providers, 0..) |given, *config, index| {
@@ -1225,12 +1233,14 @@ pub const Server = struct {
             }
             if (given.allowed_skew > jwt.max_skew_seconds) return error.InvalidJwtConfiguration;
             config.* = .{
-                .key = given.hs256_key orelse "",
-                .issuer = given.issuer,
-                .audience = given.audience,
-                .audience_claim = given.audience_claim,
+                .token = .{
+                    .key = given.hs256_key orelse "",
+                    .issuer = given.issuer,
+                    .audience = given.audience,
+                    .audience_claim = given.audience_claim,
+                    .skew_seconds = given.allowed_skew,
+                },
                 .source = try jwt.Source.parse(given.header),
-                .skew_seconds = given.allowed_skew,
             };
             if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try std.json.Stringify.valueAlloc(a, claims, .{}));
             if (given.hs256_key != null) continue;
@@ -1238,25 +1248,25 @@ pub const Server = struct {
                 .{ .url = url }
             else if (given.jwks_file) |path| .{ .file = path } else .{ .issuer = given.issuer });
             try self.jwks.append(a, store);
-            config.keys = store;
+            config.token.keys = store;
         }
         if (self.jwks.items.len != 0) {
             self.jwks_refresh_seconds = try app.positive(u32, "PG_GQL_JWT_JWKS_REFRESH_SECONDS", 60);
-            if (self.jwks_refresh_seconds > jwt.jwks.max_stale_seconds / 2) return error.InvalidJwtConfiguration;
+            if (self.jwks_refresh_seconds > @import("jwt").jwks.max_stale_seconds / 2) return error.InvalidJwtConfiguration;
         }
         return providers;
     }
 
     /// A key set read once, so a provider that cannot be used stops the start.
-    fn openKeys(self: *Server, a: std.mem.Allocator, source: @import("jwt.zig").jwks.Source) !*@import("jwt.zig").jwks.Store {
+    fn openKeys(self: *Server, a: std.mem.Allocator, source: @import("jwt").jwks.Source) !*@import("jwt").jwks.Store {
         switch (source) {
             .file => {},
             // Keys fetched in the clear could be replaced on the way.
-            .url, .issuer => |url| if (!@import("outbound.zig").secure(url)) return error.InsecureJwkSetUrl,
+            .url, .issuer => |url| if (!@import("http_client").secure(url)) return error.InsecureJwkSetUrl,
         }
-        const store = try a.create(@import("jwt.zig").jwks.Store);
+        const store = try a.create(@import("jwt").jwks.Store);
         store.* = .{ .io = self.threaded.io(), .source = switch (source) {
-            inline else => |place, tag| @unionInit(@import("jwt.zig").jwks.Source, @tagName(tag), try a.dupe(u8, place)),
+            inline else => |place, tag| @unionInit(@import("jwt").jwks.Source, @tagName(tag), try a.dupe(u8, place)),
         } };
         store.refresh(self.allocator) catch |err| {
             std.log.err("no signing keys from {s}: {t}", .{ switch (source) {
@@ -1267,13 +1277,13 @@ pub const Server = struct {
         return store;
     }
 
-    fn refreshKeys(self: *Server, store: *@import("jwt.zig").jwks.Store) void {
+    fn refreshKeys(self: *Server, store: *@import("jwt").jwks.Store) void {
         const io = self.threaded.io();
         var waited_ms: u64 = 0;
         while (!self.stopping.load(.acquire)) {
             io.sleep(.fromMilliseconds(200), .awake) catch return;
             waited_ms += 200;
-            const rotated = store.wanted.load(.acquire) and waited_ms >= @import("jwt.zig").jwks.min_refresh_seconds * 1000;
+            const rotated = store.wanted.load(.acquire) and waited_ms >= @import("jwt").jwks.min_refresh_seconds * 1000;
             if (!rotated and waited_ms < @as(u64, self.jwks_refresh_seconds) * 1000) continue;
             waited_ms = 0;
             store.wanted.store(false, .release);
@@ -1352,7 +1362,7 @@ fn startupHint(err: anyerror) []const u8 {
     return switch (err) {
         error.UnconfiguredAuthentication => " (set PG_GQL_ADMIN_SECRET, or PG_GQL_DEV_MODE=true on a loopback listener)",
         error.UnknownSetting => " (a PG_GQL_* variable is misspelled or retired; see --help)",
-        error.ConnectionFailed => " (PostgreSQL unreachable or refused the login; check PG_GQL_DB_*)",
+        error.ConnectionFailed => " (PostgreSQL unreachable or refused the login; check PG_GQL_DB_*, and docs/applications.md for a pooler)",
         error.InvalidPositiveConfiguration, error.InvalidCharacter, error.Overflow => " (a numeric PG_GQL_* setting is malformed or zero; see --help)",
         error.AddressInUse => " (PG_GQL_LISTEN_PORT or PG_GQL_MANAGEMENT_PORT is taken)",
         error.InsecureJwkSetUrl => " (an identity provider must be https, or http on this machine's loopback address)",
@@ -1372,6 +1382,7 @@ pub fn run(app: Config) !void {
     // freeing thread's slot, and threads change slots when they collide, so
     // the free memory can sit where nobody looks and the process grow.
     const debug = @import("builtin").mode == .debug;
+    returnLargeBlocks();
     var gpa: std.heap.DebugAllocator(.{}) = .{};
     defer if (debug) {
         _ = gpa.deinit();
@@ -1380,6 +1391,16 @@ pub fn run(app: Config) !void {
     stopOnSignal(&server.stopping);
     server.wait();
     server.stop();
+}
+
+/// Has glibc map every block of a megabyte or more by itself, so that freeing
+/// one gives it back. It raises that limit to 32 MB as such blocks are freed,
+/// and keeps what is smaller in each thread's heap.
+fn returnLargeBlocks() void {
+    if (!@import("builtin").target.isGnuLibC()) return;
+    const mallopt = @extern(*const fn (c_int, c_int) callconv(.c) c_int, .{ .name = "mallopt" });
+    const mmap_threshold = -3;
+    if (mallopt(mmap_threshold, 1024 * 1024) == 0) std.log.warn("large blocks of memory may be kept", .{});
 }
 
 var signalled: ?*std.atomic.Value(bool) = null;
@@ -1660,7 +1681,7 @@ fn managementWorker(self: *Server) void {
         defer stream.close(io);
         _ = self.metrics.active.fetchAdd(1, .monotonic);
         defer _ = self.metrics.active.fetchSub(1, .monotonic);
-        @import("socket_deadline.zig").setNonblocking(stream.socket.handle) catch continue;
+        http_transport.setNonblocking(stream.socket.handle) catch continue;
         // Nothing sent within the idle deadline; the next caller is waiting.
         const sent = self.awaitReadable(stream.socket.handle, self.timeouts.idle_ms) catch false;
         if (!sent) continue;
@@ -1708,7 +1729,7 @@ fn handleConnection(
             conn.unread = true;
             return false;
         };
-        if (!@import("head.zig").wellFormed(request.head_buffer)) {
+        if (!http_transport.wellFormed(request.head_buffer)) {
             _ = ctx.metrics.malformed.fetchAdd(1, .monotonic);
             refuseHead(&stream_writer.interface, "400 Bad Request");
             conn.unread = true;

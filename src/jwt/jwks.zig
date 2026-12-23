@@ -2,7 +2,7 @@
 //! replaces them, so no request waits on the provider.
 const std = @import("std");
 const Decoder = std.base64.url_safe_no_pad.Decoder;
-const outbound = @import("outbound.zig");
+const outbound = @import("http_client");
 const rsa = std.crypto.Certificate.rsa;
 const Es256 = std.crypto.sign.ecdsa.EcdsaP256Sha256;
 const Es384 = std.crypto.sign.ecdsa.EcdsaP384Sha384;

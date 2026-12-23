@@ -1,5 +1,5 @@
 const std = @import("std");
-const type_system = @import("type_system.zig");
+const type_system = @import("types.zig");
 
 const TypeSystem = type_system.TypeSystem;
 const TypeDef = type_system.TypeDef;
@@ -163,47 +163,4 @@ pub fn renderFederated(allocator: std.mem.Allocator, ts: *const TypeSystem, keys
     }
 
     return buf.toOwnedSlice(allocator);
-}
-
-const schema = @import("schema");
-
-fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
-    return schema.buildSchemaModel(allocator, .{
-        .tables = &.{.{ .schema_name = "public", .table_name = "artist" }},
-        .columns = &.{
-            .{ .table_name = "artist", .column_name = "artist_id", .pg_type = "integer", .nullable = false, .has_default = true },
-            .{ .table_name = "artist", .column_name = "name", .pg_type = "text", .nullable = false },
-        },
-        .primary_keys = &.{.{ .table_name = "artist", .column_name = "artist_id" }},
-    });
-}
-
-test "render produces a schema block and the artist object type" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
-    const text = try render(allocator, &ts);
-
-    try std.testing.expect(std.mem.indexOf(u8, text, "schema {\n  query: query_root\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "type artist {\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "  name: String!\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "mutation: mutation_root") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "input artist_insert_input {\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "enum order_by {\n") != null);
-}
-
-test "render skips scalar declarations for GraphQL's own built-in scalars" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
-    const text = try render(allocator, &ts);
-
-    try std.testing.expect(std.mem.indexOf(u8, text, "scalar Int") == null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "scalar String") == null);
 }

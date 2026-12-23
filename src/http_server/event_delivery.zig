@@ -6,7 +6,7 @@ const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const store = engine.event_store;
 const handler_call = @import("handler_call.zig");
-const outbound = @import("outbound.zig");
+const outbound = @import("http_client");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;

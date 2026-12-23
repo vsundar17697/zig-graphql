@@ -953,8 +953,20 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
 /// `max_bytes`, so an oversized one is never sent. Only the final SELECT is
 /// wrapped: a data-modifying CTE must stay at the top level.
 pub fn bounded(allocator: std.mem.Allocator, rendered: RenderedSql, max_bytes: usize) std.mem.Allocator.Error![]const u8 {
-    return std.fmt.allocPrint(allocator, "{s}SELECT CASE WHEN pg_catalog.octet_length(bounded.result::pg_catalog.text) <= {d} THEN bounded.result END FROM ({s}) AS bounded(result)", .{
-        rendered.sql[0..rendered.result_offset], max_bytes, rendered.sql[rendered.result_offset..],
+    var digits: [20]u8 = undefined;
+    return boundedBy(allocator, rendered, std.fmt.bufPrint(&digits, "{d}", .{max_bytes}) catch unreachable);
+}
+
+/// `bounded` by one more parameter, after `rendered.params`: the text is then
+/// the same whatever the limit.
+pub fn boundedByParam(allocator: std.mem.Allocator, rendered: RenderedSql) std.mem.Allocator.Error![]const u8 {
+    var parameter: [40]u8 = undefined;
+    return boundedBy(allocator, rendered, std.fmt.bufPrint(&parameter, "${d}::pg_catalog.int8", .{rendered.params.len + 1}) catch unreachable);
+}
+
+fn boundedBy(allocator: std.mem.Allocator, rendered: RenderedSql, limit: []const u8) std.mem.Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(allocator, "{s}SELECT CASE WHEN pg_catalog.octet_length(bounded.result::pg_catalog.text) <= {s} THEN bounded.result END FROM ({s}) AS bounded(result)", .{
+        rendered.sql[0..rendered.result_offset], limit, rendered.sql[rendered.result_offset..],
     });
 }
 

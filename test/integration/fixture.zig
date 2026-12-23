@@ -1,10 +1,10 @@
 //! Single source of truth for how integration tests reach the fixture
-//! Postgres. Defaults match docker-compose.yml (127.0.0.1:55432, pggql/pggql,
+//! Postgres. Defaults match docker-compose.yml (127.0.0.1:15432, pggql/pggql,
 //! trust auth); every knob is overridable through the environment so the same
 //! suite runs unchanged against CI's TLS-required and TLS-1.2-pinned servers:
 //!
 //!   PGGQL_TEST_HOST          default 127.0.0.1
-//!   PGGQL_TEST_PORT          default 55432
+//!   PGGQL_TEST_PORT          default 15432
 //!   PGGQL_TEST_USER          default pggql
 //!   PGGQL_TEST_PASSWORD      default "" (compose uses trust auth)
 //!   PGGQL_TEST_DATABASE      default pggql
@@ -47,7 +47,7 @@ fn populate() void {
             std.fmt.parseInt(u16, raw, 10) catch
                 std.debug.panic("PGGQL_TEST_PORT is not a port number: '{s}'", .{raw})
         else
-            55432,
+            15432,
         .user = env(a, "PGGQL_TEST_USER") orelse "pggql",
         .password = env(a, "PGGQL_TEST_PASSWORD") orelse "",
         .database = env(a, "PGGQL_TEST_DATABASE") orelse "pggql",

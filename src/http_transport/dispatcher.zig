@@ -3,6 +3,7 @@
 //! that send slowly cost a file descriptor and not a worker.
 
 const std = @import("std");
+const log = std.log.scoped(.http_transport);
 const deadline = @import("socket_deadline.zig");
 
 /// A connection on its way to a worker, or back.
@@ -292,7 +293,7 @@ pub fn run(self: *Dispatcher, io: std.Io, stopping: *const std.atomic.Value(bool
             }
         }
         _ = std.posix.poll(self.fds.items, @intCast(wait_ms)) catch |err| {
-            std.log.err("connection poll failed: {t}", .{err});
+            log.err("connection poll failed: {t}", .{err});
         };
         now = deadline.nowMs(io);
         var polled: usize = 1;
