@@ -7,8 +7,8 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 |---|---|---|---|---|
 | 1a | **Give memory back** | A server of 18 MB stayed at 212 after large answers | Back within 20 MB of idle, with no more CPU | Done: [18.5 MB after 12 s](performance.md) |
 | 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Done |
-| 1c | **A memory pool for requests** | At today's limits six of the largest answers at once pass the 512 MB of `deploy/kubernetes.yaml`, and the server is killed with every request in it | Load of the largest answers never passes the pool; small requests are served throughout; none waits for another that waits | Agreed, after 1b. Design below |
-| 2 | **Prepared statements** | PostgreSQL spends 1.2 to 2.2 times v2's CPU on small reads, likely on planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Open |
+| 1c | **A memory pool for requests** | Set aside 23 December. With 1a and 1b the worst case is 238 MB, two thirds of it libpq's, which a pool cannot hold | Taken up again if memory must be guaranteed at start. Design below | Set aside, by the owner |
+| 2 | **Prepared statements** | PostgreSQL spent twice v2's CPU on a point read, planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Done: [below v2](performance.md) |
 | 3 | **Copies of a large answer** | A request holds three times its answer, two of them in libpq, one of which its connection keeps. Read libpq's result in place | Peak at most twice the answer; CPU on the 815 KB answer at or under v2's | Open |
 | 4 | **First release** | Publishing has never run | `v0.1.0` tagged; archives, checksums and image on a draft release, each started once | Later, by the owner |
 | 5 | **Figures to publish** | Hosted runners are shared | `benchmark.yml` and a 24-hour `soak.yml` on an idle machine of our own | Waits for the machine |
@@ -35,10 +35,13 @@ Subscriptions, analytics and scheduling stay out of scope ([standard](../standar
   goes in before the first release, and the changelog says so.
 - Stored metadata, events and introspection are held to 32 MB still, not to a page.
 - The C library has no settings and keeps 32 MB and 100,000 rows.
-- The worst case falls from about 1.5 GB to 240 MB: 16 workers, 5 MB, three copies.
+- The worst case falls from about 1.5 GB, by calculation, to 238 MB, measured: 16 workers
+  answering 4.7 MB at once.
 - The large benchmark asks for more rows than this and sets its own limit.
 
 ## The memory pool
+
+Set aside, above. Kept for when it is wanted.
 
 **One pool for the process, taken at start.** A request draws from it as it needs
 and gives everything back when it ends. Each has a maximum; nothing large is set

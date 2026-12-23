@@ -61,8 +61,18 @@ read that one as level. Two things changed since the runs above:
   again after up to 20 ms. That was about 1% of requests here, and put p99 on
   small reads at 6 ms.
 
-PostgreSQL still spends more on small reads than under v2, because statements
-are not prepared.
+**Repeated reads are prepared since 23 December 2026.** PostgreSQL's CPU for each
+request, in ms, two runs of 15 s before and two after, on another machine than the
+table above, with v2 beside each pair:
+
+| | Before | After | v2, beside the runs after |
+|---|---|---|---|
+| Point read | 0.36, 0.40 | 0.18, 0.20 | 0.22, 0.23 |
+| Hot tenant | 0.46, 0.49 | 0.30, 0.32 | 0.30, 0.36 |
+| Uneven join | 0.72, 0.78 | 0.45, 0.51 | 0.41, 0.51 |
+| Large JSON | 28, 34 | 30, 31 | 33, 35 |
+
+The 64 a connection may keep add about 2 MB to its PostgreSQL process.
 
 ## Run it again
 
@@ -109,7 +119,8 @@ time and CPU as before.
   outside the 10% target in [delivery](delivery.md). Fixed since (above): the
   executor parsed PostgreSQL's JSON into a value tree and serialized it again.
 - **pg-gql costs PostgreSQL about twice v2's CPU on small reads.** Likely cause:
-  its queries are not prepared, so each one is planned.
+  its queries are not prepared, so each one is planned. Fixed since: reads that
+  repeat are prepared (above).
 - **Fixed:** the server used the debug allocator in release builds. Switching
   release builds to `smp_allocator` cut CPU on a point read from 0.58 to 0.33 ms
   in a 5 s run.
