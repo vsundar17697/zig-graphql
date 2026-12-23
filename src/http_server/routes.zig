@@ -606,7 +606,7 @@ fn handleBearer(
     var access: graphql_route.Access = .{ .role = role, .signed_claims = session.claims };
     if (ctx.tenancy) |tenancy| {
         // Pinned before the request is read or a connection is taken.
-        const pinned = pg_gql.engine.tenancy.pin(arena.allocator(), tenancy, .{
+        const pinned = pg_gql.engine.pin(arena.allocator(), tenancy, .{
             .issuer = config.token.issuer,
             .subject = session.subject orelse "",
         }, .{ .role = role, .claims = .{ .signed = session.claims } }) catch |err| {

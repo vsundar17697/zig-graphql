@@ -3,7 +3,7 @@
 //! when answering introspection: published SDL and bundle digests skip them.
 
 const std = @import("std");
-const type_system = @import("type_system.zig");
+const type_system = @import("types.zig");
 
 const TypeRef = type_system.TypeRef;
 const TypeSystem = type_system.TypeSystem;

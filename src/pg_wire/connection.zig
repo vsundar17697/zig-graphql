@@ -3,7 +3,7 @@
 
 const std = @import("std");
 const log = std.log.scoped(.pg_wire);
-const trace = @import("trace.zig");
+const trace = @import("trace");
 
 const c = @import("libpq");
 

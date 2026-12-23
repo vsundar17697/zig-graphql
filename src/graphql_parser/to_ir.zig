@@ -2,7 +2,7 @@ const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const ast = @import("graphql").ast;
-const request = @import("request.zig");
+const request = @import("graphql").request;
 
 pub const Error = request.Error || error{
     UnknownCollection,

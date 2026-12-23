@@ -43,6 +43,22 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const graphql_types = b.addModule("graphql_types", .{
+        .root_source_file = b.path("src/graphql_types/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "graphql", .module = graphql },
+        },
+    });
+
+    const trace = b.addModule("trace", .{
+        .root_source_file = b.path("src/trace/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
     const http_client = b.addModule("http_client", .{
         .root_source_file = b.path("src/http_client/root.zig"),
         .target = target,
@@ -100,6 +116,9 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        .imports = &.{
+            .{ .name = "trace", .module = trace },
+        },
     });
     const bindings = b.addTranslateC(.{
         .root_source_file = b.path("src/pg_wire/libpq.h"),
@@ -139,6 +158,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "graphql", .module = graphql },
+            .{ .name = "graphql_types", .module = graphql_types },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "graphql_parser", .module = graphql_parser },
@@ -157,11 +178,64 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const request_template = b.addModule("request_template", .{
+        .root_source_file = b.path("src/request_template/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "schema", .module = schema },
+        },
+    });
+
+    const events = b.addModule("events", .{
+        .root_source_file = b.path("src/events/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "schema", .module = schema },
+            .{ .name = "pg_wire", .module = pg_wire },
+            .{ .name = "request_template", .module = request_template },
+        },
+    });
+
+    const action_store = b.addModule("action_store", .{
+        .root_source_file = b.path("src/action_store/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "pg_wire", .module = pg_wire },
+        },
+    });
+
+    const rate_store = b.addModule("rate_store", .{
+        .root_source_file = b.path("src/rate_store/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "pg_wire", .module = pg_wire },
+        },
+    });
+
+    const tenancy = b.addModule("tenancy", .{
+        .root_source_file = b.path("src/tenancy/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "schema", .module = schema },
+            .{ .name = "pg_wire", .module = pg_wire },
+        },
+    });
+
     const engine = b.addModule("engine", .{
         .root_source_file = b.path("src/engine/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "request_template", .module = request_template },
+            .{ .name = "events", .module = events },
+            .{ .name = "action_store", .module = action_store },
+            .{ .name = "rate_store", .module = rate_store },
+            .{ .name = "tenancy", .module = tenancy },
             .{ .name = "ttl_cache", .module = ttl_cache },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
@@ -229,7 +303,7 @@ pub fn build(b: *std.Build) void {
 
     // --- C ABI shared library ---
 
-    const c_abi_mod = b.createModule(.{
+    const c_abi_mod = b.addModule("c_abi", .{
         .root_source_file = b.path("src/c_abi/root.zig"),
         .target = target,
         .optimize = optimize,
@@ -283,16 +357,11 @@ pub fn build(b: *std.Build) void {
     // --- Unit tests: pure logic only, no Docker/network. This is `zig build test`. ---
 
     const test_step = b.step("test", "Run pure unit tests (no DB required)");
-    const unit_test_modules = [_]*std.Build.Module{
-        json_numbers,    ttl_cache,      graphql, http_client, jwt,            http_transport,
-        ndc_ir,          schema,         sql_gen, pg_wire,     graphql_parser, query_builder,
-        executor,        graphql_schema, engine,  importer,    pg_gql,         c_abi_mod,
-        http_server_mod,
-    };
     // Pin the LLVM backend for coverage instrumentation across CI targets.
     const fuzz_llvm = b.option(bool, "fuzz", "Use LLVM for coverage-guided fuzzing") orelse false;
 
-    for (unit_test_modules) |mod| {
+    // Every module of the package, so a new one cannot be left out.
+    for (b.modules.values()) |mod| {
         const t = b.addTest(.{
             .root_module = mod,
             .use_llvm = if (fuzz_llvm) true else null,

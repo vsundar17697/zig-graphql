@@ -49,7 +49,7 @@ fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const en
         const providers = server.context.jwt;
         if (providers.len == 0) return error.TenantRequired;
         const issuer = body.issuer orelse if (providers.len == 1) providers[0].token.issuer else return error.IssuerRequired;
-        break :session try engine.tenancy.pin(a, &server.tenancy, .{ .issuer = issuer, .subject = body.subject orelse "" }, claimed);
+        break :session try engine.pin(a, &server.tenancy, .{ .issuer = issuer, .subject = body.subject orelse "" }, claimed);
     } else null;
     const types = if (session) |bound| &bound.role.type_system else &project.types;
     const document = try pg_gql.graphql_parser.parse(a, body.query);

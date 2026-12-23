@@ -2,6 +2,7 @@
 //! modules alone: what each is worth to a program that wants nothing else.
 const std = @import("std");
 const graphql = @import("graphql");
+const graphql_types = @import("graphql_types");
 const http_client = @import("http_client");
 const http_transport = @import("http_transport");
 const json_numbers = @import("json_numbers");
@@ -11,7 +12,10 @@ const ttl_cache = @import("ttl_cache");
 const Dispatcher = http_transport.Dispatcher;
 const signer: jwt.Config = .{ .key = "a-shared-key-of-at-least-32-bytes", .issuer = "consumer", .audience = "modules" };
 
+const sdl = "type Query { whoami(as: Style): String } enum Style { PLAIN }";
+
 const Service = struct {
+    types: graphql_types.TypeSystem,
     io: std.Io,
     gpa: std.mem.Allocator,
     queue: Dispatcher.Queue,
@@ -66,10 +70,16 @@ const Service = struct {
         const now_ms = std.Io.Clock.awake.now(self.io).toMilliseconds();
         const answer = try self.answers.get(self.io, a, hash, now_ms) orelse blk: {
             const document = try graphql.parse(a, text);
+            const operation = graphql_types.prepare(a, &document, null, null, &self.types) catch {
+                try request.respond("{}", .{ .status = .bad_request });
+                return true;
+            };
+            const field = operation.root_fields[0];
             var out: std.Io.Writer.Allocating = .init(a);
-            try out.writer.print("{{\"{s}\":\"{s}\"}}", .{
-                document.operations[0].selection_set[0].field.name, try jwt.stringField(claims, "sub"),
-            });
+            if (std.mem.eql(u8, field.name, "whoami"))
+                try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), try jwt.stringField(claims, "sub") })
+            else
+                try std.json.Stringify.value(try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{}, &out.writer);
             _ = self.executed.fetchAdd(1, .monotonic);
             self.answers.put(self.io, hash, out.written(), now_ms + 60_000);
             break :blk out.written();
@@ -97,7 +107,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
     var held: [4]Dispatcher.Conn = undefined;
-    var service: Service = .{ .io = io, .gpa = init.gpa, .queue = .init(&held), .answers = .{ .gpa = init.gpa } };
+    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl), .io = io, .gpa = init.gpa, .queue = .init(&held), .answers = .{ .gpa = init.gpa } };
     defer service.answers.deinit();
     service.dispatcher = try .init(init.gpa, &service.queue, held.len, 5000, 5000, .{
         .active = &service.active,
@@ -120,19 +130,28 @@ pub fn main(init: std.process.Init) !void {
     const good = try std.fmt.allocPrint(a, "Bearer {s}", .{try sign(a,
         \\{"iss":"consumer","aud":"modules","sub":"alice","exp":4102444800}
     )});
-    // The second answer is the cache's; the last caller is no one.
-    for ([_][]const u8{ good, good, "Bearer nobody" }, [_]std.http.Status{ .ok, .ok, .unauthorized }) |authorization, expected| {
+    const whoami = "{ me: whoami(as: PLAIN) }";
+    for ([_]struct { authorization: []const u8 = "", query: []const u8 = whoami, status: std.http.Status = .ok, body: []const u8 = "{}" }{
+        .{ .authorization = good, .body = "{\"me\":\"alice\"}" },
+        // From the cache.
+        .{ .authorization = good, .body = "{\"me\":\"alice\"}" },
+        .{ .authorization = good, .query = "{ __type(name: \"Style\") { kind } }", .body = "{\"__type\":{\"kind\":\"ENUM\"}}" },
+        .{ .authorization = good, .query = "{ whoami(as: LOUD) }", .status = .bad_request },
+        .{ .authorization = "Bearer nobody", .status = .unauthorized },
+    }) |case| {
         const accepting = try std.Thread.spawn(.{}, Service.accept, .{ &service, &listener });
         const answer = try http_client.fetch(io, a, .{
             .url = url,
-            .payload = "{ whoami }",
-            .headers = &.{.{ .name = "authorization", .value = authorization }},
+            .payload = case.query,
+            .headers = &.{.{ .name = "authorization", .value = case.authorization }},
         });
         accepting.join();
-        if (answer.status != expected) return error.WrongAnswer;
-        if (expected == .ok and !std.mem.eql(u8, answer.body, "{\"whoami\":\"alice\"}")) return error.WrongAnswer;
+        if (answer.status != case.status or !std.mem.eql(u8, answer.body, case.body)) {
+            std.debug.print("{s}: {d} {s}\n", .{ case.query, @backingInt(answer.status), answer.body });
+            return error.WrongAnswer;
+        }
     }
-    if (service.executed.load(.monotonic) != 1) return error.WrongAnswer;
+    if (service.executed.load(.monotonic) != 2) return error.WrongAnswer;
     if (json_numbers.fitsDouble("0.12345678901234567890")) return error.WrongAnswer;
     std.debug.print("modules: ok\n", .{});
 }

@@ -279,7 +279,7 @@ fn bindSession(a: std.mem.Allocator, schema_handle: *PgGqlSchema, role_name: []c
     if (claims != .object) return error.InvalidClaims;
     const session: engine.Session = .{ .role = role, .claims = .{ .signed = claims.object } };
     const tenancy = if (schema_handle.tenancy) |*value| value else return session;
-    return engine.tenancy.pin(a, tenancy, .{
+    return engine.pin(a, tenancy, .{
         .issuer = stringClaim(claims.object, "iss"),
         .subject = stringClaim(claims.object, "sub"),
     }, session);

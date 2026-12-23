@@ -10,6 +10,7 @@ const schema = @import("schema");
 const executor = @import("executor");
 const graphql_parser = @import("graphql_parser");
 const graphql_schema = @import("graphql_schema");
+const tenancy = @import("tenancy");
 const roles_mod = @import("roles.zig");
 
 const Role = roles_mod.Role;
@@ -464,9 +465,23 @@ pub fn publish(
 pub const Session = struct {
     role: *const Role,
     claims: Claims,
-    /// Set by `tenancy.pin`. Required when the project has tenants.
-    tenant: ?@import("tenancy.zig").Pinned = null,
+    /// Set by `pin`. Required when the project has tenants.
+    tenant: ?tenancy.Pinned = null,
 };
+
+/// Returns `session` pinned to the caller's tenant.
+pub fn pin(arena: std.mem.Allocator, serving: *const tenancy.Tenancy, identity: tenancy.Identity, session: Session) tenancy.PinError!Session {
+    const bound = try tenancy.pin(arena, serving, identity, session.role.name, switch (session.claims) {
+        .signed => |signed| signed,
+        .values => |values| values.*,
+        // Headers are not a verified identity.
+        .headers => return error.InvalidIdentity,
+    });
+    var pinned = session;
+    pinned.claims = .{ .signed = bound.claims };
+    pinned.tenant = bound.pinned;
+    return pinned;
+}
 
 fn authorize(published: *const Published, session: ?Session) error{CommandDenied}!void {
     const bound = session orelse return;

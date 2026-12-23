@@ -23,7 +23,7 @@ pub const planCommand = commands.plan;
 pub const planCall = commands.planCall;
 pub const run = commands.run;
 pub const controls = @import("controls.zig");
-pub const rate_store = @import("rate_store.zig");
+pub const rate_store = @import("rate_store");
 pub const cache = @import("ttl_cache");
 pub const Role = roles.Role;
 pub const Registry = roles.Registry;
@@ -59,8 +59,8 @@ pub const Project = struct {
 
 pub const actions = @import("actions.zig");
 pub const action_relations = @import("action_relations.zig");
-pub const transform = @import("transform.zig");
-pub const action_store = @import("action_store.zig");
+pub const transform = @import("request_template");
+pub const action_store = @import("action_store");
 pub const endpoints = @import("endpoints.zig");
 pub const openapi = @import("openapi.zig");
 
@@ -118,13 +118,20 @@ pub fn planObject(arena: std.mem.Allocator, model: *const schema.SchemaModel, ta
 pub fn planPage(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, table: []const u8, field: graphql_parser.Field, session: ?Session, codec: pages.Codec) !pages.Planned {
     return pages.plan(arena, model, types, table, field, session, codec, planPageRead);
 }
-pub const tenancy = @import("tenancy.zig");
+pub const tenancy = @import("tenancy");
+pub const pin = commands.pin;
 pub const remotes = @import("remotes.zig");
 pub const joins = @import("joins.zig");
-pub const events = @import("events.zig");
-pub const event_store = @import("event_store.zig");
+pub const events = @import("events");
+pub const event_store = events.store;
 pub const federation = @import("federation.zig");
-pub const isolation = @import("isolation.zig");
+pub const isolation = tenancy.isolation;
+
+// The executor takes the lock that `tenancy` changes placements under.
+comptime {
+    std.debug.assert(std.mem.eql(u8, executor.placement_lock, isolation.placement_lock));
+}
+
 pub const bundle = @import("bundle.zig");
 pub const revision = @import("revision.zig");
 pub const Tenancy = tenancy.Tenancy;
@@ -534,8 +541,7 @@ fn planUpdateMany(arena: std.mem.Allocator, model: *const schema.SchemaModel, fi
 fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !graphql_parser.ResolvedOperation {
     const types = if (session) |bound| &bound.role.type_system else admin_types;
     const document = try graphql_parser.parse(arena, text);
-    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, types);
-    return graphql_schema.validateArguments(arena, coerced, types);
+    return graphql_schema.prepare(arena, &document, null, null, types);
 }
 
 /// Parses a single-root query document against the caller's published schema
@@ -629,7 +635,7 @@ test {
 test {
     _ = @import("drift_test.zig");
     _ = @import("bundle_test.zig");
-    _ = @import("isolation.zig");
+    _ = @import("tenancy_test.zig");
     _ = @import("endpoints_test.zig");
     _ = @import("actions_test.zig");
     _ = @import("remotes_test.zig");

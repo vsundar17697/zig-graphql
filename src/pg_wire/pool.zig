@@ -1,6 +1,6 @@
 const std = @import("std");
 const connection_mod = @import("connection.zig");
-const trace = @import("trace.zig");
+const trace = @import("trace");
 
 pub const Pool = PoolOf(connection_mod.Connection);
 

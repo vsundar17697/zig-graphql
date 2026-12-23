@@ -2,7 +2,7 @@
 //! schemas: how a committed snapshot is written and checked (ADR 0019).
 
 const std = @import("std");
-const type_system = @import("type_system.zig");
+const type_system = @import("types.zig");
 const read = @import("sdl_read.zig").read;
 
 const Allocator = std.mem.Allocator;

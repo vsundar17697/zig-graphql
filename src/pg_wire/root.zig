@@ -3,7 +3,7 @@
 
 const connection = @import("connection.zig");
 const pool = @import("pool.zig");
-pub const trace = @import("trace.zig");
+pub const trace = @import("trace");
 
 pub const QueryParam = connection.QueryParam;
 pub const FieldDescription = connection.FieldDescription;

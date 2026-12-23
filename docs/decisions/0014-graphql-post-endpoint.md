@@ -18,7 +18,7 @@ shapes — without disturbing `/query`/`/mutation`'s byte-exact NDC-native behav
 **Reshaping lives in `graphql_schema/envelope.zig`, a pure function, not in `http_server`.**
 `buildQueryEnvelope(allocator, schema_model, resolved_fields, outcomes) -> {data, errors}`
 takes each root field's already-resolved `ast.Field` (fragment-expanded, directive-evaluated,
-variable-substituted — see [request.zig](../../src/graphql_parser/request.zig)) paired with its
+variable-substituted — see [request.zig](../../src/graphql/request.zig)) paired with its
 execution outcome (`FieldOutcome{ok: RowSet JSON} | {err: message}`), and:
 
 - Unwraps a collection field's RowSet `rows` array into a plain GraphQL array; an *object*

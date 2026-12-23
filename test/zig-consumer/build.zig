@@ -22,7 +22,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     }) });
-    for ([_][]const u8{ "graphql", "http_client", "http_transport", "json_numbers", "jwt", "ttl_cache" }) |name|
+    for ([_][]const u8{ "graphql", "graphql_types", "http_client", "http_transport", "json_numbers", "jwt", "ttl_cache" }) |name|
         alone.root_module.addImport(name, pg_gql.module(name));
     b.step("modules", "Run a small server made of the general modules").dependOn(&b.addRunArtifact(alone).step);
     b.installArtifact(alone);

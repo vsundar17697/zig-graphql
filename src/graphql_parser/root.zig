@@ -6,7 +6,7 @@ const lexer = @import("graphql").lexer;
 pub const ast = @import("graphql").ast;
 const parser = @import("graphql").parser;
 const to_ir = @import("to_ir.zig");
-const request_mod = @import("request.zig");
+const request_mod = @import("graphql").request;
 pub const selectOperation = request_mod.selectOperation;
 
 pub const Lexer = lexer.Lexer;
@@ -89,7 +89,6 @@ test {
     _ = ast;
     _ = parser;
     _ = to_ir;
-    _ = request_mod;
 }
 
 pub const aggregateNodeKey = @import("to_ir.zig").aggregateNodeKey;

@@ -3,9 +3,9 @@
 //! accepts. Nothing updates it: another model is another project.
 
 const std = @import("std");
-const log = std.log.scoped(.engine);
+const log = std.log.scoped(.tenancy);
 const pg_wire = @import("pg_wire");
-const tenancy = @import("tenancy.zig");
+const tenancy = @import("root.zig");
 
 const Connection = pg_wire.Connection;
 
@@ -14,6 +14,10 @@ pub const Model = enum { database, schema, shared };
 /// The server's own schema (PostgreSQL reserves `pg_`). Never tracked, never a
 /// tenant's.
 pub const control_schema = "pggql_control";
+
+/// The advisory lock that orders tenant writes against a change of placement.
+/// Whatever writes to a tenant holds it shared.
+pub const placement_lock = "7308900317717";
 
 /// What one database is bound to.
 pub const Record = struct { project: []const u8, model: Model, target: []const u8 };
@@ -216,7 +220,7 @@ pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []co
     try connection.begin();
     errdefer connection.rollback() catch {};
     // Once this commits, no write checked against an earlier placement can.
-    try run(connection, "SELECT pg_advisory_xact_lock(" ++ @import("executor").placement_lock ++ ")", &.{});
+    try run(connection, "SELECT pg_advisory_xact_lock(" ++ placement_lock ++ ")", &.{});
     var listed: std.ArrayListUnmanaged([]const u8) = .empty;
     for (placements) |placement| {
         try listed.append(arena, placement.scope);

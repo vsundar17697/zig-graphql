@@ -1772,7 +1772,7 @@ const project = {
    "kind": "Evidence",
    "finding": "`engine.tenancy` pins a verified identity to tenant and epoch over GraphQL, REST, Zig and C; spoofed header, ambiguous claim, suspended member, admin secret, unavailable directory and stale epoch refused with the only connection held. Planted bypasses fail the tests. One database holds one tenant: shared targets, per-tenant routing and the model lock are G2.11/G3.22. No membership selection by header; management `/query` off with tenants. CI not run",
    "lesson": "Without mandatory predicates, a shared target would leak; refuse it.",
-   "link": "../../src/engine/tenancy.zig",
+   "link": "../../src/tenancy/root.zig",
    "id": "G1.13"
   },
   {
@@ -2524,7 +2524,7 @@ const project = {
    "kind": "Evidence",
    "finding": "G5.02 step 1: interface and union types, fragments over them, their introspection, and an SDL reader whose output reads back unchanged. Fields under fragments on such types are merged apart; local schemas have none, so their merging is unchanged",
    "lesson": "A union may give one response key two types; merging by key alone loses one.",
-   "link": "../../src/graphql_schema/sdl_read_test.zig",
+   "link": "../../src/graphql_types/sdl_read_test.zig",
    "id": "G5.02"
   },
   {
