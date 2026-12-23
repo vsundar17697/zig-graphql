@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useConnection } from "@/features/connection/connection-context"
-import { defaultManagement, manage, MANAGEMENT_STORAGE_KEY } from "@/lib/management"
+import { consequences, defaultManagement, manage, MANAGEMENT_STORAGE_KEY } from "@/lib/management"
 import { activationBody, grantOf, withGrant } from "./policy"
 
 interface Loaded {
@@ -69,7 +69,8 @@ export function AccessPage() {
   const activate = () =>
     attempt(async () => {
       const body = activationBody(loaded!.revision, text)
-      if (!window.confirm(`Activate this metadata on ${url}?`)) return
+      const would = await consequences(url, identity, body)
+      if (!window.confirm(`Activate this metadata on ${url}?\n\n${would}`)) return
       const { revision } = JSON.parse(await call("/revision", body)) as { revision: string }
       await load()
       refreshSchema()

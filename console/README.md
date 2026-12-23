@@ -22,7 +22,8 @@ refreshed; sign in again when it expires.
 - **Data** pages rows by their whole primary key and inserts, edits and deletes
   them. A field sends its text, null, or (on insert) nothing. Numbers a browser
   would round are kept as written.
-- **Access** edits the active metadata and activates it; the revision is the one
+- **Access** edits the active metadata and activates it, once it has said which
+  roles and operations that changes; the revision is the one
   `pg-gql apply` gives for the same metadata. It needs
   `PG_GQL_CONSOLE_ORIGIN` on the server.
 

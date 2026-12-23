@@ -27,6 +27,23 @@ export async function manage(url: string, identity: Identity, path: string, body
   return answer
 }
 
+/** What an activation of `body` would do, in a sentence or two. Changes nothing. */
+export async function consequences(url: string, identity: Identity, body: string): Promise<string> {
+  return consequence(await manage(url, identity, "/revision/check", body))
+}
+
+export function consequence(answer: string): string {
+  const { revision, previous, roles, breaking } = JSON.parse(answer) as {
+    revision: string
+    previous: string
+    roles: { path: string; change: "added" | "removed" | "changed" }[]
+    breaking: string[]
+  }
+  if (revision === previous) return "It changes nothing."
+  const seen = roles.length ? `Access changes for roles ${roles.map((r) => `${r.path} (${r.change})`).join(", ")}.` : "No role's access to tables changes."
+  return breaking.length ? `${seen} It breaks ${breaking.join(", ")}, so it will be refused.` : seen
+}
+
 /** Why it was refused, with the operations a candidate would break. */
 export function refusal(answer: string): string {
   try {

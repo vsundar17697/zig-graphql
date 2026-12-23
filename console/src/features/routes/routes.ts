@@ -1,5 +1,3 @@
-import { hasInexactNumber } from "../../lib/graphql/json.ts"
-
 export interface Route {
   name: string
   path: string
@@ -28,15 +26,9 @@ export function operationsOf(document: string): Operation[] {
   )
 }
 
-/** The metadata with `route` added, or replacing the one of the same name. */
-export function withRoute(text: string, route: Route): string {
-  if (hasInexactNumber(text))
-    throw new Error("a number in the metadata is too large to edit here; use `pg-gql route`")
-  const metadata = JSON.parse(text) as { endpoints?: { name: string; [other: string]: unknown }[] }
-  const kept = (metadata.endpoints ?? []).filter((e) => e.name !== route.name)
-  metadata.endpoints = [...kept, { method: "GET", ...route }]
-  return JSON.stringify(metadata, null, 1)
-}
+/** The request that adds `route`, or replaces the one of the same name, and leaves the rest alone. */
+export const routeBody = (expected: string, route: Route): string =>
+  JSON.stringify({ expected, changes: [{ set: ["endpoints", route.name], value: { method: "GET", ...route } }] })
 
 export async function digest(document: string): Promise<string> {
   // Only secure contexts, `localhost` among them, can hash.
