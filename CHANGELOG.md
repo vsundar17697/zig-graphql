@@ -37,6 +37,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - PostgreSQL keeps repeated reads prepared, and spends about half the CPU on small
   ones. Its log no longer names the request for those.
 - PgBouncer in transaction mode is tested and [documented](docs/applications.md#behind-pgbouncer).
+- [Metadata can be changed a part at a time](docs/applications.md#changing-a-part)
+  by name, and checked before it is activated: `POST /revision` with `changes`,
+  `/revision/check`, and `pg-gql change`, `edit` and `show`.
 - [Subscriptions](docs/applications.md#subscriptions), over WebSocket with the
   `graphql-transport-ws` protocol. Every role that may read may also subscribe;
   `"subscription_root_fields": []` in a grant takes it away. The importer carries

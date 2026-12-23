@@ -23,7 +23,7 @@ fn legacyCall(comptime path: []const u8, comptime use: []const u8) Legacy {
 }
 
 const legacy_calls = [_]Legacy{
-    legacyCall("/v1/metadata", "GET /revision/<id> exports the metadata and POST /revision replaces it whole, on the management listener"),
+    legacyCall("/v1/metadata", "GET /revision/<id> exports the metadata and POST /revision changes parts of it or replaces it, on the management listener"),
     legacyCall("/v1/query", "schema changes are migrations (pg-gql migrate); data goes through /v1/graphql"),
     legacyCall("/v2/query", "schema changes are migrations (pg-gql migrate); data goes through /v1/graphql"),
     legacyCall("/v1/graphql/explain", "POST /explain on the management listener"),

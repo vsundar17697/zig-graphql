@@ -25,6 +25,29 @@ pub const compiler = "0.3.0";
 pub const Digest = [64]u8;
 
 pub const RoleDigest = struct { name: []const u8, sdl: Digest, policy: Digest };
+/// How a role's schema or rules differ between two bundles.
+pub const RoleChange = struct { path: []const u8, change: enum { added, removed, changed } };
+
+fn roleDigest(of: *const Manifest, name: []const u8) ?RoleDigest {
+    for (of.roles) |role| if (std.mem.eql(u8, role.name, name)) return role;
+    return null;
+}
+
+/// The roles that differ, whatever caused it.
+pub fn changedRoles(arena: std.mem.Allocator, from: *const Manifest, to: *const Manifest) std.mem.Allocator.Error![]const RoleChange {
+    var roles: std.ArrayListUnmanaged(RoleChange) = .empty;
+    for (from.roles) |role| {
+        if (roleDigest(to, role.name)) |other| {
+            if (!std.mem.eql(u8, &role.sdl, &other.sdl) or !std.mem.eql(u8, &role.policy, &other.policy))
+                try roles.append(arena, .{ .path = role.name, .change = .changed });
+        } else try roles.append(arena, .{ .path = role.name, .change = .removed });
+    }
+    for (to.roles) |role| {
+        if (roleDigest(from, role.name) == null) try roles.append(arena, .{ .path = role.name, .change = .added });
+    }
+    return roles.items;
+}
+
 pub const OperationDigest = struct { name: []const u8, contract: Digest };
 pub const EndpointDigest = struct { name: []const u8, contract: Digest };
 
