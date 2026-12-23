@@ -1,5 +1,21 @@
+diff --git a/frontend/src/components/display/RatingBox.tsx b/frontend/src/components/display/RatingBox.tsx
+index 794d1d1..50ab7e6 100644
+--- a/frontend/src/components/display/RatingBox.tsx
++++ b/frontend/src/components/display/RatingBox.tsx
+@@ -62,8 +62,8 @@ const RatingBox = ({
+   const width = useSelector((state: RootState) => state.browser.width);
+   const isBrowserDesktop = useSelector(getIsBrowserDesktop);
+ 
+-  const likedPercent = percentages[0].percent
+-    ? Math.round(percentages[0].percent * 100)
+-    : null;
++  // As a string, "0" would count as a rating given.
++  const liked = Number(percentages[0].percent);
++  const likedPercent = liked ? Math.round(liked * 100) : null;
+ 
+   const scrollToReviews = () => {
 diff --git a/frontend/src/pages/explorePage/SearchResults.tsx b/frontend/src/pages/explorePage/SearchResults.tsx
-index 9588a12..4c4c21c 100755
+index 9588a12..970af5b 100755
 --- a/frontend/src/pages/explorePage/SearchResults.tsx
 +++ b/frontend/src/pages/explorePage/SearchResults.tsx
 @@ -47,6 +47,10 @@ const formatSortBy = (sortBy: TableSortBy[]): string => {
@@ -7,8 +23,8 @@ index 9588a12..4c4c21c 100755
  };
  
 +// pg-gql answers `numeric` as a string, keeping its precision; the table sorts numbers.
-+const rating = (value: unknown): number | null =>
-+  value === null || value === undefined ? null : Number(value);
++const rating = (value: any) =>
++  value === null || value === undefined ? value : Number(value);
 +
  type SortValue = string | number | null;
  type SortValueGetter = (row: any) => SortValue;

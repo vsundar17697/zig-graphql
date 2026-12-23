@@ -14,7 +14,7 @@ pub const Error = sql_gen.Error || pg_wire.Error || std.mem.Allocator.Error ||
 /// (see docs/architecture.md). `variable_ref` reaching here means `run` (the
 /// no-variables entry point) was given a query that actually needs variables
 /// -- see docs/decisions/0009-query-variables.md.
-fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg_wire.QueryParam {
+pub fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg_wire.QueryParam {
     return switch (value) {
         .null_ => .null_,
         .boolean => |b| .{ .text = if (b) "t" else "f" },

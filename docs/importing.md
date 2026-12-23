@@ -109,7 +109,8 @@ the application.
 Numeric values answer as strings, keeping their precision, where v2 answers
 JSON numbers. The report names every readable `numeric` column: a client that
 compares or sorts one must convert it first, since text order and text
-comparison give no error, only a wrong order. So do the sum of a `bigint` column and the statistics of a
+comparison give no error, only a wrong order. One that asks `rating ? … : …` must
+convert it too: `"0"` counts as true. So do the sum of a `bigint` column and the statistics of a
 `numeric` one, which are typed `numeric`. A `count` filter on related rows honours `distinct` and several
 `arguments`; v2 ignores the first and fails on the second.
 
@@ -232,7 +233,8 @@ Clients that relied on these need a change:
 
 | Request | v2 | Here |
 |---|---|---|
-| A string for an `Int` variable | Accepted | Refused |
+| A number or truth value as text in a variable | Accepted, `" 1"`, `"0x1"` and `"t"` too | Accepted in its plain spelling, `"1"` or `"true"` |
+| Text for a number written in the document, `id: "1"` | Accepted | Refused when sent, as any GraphQL checker does |
 | A body over 1 MiB, or with over 65,535 values | Accepted | 413: raise `PG_GQL_MAX_REQUEST_BYTES`, or send it in parts |
 | A fragment on another type | Ignored | Refused |
 | A variable the operation does not declare | Refused | Ignored |

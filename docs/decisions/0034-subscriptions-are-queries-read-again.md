@@ -16,9 +16,19 @@ outside PostgreSQL.
 document and variables, role, tenant, revision, and value of every claim that
 the role's rules read. A role that can select a remote join shares with nobody
 else: the service is told who asks. A thousand users who see the same rows cost one query a
-second. A thousand who each see their own cost a thousand; they are not joined
-into one statement, as v2 does, because each caller's claims bind its own
-transaction for PostgreSQL's row security.
+second.
+
+**Those that differ only in their parameters are asked about together.** Added
+later the same day: a thousand who each see their own cost PostgreSQL three times
+what they did under v2. Once a read has given the same answer twice, up to 100 of
+one SQL text are put to PostgreSQL in one statement, which answers with a hash
+for each. A read whose hash changed is run by itself, as any other, and only that
+is sent. So a row filter, a limit or a cursor still has one place to be right,
+and an answer never comes out of a statement with another caller's parameters in
+it. A change costs one read more than before. The reason given here at first for
+not joining them, row security bound to each caller's transaction, was wrong:
+reads bind none. A statement that fails, or takes longer than its reads did, is
+left alone for 30 seconds and the reads run one by one.
 
 **A connection holds no thread.** It waits where idle HTTP connections do and
 takes a worker only when bytes arrive or something is due. Two threads read the

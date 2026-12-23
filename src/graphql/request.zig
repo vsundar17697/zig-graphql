@@ -367,9 +367,27 @@ fn coerceVariable(allocator: std.mem.Allocator, declared_type: []const u8, value
 }
 
 fn coerceNamed(allocator: std.mem.Allocator, type_name: []const u8, value: ast.Value, inputs: ?InputCoercion) Error!ast.Value {
-    if (try coerceBuiltinInput(type_name, value)) |builtin| return builtin;
+    if (try coerceBuiltinInput(type_name, fromText(type_name, value))) |builtin| return builtin;
     if (inputs) |input| return input.coerceNamed(input.context, allocator, type_name, value);
     return value;
+}
+
+/// A variable's number or truth value that its client keeps as text, as browser
+/// storage and form fields do. Hasura takes these, and an application that sends
+/// one says so in no document of its own. Only the plain spelling counts.
+pub fn fromText(type_name: []const u8, value: ast.Value) ast.Value {
+    if (value != .string) return value;
+    if (std.mem.eql(u8, type_name, "Int")) return if (wholeNumber(value.string)) |number| .{ .int = number } else value;
+    if (!std.mem.eql(u8, type_name, "Boolean")) return value;
+    if (std.mem.eql(u8, value.string, "true")) return .{ .boolean = true };
+    if (std.mem.eql(u8, value.string, "false")) return .{ .boolean = false };
+    return value;
+}
+
+pub fn wholeNumber(text: []const u8) ?i64 {
+    // The parser would skip these.
+    if (std.mem.indexOfScalar(u8, text, '_') != null) return null;
+    return std.fmt.parseInt(i64, text, 10) catch null;
 }
 
 pub fn coerceBuiltinInput(type_name: []const u8, value: ast.Value) Error!?ast.Value {
@@ -557,7 +575,7 @@ test "variable coercion enforces built-ins and list nullability" {
     defer arena.deinit();
     const a = arena.allocator();
     const doc = try parser.parse(a, "query($ids: [Int!]!) { album(where: {id: {_in: $ids}}) { id } }");
-    for ([_][]const u8{ "{}", "{\"ids\":null}", "{\"ids\":[null]}", "{\"ids\":\"2\"}", "{\"ids\":2147483648}" }) |json| {
+    for ([_][]const u8{ "{}", "{\"ids\":null}", "{\"ids\":[null]}", "{\"ids\":\"two\"}", "{\"ids\":2147483648}" }) |json| {
         const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
         try std.testing.expectError(Error.InvalidVariableValue, resolveOperation(a, &doc, null, vars));
     }
@@ -569,6 +587,21 @@ test "variable coercion enforces built-ins and list nullability" {
 
     const undefined_variable = try parser.parse(a, "{ album(limit:$limit) { id } }");
     try std.testing.expectError(Error.UndefinedVariable, resolveOperation(a, &undefined_variable, null, null));
+}
+
+test "a variable's number or truth value may arrive as text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try parser.parse(a, "query($id: Int, $on: Boolean) { album(where: {id: {_eq: $id}, on: {_eq: $on}}) { id } }");
+    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\":\"-7\",\"on\":\"true\"}", .{});
+    const where = (try resolveOperation(a, &doc, null, vars)).root_fields[0].arguments[0].value.object;
+    try std.testing.expectEqual(@as(i64, -7), where[0].value.object[0].value.int);
+    try std.testing.expect(where[1].value.object[0].value.boolean);
+    for ([_][]const u8{ "{\"id\":\"\"}", "{\"id\":\"1.0\"}", "{\"id\":\"1_0\"}", "{\"id\":\"0x1\"}", "{\"id\":\"2147483648\"}", "{\"on\":\"t\"}", "{\"on\":1}" }) |json| {
+        const refused = try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{});
+        try std.testing.expectError(Error.InvalidVariableValue, resolveOperation(a, &doc, null, refused));
+    }
 }
 
 test "field collection merges fragments and rejects response-key conflicts" {

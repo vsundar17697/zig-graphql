@@ -219,22 +219,23 @@ fn coerceNamed(context: *const anyopaque, allocator: std.mem.Allocator, name: []
     return coerce(allocator, types, .{ .named = name }, value, 0, true);
 }
 
-fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: schema.TypeRef, value: parser.Value, depth: usize, enum_from_json: bool) Error!parser.Value {
+fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: schema.TypeRef, value: parser.Value, depth: usize, from_json: bool) Error!parser.Value {
     if (depth >= 64) return Error.InvalidVariableValue;
     switch (ref) {
         .non_null => |inner| {
             if (value == .null_) return Error.InvalidVariableValue;
-            return coerce(allocator, types, inner.*, value, depth + 1, enum_from_json);
+            return coerce(allocator, types, inner.*, value, depth + 1, from_json);
         },
         .list => |inner| {
             if (value == .null_) return value;
             const items = if (value == .list) value.list else &.{value};
             const out = try allocator.alloc(parser.Value, items.len);
-            for (items, out) |item, *dest| dest.* = try coerce(allocator, types, inner.*, item, depth + 1, enum_from_json);
+            for (items, out) |item, *dest| dest.* = try coerce(allocator, types, inner.*, item, depth + 1, from_json);
             return .{ .list = out };
         },
         .named => |name| {
-            if (try parser.coerceBuiltinInput(name, value)) |builtin| return builtin;
+            // A literal in a document is held to its type, as the GraphQL specification has it.
+            if (try parser.coerceBuiltinInput(name, if (from_json) parser.fromText(name, value) else value)) |builtin| return builtin;
             const definition = types.get(name) orelse return Error.InvalidVariableValue;
             if (definition == .object) return Error.InvalidVariableValue;
             if (value == .null_) return value;
@@ -252,9 +253,10 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
                         },
                         else => Error.InvalidVariableValue,
                     };
-                    if (std.mem.eql(u8, scalar, "bigint")) return switch (value) {
+                    if (std.mem.eql(u8, scalar, "bigint") or std.mem.eql(u8, scalar, "smallint")) return switch (value) {
                         .int => value,
-                        .string => |text| .{ .int = std.fmt.parseInt(i64, text, 10) catch return Error.InvalidVariableValue },
+                        .float => |number| if (@trunc(number) == number) value else Error.InvalidVariableValue,
+                        .string => |text| .{ .int = parser.wholeNumber(text) orelse return Error.InvalidVariableValue },
                         else => Error.InvalidVariableValue,
                     };
                     if (std.mem.eql(u8, scalar, "uuid") and (value != .string or !isUuid(value.string))) return Error.InvalidVariableValue;
@@ -268,7 +270,7 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
                 .enum_ => |enum_type| {
                     const candidate = switch (value) {
                         .enum_ => |text| text,
-                        .string => |text| if (enum_from_json) text else return Error.InvalidVariableValue,
+                        .string => |text| if (from_json) text else return Error.InvalidVariableValue,
                         else => return Error.InvalidVariableValue,
                     };
                     for (enum_type.values) |allowed| {
@@ -276,13 +278,13 @@ fn coerce(allocator: std.mem.Allocator, types: *const schema.TypeSystem, ref: sc
                     }
                     return Error.InvalidVariableValue;
                 },
-                .input_object => |input| return coerceObject(allocator, types, input, value, depth + 1, enum_from_json),
+                .input_object => |input| return coerceObject(allocator, types, input, value, depth + 1, from_json),
             }
         },
     }
 }
 
-fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, input: schema.InputObjectTypeDef, value: parser.Value, depth: usize, enum_from_json: bool) Error!parser.Value {
+fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, input: schema.InputObjectTypeDef, value: parser.Value, depth: usize, from_json: bool) Error!parser.Value {
     if (value != .object) return Error.InvalidVariableValue;
     const out = try allocator.alloc(parser.ObjectField, value.object.len);
     for (value.object, out, 0..) |provided, *dest, i| {
@@ -298,7 +300,7 @@ fn coerceObject(allocator: std.mem.Allocator, types: *const schema.TypeSystem, i
             if (std.mem.eql(u8, field.name, provided.name)) break field.null_elements;
         } else false;
         const expected = if (nullable) try nullableElements(allocator, type_ref) else type_ref;
-        dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, expected, provided.value, depth, enum_from_json) };
+        dest.* = .{ .name = provided.name, .value = try coerce(allocator, types, expected, provided.value, depth, from_json) };
     }
     for (input.fields) |field| {
         if (field.type != .non_null or field.default_value != null) continue;

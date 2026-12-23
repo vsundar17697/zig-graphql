@@ -3889,17 +3889,14 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
-     "errors": [
-      {
-       "extensions": {
-        "code": "validation-failed"
-       },
-       "message": "failed to resolve operation: InvalidVariableValue"
+     "data": {
+      "album_by_pk": {
+       "title": "For Those About To Rock We Salute You"
       }
-     ]
+     }
     },
     "media": "application/json",
     "status": 200
