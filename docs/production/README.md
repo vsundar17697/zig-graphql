@@ -10,6 +10,7 @@
 |---|---|
 | [Agent mission](../../MISSION.md) · [Execution handoff](handoff.md) | Execution loop, context resets and next action |
 | [Project dashboard](../../view.html) · [Phase checklist](phases.md) | Current work, acceptance tests, edge cases and learnings |
+| [Next stages](next.md) | What is improved after this build, in order, and what ends each stage |
 | [Workflow horizon](horizon.md) | Future state machines, functional testing and coverage. Separate from G0–G7 |
 | [Project standard](standards.md) | Required inputs, fixed conventions and one-time migration |
 | [Tenant routing](tenancy.md) | Stable client names, verified claims, fixed isolation and migration targets |
