@@ -1,7 +1,8 @@
-"""One sign-in at an identity provider you already have (Auth0, Okta, Entra ID
-and others), against this server. Not in CI's own runs: it needs an account.
+"""One sign-in at a hosted provider you already have (Okta, Entra ID, Auth0 and
+others), against this server. Optional, and not in CI: it needs an account. The
+suites themselves sign in at Keycloak, Dex and authentik.
 
-    zig build && LIVE_ISSUER=https://<tenant>.auth0.com/ LIVE_AUDIENCE=... \\
+    zig build && LIVE_ISSUER=https://<your provider>/ LIVE_AUDIENCE=... \\
       LIVE_CLIENT_ID=... python3 test/http/live_provider.py
 
 With LIVE_USERNAME and LIVE_PASSWORD a person signs in (password grant), else the
@@ -48,7 +49,7 @@ def main():
         sys.exit(f"set {', '.join(missing)}\n{__doc__}")
     issuer, audience = os.environ["LIVE_ISSUER"], os.environ["LIVE_AUDIENCE"]
     token = token_of(issuer, audience)
-    assert token.count(".") == 2, "the access token is opaque, not a JWT: with Auth0, name an API as the audience"
+    assert token.count(".") == 2, "the access token is opaque, not a JWT: name an API as the audience, if the provider has them"
     claims = token.split(".")[1]
     subject = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["sub"]
 

@@ -197,6 +197,10 @@ jobs:
       # The pilot's own packages, as its lockfile names them, without their install scripts.
       - run: cd zig-out/pilots/uwflow/frontend && bun install --frozen-lockfile --ignore-scripts
       - run: python3 test/corpus/uwflow_client.py --sources zig-out/pilots
+      # The Todo application in the machine's own Chrome, on both engines, with authentik.
+      - run: npm install --prefix zig-out/playwright --ignore-scripts --no-audit --no-fund playwright@1.63.0
+      - run: python3 test/corpus/todo_app.py --sources zig-out/pilots
+        env: {CHANNEL: chrome, NODE_PATH: "${{ github.workspace }}/zig-out/playwright/node_modules"}
 
       - run: python3 test/import/import_e2e.py
 

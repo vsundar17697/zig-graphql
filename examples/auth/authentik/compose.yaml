@@ -1,0 +1,26 @@
+# authentik for development, at http://127.0.0.1:9000. For nothing else: the
+# passwords are here and the people in blueprint.yaml have theirs as names.
+services:
+  authentik:
+    image: ghcr.io/goauthentik/server:2026.8.4@sha256:e7226ae116dac5aa0a5643803e735b010038f492c401e08e16b3bf1ac54c090c
+    command: allinone
+    ports: ["127.0.0.1:9000:9000"]
+    environment:
+      AUTHENTIK_SECRET_KEY: development-only-development-only-development-only
+      AUTHENTIK_POSTGRESQL__HOST: database
+      AUTHENTIK_POSTGRESQL__PASSWORD: development-only
+      # Signs in as akadmin, to look around.
+      AUTHENTIK_BOOTSTRAP_PASSWORD: development-only
+      AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+      AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      # Its own defaults need IPv6, which a machine may not have.
+      AUTHENTIK_LISTEN__HTTP: 0.0.0.0:9000
+      AUTHENTIK_LISTEN__HTTPS: 0.0.0.0:9443
+      AUTHENTIK_LISTEN__METRICS: 0.0.0.0:9300
+    volumes: ["./blueprint.yaml:/blueprints/pg-gql.yaml:ro"]
+    depends_on: {database: {condition: service_healthy}}
+  database:
+    image: postgres:18-alpine
+    environment: {POSTGRES_USER: authentik, POSTGRES_PASSWORD: development-only}
+    healthcheck: {test: pg_isready -h 127.0.0.1 -U authentik, interval: 1s, retries: 60}

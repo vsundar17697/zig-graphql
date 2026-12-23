@@ -1,5 +1,12 @@
 # Project journal
 
+## 2026-12-23
+
+| Type | Finding | Lesson | Link | Work |
+|---|---|---|---|---|
+| Decision | No hosted identity provider is required. authentik, set up from a file, is the local one to build and compare with; Auth0 is one of several that may be tried by whoever has an account. | The Todo client had waited for a tenant since its first run, though its library takes any issuer. | ../../examples/auth/README.md | G4.06 |
+| Evidence | G4.06/G4.08: Hasura's Todo application, built from its own source, in a browser on Hasura v2 and on pg-gql, two people signing in at authentik. The same authentik tokens get the same answer from both engines in 9 cases, 6 of them refusals. 11 steps (sign-in, add, finish, filter, clear, reload, paging, another person's task arriving live, who is online, remove, sign-out) show the same screens and leave the same rows. None of its 10 documents changed; its WebSocket client did, for `graphql-ws`. Operators sign in to the console at the same provider (`todo_app.py`, in CI). | Partial still: UW Flow's review screens have no client run. | ../../test/corpus/todo_app.py | G4.06 |
+
 ## 2026-12-22
 
 | Type | Finding | Lesson | Link | Work |

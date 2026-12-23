@@ -1,5 +1,4 @@
-# A real sign-in at your own identity provider, such as an Auth0 tenant. By hand
-# only, with these set under Settings, Secrets and variables, Actions:
+# Optional: a sign-in at a hosted provider of yours, such as Okta. By hand only, with these set under Settings, Secrets and variables, Actions:
 #   secrets    LIVE_CLIENT_SECRET, LIVE_USERNAME, LIVE_PASSWORD (what applies)
 #   variables  LIVE_ISSUER, LIVE_AUDIENCE, LIVE_CLIENT_ID,
 #              LIVE_AUDIENCE_CLAIM, LIVE_SCOPE (if needed)

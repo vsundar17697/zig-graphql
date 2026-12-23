@@ -1351,7 +1351,7 @@ const project = {
      "state": "Partial",
      "name": "Client certification",
      "test": "Verify Todo ownership, CRUD and paging plus UW Flow search, reviews and upgrades with migrated clients.",
-     "edge": "Hidden fields, conditional upsert, stale schema."
+     "edge": "Hidden fields, conditional upsert, stale schema. Left: UW Flow's review screens; Todo is done."
     },
     {
      "id": "G4.08",
@@ -1551,6 +1551,22 @@ const project = {
   }
  ],
  "journal": [
+  {
+   "date": "2026-12-23",
+   "kind": "Decision",
+   "finding": "No hosted identity provider is required. authentik, set up from a file, is the local one to build and compare with; Auth0 is one of several that may be tried by whoever has an account.",
+   "lesson": "The Todo client had waited for a tenant since its first run, though its library takes any issuer.",
+   "link": "../../examples/auth/README.md",
+   "id": "G4.06"
+  },
+  {
+   "date": "2026-12-23",
+   "kind": "Evidence",
+   "finding": "G4.06/G4.08: Hasura's Todo application, built from its own source, in a browser on Hasura v2 and on pg-gql, two people signing in at authentik. The same authentik tokens get the same answer from both engines in 9 cases, 6 of them refusals. 11 steps (sign-in, add, finish, filter, clear, reload, paging, another person's task arriving live, who is online, remove, sign-out) show the same screens and leave the same rows. None of its 10 documents changed; its WebSocket client did, for `graphql-ws`. Operators sign in to the console at the same provider (`todo_app.py`, in CI).",
+   "lesson": "Partial still: UW Flow's review screens have no client run.",
+   "link": "../../test/corpus/todo_app.py",
+   "id": "G4.06"
+  },
   {
    "date": "2026-12-22",
    "kind": "Baseline",
