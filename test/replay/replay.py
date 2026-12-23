@@ -111,12 +111,13 @@ def permissions_to_hasura(metadata, admin):
                     "allow_aggregations": grant.get("allow_aggregates", False)}}})
 
 
-def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql", server=None):
+def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql", server=None, observe=None):
     """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`.
     `prepare(admin, environment)` instead returns that metadata, made from what
     v2 holds; the environment reaches pg-gql's database. Another `login`, a role
     the seed creates, is what both engines read and write as. `server` is more
-    environment for pg-gql's."""
+    environment for pg-gql's. `observe(urls, key, psql)` is called at the end,
+    with a URL and a database for each engine."""
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
         net = "pg-gql-replay-" + uuid.uuid4().hex
@@ -197,6 +198,8 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
                     response["body"] = canonical(response["body"])
                 results[engine] = response
             observed[case["name"]] = dict(match=results["hasura"] == results["zig"], **results)
+        if observe:
+            observe({"hge": hasura_url, "zig": zig_url}, key, psql)
         return observed
 
 

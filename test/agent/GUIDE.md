@@ -19,7 +19,7 @@ A GRANT is one object per table a role may use:
 | `predicate` | Rows the role can read, e.g. `{"archived":{"_eq":false}}`; `{"owner_id":{"_eq":{"session":"x-hasura-user-id"}}}` compares with the caller. Also `_gt`, `_lt`, `_lte`, `_gte`, `_neq`, `_in`, `_and`, `_or` |
 | `owner` | `{"column":"author_id","claim":"x-hasura-user-id"}`: rows the caller owns, for reads and writes |
 | `limit`, `allow_aggregates` | Most rows returned; whether `<table>_aggregate` is offered |
-| `query_root_fields` | Subset of `select`, `select_by_pk`, `select_aggregate` |
+| `query_root_fields` | Subset of `select`, `select_by_pk`, `select_aggregate`; `subscription_root_fields` takes `select_stream` too |
 | `insert_columns` | Columns a caller may supply when inserting (absent: no insert) |
 | `insert_session_presets` | `{"author_id":"x-hasura-user-id"}` sets a column from the caller; it must not also be in `insert_columns` |
 | `insert_scope` | Rows a new row must match, same form as `predicate`. A write grant needs a scope: `owner`, `predicate`, `insert_scope` or `update_filter`/`delete_filter` |

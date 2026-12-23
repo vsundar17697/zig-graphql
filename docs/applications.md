@@ -107,7 +107,7 @@ development runner, not a migration tool for production.
   Everything else in metadata then uses the new name, and the database keeps its
   own. A renamed table is read through a subquery, which PostgreSQL flattens.
 - `root_fields` (`{"todo": {"select": "todos"}}`) renames root fields:
-  `select`, `select_by_pk`, `select_aggregate`, `insert`, `insert_one`,
+  `select`, `select_by_pk`, `select_aggregate`, `select_stream`, `insert`, `insert_one`,
   `update`, `update_by_pk`, `delete`, `delete_by_pk`.
 
 ## Related rows and aggregates
@@ -360,6 +360,29 @@ const client = createClient({
   of the claims their rules read share one read. 1,000 clients on shared rows cost
   one query a second; 1,000 each on their own rows cost 1,000, on two database
   connections at most.
+
+### Streams
+
+```graphql
+subscription { event_stream(batch_size: 100, cursor: {initial_value: {id: 0}}) { id body } }
+```
+
+`<table>_stream` sends each row past a cursor once, in the cursor's order: a batch
+a second until there are no more, then new rows as they come. An empty batch is not
+sent. `ordering: DESC` reads downwards, and `where` narrows it. The rules, columns
+and row limit of the role apply.
+
+- **The cursor is one column**, best a key that only grows. Rows that share the
+  last value of a batch come with it, so a batch can be larger than `batch_size`.
+- **A row changed behind the cursor is not sent again.** Follow a column that the
+  change moves, such as `updated_at`, to see it.
+- **A row committed late can be missed.** Two transactions may take keys 7 and 8
+  and commit 8 first; a stream that has sent 8 does not return for 7. Use
+  [event triggers](#database-events) where every row must be handled.
+- **After a disconnection** `graphql-ws` asks again with the variables it was given.
+  To go on from the last row instead, subscribe anew with its value.
+- A client that lags gets every batch, only later. Clients that have got as far
+  share one read, whatever `$variable` each started from.
 
 | Setting | Default | |
 |---|---|---|
@@ -705,8 +728,7 @@ event to carry across. To go back, stop the new server before `ALTER ROLE
 
 `convert` writes nothing until every dependency is retired or served another way,
 and names each: by its path in the export for metadata (an unsupported feature,
-a second source, a remote relationship, a listed `_stream` subscription), and by file for
-client documents. A client directory with no documents is a missing client,
+a second source, a remote relationship), and by file for client documents. A client directory with no documents is a missing client,
 unless the clients are the saved REST calls. An unused query is reported as
 `ignored`: without an allow list v2 serves no collection by itself.
 
@@ -1055,7 +1077,7 @@ secret, names the role and sends `x-hasura-use-backend-only-permissions: true`.
 `query_root_fields` limits the role's query roots to those listed among
 `select`, `select_by_pk` and `select_aggregate`; relationships are unaffected.
 `subscription_root_fields` does the same for [subscriptions](#subscriptions), on
-its own: leave it out for all, or give `[]` for none.
+its own and with `select_stream` too: leave it out for all, or give `[]` for none.
 
 ### Written-row checks
 

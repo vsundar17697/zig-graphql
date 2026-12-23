@@ -419,7 +419,10 @@ fn renderSelect(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast
     // overriding it there rather than here keeps this function a faithful,
     // context-free rendering of exactly the Select value it's given.
     if (select.limit) |limit| {
-        try bufs.sql.print(allocator, " LIMIT {d}", .{limit});
+        if (select.with_ties)
+            try bufs.sql.print(allocator, " FETCH FIRST {d} ROWS WITH TIES", .{limit})
+        else
+            try bufs.sql.print(allocator, " LIMIT {d}", .{limit});
     }
     if (select.offset) |offset| {
         try bufs.sql.print(allocator, " OFFSET {d}", .{offset});

@@ -130,8 +130,7 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 ## Converted
 
 - One PostgreSQL source and its tables, with `custom_name`, enum tables,
-  custom column names and custom root fields. The names of `update_many` and
-  `select_stream` are dropped: neither is served.
+  custom column names and custom root fields.
 - Object and array relationships, from foreign keys or manual mappings.
 - Select permissions: listed columns, row filters, limits, aggregations.
 - Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
@@ -238,7 +237,7 @@ Clients that relied on these need a change:
 | A variable the operation does not declare | Refused | Ignored |
 | Object relationship type | Non-null when the key is | Nullable, since a row filter can hide the target |
 | Errors | `extensions.path` and `code` | Same common codes, no `extensions.path`, other messages |
-| `@cached` and `<table>_stream` subscriptions, with their types | Offered | Absent; other [subscriptions](applications.md#subscriptions) are served |
+| `@cached` | Offered | Absent |
 | The older `graphql-ws` WebSocket subprotocol | Accepted | Refused: use `graphql-transport-ws` |
 
 A converted project does not promise identical responses. Error bodies differ,

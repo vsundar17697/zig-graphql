@@ -244,24 +244,43 @@ const Work = struct {
     ctx: *const ServerContext,
     session: ?Session,
     deadline: i64,
-    /// Set where a subscription can be answered, and to whether this was one.
-    subscribed: ?*bool = null,
+    /// Set where a subscription can be answered.
+    subscribed: ?*Subscribed = null,
     /// Read again for a subscription, which was counted when it was made.
     again: bool = false,
 };
 
-/// What an operation sent over a WebSocket answers now.
+/// What the one who keeps a subscription learns of it.
+pub const Subscribed = struct {
+    /// Whether the operation was one.
+    is: bool = false,
+    stream: ?Stream = null,
+
+    pub const Stream = struct {
+        /// What it asks for, whatever its cursor.
+        asks: []const u8,
+        /// Where the next read starts, as JSON.
+        cursor: []const u8,
+        rows: usize = 0,
+    };
+};
+
+/// What an operation sent over a WebSocket answers now. A stream is read from
+/// `cursor` where it has got to one.
 pub fn answerNow(
     a: std.mem.Allocator,
     io: std.Io,
     ctx: *const ServerContext,
     access: ?Access,
     parameters: std.json.ObjectMap,
-    again: bool,
-    subscribed: *bool,
+    again: ?struct { cursor: ?[]const u8 },
+    subscribed: *Subscribed,
 ) !std.json.Value {
     const session: ?Session = if (access) |scoped| .{ .role = scoped.role, .tenant = scoped.tenant, .claims = .{ .signed = scoped.signed_claims.? } } else null;
     var envelope: std.json.Value = .null;
+    if (again) |from| if (from.cursor) |cursor| {
+        subscribed.stream = .{ .asks = "", .cursor = cursor };
+    };
     try execute(.{
         .a = a,
         .io = io,
@@ -269,7 +288,7 @@ pub fn answerNow(
         .session = session,
         .deadline = pg_gql.pg_wire.monotonicMs() + requestTimeout(ctx, access),
         .subscribed = subscribed,
-        .again = again,
+        .again = again != null,
     }, .{ .request = null, .media = .graphql, .slot = &envelope }, parameters, false);
     return envelope;
 }
@@ -389,7 +408,10 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             return respondCodedError(reply, a, refused, "validation-failed", "subscriptions are answered over a WebSocket");
         if (resolved.root_fields.len != 1 or isIntrospectionField(resolved.root_fields[0]))
             return respondCodedError(reply, a, refused, "validation-failed", "a subscription selects one field");
-        subscribed.* = true;
+        subscribed.is = true;
+        const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
+        if (pg_gql.graphql_parser.streamed(visible, resolved.root_fields[0].name) != null)
+            return handleStream(work, reply, subscribed, resolved.root_fields[0], resolved.unset_variables, parameters);
         return handleQueryOperation(a, work.io, reply, ctx, .subscription, resolved.root_fields, resolved.unset_variables, session, work.deadline);
     }
     var selects_action = false;
@@ -664,6 +686,59 @@ fn reading(io: std.Io, ctx: *const ServerContext, session: ?Session) !Reading {
         } else |err| if (err == error.Canceled) return err;
     };
     return .{ .lease = try ctx.pool.acquire(io) };
+}
+
+/// No document can name it.
+const cursor_key = " cursor";
+
+/// The next rows of a stream, and where they end.
+fn handleStream(
+    work: Work,
+    reply: Reply,
+    subscribed: *Subscribed,
+    asked: pg_gql.graphql_parser.Field,
+    unset: []const []const u8,
+    parameters: std.json.ObjectMap,
+) !void {
+    const a = work.a;
+    var cursor = pg_gql.graphql_parser.streamCursor(asked) catch |err| return respondPlanError(reply, a, err);
+    const start = if (subscribed.stream) |from| from.cursor else blk: {
+        const value = try pg_gql.graphql_parser.toJson(a, cursor.after);
+        break :blk try std.json.Stringify.valueAlloc(a, value, .{});
+    };
+    cursor.after = try pg_gql.graphql_parser.fromJson(a, try pg_gql.ndc_ir.numbers.parse(a, start));
+
+    var field = asked;
+    var others: std.ArrayListUnmanaged(pg_gql.graphql_parser.Argument) = .empty;
+    for (asked.arguments) |argument| if (!std.mem.eql(u8, argument.name, "cursor")) try others.append(a, argument);
+    field.arguments = others.items;
+    const asks = try std.json.Stringify.valueAlloc(a, .{
+        .query = parameters.get("query"),
+        .operation = parameters.get("operationName"),
+        .extensions = parameters.get("extensions"),
+        .field = field,
+        .column = cursor.column,
+        .descending = cursor.descending,
+    }, .{});
+
+    try others.append(a, try pg_gql.graphql_parser.cursorArgument(a, cursor));
+    field.arguments = others.items;
+    field.selection_set = try std.mem.concat(a, pg_gql.graphql_parser.Field, &.{ asked.selection_set, &.{.{ .name = cursor.column, .alias = cursor_key }} });
+    try handleQueryOperation(a, work.io, reply, work.ctx, .subscription, &.{field}, unset, work.session, work.deadline);
+
+    var stream: Subscribed.Stream = .{ .asks = asks, .cursor = start };
+    defer subscribed.stream = stream;
+    const data = reply.slot.?.object.getPtr("data") orelse return;
+    if (data.* != .object) return;
+    const rows = data.object.get(asked.responseKey()) orelse return;
+    if (rows != .array) return;
+    for (rows.array.items) |*row| {
+        const reached = (row.object.fetchOrderedRemove(cursor_key) orelse continue).value;
+        // A null is past no cursor, and one is read only where a rule hides it.
+        if (reached == .null) continue;
+        stream.cursor = try std.json.Stringify.valueAlloc(a, reached, .{});
+        stream.rows += 1;
+    }
 }
 
 fn handleQueryOperation(

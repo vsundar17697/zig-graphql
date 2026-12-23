@@ -208,7 +208,7 @@ pub const ComputedField = struct {
 
 pub const TrackedComputedField = struct { source: []const u8, name: []const u8, function: []const u8 };
 
-pub const Roots = struct { select: bool = true, by_pk: bool = true, aggregate: bool = true };
+pub const Roots = struct { select: bool = true, by_pk: bool = true, aggregate: bool = true, stream: bool = true };
 
 pub const Collection = struct {
     db_schema: []const u8,
@@ -350,6 +350,7 @@ pub const SchemaModel = struct {
 };
 
 pub const by_pk_suffix = "_by_pk";
+pub const stream_suffix = "_stream";
 
 /// Resolve a generated root only when an actual collection does not own the name.
 pub fn primaryKeyCollection(schema: *const SchemaModel, root: []const u8) ?[]const u8 {

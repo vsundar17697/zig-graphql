@@ -217,6 +217,7 @@ pub const Select = struct {
     order_by: []const OrderByItem = &.{},
     distinct_on: []const ColumnRef = &.{},
     limit: ?u32 = null,
+    with_ties: bool = false,
     offset: ?u32 = null,
 };
 

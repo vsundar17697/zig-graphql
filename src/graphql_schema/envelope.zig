@@ -122,7 +122,8 @@ pub fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schem
     if (schema.primaryKeyCollection(schema_model, field.name)) |name| {
         return reshapeRowSet(allocator, schema_model, name, field.selection_set, row_set, false);
     }
-    return reshapeRowSet(allocator, schema_model, field.name, field.selection_set, row_set, true);
+    const collection = graphql_parser.streamed(schema_model, field.name) orelse field.name;
+    return reshapeRowSet(allocator, schema_model, collection, field.selection_set, row_set, true);
 }
 
 fn reshapeAggregate(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, collection: []const u8, field: ast.Field, row_set: std.json.Value) Error!std.json.Value {

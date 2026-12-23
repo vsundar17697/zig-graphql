@@ -220,8 +220,6 @@ def main():
             published = {}
             for kind, type_name in (("query", "query_root"), ("mutation", "mutation_root"), ("subscription", "subscription_root")):
                 for name, signature in types.get(type_name, {}).get("fields", {}).items():
-                    if kind == "subscription" and name.endswith("_stream"):
-                        continue
                     arguments = signature[1:signature.index(")")]
                     published[(kind, name)] = sorted(a.split(":")[0].strip() for a in arguments.split(", ") if a)
             assert roots.keys() == published.keys(), (role, sorted(roots.keys() ^ published.keys()))
