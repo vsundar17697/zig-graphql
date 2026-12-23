@@ -15,7 +15,7 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 | 3c | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so neither memory nor copies can be bounded from outside. Saving copies within libpq is dropped for it | Every suite passes on it, TLS and SCRAM among them; an answer is held once | Later, by the owner |
 | 4 | **First release** | Publishing has never run | `v0.1.0` tagged; archives, checksums and image on a draft release, each started once | Later, by the owner |
 | 5 | **Figures to publish** | Hosted runners are shared | `benchmark.yml` and a 24-hour `soak.yml` on an idle machine of our own | Waits for the machine |
-| 6 | **Auth0 and the Todo client** (G4.06, G4.08) | The provider table is from documentation; Todo's own client has not run | `provider.yml` passes on a tenant; Todo signs in and edits in a browser | Waits for the tenant |
+| 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
 | 7 | **Mac checks that run** | GitHub often has no machine for them, so a pull request ends without its answer | They run nightly and before a release, or have a runner | Open |
 | 8 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped | Owner decides |
 | 9 | **Connectors** (G7) | Only PostgreSQL is certified | [Phases](phases.md) | After 8 |

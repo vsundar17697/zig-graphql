@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -111,18 +112,21 @@ def permissions_to_hasura(metadata, admin):
                     "allow_aggregations": grant.get("allow_aggregates", False)}}})
 
 
-def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql", server=None, observe=None):
+def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggql", server=None, observe=None,
+                hasura=None, network=None):
     """`configure(metadata, admin)` gives v2 what pg-gql reads from `metadata`.
     `prepare(admin, environment)` instead returns that metadata, made from what
     v2 holds; the environment reaches pg-gql's database. Another `login`, a role
     the seed creates, is what both engines read and write as. `server` is more
-    environment for pg-gql's. `observe(urls, key, psql)` is called at the end,
+    environment for pg-gql's and `hasura` for v2's, which joins `network` if one is
+    given, to reach a provider there. `observe(urls, key, psql)` is called at the end,
     with a URL and a database for each engine."""
     key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
-        net = "pg-gql-replay-" + uuid.uuid4().hex
-        docker("network", "create", net)
-        scope.callback(docker, "network", "rm", net)
+        net = network or "pg-gql-replay-" + uuid.uuid4().hex
+        if not network:
+            docker("network", "create", net)
+            scope.callback(docker, "network", "rm", net)
 
         def start(*args):
             cid = docker("run", "-d", "--network", net, *args)
@@ -135,11 +139,11 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
             ["docker", "exec", db, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]
         ).returncode == 0, "database startup")
 
-        def psql(database, sql):
-            subprocess.run(
+        def psql(database, sql, *flags):
+            return subprocess.run(
                 ["docker", "exec", "-i", db, "psql", "-q", "-v", "ON_ERROR_STOP=1",
-                 "-U", "pggql", "-d", database],
-                input=sql, text=True, check=True, stdout=subprocess.DEVNULL, timeout=60)
+                 "-U", "pggql", "-d", database, *flags],
+                input=sql, text=True, check=True, stdout=subprocess.PIPE, timeout=60).stdout
 
         # One database per engine: writes and generated IDs never cross over.
         for database in ("hge", "zig"):
@@ -151,7 +155,9 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
 
         env_flags = dict(FLAGS, HASURA_GRAPHQL_ADMIN_SECRET=key,
                          HASURA_GRAPHQL_DATABASE_URL=f"postgres://{login}:{key}@fixture:5432/hge",
-                         HASURA_GRAPHQL_METADATA_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge")
+                         HASURA_GRAPHQL_METADATA_DATABASE_URL=f"postgres://pggql:{key}@fixture:5432/hge", **(hasura or {}))
+        for name in re.findall(r"'from_env': '(\w+)'", repr(metadata)):  # its own name for its database
+            env_flags[name] = env_flags["HASURA_GRAPHQL_DATABASE_URL"]
         # So v2 can reach a hook beside this script, on Linux as on Docker Desktop.
         hge = start("-p", "127.0.0.1::8080", "--add-host", "host.docker.internal:host-gateway",
                     *[item for k, v in env_flags.items() for item in ("-e", f"{k}={v}")], HASURA)
