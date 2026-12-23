@@ -5,7 +5,7 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 
 | # | Stage | Why | Done when | State |
 |---|---|---|---|---|
-| 1 | **A limit on request memory** | Six of the largest answers at once pass the 512 MB of `deploy/kubernetes.yaml`, and the server is killed with every request in it | Load of the largest answers never passes the limit; only the requests that ask for too much fail, with a clear error; small ones are served throughout | Design, below. Owner decides |
+| 1 | **A limit on request memory** | Six of the largest answers at once pass the 512 MB of `deploy/kubernetes.yaml`, and the server is killed with every request in it | Load of the largest answers never passes the limit; only the requests that ask for too much fail, with a clear error; small ones are served throughout | Design below, from the owner. Not started |
 | 2 | **Prepared statements** | PostgreSQL spends 1.2 to 2.2 times v2's CPU on small reads, likely on planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Open |
 | 3 | **Copies of a large answer** | A request holds three times its answer. Two would do if libpq's were freed or read in place | Peak at most twice the answer; CPU on the 815 KB answer at or under v2's | Open, helps 1 |
 | 4 | **First release** | Publishing has never run | `v0.1.0` tagged; archives, checksums and image on a draft release, each started once | Later, by the owner |
@@ -17,35 +17,41 @@ to the [journal](journal.md) when done. Set 23 December 2026.
 
 Subscriptions, analytics and scheduling stay out of scope ([standard](../standard.md)).
 
-## Request memory: what each design costs
+## Request memory: the design
 
-Today every request takes what it needs from `malloc` and gives it all back. Rows,
-result size, workers and connections have limits; their product does not. At the
-defaults it is about 1.5 GB: 16 workers, 32 MB answers, three copies.
+Today every request takes what it needs from `malloc`. Rows, result size, workers
+and connections have limits; their product does not. At the defaults it is about
+1.5 GB: 16 workers, 32 MB answers, three copies.
 
-| | A · Fixed block per worker | B · One shared limit | C · Small block each, shared limit above it |
-|---|---|---|---|
-| Taken at start | All of it: 16 × 64 MB = 1 GB of address space for today's largest answer | Nothing | 16 × 1 MB |
-| Large answer, others idle | Refused above the block | Served, up to the limit | Served, up to the limit |
-| Many large at once | Each has its own block | The later ones are refused | The later ones are refused |
-| Small request while large ones fill memory | Safe | **May be refused** | Safe |
-| Same request, same outcome | Always | Depends on the load | Small: always. Large: depends |
-| Settings | One, hard to choose: too small refuses, too large wastes | One: "at most N MB" | One: the same |
-| Work | Small: one allocator per worker | Small: a counter around the allocator | Both, about twice B |
+**One pool for the process, taken at start.** A request draws from it as it needs
+and gives everything back when it ends. Each has a maximum; nothing is set aside
+for it beforehand.
 
-All three share these:
+| Setting (names and sizes to be measured) | Means | First guess |
+|---|---|---|
+| `PG_GQL_MEMORY_MB` | The pool. Reserved and touched at start; if the machine cannot give it, the server does not start | 256 |
+| `PG_GQL_REQUEST_MEMORY_MB` | The most one request may hold | 64: two copies of a 32 MB answer |
 
-- libpq's copy is outside any of our blocks. B and C can count it, once it has
-  arrived. A cannot hold it.
-- A write must be refused before it commits, never after. The limit has to be
-  checked while the transaction is open.
-- An allocation that fails has to become an answer (503 with `Retry-After` for a
-  full server, a field error for a request too large on its own). Today it closes
-  the connection.
-- Metadata, sign-in keys and TLS are outside it, so the process needs room above.
+| When | Then |
+|---|---|
+| One request passes its maximum | It alone fails, with a clear error, the same at any load |
+| The pool is empty | A new draw fails with 503 and `Retry-After`. Never wait while holding memory: two requests could wait for each other |
+| The pool is nearly empty | The last part, about 1 MB a worker, is only for small requests, so a large report cannot turn away a sign-in |
 
-**Recommended: C.** Nearly every request fits in 1 MB and then behaves as in
-TigerBeetle: memory taken at start, never waited for, never refused. Only large
-answers compete. The [architecture](architecture.md) asks for the same: scratch space at
-start, capped arenas for what varies. A alone fits a server whose messages have one size; ours go from
-bytes to 32 MB. B alone lets one large report turn away a sign-in.
+What it costs:
+
+- **The memory is held when idle.** 256 MB where a quiet server uses 30 today.
+- **Gaps.** A large answer needs one unbroken piece. Pieces in powers of two
+  rejoin when freed, which keeps gaps from building up, but round up: a request
+  can take nearly twice what it uses. To be measured, before choosing.
+- **Outside the pool:** libpq's copy of a result, TLS, metadata and keys. libpq's
+  is at most one largest answer for each database connection. Stage 3 shrinks it;
+  until then the process needs room above the pool.
+- **Speed** should not change much either way: the database takes most of a request.
+
+What has to be built: the pool; a clear answer when memory runs out, where today
+the connection is closed; writes refused before they commit, never after; pool use
+and refusals in the metrics; the sizes in `deploy/kubernetes.yaml`.
+
+Set aside: a block per worker (1 GB to fit today's largest answer, most of it idle)
+and a limit that only counts (nothing reserved, so the machine can still run out).
