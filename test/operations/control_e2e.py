@@ -140,13 +140,65 @@ def main():
         # Repeating it, as after a lost answer, finds it already done.
         assert cli("reload", url, "--expect", second)["revision"] == reloaded["revision"]
 
+        # One part at a time, found by name; all of a request or none of it.
+        now = reloaded["revision"]
+        grant = {"collection": "note", "columns": ["id"]}
+        edits = directory / "changes.json"
+
+        def change(changes, *options, expected, fails=False):
+            edits.write_text(json.dumps(changes))
+            return cli("change", url, str(edits), "--expect", expected, *options, fails=fails)
+
+        def notes(columns="id"):
+            return call("/explain", {"query": "{ note { %s } }" % columns, "session": {"x-hasura-role": "user", "x-hasura-user-id": "u1"}})[0]
+
+        assert notes() == 422
+        wanted = [{"set": ["roles", "user", "select", "note"], "value": grant}]
+        tried = change(wanted, "--check", expected=now)
+        assert tried["roles"] == [{"path": "user", "change": "changed"}] and tried["breaking"] == [], tried
+        assert call("/revision")[1]["revision"] == now and notes() == 422, "a check changed something"
+        made = change(wanted, expected=now)
+        assert made["revision"] == tried["revision"] and made["previous"] == now and notes() == 200, made
+        assert json.loads(metadata.read_text())["roles"][0]["select"][1] == grant
+        # As after a lost answer: made already, and said so.
+        assert change(wanted, expected=now)["revision"] == made["revision"]
+        # Another change made to the old revision would undo this one.
+        lost = change([{"remove": ["roles", "user", "select", "todo", "predicate"]}], expected=now, fails=True)
+        assert lost == {"error": "RevisionConflict", "revision": made["revision"]}, lost
+        assert change(wanted, "--check", expected=now, fails=True)["error"] == "RevisionConflict"
+        assert change(wanted, expected="0" * 64, fails=True)["error"] == "RevisionConflict"
+        now = made["revision"]
+        # A path that is not there is named, and what came before it is not kept.
+        for changes, error in (([{"set": ["roles", "user", "select", "note", "columns"], "value": ["id", "body"]},
+                                 {"remove": ["actions", "pay"]}], {"error": "UnknownPath", "change": 1}),
+                               ([{"set": ["roles", "nobody", "select"], "value": []}], {"error": "UnknownPath", "change": 0}),
+                               ([{"set": ["tables", "note"], "value": "todo"}], {"error": "InvalidChange", "change": 0}),
+                               # A table that a role still reads.
+                               ([{"remove": ["tables", "note"]}], None)):
+            refused = change(changes, expected=now, fails=True)
+            assert refused == error if error else "change" not in refused, (changes, refused)
+        assert call("/revision")[1]["revision"] == now and notes() == 200 and notes("body") == 422
+        both = call("/revision", {"expected": now, "metadata": declared, "changes": []})
+        assert both[0] == 400, both
+        assert cli("show", url, "roles", "user", "select", "note") == grant
+        assert cli("show", str(metadata), "tables") == ["todo", "note"]
+        assert cli("show", url, "roles", "other", fails=True) == {"error": "UnknownPath"}
+        edits.write_text(json.dumps([{"remove": ["roles", "user", "select", "note"]}, {"remove": ["tables", "note"]}]))
+        assert [grant["collection"] for grant in cli("edit", str(metadata), str(edits))["roles"][0]["select"]] == ["todo"]
+        assert cli("change", url, str(edits), "--expect", now)["previous"] == now and notes() == 422
+        assert call("/revision/check", {"expected": now}, admin=False)[0] == 401
+        assert call("/revision/check")[0] == 405
+        # A check is not recorded as an activation.
+        paths = [entry["path"] for entry in call("/audit")[1]]
+        assert "/revision/check" in paths and "/revision" in paths, paths
+
         # A v2 management call is told what does it here, on both listeners.
         for path in ("/v1/metadata", "/v1/query", "/v2/query", "/v1/graphql/explain", "/v1/version", "/v1alpha1/config"):
             for port in (public, management):
                 status, answer = call(path, {"type": "bulk", "args": []}, port=port)
                 assert status == 404 and answer["error"] == "not supported" and answer["use"], (path, answer)
         assert call("/v1/elsewhere", {}, port=public)[1] == {"error": "not found"}
-    print("control APIs passed: atomic replace, conflicts, reload, inconsistencies, explain and legacy calls")
+    print("control APIs passed: atomic replace, changes by name, checks, conflicts, reload, inconsistencies, explain and legacy calls")
 
 
 if __name__ == "__main__":

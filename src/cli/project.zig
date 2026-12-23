@@ -96,7 +96,7 @@ pub fn describe(arena: Allocator, compiled: *Compiled, role: ?[]const u8, after:
     };
 }
 
-pub const Change = struct { path: []const u8, change: enum { added, removed, changed } };
+pub const Change = engine.bundle.RoleChange;
 
 pub const Plan = struct {
     from: []const u8,
@@ -138,23 +138,7 @@ fn keyed(arena: Allocator, value: Value) Allocator.Error!Value {
         .array => |list| {
             var out: std.json.ObjectMap = .empty;
             for (list.items) |item| {
-                const name = switch (item) {
-                    .string => |text| text,
-                    .object => |object| blk: {
-                        for ([_][]const u8{ "name", "collection" }) |field| {
-                            const found = object.get(field) orelse continue;
-                            if (found != .string) continue;
-                            // A relationship is named within its source.
-                            const source = object.get("source");
-                            break :blk if (source != null and source.? == .string)
-                                try std.fmt.allocPrint(arena, "{s}.{s}", .{ source.?.string, found.string })
-                            else
-                                found.string;
-                        }
-                        return value;
-                    },
-                    else => return value,
-                };
+                const name = try pg_gql.schema.edit.nameOf(arena, item) orelse return value;
                 try out.put(arena, name, try keyed(arena, item));
             }
             return .{ .object = out };
@@ -195,24 +179,9 @@ fn differences(arena: Allocator, out: *std.ArrayListUnmanaged(Change), path: []c
     } else if (!same(a, b)) try out.append(arena, .{ .path = path, .change = .changed });
 }
 
-fn roleDigest(manifest: engine.bundle.Manifest, name: []const u8) ?engine.bundle.RoleDigest {
-    for (manifest.roles) |role| if (std.mem.eql(u8, role.name, name)) return role;
-    return null;
-}
-
 pub fn plan(arena: Allocator, from: *Compiled, to: *Compiled) !Plan {
     var paths: std.ArrayListUnmanaged(Change) = .empty;
     try differences(arena, &paths, "", try keyed(arena, from.metadata), try keyed(arena, to.metadata));
-    var roles: std.ArrayListUnmanaged(Change) = .empty;
-    for (from.manifest.roles) |role| {
-        if (roleDigest(to.manifest, role.name)) |other| {
-            if (!std.mem.eql(u8, &role.sdl, &other.sdl) or !std.mem.eql(u8, &role.policy, &other.policy))
-                try roles.append(arena, .{ .path = role.name, .change = .changed });
-        } else try roles.append(arena, .{ .path = role.name, .change = .removed });
-    }
-    for (to.manifest.roles) |role| {
-        if (roleDigest(from.manifest, role.name) == null) try roles.append(arena, .{ .path = role.name, .change = .added });
-    }
     var routes: std.ArrayListUnmanaged(Plan.Route) = .empty;
     for (from.manifest.endpoints) |endpoint| {
         if (endpointDigest(to.manifest, endpoint.name)) |other| if (std.mem.eql(u8, &endpoint.contract, &other)) continue;
@@ -227,7 +196,7 @@ pub fn plan(arena: Allocator, from: *Compiled, to: *Compiled) !Plan {
         .from = try arena.dupe(u8, &from.manifest.bundle),
         .to = try arena.dupe(u8, &to.manifest.bundle),
         .paths = paths.items,
-        .roles = roles.items,
+        .roles = try engine.bundle.changedRoles(arena, &from.manifest, &to.manifest),
     };
 }
 

@@ -27,7 +27,7 @@ says so.
 | Area | Absent |
 |---|---|
 | Caching and routing (B5) | A shared cache service such as Redis; connection templates as expressions (routes are declared, matching role, session variables, headers and operation name); mutations on anything but the primary |
-| Metadata (C1) | Per-object management calls and partial bulk changes; `/v1/metadata`, `/v1/query` and `/v2/query` |
+| Metadata (C1) | `bulk_keep_going`, since changes are made all or none; `/v1/metadata`, `/v1/query` and `/v2/query` |
 | Remote schemas (C5) | Remote relationships from a remote type; to another database; to many, over a nullable column, within this one |
 | Events (C6) | `response_transform` |
 | Types (A6) | PostGIS `raster`; `max` and `min` of composite columns |

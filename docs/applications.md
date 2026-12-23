@@ -421,14 +421,15 @@ creates it ([0024](decisions/0024-one-budget-in-the-database.md)).
 
 ## Managing what is served
 
-The metadata is one document. There are no per-object calls and no partial bulk:
-it applies whole or not at all
+The metadata is one document, replaced whole or [a part at a
+time](#changing-a-part). Either way all of a request applies or none of it
 ([0028](decisions/0028-one-replacement-and-native-controls.md)).
 
 | For | Use |
 |---|---|
 | export the metadata | `pg-gql export <url> [revision]` |
-| replace it, or any bulk of changes | `pg-gql apply <url> <file> --expect <revision>` |
+| read or change parts of it | `pg-gql show <url> <path>`, `pg-gql change <url> <changes.json> --expect <revision>` |
+| replace it | `pg-gql apply <url> <file> --expect <revision>` |
 | reload after the database changed | `pg-gql reload <url> --expect <revision>` |
 | what the database no longer has | `pg-gql inconsistencies <url>` |
 | the SQL and plan of a query for a caller | `pg-gql explain <url> <request.json>` |
@@ -529,7 +530,7 @@ management listener:
 | `metrics` | `GET /metrics` |
 | `read` | `GET /revision`, `/inconsistencies`, `/operations`, `/openapi`, `/events`, `/audit`, `/schema`, `/capabilities` |
 | `operate` | redelivering, invoking and pruning events |
-| `deploy` | `POST /revision` |
+| `deploy` | `POST /revision`, `/revision/check` |
 
 A person sends a token from your identity provider, checked against
 `PG_GQL_OPERATOR_JWT_ISSUER`, `PG_GQL_OPERATOR_JWT_AUDIENCE` and
@@ -1535,6 +1536,34 @@ the metadata against the database as it is now. It activates it only if
 | 409 `RevisionDraining` | Requests still run under an earlier revision |
 | 422 | The candidate is invalid, or `BreakingChange` ([above](#changes-within-a-version)); nothing changed |
 
+### Changing a part
+
+`POST /revision` also takes `changes` in place of `metadata`, made in order, all
+or none:
+
+```json
+{"expected": "<revision>", "changes": [
+  {"set": ["tables", "task"]},
+  {"set": ["roles", "viewer", "select", "task"], "value": {"collection": "task", "columns": ["id"]}},
+  {"set": ["roles", "viewer", "select", "note", "limit"], "value": 50},
+  {"remove": ["relationships", "task.owner"]}]}
+```
+
+A path goes down by key, and in a list by the member's name. A relationship or
+computed field is named `source.name`, a grant by its `collection`. `set` replaces
+the whole part it names, or adds it. A member of a list of names needs no `value`.
+What would be left dangling is refused, so remove a table together with the grants
+that read it.
+
+`POST /revision/check` takes the same body, whole metadata or changes. It answers
+with the revision that would follow, the `roles` that would differ and the
+operations that would break (`breaking`), and activates nothing.
+
+422 `UnknownPath`, `InvalidChange` and `AmbiguousPath` name the `change` at fault,
+counted from 0 ([0035](decisions/0035-metadata-changes-by-name.md)).
+
+### While a revision takes over
+
 A request finishes under the revision it started with. Wait for
 `"draining": false` before treating a revoked permission as gone. `drift` is
 `none`, `additive` or `breaking`, and is computed when you ask. It does not
@@ -1573,6 +1602,19 @@ it is planned, not executed. Against the management listener, with
 ```bash
 pg-gql apply http://127.0.0.1:9000 candidate.json --expect <revision>
 ```
+
+One part at a time, with a list of changes in a file:
+
+```bash
+pg-gql show http://127.0.0.1:9000 roles viewer select task
+```
+
+```bash
+pg-gql change http://127.0.0.1:9000 changes.json --expect <revision> --check
+```
+
+Without `--check` it is activated. `pg-gql edit metadata.json changes.json` makes the
+same changes to a file and prints the result, for metadata kept in a repository.
 
 `status`, `export <url> [revision]` and `revert <url> <revision> --expect
 <current>` complete the set. Repeating an apply that already happened succeeds.

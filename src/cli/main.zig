@@ -8,6 +8,8 @@
 //!   describe <metadata> <catalog> [--role r] [--after token] [--limit n]
 //!   plan     <current metadata> <candidate metadata> <catalog>
 //!   test     <metadata> <catalog> <cases.json>
+//!   edit     <metadata> <changes.json>   the changed metadata, on stdout
+//!   show     <metadata>|<url> <key or name>...   one part of it
 //!   convert  <metadata> <catalog> <output dir> --project id --isolation m
 //!            --clients <dir> [--names names.json]
 //!   convert-migrations <v2 migrations/<database>> <output dir>
@@ -30,6 +32,7 @@
 //!   status   <url>
 //!   export   <url> [revision]
 //!   apply    <url> <metadata> --expect <revision> [--allow-breaking]
+//!   change   <url> <changes.json> --expect <revision> [--check] [--allow-breaking]
 //!   revert   <url> <revision> --expect <revision>
 //!   route    <url> <route.json> --expect <revision>
 //!   openapi  <url> [--role r] [--against <document>]
@@ -42,6 +45,7 @@
 const std = @import("std");
 const pg_gql = @import("pg_gql");
 const importer = pg_gql.importer;
+const edit = pg_gql.schema.edit;
 const project = @import("project.zig");
 const scaffold = @import("scaffold.zig");
 const dev = @import("dev.zig");
@@ -80,6 +84,9 @@ const usage =
     \\       pg-gql explain <url> <request.json>
     \\       pg-gql reload <url> --expect <revision> [--allow-breaking]
     \\       pg-gql apply <url> <metadata> --expect <revision> [--allow-breaking]
+    \\       pg-gql change <url> <changes.json> --expect <revision> [--check] [--allow-breaking]
+    \\       pg-gql edit <metadata> <changes.json>
+    \\       pg-gql show <metadata>|<url> <key or name>...
     \\       pg-gql revert <url> <revision> --expect <revision>
     \\       pg-gql route <url> <route.json> --expect <revision>
     \\       pg-gql openapi <url> [--role r] [--against <document>]
@@ -112,6 +119,8 @@ fn helpFor(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
         "Lists the root fields a role can use, with their arguments, and a revision for the metadata. --role names the role (without it, the whole project); --limit and --after page the answer."
     else if (std.mem.eql(u8, command, "plan"))
         "Compares two metadata files over one catalog: which roles gain or lose which fields, routes and policies, and whether the change breaks an existing client."
+    else if (std.mem.eql(u8, command, "change") or std.mem.eql(u8, command, "edit"))
+        "changes.json is a list, made in order, all or none: [{\"set\": [\"roles\", \"viewer\", \"select\", \"task\"], \"value\": {\"collection\": \"task\", \"columns\": [\"id\"]}}, {\"set\": [\"tables\", \"task\"]}, {\"remove\": [\"actions\", \"pay\"]}]. A path goes down by key, and in a list by the member's name; a relationship is \"source.name\". set replaces the whole part named. change --check says what would change and changes nothing."
     else
         "";
     try out.appendSlice(arena, detail);
@@ -144,6 +153,15 @@ const Cli = struct {
     fn remote(self: Cli, url: []const u8) !Remote {
         const secret = self.environment.get("PG_GQL_ADMIN_SECRET") orelse return error.MissingAdminSecret;
         return Remote.init(self.arena, self.io, url, secret);
+    }
+
+    /// Metadata as it is written, its numbers digit for digit.
+    fn document(self: Cli, text: []const u8) !std.json.Value {
+        return std.json.parseFromSliceLeaky(std.json.Value, self.arena, text, .{ .parse_numbers = false });
+    }
+
+    fn changeList(self: Cli, path: []const u8) ![]const edit.Change {
+        return std.json.parseFromSliceLeaky([]const edit.Change, self.arena, try self.read(path), .{});
     }
 
     fn answer(self: Cli, response: Remote.Response) !u8 {
@@ -245,6 +263,30 @@ const Cli = struct {
             try self.create(args[2], try std.fmt.allocPrint(self.arena, "{s}.sql", .{args[3]}), try pg_gql.engine.events.script(self.arena, wanted, before));
             try self.create(args[2], try std.fmt.allocPrint(self.arena, "{s}.down.sql", .{args[3]}), try pg_gql.engine.events.script(self.arena, before, wanted));
             try self.print(.{ .triggers = wanted.len, .replaces = before.len });
+            return 0;
+        }
+        if (eql(u8, command, "edit") and args.len == 2) {
+            var failed: usize = 0;
+            const changed = edit.apply(self.arena, try self.document(try self.read(args[0])), try self.changeList(args[1]), &failed) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                try self.print(.{ .@"error" = @errorName(err), .change = failed });
+                return 2;
+            };
+            try self.print(changed);
+            return 0;
+        }
+        if (eql(u8, command, "show") and args.len >= 2) {
+            const text = if (std.mem.indexOf(u8, args[0], "://") == null) try self.read(args[0]) else text: {
+                const server = try self.remote(args[0]);
+                const found = try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", try server.current() }), null);
+                if (found.status != .ok) return self.answer(found);
+                break :text found.body;
+            };
+            try self.print(edit.find(self.arena, try self.document(text), args[1..]) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                try self.print(.{ .@"error" = @errorName(err) });
+                return 2;
+            });
             return 0;
         }
         const password = self.environment.get("PGPASSWORD") orelse "";
@@ -380,6 +422,8 @@ const Cli = struct {
         }
         if (eql(u8, command, "apply") and args.len == 2 and expected != null)
             return self.answer(try (try self.remote(args[0])).publish(expected.?, try self.read(args[1]), options.contains("allow-breaking")));
+        if (eql(u8, command, "change") and args.len == 2 and expected != null)
+            return self.change(try self.remote(args[0]), expected.?, try self.changeList(args[1]), options.contains("allow-breaking"), options.contains("check"));
         if (eql(u8, command, "revert") and args.len == 2 and expected != null) {
             const server = try self.remote(args[0]);
             const earlier = try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", args[1] }), null);
@@ -398,25 +442,16 @@ const Cli = struct {
 
     /// Adds one route to the expected revision, or replaces the one so named.
     fn route(self: Cli, server: Remote, expected: []const u8, declaration: []const u8, allow_breaking: bool) !u8 {
-        const current = try server.send(try std.mem.concat(self.arena, u8, &.{ "/revision/", expected }), null);
-        if (current.status != .ok) return self.answer(current);
-        var metadata = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, current.body, .{});
         const added = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, declaration, .{});
-        if (metadata != .object or added != .object) return error.InvalidRoute;
-        const name = added.object.get("name") orelse return error.InvalidRoute;
+        const name = (if (added == .object) added.object.get("name") else null) orelse return error.InvalidRoute;
         if (name != .string) return error.InvalidRoute;
-        var routes = std.json.Array.init(self.arena);
-        if (metadata.object.get("endpoints")) |listed| {
-            if (listed != .array) return error.InvalidRoute;
-            for (listed.array.items) |entry| {
-                const other = if (entry == .object) entry.object.get("name") else null;
-                if (other != null and other.? == .string and std.mem.eql(u8, other.?.string, name.string)) continue;
-                try routes.append(entry);
-            }
-        }
-        try routes.append(added);
-        try metadata.object.put(self.arena, "endpoints", .{ .array = routes });
-        return self.answer(try server.publish(expected, try std.json.Stringify.valueAlloc(self.arena, metadata, .{}), allow_breaking));
+        return self.change(server, expected, &.{.{ .set = &.{ "endpoints", name.string }, .value = added }}, allow_breaking, false);
+    }
+
+    /// Changes made to the expected revision, or what they would do.
+    fn change(self: Cli, server: Remote, expected: []const u8, changes: []const edit.Change, allow_breaking: bool, only_check: bool) !u8 {
+        const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected, .changes = changes, .allow_breaking = allow_breaking }, .{ .emit_null_optional_fields = false });
+        return self.answer(try server.send(if (only_check) "/revision/check" else "/revision", payload));
     }
 
     /// The server's document, byte for byte, or what it would break.
@@ -582,7 +617,7 @@ pub fn main(init: std.process.Init) !u8 {
             return 0;
         }
         if (std.mem.startsWith(u8, argument, "--")) {
-            if (std.mem.eql(u8, argument, "--reset") or std.mem.eql(u8, argument, "--allow-breaking")) {
+            if (std.mem.eql(u8, argument, "--reset") or std.mem.eql(u8, argument, "--allow-breaking") or std.mem.eql(u8, argument, "--check")) {
                 try options.put(a, argument[2..], "");
                 continue;
             }

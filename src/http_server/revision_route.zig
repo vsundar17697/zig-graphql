@@ -2,6 +2,7 @@
 //! far the database has moved from it, and activation of new metadata.
 //! `GET /revision/<id>` returns the metadata of an activated revision, and
 //! `GET /operations` lists the application's operations.
+//! `POST /revision/check` says what an activation would do, and does nothing.
 //! Activation names the revision it replaces, so two publishers cannot both win.
 
 const std = @import("std");
@@ -10,6 +11,7 @@ const routes = @import("routes.zig");
 const admin_auth = @import("admin_auth.zig");
 const operators = @import("operators.zig");
 const Server = @import("server.zig").Server;
+const edit = pg_gql.schema.edit;
 
 const Generation = pg_gql.engine.revision.Generation;
 const Digest = pg_gql.engine.bundle.Digest;
@@ -233,29 +235,54 @@ fn conclude(server: *Server, io: std.Io, entry: []const u8, status: u16) void {
     };
 }
 
+/// The metadata of an activated revision, if there is one so named.
+fn kept(server: *Server, io: std.Io, arena: std.mem.Allocator, id: []const u8) !?[]const u8 {
+    // Exactly a digest, so it cannot name another file.
+    if (id.len != @sizeOf(Digest) or server.metadata_path.len == 0) return null;
+    for (id) |byte| if (!std.ascii.isDigit(byte) and !(byte >= 'a' and byte <= 'f')) return null;
+    return std.Io.Dir.cwd().readFileAlloc(io, try server.revisionPath(arena, id), arena, .limited(max_body)) catch null;
+}
+
+/// What activating `metadata` in place of `expected` would come to.
+fn check(server: *Server, io: std.Io, arena: std.mem.Allocator, request: *std.http.Server.Request, expected: []const u8, metadata: []const u8) !void {
+    const active = server.revisions.pin(io);
+    defer server.revisions.unpin(io, active);
+    if (!std.mem.eql(u8, &active.manifest.bundle, expected))
+        return reply(request, .conflict, .{ .@"error" = "RevisionConflict", .revision = active.manifest.bundle });
+    const candidate = server.compile(io, metadata) catch |err|
+        return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err) });
+    defer candidate.destroy();
+    const openapi_of = pg_gql.engine.openapi;
+    return routes.respondJson(request, try std.json.Stringify.valueAlloc(arena, .{
+        .revision = candidate.manifest.bundle,
+        .previous = active.manifest.bundle,
+        .roles = try pg_gql.engine.bundle.changedRoles(arena, &active.manifest, &candidate.manifest),
+        .breaking = try openapi_of.breaking(
+            arena,
+            try openapi_of.document(arena, &active.project, null),
+            try openapi_of.document(arena, &candidate.project, null),
+            try openapi_of.date(arena, std.Io.Clock.real.now(io).toSeconds()),
+        ),
+    }, .{}), .ok);
+}
+
 fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
     const method = request.head.method;
     if (std.mem.startsWith(u8, request.head.target, "/events")) return @import("event_route.zig").handle(server, io, request);
     if (std.mem.eql(u8, request.head.target, "/operations")) return operations(server, io, request);
     if (std.mem.eql(u8, request.head.target, "/inconsistencies")) return inconsistencies(server, io, request);
     if (std.mem.startsWith(u8, request.head.target, "/openapi")) return openapi(server, io, request);
-    if (request.head.target.len > "/revision".len) {
+    const checks = std.mem.eql(u8, request.head.target, "/revision/check");
+    if (request.head.target.len > "/revision".len and !checks) {
         if (method != .GET) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET");
-        const id = request.head.target["/revision/".len..];
-        // Exactly a digest, so it cannot name another file.
-        const digest = id.len == @sizeOf(Digest) and for (id) |byte| {
-            if (!std.ascii.isDigit(byte) and !(byte >= 'a' and byte <= 'f')) break false;
-        } else true;
-        if (!digest or server.metadata_path.len == 0) return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
         var arena = std.heap.ArenaAllocator.init(server.allocator);
         defer arena.deinit();
-        const path = try server.revisionPath(arena.allocator(), id);
-        const metadata = std.Io.Dir.cwd().readFileAlloc(io, path, arena.allocator(), .limited(max_body)) catch
+        const metadata = try kept(server, io, arena.allocator(), request.head.target["/revision/".len..]) orelse
             return routes.respondJson(request, "{\"error\":\"not found\"}", .not_found);
         return routes.respondJson(request, metadata, .ok);
     }
 
-    if (method == .GET) {
+    if (method == .GET and !checks) {
         const active = server.revisions.pin(io);
         defer server.revisions.unpin(io, active);
         const status = server.revisions.status(io);
@@ -265,7 +292,7 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
         std.crypto.hash.sha2.Sha256.hash(try pg_gql.engine.openapi.text(arena.allocator(), &active.project, null), &sha, .{});
         return reply(request, .ok, .{ .release = pg_gql.version, .revision = status.revision, .contract = active.manifest.contract, .openapi = std.fmt.bytesToHex(sha, .lower), .draining = status.draining, .drift = drift(server, io, active) });
     }
-    if (method != .POST) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", "GET, POST");
+    if (method != .POST) return routes.methodNotAllowed(request, "{\"error\":\"method not allowed\"}", if (checks) "POST" else "GET, POST");
 
     const length = request.head.content_length orelse
         return routes.respondJson(request, "{\"error\":\"Content-Length required\"}", .length_required);
@@ -277,25 +304,42 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
         return reply(request, .expectation_failed, .{ .@"error" = "ExpectationFailed" });
     const body = reader.readAlloc(arena.allocator(), @intCast(length)) catch
         return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
-    const Body = struct { expected: []const u8, metadata: ?std.json.Value = null, allow_breaking: bool = false };
+    const Body = struct { expected: []const u8, metadata: ?std.json.Value = null, changes: ?[]const edit.Change = null, allow_breaking: bool = false };
     const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch |err| {
         // A declaration that says one thing twice is refused as it is elsewhere.
         if (err == error.DuplicateField) return reply(request, .bad_request, .{ .@"error" = @errorName(err) });
-        return routes.respondJson(request, "{\"error\":\"expected {\\\"expected\\\":revision,\\\"metadata\\\":{}}\"}", .bad_request);
+        return routes.respondJson(request, "{\"error\":\"expected {\\\"expected\\\":revision} with \\\"metadata\\\":{} or \\\"changes\\\":[]\"}", .bad_request);
     };
+    if (parsed.metadata != null and parsed.changes != null)
+        return routes.respondJson(request, "{\"error\":\"metadata or changes, not both\"}", .bad_request);
     // Naming none reloads what is active against the database as it is now.
     const metadata = if (parsed.metadata) |given|
         try std.json.Stringify.valueAlloc(arena.allocator(), given, .{ .whitespace = .indent_1 })
-    else reload: {
+    else if (parsed.changes) |changes| changed: {
+        // Made to the revision named, so that repeating them finds them made.
+        const text = try kept(server, io, arena.allocator(), parsed.expected) orelse
+            return reply(request, .conflict, .{ .@"error" = "RevisionConflict", .revision = server.revisions.status(io).revision });
+        const document = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{ .parse_numbers = false });
+        var failed: usize = 0;
+        const edited = edit.apply(arena.allocator(), document, changes, &failed) catch |err| {
+            if (err == error.OutOfMemory) return err;
+            return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err), .change = failed });
+        };
+        break :changed try std.json.Stringify.valueAlloc(arena.allocator(), edited, .{ .whitespace = .indent_1 });
+    } else reload: {
         const active = server.revisions.pin(io);
         defer server.revisions.unpin(io, active);
         break :reload try arena.allocator().dupe(u8, active.metadata orelse
             return reply(request, .conflict, .{ .@"error" = "NotFileBacked" }));
     };
 
+    if (checks) return check(server, io, arena.allocator(), request, parsed.expected, metadata);
     var broken: []const []const u8 = &.{};
     const revision = server.activateReviewed(io, parsed.expected, metadata, parsed.allow_breaking, arena.allocator(), &broken) catch |err| switch (err) {
-        error.BreakingChange => return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err), .breaking = broken }),
+        error.BreakingChange => return routes.respondJson(request, try std.json.Stringify.valueAlloc(arena.allocator(), .{
+            .@"error" = @errorName(err),
+            .breaking = broken,
+        }, .{}), .unprocessable_entity),
         error.RevisionConflict, error.RevisionDraining, error.NotFileBacked => return reply(request, .conflict, .{
             .@"error" = @errorName(err),
             .revision = server.revisions.status(io).revision,
