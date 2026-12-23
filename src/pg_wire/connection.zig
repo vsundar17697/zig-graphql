@@ -101,6 +101,7 @@ pub const Connection = struct {
     /// When a large row last came, on `monotonicMs`. libpq keeps a buffer that
     /// holds the largest for as long as the connection lives.
     large_row_ms: ?i64 = null,
+    kept: KeptStatements = .{},
 
     pub const Options = struct {
         host: []const u8,
@@ -340,6 +341,68 @@ pub const Connection = struct {
         }
     }
 
+    /// `query` for a read that is likely to come again: from the second time on
+    /// PostgreSQL keeps it parsed and planned. The server's log then names the
+    /// statement but not the request, as its text is that of every caller.
+    ///
+    /// Only for a statement that may safely run twice. One that fails is asked
+    /// again as `query` would, in case what was kept no longer fits the schema.
+    pub fn queryKept(self: *Connection, sql: []const u8, params: []const QueryParam) Error!QueryResult {
+        const kept = &self.kept;
+        // Inside a transaction a failure could not be asked again.
+        if (!kept.usable or !self.isIdle()) return self.query(sql, params);
+        const now_ms = monotonicMs();
+        const name = KeptStatements.nameOf(sql);
+        const index = kept.find(name) orelse blk: {
+            if (!kept.again(name)) return self.query(sql, params);
+            const slot = kept.room(now_ms) orelse return self.query(sql, params);
+            break :blk if (try self.keep(slot, name, sql, now_ms)) slot else return self.query(sql, params);
+        };
+        if (now_ms - kept.list[index].?.since_ms >= KeptStatements.keep_ms and !try self.keep(index, name, sql, now_ms))
+            return self.query(sql, params);
+
+        const statement: Prepared = .{ .conn = self, .verb = trace.verbOf(sql), .name = name };
+        return statement.query(params) catch |err| {
+            if (err != error.ServerError or !self.isIdle()) return err;
+            const state = trace.sqlstate() orelse return err;
+            // Cancelled, out of resources, or rolled back: not the statement.
+            for ([_][]const u8{ "40", "53", "57" }) |class| if (std.mem.startsWith(u8, &state, class)) return err;
+            // A pooler gave this session another server connection.
+            if (std.mem.eql(u8, &state, "26000")) kept.usable = false;
+            const answer = try self.query(sql, params);
+            kept.list[index].?.since_ms = now_ms - KeptStatements.keep_ms;
+            return answer;
+        };
+    }
+
+    /// Prepares `sql` into a slot, in place of what it held. False if the server
+    /// would not.
+    fn keep(self: *Connection, slot: usize, name: KeptStatements.Name, sql: []const u8, now_ms: i64) Error!bool {
+        const kept = &self.kept;
+        if (kept.list[slot]) |old| {
+            var buffer: [64]u8 = undefined;
+            const statement = std.fmt.bufPrint(&buffer, "DEALLOCATE \"{s}\"", .{old.name}) catch unreachable;
+            kept.list[slot] = null;
+            var done = self.query(statement, &.{}) catch |err| {
+                if (err != error.ServerError) return err;
+                kept.usable = false;
+                return false;
+            };
+            done.deinit();
+        }
+        const text = try self.allocator.dupeSentinel(u8, sql, 0);
+        defer self.allocator.free(text);
+        try self.checkDeadline();
+        const res = try self.receive(c.PQsendPrepare(self.pg, &name, text.ptr, 0, null)) orelse return self.transportFailure();
+        defer c.PQclear(res);
+        if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) {
+            const err = self.resultFailure(res);
+            return if (err == error.ServerError) false else err;
+        }
+        kept.list[slot] = .{ .name = name, .since_ms = now_ms };
+        return true;
+    }
+
     /// Parses `sql` as this connection's *unnamed* server-side prepared
     /// statement and returns a handle for executing it repeatedly with
     /// different parameter bindings -- exactly NDC variable batching's shape
@@ -364,6 +427,7 @@ pub const Connection = struct {
     pub const Prepared = struct {
         conn: *Connection,
         verb: trace.Verb,
+        name: KeptStatements.Name = @splat(0),
 
         /// Executes the prepared statement with these parameter bindings.
         /// Same result contract as `Connection.query`.
@@ -378,7 +442,7 @@ pub const Connection = struct {
             defer trace.add(.sql, self.verb, began);
             return self.conn.collectResult(try self.conn.receive(c.PQsendQueryPrepared(
                 self.conn.pg,
-                "", // the unnamed statement `prepare` parsed
+                &self.name,
                 @intCast(params.len),
                 if (params.len == 0) null else values.ptr,
                 null,
@@ -548,6 +612,58 @@ pub const Connection = struct {
 pub fn libpqVersion() u32 {
     return @intCast(c.PQlibVersion());
 }
+
+/// The reads a connection has PostgreSQL keep.
+const KeptStatements = struct {
+    /// Prepared again after this long. PostgreSQL plans anew when a table
+    /// changes, but holds on to the types its parameters had.
+    const keep_ms = 60 * std.time.ms_per_s;
+    /// A digest of the text. Sessions that a pooler puts on one server
+    /// connection see each other's statements: one name is then one statement.
+    const Name = [32:0]u8;
+    const Kept = struct { name: Name, since_ms: i64 };
+
+    /// Each costs the server a plan's memory. Beyond them reads run as `query`.
+    list: [64]?Kept = @splat(null),
+    /// What came lately, so that a read which comes once is not kept.
+    seen: [256]Name = @splat(@splat(0)),
+    next_seen: u8 = 0,
+    usable: bool = true,
+
+    fn nameOf(sql: []const u8) Name {
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(sql, &digest, .{});
+        var name: Name = @splat(0);
+        @memcpy(name[0..32], &std.fmt.bytesToHex(digest[0..16].*, .lower));
+        return name;
+    }
+
+    fn find(self: *const KeptStatements, name: Name) ?usize {
+        for (self.list, 0..) |entry, index| {
+            const kept = entry orelse continue;
+            if (std.mem.eql(u8, &kept.name, &name)) return index;
+        }
+        return null;
+    }
+
+    /// Whether a statement came lately, and that it has now.
+    fn again(self: *KeptStatements, name: Name) bool {
+        for (&self.seen) |*other| if (std.mem.eql(u8, other, &name)) return true;
+        self.seen[self.next_seen] = name;
+        self.next_seen +%= 1;
+        return false;
+    }
+
+    /// An empty slot, or one whose statement is due to be prepared again.
+    fn room(self: *const KeptStatements, now_ms: i64) ?usize {
+        var due: ?usize = null;
+        for (self.list, 0..) |entry, index| {
+            const kept = entry orelse return index;
+            if (now_ms - kept.since_ms >= keep_ms) due = index;
+        }
+        return due;
+    }
+};
 
 /// The statement as PostgreSQL logs it, naming the request that sent it. The
 /// id is 32 hex digits, so it cannot end the comment. It goes last, leaving

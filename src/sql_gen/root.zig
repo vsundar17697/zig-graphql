@@ -20,6 +20,7 @@ pub const MutationError = mutation_to_sql.Error;
 /// `allocator` is expected to be an arena (see docs/architecture.md) — both
 /// the intermediate SQL AST and the returned sql/params slices come from it.
 pub const bounded = render.bounded;
+pub const boundedByParam = render.boundedByParam;
 
 pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!RenderedSql {
     if (query.masks.len == 0) return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, schema_model), &.{});

@@ -34,5 +34,7 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   815 KB answers more (79 MB against 41).
 - A server that cannot start, as when its port is taken, stops the threads it had
   started before it frees what they use.
+- PostgreSQL keeps repeated reads prepared, and spends about half the CPU on small
+  ones. Its log no longer names the request for those.
 - Memory taken by large answers is given back within seconds. A server that idled
   at 18 MB stayed at 212 after them.

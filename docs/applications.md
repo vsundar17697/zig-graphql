@@ -1349,6 +1349,14 @@ Compose from the schema of a role that may read what the graph is to offer.
 Every request has a trace id: the caller's `traceparent`, or a new one. The
 response returns it as `x-request-id`, and each statement ends with
 `/*trace_id='…'*/`, so PostgreSQL's logs and activity views name the request.
+Not a read that repeats: PostgreSQL keeps those prepared, under one text for all
+who ask. The `sql` span below still has its time.
+
+**Prepared reads.** A connection prepares a read the second time it sees it, up to
+64 of them, and again every minute, so that a changed column is not read by its old
+type. PostgreSQL picks between a plan for the values given and one for any value; if
+it picks badly for tenants of very different sizes, set `plan_cache_mode` to
+`force_custom_plan` on the server's role.
 
 **Traces.** `PG_GQL_OTLP_ENDPOINT` is a collector's full traces URL (HTTPS, or
 loopback HTTP), sent OTLP/HTTP JSON. A request is a server span, child of the
