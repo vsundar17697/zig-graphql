@@ -80,6 +80,9 @@ class Client:
         self.head = head.decode()
         self.status = int(self.head.split()[1])
 
+    def fileno(self):
+        return self.socket.fileno()
+
     def frame(self, opcode, data, last=True):
         mask = os.urandom(4)
         size = len(data)
