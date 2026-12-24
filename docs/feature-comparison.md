@@ -107,7 +107,7 @@ the smallest.
    Constellation reads their metadata too, and it leaves actions, events, REST,
    allow lists, inherited roles and native queries to Hasura. We serve all of
    those. It is ahead of us in use: it runs in production, and we do not.
-2. **MCP is the clearest gap.** Data API builder, Directus and GraphJin have it,
+2. **MCP is the most common thing we lack.** Data API builder, Directus and GraphJin have it,
    and so do the Apollo and Cosmo gateways. Ours has none.
 3. **Vector search is open to all.** v2 and DDN need SQL for it; PostGraphile a
    third party's plugin.
@@ -116,16 +116,22 @@ the smallest.
 5. **We lack scheduled jobs**, by decision. An application moving from v2 may
    have them: the first one tried here has 16.
 
-## Proposed order
+## What we take on
 
-| # | Work | Why | Size | Done when |
-|---|---|---|---|---|
-| 1 | **MCP server** | Gap 2. Roles, allow lists, limits, stored operations and an audit log exist already, so an agent is one more caller | Medium | A role's stored operations are tools; an agent reads and writes within the role's rules and cannot see past them; writes are off until allowed |
-| 2 | **Vector and text search** | Gap 3. Nearest rows, with the role's filter applied | Medium | `order_by` a distance and filter by text search under row rules, using the index |
-| 3 | **Tenants that share tables** | Already on the list; the most common shape of a SaaS database | Large | No query rule reaches another tenant's rows |
-| 4 | **Scheduled jobs** | Gap 5. Out of scope today; needs the owner to reopen it | Medium | v2's cron triggers import and run once each, across replicas |
-| 5 | **Shared cache** | Ours is per replica; Data API builder has Redis | Small | Replicas share an answer, and a lost cache only costs speed |
-| 6 | **A second database** | Gap 4. The largest work, for buyers we do not have yet | Very large | [G7](production/phases.md) |
+Decided with the owner on 24 December 2026. The aim is an engine that teams on
+PostgreSQL can run in production today, not one that has every feature here.
 
-Not proposed: storage, user accounts and functions, which are a platform's
-work, and being a gateway, where Cosmo and Hive are open and ahead.
+| # | Work | Why | Done when |
+|---|---|---|---|
+| 1 | **Tenants that share tables** | The most common shape of a SaaS database | [Done](applications.md#tenants-that-share-tables): no query rule reaches another tenant's rows |
+| 2 | **Extensions** | A way to add operators, types and functions that the engine does not know, starting from PostgreSQL's own extensions | Vector and text search are the first two built on it: nearest rows and matches under a role's row rules, using the index |
+| 3 | **Shared cache** | Ours is per replica | Optional: with a Redis attached, replicas share answers; without it, or when it is lost, only speed changes |
+
+Not taken on now:
+
+- **An MCP server.** An agent can call the GraphQL and REST APIs, with a role,
+  limits and an audit log, as any caller does.
+- **Scheduled jobs.** `pg_cron` runs SQL on a schedule, and the platform's
+  scheduler can call an endpoint.
+- **A second database.** PostgreSQL only.
+- **Storage, user accounts, functions and being a gateway,** as before.

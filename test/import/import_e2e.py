@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -372,7 +373,9 @@ def main():
         done = subprocess.run([*command, "schema"], capture_output=True, text=True, timeout=60)
         assert done.returncode == 2 and "IsolationNeedsMatchingNames" in done.stdout and not standalone.exists(), done.stdout
         done = subprocess.run([*command, "shared"], capture_output=True, text=True, timeout=60)
-        assert done.returncode == 2 and "SharedRowsNotSupported" in done.stdout and not standalone.exists(), done.stdout
+        assert done.returncode == 0, done.stdout
+        assert json.loads((standalone / "project/tenancy.json").read_text())["shared"]["column"] == "tenant_id"
+        shutil.rmtree(standalone)
         done = subprocess.run([*command, "database"], capture_output=True, text=True, timeout=60)
         assert done.returncode == 0, done.stdout[-3000:]
         report = json.loads(done.stdout)

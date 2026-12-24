@@ -913,7 +913,10 @@ pub const Server = struct {
     /// The stored metadata stays logical; this tenant's tables are bound here.
     pub fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8) !?pg_gql.schema.metadata.Metadata {
         const config = if (metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
-        if (!self.has_tenancy or self.tenancy.schema.len == 0) return config;
+        if (!self.has_tenancy) return config;
+        if (self.tenancy.rows) |rows|
+            return try pg_gql.engine.tenancy.share(arena, config orelse return error.SharedRowsRequireMetadata, rows);
+        if (self.tenancy.schema.len == 0) return config;
         return try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
     }
 
@@ -932,6 +935,7 @@ pub const Server = struct {
         const config = try self.configured(arena, generation.metadata);
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null or self.exports_catalog, config);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
+        if (self.has_tenancy) if (self.tenancy.rows) |shared| try pg_gql.engine.shared_rows.apply(arena, &generation.project, shared);
         try generation.project.publishCommands(arena, self.config.modules);
         // A route to a database this server was not given would read another.
         for (generation.project.routing) |route| {
@@ -1000,6 +1004,8 @@ pub const Server = struct {
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
             if (role.claim_names.count() != 0 or role.takes_session) return error.AnonymousRoleRequiresSessionClaims;
+            // Whoever does not say who they are does not say whose rows to show.
+            if (self.has_tenancy and self.tenancy.rows != null) return error.AnonymousRoleNeedsTenant;
             generation.anonymous = role;
         }
         return generation;
@@ -1822,6 +1828,20 @@ fn refuseHead(out: *std.Io.Writer, status: []const u8) void {
     out.print("HTTP/1.1 {s}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {d}\r\n\r\n", .{ status, body.len }) catch return;
     out.writeAll(body) catch return;
     out.flush() catch {};
+}
+
+/// `ctx` for one caller of a server whose tenants share tables: what it counts,
+/// sends and records is that tenant's. `held` outlives the result.
+pub fn forTenant(ctx: *const routes.ServerContext, held: *pg_gql.engine.Tenancy, pinned: ?pg_gql.engine.tenancy.Pinned) routes.ServerContext {
+    var own = ctx.*;
+    const serving = ctx.tenancy orelse return own;
+    const tenant = pinned orelse return own;
+    if (serving.rows == null) return own;
+    held.* = serving.*;
+    held.tenant = tenant.id;
+    own.tenancy = held;
+    own.environment.tenant = tenant.id;
+    return own;
 }
 
 /// `ctx` as the pinned revision serves it.

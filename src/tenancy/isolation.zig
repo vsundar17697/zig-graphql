@@ -37,7 +37,7 @@ pub fn compare(found: Record, wanted: Record) Refusal!void {
 }
 
 /// Whether a server may serve a database holding `record`.
-pub fn admit(record: ?Record, pinned: ?*const tenancy.Tenancy) (Refusal || error{ MissingIsolation, TenancyRequired, SharedRowsNotSupported })!void {
+pub fn admit(record: ?Record, pinned: ?*const tenancy.Tenancy) (Refusal || error{ MissingIsolation, TenancyRequired })!void {
     const serving = pinned orelse {
         // The choice is made even with one tenant. Without membership checks
         // only a database of one tenant is safe.
@@ -46,8 +46,8 @@ pub fn admit(record: ?Record, pinned: ?*const tenancy.Tenancy) (Refusal || error
         return;
     };
     const model = serving.isolation orelse return error.MissingIsolation;
-    // No mandatory tenant predicates yet.
-    if (model == .shared) return error.SharedRowsNotSupported;
+    // Several tenants' rows, and nothing to tell them apart by.
+    if ((model == .shared) != (serving.rows != null)) return error.IsolationMismatch;
     try compare(record orelse return error.ProjectNotSetUp, .{ .project = serving.project, .model = model, .target = serving.target });
     if ((model == .schema) != (serving.schema.len != 0)) return error.IsolationMismatch;
 }
@@ -480,5 +480,9 @@ test "a server serves only what the database is bound to" {
     serving.isolation = null;
     try std.testing.expectError(error.MissingIsolation, admit(north, &serving));
     serving.isolation = .shared;
-    try std.testing.expectError(error.SharedRowsNotSupported, admit(north, &serving));
+    try std.testing.expectError(error.IsolationMismatch, admit(north, &serving));
+    serving.rows = .{ .column = "tenant_id" };
+    serving.schema = "";
+    try std.testing.expectError(error.IsolationMismatch, admit(north, &serving));
+    try admit(.{ .project = "shop", .model = .shared, .target = "db" }, &serving);
 }

@@ -2,8 +2,9 @@
 //! anything is planned or a connection is taken. See
 //! docs/production/tenancy.md.
 //!
-//! One process serves one tenant: separating several in shared tables needs
-//! mandatory tenant predicates, which the engine does not add yet.
+//! With a database or schema per tenant, one process serves one tenant. Where
+//! tenants share tables it serves them all: each request is pinned to its own,
+//! and the engine holds every read and write to that tenant's rows (`Rows`).
 //!
 //! With a schema per tenant the metadata names logical tables, and `place`
 //! binds them to the served tenant's schema. Names a client sees never change.
@@ -14,7 +15,7 @@ pub const isolation = @import("isolation.zig");
 const Model = isolation.Model;
 
 /// The signed claim that selects a tenant, and the claim row policies read.
-pub const claim_name = "x-hasura-tenant-id";
+pub const claim_name = schema.tenant_claim;
 
 /// Who the caller verifiably is.
 pub const Identity = struct { issuer: []const u8, subject: []const u8 };
@@ -46,6 +47,7 @@ pub const Directory = struct {
 pub const Tenancy = struct {
     project: []const u8,
     /// The tenant this target holds, and where and when it was placed there.
+    /// Empty where tenants share its tables, until a request is pinned.
     tenant: []const u8,
     target: []const u8,
     epoch: u64,
@@ -61,6 +63,23 @@ pub const Tenancy = struct {
     /// Members the application's table registers. The server looks them up; a
     /// host that pins sessions itself supplies a `Directory` instead.
     registered: ?Registration = null,
+    /// Set where tenants share tables.
+    rows: ?Rows = null,
+};
+
+/// Whose each row of a shared table is.
+pub const Rows = struct {
+    /// The column, by its name in the database, that names a row's tenant.
+    column: []const u8,
+    /// Tables that call it something else, such as the tenants' own `id`.
+    columns: std.json.ArrayHashMap([]const u8) = .{},
+    /// Tables every tenant may read and none may write.
+    global: []const []const u8 = &.{},
+
+    pub fn isGlobal(self: Rows, table: []const u8) bool {
+        for (self.global) |name| if (std.mem.eql(u8, name, table)) return true;
+        return false;
+    }
 };
 
 /// The manifest's `registered` rule, with what decides it besides the table.
@@ -68,6 +87,10 @@ pub const Registration = struct {
     issuer: []const u8,
     table: []const u8,
     column: []const u8,
+    /// Where tenants share tables: the columns naming the member's tenant and,
+    /// if there is one, the role they have in it.
+    tenant: ?[]const u8 = null,
+    role: ?[]const u8 = null,
     roles: []const []const u8,
     /// Identities the manifest names, which the rule leaves to the list.
     listed: []const Manifest.Member,
@@ -77,7 +100,7 @@ pub const Registration = struct {
     /// Whether a row would make this caller a member of `tenant` in this role.
     pub fn admits(self: Registration, query: Query, tenant: []const u8) bool {
         if (!std.mem.eql(u8, query.identity.issuer, self.issuer)) return false;
-        if (query.tenant) |claimed| if (!std.mem.eql(u8, claimed, tenant)) return false;
+        if (self.tenant == null) if (query.tenant) |claimed| if (!std.mem.eql(u8, claimed, tenant)) return false;
         for (self.listed) |member| {
             if (std.mem.eql(u8, member.issuer, self.issuer) and std.mem.eql(u8, member.subject, query.identity.subject)) return false;
         }
@@ -142,6 +165,76 @@ pub fn place(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, tenan
     return out;
 }
 
+pub const ShareError = error{
+    /// Its SQL reads whichever rows it likes, and nothing can hold it to a tenant.
+    TenantNativeQuery,
+    /// A preset would write a row as another tenant's.
+    TenantPreset,
+    /// No tenant may change what every tenant reads.
+    GlobalTableWritten,
+} || std.mem.Allocator.Error;
+
+/// The metadata without the tenant column among what a role may write: the
+/// engine sets it. `sharing` then holds the compiled project to it.
+pub fn share(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, rows: Rows) ShareError!schema.metadata.Metadata {
+    if (metadata.native_queries.len != 0) return error.TenantNativeQuery;
+    const roles = try arena.dupe(schema.metadata.Role, metadata.roles);
+    for (roles) |*role| {
+        const grants = try arena.dupe(schema.metadata.SelectGrant, role.select);
+        for (grants) |*grant| {
+            // One that names no table is refused when the project is compiled.
+            const table = try tableOf(arena, metadata, grant.collection) orelse continue;
+            if (rows.isGlobal(table)) {
+                if (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete) return error.GlobalTableWritten;
+                continue;
+            }
+            const stored = rows.columns.map.get(table) orelse rows.column;
+            const column = if (metadata.column_names.map.get(table) orelse metadata.column_names.map.get(try std.fmt.allocPrint(arena, "public.{s}", .{table}))) |renamed| renamed.map.get(stored) orelse stored else stored;
+            grant.insert_columns = try without(arena, grant.insert_columns, column);
+            grant.update_columns = try without(arena, grant.update_columns, column);
+            // With nothing left to set there is nothing to update.
+            if (grant.update_columns) |left| if (left.len == 0) {
+                grant.update_columns = null;
+                grant.update_filter = null;
+                grant.update_check = .{};
+                grant.update_predicate = null;
+                grant.update_validation = null;
+            };
+            for ([_]*std.json.ArrayHashMap([]const u8){ &grant.insert_session_presets, &grant.update_session_presets }) |presets| {
+                const claim = presets.map.get(column) orelse continue;
+                if (!std.ascii.eqlIgnoreCase(claim, claim_name)) return error.TenantPreset;
+                presets.map = try presets.map.clone(arena);
+                _ = presets.map.orderedRemove(column);
+            }
+            if (grant.insert_presets.map.contains(column) or grant.update_presets.map.contains(column)) return error.TenantPreset;
+        }
+        role.select = grants;
+    }
+    var out = metadata;
+    out.roles = roles;
+    return out;
+}
+
+/// The tracked table a grant means, without `public.`.
+fn tableOf(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, collection: []const u8) std.mem.Allocator.Error!?[]const u8 {
+    for (metadata.tables) |table| {
+        const dot = std.mem.indexOfScalar(u8, table, '.');
+        const namespace = if (dot) |at| table[0..at] else "public";
+        const plain = if (dot) |at| table[at + 1 ..] else table;
+        const name = metadata.collection_names.map.get(table) orelse try schema.collectionName(arena, namespace, plain);
+        if (!std.mem.eql(u8, name, collection)) continue;
+        return if (std.mem.eql(u8, namespace, "public")) plain else table;
+    }
+    return null;
+}
+
+fn without(arena: std.mem.Allocator, names: ?[]const []const u8, column: []const u8) std.mem.Allocator.Error!?[]const []const u8 {
+    const given = names orelse return null;
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (given) |name| if (!std.mem.eql(u8, name, column)) try out.append(arena, name);
+    return out.items;
+}
+
 /// What a session is pinned to for one request or batch.
 pub const Pinned = struct { id: []const u8, epoch: u64, valid_ms: u32 };
 
@@ -175,7 +268,8 @@ pub fn pin(arena: std.mem.Allocator, tenancy: *const Tenancy, identity: Identity
     });
     // Checked here too, so an application's own resolver cannot widen access.
     if (claimed) |value| if (!std.mem.eql(u8, value, placement.tenant)) return error.Denied;
-    if (!std.mem.eql(u8, placement.tenant, tenancy.tenant) or !std.mem.eql(u8, placement.target, tenancy.target))
+    if (placement.tenant.len == 0) return error.Denied;
+    if ((tenancy.rows == null and !std.mem.eql(u8, placement.tenant, tenancy.tenant)) or !std.mem.eql(u8, placement.target, tenancy.target))
         return error.WrongPlacement;
     if (placement.epoch != tenancy.epoch or placement.valid_ms == 0) return error.StalePlacement;
 
@@ -201,18 +295,24 @@ pub fn publicAccess(arena: std.mem.Allocator, tenancy: *const Tenancy) std.mem.A
 /// The project's declaration and pinned local directory:
 /// `{"project", "isolation", "serves", "tenants": [{"id","target","epoch"}],
 ///   "members": [{"issuer","subject","tenant","roles"}],
-///   "registered": {"issuer","table","column","roles"}}`.
+///   "registered": {"issuer","table","column","roles"}}`. Where tenants share
+/// tables they are not listed: `"shared": {"target","epoch","column"}` says
+/// which database holds them all, and `registered` or `signed` who is in one.
 pub const Manifest = struct {
     project: []const u8,
     /// Chosen once; `isolation.zig` writes it into each database.
     isolation: ?Model = null,
     /// The tenant held by the database this process connects to.
     serves: []const u8 = "",
-    tenants: []const Tenant,
+    tenants: []const Tenant = &.{},
+    shared: ?Shared = null,
     members: []const Member = &.{},
     /// Also a member: whoever this issuer signs whose subject is in `column` of
     /// `table`. For applications with open sign-up.
     registered: ?Registered = null,
+    /// Also a member, where tenants share tables: whoever this issuer signs a
+    /// tenant claim for, in these roles, for as long as the token lives.
+    signed: ?Signed = null,
     /// The `contract` digest every tenant must serve.
     contract: ?[]const u8 = null,
     /// The newest migration of the release being served.
@@ -226,6 +326,16 @@ pub const Manifest = struct {
         /// For a schema per tenant.
         schema: []const u8 = "",
     };
+
+    pub const Shared = struct {
+        target: []const u8,
+        epoch: u64,
+        column: []const u8,
+        columns: std.json.ArrayHashMap([]const u8) = .{},
+        global: []const []const u8 = &.{},
+    };
+
+    pub const Signed = struct { issuer: []const u8, roles: []const []const u8 };
 
     pub const Member = struct {
         issuer: []const u8,
@@ -241,6 +351,8 @@ pub const Manifest = struct {
         table: []const u8,
         column: []const u8,
         roles: []const []const u8,
+        tenant: ?[]const u8 = null,
+        role: ?[]const u8 = null,
     };
 
     pub const Error = std.mem.Allocator.Error || error{ InvalidTenancyManifest, MissingIsolation };
@@ -249,8 +361,12 @@ pub const Manifest = struct {
     pub fn parse(arena: std.mem.Allocator, json: []const u8) Error!Tenancy {
         const manifest = try arena.create(Manifest);
         manifest.* = try decode(arena, json);
-        const served = manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest;
+        const served: Tenant = if (manifest.shared) |shared|
+            .{ .id = "", .target = shared.target, .epoch = shared.epoch }
+        else
+            (manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest).*;
         return .{
+            .rows = if (manifest.shared) |shared| .{ .column = shared.column, .columns = shared.columns, .global = shared.global } else null,
             .project = manifest.project,
             .isolation = manifest.isolation,
             .tenant = served.id,
@@ -264,6 +380,8 @@ pub const Manifest = struct {
                 .issuer = rule.issuer,
                 .table = rule.table,
                 .column = rule.column,
+                .tenant = rule.tenant,
+                .role = rule.role,
                 .roles = rule.roles,
                 .listed = manifest.members,
                 .ready = served.state == .ready,
@@ -279,14 +397,24 @@ pub const Manifest = struct {
         };
         // Required even with one tenant.
         const model = manifest.isolation orelse return error.MissingIsolation;
-        if (manifest.project.len == 0 or manifest.tenants.len == 0) return error.InvalidTenancyManifest;
+        if (manifest.project.len == 0 or (model == .shared) != (manifest.shared != null) or
+            (model == .shared) != (manifest.tenants.len == 0)) return error.InvalidTenancyManifest;
+        if (manifest.shared) |shared| {
+            if (shared.target.len == 0 or shared.column.len == 0 or manifest.serves.len != 0) return error.InvalidTenancyManifest;
+            for (shared.columns.map.values()) |column| if (column.len == 0) return error.InvalidTenancyManifest;
+            for (shared.global) |table| if (shared.columns.map.contains(table)) return error.InvalidTenancyManifest;
+        }
+        if (manifest.signed) |rule| {
+            if (model != .shared or rule.issuer.len == 0 or rule.roles.len == 0) return error.InvalidTenancyManifest;
+        }
         if (manifest.registered) |rule| {
-            // One table says who is in; it cannot say which tenant.
-            if (model != .database or rule.issuer.len == 0 or rule.roles.len == 0) return error.InvalidTenancyManifest;
+            // It says which tenant only where there are several to choose from.
+            if (model == .schema or (model == .shared) != (rule.tenant != null) or (rule.role != null and rule.tenant == null)) return error.InvalidTenancyManifest;
+            if (rule.issuer.len == 0 or rule.roles.len == 0) return error.InvalidTenancyManifest;
             const dots = std.mem.count(u8, rule.table, ".");
             if (rule.table.len == 0 or rule.column.len == 0 or dots > 1) return error.InvalidTenancyManifest;
-            for ([_][]const u8{ rule.table, rule.column }) |name| {
-                if (std.mem.indexOfAny(u8, name, "\"\x00") != null) return error.InvalidTenancyManifest;
+            for ([_][]const u8{ rule.table, rule.column, rule.tenant orelse "-", rule.role orelse "-" }) |name| {
+                if (name.len == 0 or std.mem.indexOfAny(u8, name, "\"\x00") != null) return error.InvalidTenancyManifest;
             }
         }
         for (manifest.tenants, 0..) |tenant, index| {
@@ -296,9 +424,8 @@ pub const Manifest = struct {
             } else if (tenant.schema.len != 0) return error.InvalidTenancyManifest;
             for (manifest.tenants[0..index]) |previous| {
                 if (std.mem.eql(u8, previous.id, tenant.id)) return error.InvalidTenancyManifest;
-                // Two tenants in one place would read each other's rows,
-                // unless the project keeps them apart by row.
-                if (model != .shared and std.mem.eql(u8, previous.target, tenant.target) and
+                // Two tenants in one place would read each other's rows.
+                if (std.mem.eql(u8, previous.target, tenant.target) and
                     std.mem.eql(u8, previous.schema, tenant.schema)) return error.InvalidTenancyManifest;
             }
         }
@@ -308,6 +435,7 @@ pub const Manifest = struct {
     /// The places migrations go: each database, or each tenant's schema.
     pub fn targets(self: *const Manifest, arena: std.mem.Allocator) std.mem.Allocator.Error![]const Target {
         var out: std.ArrayListUnmanaged(Target) = .empty;
+        if (self.shared) |shared| try out.append(arena, .{ .name = shared.target, .schema = "" });
         for (self.tenants) |tenant| {
             const seen = for (out.items) |target| {
                 if (std.mem.eql(u8, target.name, tenant.target) and std.mem.eql(u8, target.schema, tenant.schema)) break true;
@@ -328,21 +456,35 @@ pub const Manifest = struct {
         const self: *const Manifest = @ptrCast(@alignCast(context));
         if (!std.mem.eql(u8, query.project, self.project)) return error.Denied;
         var found: ?*const Member = null;
+        var listed = false;
         for (self.members) |*member| {
             if (!std.mem.eql(u8, member.issuer, query.identity.issuer) or
                 !std.mem.eql(u8, member.subject, query.identity.subject)) continue;
+            listed = true;
             if (query.tenant) |tenant| if (!std.mem.eql(u8, member.tenant, tenant)) continue;
             if (found != null) return error.Ambiguous;
             found = member;
         }
-        const member = found orelse return error.Denied;
+        const member = found orelse {
+            // Whoever is listed is decided by the list alone.
+            const rule = self.signed orelse return error.Denied;
+            const claimed = query.tenant orelse return error.Denied;
+            if (listed or !std.mem.eql(u8, rule.issuer, query.identity.issuer)) return error.Denied;
+            for (rule.roles) |role| if (std.mem.eql(u8, role, query.role)) return self.sharedPlacement(claimed);
+            return error.Denied;
+        };
         if (member.suspended) return error.Denied;
         for (member.roles) |role| {
             if (std.mem.eql(u8, role, query.role)) break;
         } else return error.Denied;
+        if (self.shared != null) return self.sharedPlacement(member.tenant);
         const tenant = self.find(member.tenant) orelse return error.Unavailable;
         if (tenant.state != .ready) return error.Unavailable;
         return .{ .tenant = tenant.id, .target = tenant.target, .epoch = tenant.epoch, .valid_ms = 30_000 };
+    }
+
+    fn sharedPlacement(self: *const Manifest, tenant: []const u8) Placement {
+        return .{ .tenant = tenant, .target = self.shared.?.target, .epoch = self.shared.?.epoch, .valid_ms = 30_000 };
     }
 };
 

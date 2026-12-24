@@ -125,8 +125,13 @@ pub fn create(arena: Allocator, io: Io, destination: []const u8, engine: []const
     // The project's own choice: written once, never upgraded.
     var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const absolute = path_buffer[0..try directory.realPath(io, &path_buffer)];
-    try write(io, directory, declaration, try std.json.Stringify.valueAlloc(arena, .{
-        .project = std.fs.path.basename(absolute),
+    const name = std.fs.path.basename(absolute);
+    try write(io, directory, declaration, if (model == .shared) try std.json.Stringify.valueAlloc(arena, .{
+        .project = name,
+        .isolation = model,
+        .shared = .{ .target = "main", .epoch = 1, .column = "tenant_id" },
+    }, .{ .whitespace = .indent_1 }) else try std.json.Stringify.valueAlloc(arena, .{
+        .project = name,
         .isolation = model,
         .tenants = &.{.{ .id = "main", .target = "main", .epoch = 1, .schema = if (model == .schema) "main" else "" }},
     }, .{ .whitespace = .indent_1 }));

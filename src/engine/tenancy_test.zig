@@ -63,3 +63,84 @@ test "headers are not an identity to pin" {
     const serving: @import("tenancy").Tenancy = .{ .project = "shop", .tenant = "north", .target = "db", .epoch = 1, .directory = undefined };
     try std.testing.expectError(error.InvalidIdentity, commands.pin(std.testing.allocator, &serving, .{ .issuer = "idp", .subject = "ann" }, .{ .role = &role, .claims = .{ .headers = .{} } }));
 }
+
+test "a project with shared tables is held to a tenant or refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = @import("root.zig");
+    const tenancy = @import("tenancy");
+    const catalog: schema.IntrospectionRows = .{
+        .tables = &.{ .{ .schema_name = "public", .table_name = "note" }, .{ .schema_name = "public", .table_name = "country" } },
+        .columns = &.{
+            .{ .schema_name = "public", .table_name = "note", .column_name = "id", .pg_type = "integer", .nullable = false },
+            .{ .schema_name = "public", .table_name = "note", .column_name = "tenant_id", .pg_type = "uuid", .nullable = false },
+            .{ .schema_name = "public", .table_name = "country", .column_name = "code", .pg_type = "text", .nullable = false },
+        },
+    };
+    const text =
+        \\{"version": 1, "tables": ["note", "country"], "column_names": {"note": {"tenant_id": "account"}},
+        \\ "roles": [{"name": "member", "select": [
+        \\  {"collection": "note", "columns": ["id"], "predicate": {}, "insert_columns": ["id", "account"], "update_columns": ["account"],
+        \\   "insert_session_presets": {"account": "X-Hasura-Tenant-Id"}},
+        \\  {"collection": "country", "columns": ["code"], "predicate": {}}]}]}
+    ;
+    const metadata = try schema.metadata.parse(a, text);
+    const rows: tenancy.Rows = .{ .column = "tenant_id", .global = &.{"country"} };
+    const shared = try tenancy.share(a, metadata, rows);
+    const grant = shared.roles[0].select[0];
+    try std.testing.expectEqual(1, grant.insert_columns.?.len);
+    try std.testing.expect(grant.update_columns == null and grant.insert_session_presets.map.count() == 0);
+    // What was given is left as it was.
+    try std.testing.expectEqual(2, metadata.roles[0].select[0].insert_columns.?.len);
+
+    var project = try root.compileProject(a, catalog, null, shared);
+    try root.shared_rows.apply(a, &project, rows);
+    try std.testing.expectEqualStrings("account", project.model.collections.get("note").?.tenant.?);
+    try std.testing.expect(project.model.collections.get("country").?.tenant == null and project.model.requires_tenant);
+
+    // Without the claim there is no condition to do without.
+    const object = project.model.object_types.get("note").?;
+    const none: std.json.ObjectMap = .empty;
+    const executor = @import("executor");
+    if (executor.select_policy.tenantCondition(&project.model, "note", object, .{ .values = &none })) |_| return error.TestUnexpectedResult else |_| {}
+
+    const wide: tenancy.Rows = .{ .column = "tenant_id", .global = &.{ "country", "note" } };
+    try std.testing.expectError(error.GlobalTableWritten, tenancy.share(a, metadata, wide));
+}
+
+test "a manifest of shared tables says where they are and who is in a tenant" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tenancy = @import("tenancy");
+    const held = try tenancy.Manifest.parse(a,
+        \\{"project":"shop","isolation":"shared","shared":{"target":"db","epoch":3,"column":"tenant_id"},
+        \\ "signed":{"issuer":"i","roles":["member"]},
+        \\ "members":[{"issuer":"i","subject":"out","tenant":"north","roles":["member"],"suspended":true}]}
+    );
+    var claims: std.json.ObjectMap = .empty;
+    const ann: tenancy.Identity = .{ .issuer = "i", .subject = "ann" };
+    try std.testing.expectError(error.Denied, tenancy.pin(a, &held, ann, "member", claims));
+    try claims.put(a, "X-Hasura-Tenant-Id", .{ .string = "south" });
+    const bound = try tenancy.pin(a, &held, ann, "member", claims);
+    try std.testing.expectEqualStrings("south", bound.pinned.id);
+    try std.testing.expectEqualStrings("south", bound.claims.get("x-hasura-tenant-id").?.string);
+    try std.testing.expectError(error.Denied, tenancy.pin(a, &held, ann, "admin", claims));
+    try std.testing.expectError(error.Denied, tenancy.pin(a, &held, .{ .issuer = "j", .subject = "ann" }, "member", claims));
+    try claims.put(a, "X-Hasura-Tenant-Id", .{ .string = "north" });
+    if (tenancy.pin(a, &held, .{ .issuer = "i", .subject = "out" }, "member", claims)) |_| return error.TestUnexpectedResult else |_| {}
+
+    for ([_][]const u8{
+        \\{"project":"shop","isolation":"shared"}
+        ,
+        \\{"project":"shop","isolation":"shared","shared":{"target":"db","epoch":1,"column":"t"},"tenants":[{"id":"a","target":"db","epoch":1}]}
+        ,
+        \\{"project":"shop","isolation":"shared","shared":{"target":"db","epoch":1,"column":"t"},"registered":{"issuer":"i","table":"m","column":"u","roles":["r"]}}
+        ,
+        \\{"project":"shop","isolation":"shared","shared":{"target":"db","epoch":1,"column":"t","columns":{"x":"id"},"global":["x"]}}
+        ,
+        \\{"project":"shop","isolation":"database","serves":"a","tenants":[{"id":"a","target":"db","epoch":1}],"signed":{"issuer":"i","roles":["r"]}}
+        ,
+    }) |text| try std.testing.expectError(error.InvalidTenancyManifest, tenancy.Manifest.parse(a, text));
+}

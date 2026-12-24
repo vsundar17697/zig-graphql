@@ -571,7 +571,9 @@ pub const Live = struct {
 
         const generation = self.server.revisions.pin(io);
         defer self.server.revisions.unpin(io, generation);
-        const ctx = @import("server.zig").contextOf(&self.server.context, generation);
+        const served = @import("server.zig").contextOf(&self.server.context, generation);
+        var tenancy: engine.Tenancy = undefined;
+        const ctx = @import("server.zig").forTenant(&served, &tenancy, caller.tenant);
         const access = caller.access(&ctx) catch return error.Forbidden;
         var subscribed: graphql_route.Subscribed = .{};
         const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, null, &subscribed);
@@ -1016,7 +1018,9 @@ pub const Live = struct {
         routes.client_peer = watch.peer;
         const generation = self.server.revisions.pin(io);
         defer self.server.revisions.unpin(io, generation);
-        const ctx = @import("server.zig").contextOf(&self.server.context, generation);
+        const served = @import("server.zig").contextOf(&self.server.context, generation);
+        var tenancy: engine.Tenancy = undefined;
+        const ctx = @import("server.zig").forTenant(&served, &tenancy, watch.caller.tenant);
         const parameters = (try pg_gql.ndc_ir.numbers.parse(a, watch.asked.parameters)).object;
         const access = watch.caller.access(&ctx) catch {
             try self.end(io, watch, "[{\"message\":\"requested role is unavailable\"}]");

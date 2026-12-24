@@ -65,14 +65,14 @@ Ordered again after the pilot, by what it lacked.
 
 | Work | Why | Done when |
 |---|---|---|
-| **Tenants that share tables** | They can be set up and migrated but not served. Goes ahead of 5 if the pilot needs it | A tenant's rows are out of reach of another's under every query rule |
+| **Extensions** | Needs differ: operators, types and functions the engine does not know. PostgreSQL's own extensions come first | Vector and text search are built on it, under row rules and using the index |
+| **Shared cache** | Answers are cached per replica | Optional: with a Redis attached, replicas share answers; without it only speed changes |
 | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so memory cannot be bounded from outside | Every suite passes on it, TLS and SCRAM among them; an answer is held once |
-| **Other databases** (G7) | Only PostgreSQL is certified | [Phases](phases.md) |
 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped |
 | **A memory pool** | Set aside by the owner: with page limits the worst case is 238 MB, most of it libpq's | Taken up if memory must be guaranteed at start. Design below |
 | **Smaller parts** | `engine` and the server's routes are still whole | Only where [a split earns its place](../modules.md#when-to-split) |
 
-Analytics and scheduling stay out of scope ([standard](../standard.md)).
+Analytics, scheduled jobs, an MCP server and other databases stay out of scope ([standard](../standard.md)).
 
 ## Done
 
@@ -86,6 +86,7 @@ Analytics and scheduling stay out of scope ([standard](../standard.md)).
 | 3b | **Managing metadata, object by object** | A tool that tracks one table must send the whole of it today. Our own shape, not v2's `/v1/metadata`: typed changes to the bundle, over the management listener, the CLI and the console alike | Every per-object change v2 has can be made, checked and undone | Done: [how](../applications.md#changing-a-part). The console's REST page sends its route alone; Permissions sends its draft whole. Both say what would change first |
 | 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
 | 6a | **A larger application of our own** | Todo has two tables and no private data | One client, unchanged on v2 and here, with queries, mutations and subscriptions | Done: [photos](../../examples/photos/README.md), in CI |
+| 6b | **Tenants that share tables** | The most common shape of a SaaS database; it could be set up but not served | A tenant's rows are out of reach of another's under every query rule | Done: [how](../applications.md#tenants-that-share-tables) |
 
 Mac checks run nightly and before a release.
 

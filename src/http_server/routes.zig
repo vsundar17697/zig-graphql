@@ -293,12 +293,12 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     // as the unauthenticated role the operator configured, in the one tenant this process holds.
     if (api and ctx.tenancy != null) {
         if (credentials.secret == null and credentials.role == null and !credentials.duplicate) {
-            if (ctx.anonymous_role) |role| {
+            if (ctx.anonymous_role) |role| if (ctx.tenancy.?.rows == null) {
                 var arena = std.heap.ArenaAllocator.init(allocator);
                 defer arena.deinit();
                 const open = try pg_gql.engine.tenancy.publicAccess(arena.allocator(), ctx.tenancy.?);
                 return serve(allocator, io, request, ctx, named_target, .{ .role = role, .signed_claims = open.claims, .tenant = open.pinned });
-            }
+            };
         }
         if (rest) return rest_route.problem(request, .unauthorized, "identity_required");
         return respondJson(request, "{\"errors\":[{\"message\":\"a signed identity is required\"}]}", .unauthorized);
@@ -625,6 +625,9 @@ fn handleBearer(
         };
         access.signed_claims = pinned.claims.signed;
         access.tenant = pinned.tenant;
+        var held: pg_gql.engine.Tenancy = undefined;
+        const own = @import("server.zig").forTenant(ctx, &held, access.tenant);
+        return serve(allocator, io, request, &own, named, access);
     }
     return serve(allocator, io, request, ctx, named, access);
 }

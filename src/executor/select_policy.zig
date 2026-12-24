@@ -500,10 +500,23 @@ pub fn grantConditionWithOwner(
     owner: ?ndc_ir.Expression,
     caller: ?ndc_ir.Expression,
 ) Error!?ndc_ir.Expression {
-    const fixed = try combineRowFilter(arena, object, grant.row_filter, owner, caller);
+    const target: PolicyTarget = .{ .model = model, .collection = grant.collection, .object = object };
+    const fixed = try target.within(arena, try combineRowFilter(arena, object, grant.row_filter, owner, caller), .{ .session = session });
     const raw = grant.predicate orelse return fixed;
-    const configured = try compilePredicate(arena, .{ .model = model, .collection = grant.collection, .object = object }, raw, .{ .session = session }, 0);
+    const configured = try compilePredicate(arena, target, raw, .{ .session = session }, 0);
     return combineRowFilter(arena, object, .{}, configured, fixed);
+}
+
+/// Whose rows of `collection` the caller may reach at all. Null where tenants
+/// do not share it.
+pub fn tenantCondition(
+    model: *const schema.SchemaModel,
+    collection: []const u8,
+    object: schema.ObjectType,
+    session: SessionClaims,
+) Error!?ndc_ir.Expression {
+    const column = (model.collections.get(collection) orelse return Error.InvalidGrant).tenant orelse return null;
+    return try ownerConditionForSession(object, column, schema.tenant_claim, session);
 }
 
 const ClaimBindings = union(enum) {
@@ -520,7 +533,9 @@ pub fn writeCondition(
     raw: std.json.Value,
     session: SessionClaims,
 ) Error!ndc_ir.Expression {
-    return compilePredicate(arena, .{ .model = model, .collection = collection, .object = object }, raw, .{ .session = session }, 0);
+    const target: PolicyTarget = .{ .model = model, .collection = collection, .object = object };
+    const bindings: ClaimBindings = .{ .session = session };
+    return (try target.within(arena, try compilePredicate(arena, target, raw, bindings, 0), bindings)).?;
 }
 
 pub fn validateGrantPredicate(
@@ -548,6 +563,21 @@ const PolicyTarget = struct {
         const target = self.model.collections.get(rel.target_collection) orelse return Error.InvalidGrant;
         const object = self.model.object_types.get(target.object_type) orelse return Error.InvalidGrant;
         return .{ .model = self.model, .collection = rel.target_collection, .object = object };
+    }
+
+    /// `condition` over the caller's tenant's rows only. Every table a rule
+    /// looks into is entered through here, so none sees another tenant's.
+    fn within(self: PolicyTarget, arena: std.mem.Allocator, condition: ?ndc_ir.Expression, bindings: ClaimBindings) Error!?ndc_ir.Expression {
+        const session = switch (bindings) {
+            .session => |session| session,
+            .validate => return condition,
+        };
+        const own = try tenantCondition(self.model, self.collection, self.object, session) orelse return condition;
+        const given = condition orelse return own;
+        const terms = try arena.alloc(ndc_ir.Expression, 2);
+        terms[0] = own;
+        terms[1] = given;
+        return .{ .and_ = terms };
     }
 };
 
@@ -580,10 +610,12 @@ fn compilePredicate(
             if (name != .string or where != .object) return Error.InvalidGrant;
             const collection = target.model.collections.get(name.string) orelse return Error.InvalidGrant;
             const object = target.model.object_types.get(collection.object_type) orelse return Error.InvalidGrant;
+            const looked_into: PolicyTarget = .{ .model = target.model, .collection = name.string, .object = object };
+            const condition = if (where.object.count() != 0) try compilePredicate(arena, looked_into, where, bindings, depth + 1) else null;
             var child: ?*ndc_ir.Expression = null;
-            if (where.object.count() != 0) {
+            if (try looked_into.within(arena, condition, bindings)) |bounded| {
                 child = try arena.create(ndc_ir.Expression);
-                child.?.* = try compilePredicate(arena, .{ .model = target.model, .collection = name.string, .object = object }, where, bindings, depth + 1);
+                child.?.* = bounded;
             }
             term.* = .{ .exists = .{ .in_collection = .{ .unrelated = .{ .collection = name.string } }, .predicate = child } };
         } else if (target.object.fields.get(key)) |field| {
@@ -600,7 +632,7 @@ fn compilePredicate(
         } else {
             const related = try target.relationship(key);
             const child = try arena.create(ndc_ir.Expression);
-            child.* = try compilePredicate(arena, related, value, bindings, depth + 1);
+            child.* = (try related.within(arena, try compilePredicate(arena, related, value, bindings, depth + 1), bindings)).?;
             term.* = .{ .exists = .{ .in_collection = .{ .related = .{ .relationship = key } }, .predicate = child } };
         }
     }

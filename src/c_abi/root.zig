@@ -197,7 +197,7 @@ pub export fn pg_gql_require_tenancy(schema_handle: *PgGqlSchema, manifest_json:
 fn loadTenancy(handle: *PgGqlSchema, json: []const u8) !engine.Tenancy {
     const tenancy = try engine.tenancy.Manifest.parse(handle.arena.allocator(), json);
     // This library does not bind metadata to a tenant's schema.
-    if (tenancy.schema.len != 0) return error.UnsupportedIsolation;
+    if (tenancy.schema.len != 0 or tenancy.rows != null) return error.UnsupportedIsolation;
     try engine.isolation.admit(handle.record, &tenancy);
     return tenancy;
 }

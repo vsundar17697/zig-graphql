@@ -665,7 +665,6 @@ pub fn main(init: std.process.Init) !u8 {
             error.MissingProject,
             error.MissingClientInventory,
             error.IsolationNeedsMatchingNames,
-            error.SharedRowsNotSupported,
             error.UnknownIsolation,
             error.UnsupportedDevIsolation,
             error.ProjectNotSetUp,

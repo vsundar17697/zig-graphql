@@ -31,6 +31,7 @@ pub const isNumberScalar = model.isNumberScalar;
 pub const isTextScalar = model.isTextScalar;
 pub const ObjectType = model.ObjectType;
 pub const Collection = model.Collection;
+pub const tenant_claim = model.tenant_claim;
 pub const Roots = model.Roots;
 pub const by_pk_suffix = model.by_pk_suffix;
 pub const stream_suffix = model.stream_suffix;

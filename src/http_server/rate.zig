@@ -15,8 +15,9 @@ pub const Verdict = enum { admitted, limited, unavailable };
 pub fn take(io: std.Io, ctx: *const ServerContext, session: engine.Session) Verdict {
     const rate = session.role.controls.rate orelse return .admitted;
     const now = pg_gql.pg_wire.monotonicMs();
-    // What is spent is remembered only of a budget there is one of.
-    const shared = rate.key.len == 0;
+    // What is spent is remembered only of a budget there is one of: not where
+    // each of many tenants has its own.
+    const shared = rate.key.len == 0 and (if (ctx.tenancy) |tenancy| tenancy.rows == null else true);
     if (shared and now < rate.spent_until_ms.load(.monotonic)) return .limited;
     const taken = count(io, ctx, rate, session, now) catch |err| {
         _ = ctx.metrics.limiter_outages.fetchAdd(1, .monotonic);
