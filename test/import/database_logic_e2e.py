@@ -21,10 +21,20 @@ CREATE TABLE item (id serial PRIMARY KEY, name text NOT NULL, price int, owner t
 INSERT INTO item (name, price, owner) VALUES ('apple', 3, 'u1'), ('banana', 5, 'u2'), ('cherry', 9, 'u1');
 CREATE FUNCTION search_item(q text) RETURNS SETOF item LANGUAGE sql STABLE
     AS $$ SELECT * FROM item WHERE name ILIKE '%' || q || '%' ORDER BY id $$;
+CREATE FUNCTION find_item(q text) RETURNS SETOF item LANGUAGE sql STABLE
+    AS $$ SELECT * FROM item WHERE name ILIKE '%' || q || '%' ORDER BY id $$;
 CREATE FUNCTION my_items(hasura_session json) RETURNS SETOF item LANGUAGE sql STABLE
     AS $$ SELECT * FROM item WHERE owner = hasura_session->>'x-hasura-user' ORDER BY id $$;
 CREATE FUNCTION add_item(n text) RETURNS SETOF item LANGUAGE sql VOLATILE
     AS $$ INSERT INTO item (name, owner) VALUES (n, 'u1') RETURNING * $$;
+CREATE EXTENSION ltree;
+CREATE FUNCTION under(path ltree) RETURNS SETOF item LANGUAGE sql STABLE
+    AS $$ SELECT * FROM item WHERE name::ltree <@ path ORDER BY id $$;
+CREATE SCHEMA shop;
+CREATE TABLE shop.sale_aggregate (day date PRIMARY KEY, total int NOT NULL);
+INSERT INTO shop.sale_aggregate VALUES ('2026-12-01', 7), ('2026-12-02', 9);
+CREATE FUNCTION shop.close_day() RETURNS SETOF shop.sale_aggregate LANGUAGE sql VOLATILE
+    AS $$ INSERT INTO shop.sale_aggregate VALUES ('2026-12-03', 6) RETURNING * $$;
 CREATE FUNCTION item_label(i item) RETURNS text LANGUAGE sql STABLE AS $$ SELECT i.name || ':' || i.id $$;
 """
 LOGGED_IN = {"x-hasura-role": "user", "x-hasura-user": "u1"}
@@ -38,6 +48,11 @@ CASES = [dict(name=name, query=query, **({"headers": headers} if headers else {}
     ("native unfiltered role", "{ cheap(args: {below: 99}) { owner } }", {"x-hasura-role": "auditor"}),
     ("computed filter", '{ item(where: {label: {_like: "a%"}}) { id label } }', LOGGED_IN),
     ("write", 'mutation { add_item(args: {n: "fig"}) { id label } }', LOGGED_IN),
+    ("named root", '{ find(args: {q: "an"}) { id } find_totals(args: {q: "a"}) { aggregate { count } } }', None),
+    ("extension type argument", '{ under(args: {path: "apple"}) { id name } }', None),
+    ("table named _aggregate", "{ shop_sale_aggregate(order_by: {day: asc}) { day total } shop_sale_aggregate_by_pk(day: \"2026-12-02\") { total } }", None),
+    ("aggregate of that table", "{ shop_sale_aggregate_aggregate { aggregate { count sum { total } } } }", None),
+    ("writes unless told otherwise", "mutation { shop_close_day { day total } }", None),
     ("stored", "{ item(order_by: {id: asc}) { name label } }", None),
 ]]
 # Both must refuse these; their wording differs.
@@ -53,6 +68,11 @@ def configure(_, admin):
 
     call("pg_track_table", table="item")
     call("pg_track_function", function="search_item")
+    call("pg_track_function", function="find_item", configuration={
+        "custom_root_fields": {"function": "find", "function_aggregate": "find_totals"}})
+    call("pg_track_function", function="under")
+    call("pg_track_table", table={"schema": "shop", "name": "sale_aggregate"})
+    call("pg_track_function", function={"schema": "shop", "name": "close_day"})
     call("pg_track_function", function="my_items", configuration={"session_argument": "hasura_session"})
     call("pg_track_function", function="add_item", configuration={"exposed_as": "mutation"})
     call("pg_add_computed_field", table="item", name="label", definition={"function": "item_label"})
@@ -79,7 +99,7 @@ def prepare(admin, environment):
         source.write_text(json.dumps({"version": 3, **{k: v for k, v in exported.items() if k != "version"}}))
         subprocess.run([str(ROOT / "zig-out/bin/pg-gql-server")], check=True, timeout=60, stderr=subprocess.DEVNULL,
                        env=dict(environment, PG_GQL_EXPORT_SCHEMA_FILE=str(catalog),
-                                PG_GQL_EXPORT_FUNCTIONS="search_item,my_items,add_item,item_label"))
+                                PG_GQL_EXPORT_FUNCTIONS="search_item,find_item,under,my_items,add_item,item_label,shop.close_day"))
         done = subprocess.run([str(ROOT / "zig-out/bin/pg-gql"), "import", str(source), str(catalog), str(native)],
                               capture_output=True, text=True, timeout=60)
         if done.returncode != 0:

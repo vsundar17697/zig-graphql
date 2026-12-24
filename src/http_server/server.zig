@@ -309,6 +309,8 @@ pub const Server = struct {
     export_enum_tables: []const []const u8 = &.{},
     /// Functions an import will name, kept in the export though none is tracked yet.
     export_functions: []const []const u8 = &.{},
+    /// Writing a catalog snapshot, of every schema unless tables are named.
+    exports_catalog: bool = false,
     metadata_path: []const u8 = "",
     snapshot_path: []const u8 = "",
     has_tenancy: bool = false,
@@ -540,6 +542,7 @@ pub const Server = struct {
         self.tracked_tables = tracked_tables;
         self.export_enum_tables = (try trackedTables(a, app.getOr("PG_GQL_EXPORT_ENUM_TABLES", ""))) orelse &.{};
         self.metadata_path = metadata_path;
+        self.exports_catalog = export_path.len != 0;
         self.export_functions = (try trackedTables(a, app.getOr("PG_GQL_EXPORT_FUNCTIONS", ""))) orelse &.{};
         self.snapshot_path = snapshot_path;
         if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
@@ -616,7 +619,7 @@ pub const Server = struct {
         std.log.info("pg-gql {s}", .{pg_gql.version});
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
-            const rows = try self.catalog(io, a, metadata != null or tracked_tables != null, try self.configured(a, metadata));
+            const rows = try self.catalog(io, a, true, try self.configured(a, metadata));
             const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
@@ -775,7 +778,14 @@ pub const Server = struct {
     pub fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, config: ?pg_gql.schema.metadata.Metadata) !pg_gql.schema.IntrospectionRows {
         if (self.snapshot_path.len != 0) {
             const json = try std.Io.Dir.cwd().readFileAlloc(io, self.snapshot_path, arena, .limited(pg_gql.schema.snapshot.max_bytes));
-            return pg_gql.schema.snapshot.parse(arena, json);
+            var rows = try pg_gql.schema.snapshot.parse(arena, json);
+            // It may hold every schema. Without a list only `public` is served, as from the database.
+            if (!tracked) {
+                var kept: std.ArrayListUnmanaged(pg_gql.schema.TableRow) = .empty;
+                for (rows.tables) |table| if (std.mem.eql(u8, table.schema_name, "public")) try kept.append(arena, table);
+                rows.tables = kept.items;
+            }
+            return rows;
         }
         var lease = try self.pool.acquire(io);
         defer lease.release(io);
@@ -920,7 +930,7 @@ pub const Server = struct {
         generation.metadata = if (metadata) |text| try arena.dupe(u8, text) else null;
         generation.results.max_bytes = self.cache_bytes;
         const config = try self.configured(arena, generation.metadata);
-        const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null, config);
+        const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null or self.exports_catalog, config);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
         try generation.project.publishCommands(arena, self.config.modules);
         // A route to a database this server was not given would read another.

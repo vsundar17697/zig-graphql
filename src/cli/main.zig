@@ -588,6 +588,8 @@ const Cli = struct {
         });
 
         const metadata = report.metadata orelse return 2;
+        // Among a thousand entries this one is easily missed, and it can refuse every caller.
+        if (report.has_allowlist) std.log.warn("the metadata holds an allow list, which is enforced: other operations are refused. v2 enforces it only with HASURA_GRAPHQL_ENABLE_ALLOWLIST; if that was off, remove allowlist from the metadata and import again", .{});
         var file = try std.Io.Dir.cwd().createFileAtomic(self.io, output, .{ .replace = true });
         defer file.deinit(self.io);
         try file.file.writeStreamingAll(self.io, metadata);

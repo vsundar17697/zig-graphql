@@ -618,6 +618,7 @@ test "every excluded dependency is named by path and blocks the cutover" {
     // With one, both are served.
     const listed = try Probe.report(arena, collections ++ ",\"allowlist\":[{\"collection\":\"c\"}]", base);
     try std.testing.expectEqual(0, listed.blocked());
+    try std.testing.expect(listed.has_allowlist and !open.has_allowlist);
     try std.testing.expect(std.mem.indexOf(u8, listed.metadata.?, "subscription { todo_stream(") != null);
 
     // A join between sources which stays in this one is a mapping of its own.

@@ -29,6 +29,8 @@ pub const Report = struct {
     metadata: ?[]const u8,
     /// With tenants, the digest they all serve.
     contract: ?[]const u8 = null,
+    /// The project refuses what its allow list does not hold.
+    has_allowlist: bool = false,
 
     pub fn blocked(self: Report) usize {
         var count: usize = 0;
@@ -1303,20 +1305,27 @@ const Converter = struct {
             const found = try self.functionName(identity, try object.at("function")) orelse continue;
             try self.mark(try object.at("function"), .converted, "");
             var tracked: schema.TrackedFunction = .{ .name = found };
+            // As v2: one that may write is a mutation unless it says otherwise.
+            for (self.catalog.functions) |row| {
+                if (row.is_volatile and schema.matchesFunction(found, row)) tracked.exposed_as = .mutation;
+            }
             if (try object.take("configuration")) |configuration| {
                 if (try self.fields(configuration, try object.at("configuration"))) |read| {
                     var settings = read;
                     if (try settings.take("exposed_as")) |as| {
-                        if (as == .string and std.mem.eql(u8, as.string, "mutation")) tracked.exposed_as = .mutation;
-                        const ok = as == .string and (tracked.exposed_as == .mutation or std.mem.eql(u8, as.string, "query"));
-                        try settings.mark("exposed_as", if (ok) .converted else .blocked, "");
+                        const writes = tracked.exposed_as == .mutation;
+                        const given = if (as == .string) std.meta.stringToEnum(@TypeOf(tracked.exposed_as), as.string) else null;
+                        if (given) |value_given| tracked.exposed_as = value_given;
+                        if (writes and tracked.exposed_as == .query) {
+                            try settings.mark("exposed_as", .blocked, "a volatile function is a mutation here; declare it STABLE if it only reads");
+                        } else try settings.mark("exposed_as", if (given != null) .converted else .blocked, "");
                     }
                     if (try settings.take("session_argument")) |argument| {
                         if (argument == .string) tracked.session_argument = argument.string;
                         try settings.mark("session_argument", if (argument == .string) .converted else if (argument == .null) .ignored else .blocked, "");
                     }
                     try settings.unused("custom_name", "a function keeps its default root name");
-                    try settings.unused("custom_root_fields", "a function keeps its default root names");
+                    try self.functionRoots(&tracked, &settings);
                     try settings.ignore("response", "the returned rows are answered");
                     try settings.finish();
                 }
@@ -1344,6 +1353,28 @@ const Converter = struct {
         }
         try self.logicalModels();
         try self.nativeQueries();
+    }
+
+    fn functionRoots(self: *Converter, tracked: *schema.TrackedFunction, settings: *Fields) Allocator.Error!void {
+        const value = try settings.take("custom_root_fields") orelse return;
+        const path = try settings.at("custom_root_fields");
+        if (isEmpty(value)) return self.mark(path, .ignored, "empty");
+        if (value != .object) return self.mark(path, .blocked, "expected root field names");
+        for (value.object.keys(), value.object.values()) |key, name| {
+            const at = try self.print("{s}.{s}", .{ path, key });
+            if (name == .null) {
+                try self.mark(at, .ignored, "no name given");
+                continue;
+            }
+            const given = nonEmpty(name);
+            var renamed = tracked.root_fields orelse schema.TrackedFunction.RootNames{};
+            const known = if (std.mem.eql(u8, key, "function")) &renamed.function else if (std.mem.eql(u8, key, "function_aggregate")) &renamed.function_aggregate else null;
+            if (known != null and given != null) {
+                known.?.* = given;
+                tracked.root_fields = renamed;
+            }
+            try self.mark(at, if (known != null and given != null) .converted else .blocked, if (known == null) "the operation is not served" else if (given == null) "expected a name" else "");
+        }
     }
 
     fn nonEmpty(value: ?Value) ?[]const u8 {
@@ -2591,6 +2622,7 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
         .entries = converter.entries.items,
         .environment = converter.environment.keys(),
         .routes = if (converter.blocked == 0) converter.routes.items else &.{},
+        .has_allowlist = converter.has_allowlist,
         .metadata = if (converter.blocked == 0) metadata else null,
     };
 }

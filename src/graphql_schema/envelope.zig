@@ -115,8 +115,7 @@ pub fn reshapeRootField(allocator: std.mem.Allocator, schema_model: *const schem
         if (found.aggregate) return reshapeAggregate(allocator, schema_model, collection, field, row_set);
         return reshapeRowSet(allocator, schema_model, collection, field.selection_set, row_set, found.function.returns_set);
     }
-    if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
-        const collection = field.name[0 .. field.name.len - aggregate_suffix.len];
+    if (schema.aggregateCollection(schema_model, field.name)) |collection| {
         return reshapeAggregate(allocator, schema_model, collection, field, row_set);
     }
     if (schema.primaryKeyCollection(schema_model, field.name)) |name| {

@@ -343,7 +343,8 @@ fn functionScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, pg_t
 
 fn argumentScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, pg_type: []const u8) Error![]const u8 {
     if (std.mem.startsWith(u8, pg_type, "_") and isName(pg_type)) return pg_type;
-    return try functionScalar(allocator, schema, pg_type) orelse Error.UnsupportedFunction;
+    // An extension's type, such as `vector`, as a column of it is published.
+    return try functionScalar(allocator, schema, pg_type) orelse try opaqueScalar(allocator, schema, pg_type) orelse Error.UnsupportedFunction;
 }
 
 fn applyComputedField(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, tracked: model.TrackedComputedField) Error!void {
@@ -489,7 +490,7 @@ fn applyNativeQuery(allocator: std.mem.Allocator, schema: *model.SchemaModel, ro
         if (std.mem.eql(u8, logical.name, declared.returns)) break logical;
     } else return Error.InvalidNativeQuery;
     if (!isName(declared.name)) return Error.InvalidNativeQuery;
-    if (schema.collections.contains(declared.name) or schema.functions.contains(declared.name)) return Error.DuplicateCollectionName;
+    if (schema.collections.contains(declared.name) or schema.functions.contains(declared.name) or schema.functionRoot(declared.name) != null) return Error.DuplicateCollectionName;
 
     // The database's columns must still be what the model declares.
     for (shape.fields) |field| {
@@ -561,7 +562,15 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
     if (tracked.session_argument != null and !session_found) return Error.InvalidSessionArgument;
 
     const name = try collectionName(allocator, first.schema_name, first.function_name);
-    if (schema.collections.contains(name) or schema.functions.contains(name)) return Error.DuplicateCollectionName;
+    if (schema.collections.contains(name) or schema.functions.contains(name) or schema.functionRoot(name) != null) return Error.DuplicateCollectionName;
+    const given: model.TrackedFunction.RootNames = tracked.root_fields orelse .{};
+    for ([_]?[]const u8{ given.function, given.function_aggregate }) |other| {
+        const root = other orelse continue;
+        if (!isName(root)) return Error.UnsupportedFunction;
+        const table = model.aggregateCollection(schema, root) orelse model.primaryKeyCollection(schema, root) orelse root;
+        if (schema.collections.contains(table) or schema.functionRoot(root) != null) return Error.DuplicateCollectionName;
+    }
+    if (given.function != null and given.function_aggregate != null and std.mem.eql(u8, given.function.?, given.function_aggregate.?)) return Error.DuplicateCollectionName;
     try schema.functions.put(allocator, name, .{
         .db_schema = first.schema_name,
         .db_name = first.function_name,
@@ -570,6 +579,7 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
         .mutation = mutation,
         .arguments = arguments.items,
         .session_argument = tracked.session_argument,
+        .root_fields = given,
     });
 }
 
@@ -1246,6 +1256,18 @@ test "a tracked function must be one a caller can use safely" {
     };
     for (cases) |case| {
         try std.testing.expectError(case[1], buildTracked(a, rows, .{ .functions = &.{case[0]} }));
+    }
+
+    // A name of its own may not be another root's.
+    for ([_]model.TrackedFunction.RootNames{
+        .{ .function = "item" },
+        .{ .function_aggregate = "item_aggregate" },
+        .{ .function = "writes" },
+        .{ .function = "same", .function_aggregate = "same" },
+    }) |names| {
+        try std.testing.expectError(Error.DuplicateCollectionName, buildTracked(a, rows, .{ .functions = &.{
+            .{ .name = "writes", .exposed_as = .mutation }, .{ .name = "find", .root_fields = names },
+        } }));
     }
 
     const schema = try buildTracked(a, rows, .{ .functions = &.{

@@ -44,6 +44,18 @@ and the same rows left in ten tables (`uwflow_app.py`, in CI). It found two faul
 nothing else had ([journal](journal.md)). Not run: signing in through Google or
 Facebook, and resetting a password by mail, which reach no engine.
 
+**Where 5 stands.** Ready but for the tag. The rehearsal ran on a local k3s, with
+`rc1`'s image and the build before it: up, back, up again and a restart, under
+reads and writes, 25,198 requests with none failed and no write lost
+(`test/operations/kubernetes_e2e.py`). Publishing waits for a hosted Mac, which
+the release workflow tests on.
+
+**Where 6 stands.** The owner named a private application that runs on v2.48, and
+it was run on v2 and here side by side, with made-up rows. Its reads, permissions,
+writes, actions, events, REST endpoint and live lists do the same; what it found
+is fixed ([journal](journal.md)). Not yet: real traffic for two weeks, and the
+restore.
+
 **The owner's, any day before 5:** protect `main`, and turn on private
 vulnerability reporting. Both are repository settings.
 

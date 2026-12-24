@@ -588,8 +588,7 @@ pub fn lowerRootField(allocator: std.mem.Allocator, operation: ast.OperationType
         return lowerPrimaryKeyField(allocator, root, name, schema_model);
     }
     if (operation == .subscription) if (streamed(schema_model, root.name)) |collection| return lowerStreamField(allocator, root, collection, schema_model);
-    if (std.mem.endsWith(u8, root.name, aggregate_suffix)) {
-        const collection = root.name[0 .. root.name.len - aggregate_suffix.len];
+    if (schema.aggregateCollection(schema_model, root.name)) |collection| {
         if (schema_model.collections.get(collection)) |found| if (!offered(found, operation).aggregate) return Error.UnknownCollection;
         return lowerAggregateField(allocator, root, collection, schema_model);
     }

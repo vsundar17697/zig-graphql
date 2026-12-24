@@ -37,7 +37,7 @@ pub fn plan(a: std.mem.Allocator, model: *const schema.SchemaModel, field: ast.F
         if (found.aggregate) return null;
         return rowSet(a, model, found.function.collection, field.selection_set, found.function.returns_set);
     }
-    if (std.mem.endsWith(u8, field.name, "_aggregate")) return null;
+    if (schema.aggregateCollection(model, field.name) != null) return null;
     if (schema.primaryKeyCollection(model, field.name)) |name| return rowSet(a, model, name, field.selection_set, false);
     return rowSet(a, model, field.name, field.selection_set, true);
 }
