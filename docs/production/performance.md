@@ -116,6 +116,23 @@ The most each answers a second, asked by 32 connections at once:
 - "Everything, most liked" counts the likes of every post. Neither can serve that
   often: such a page needs a kept count.
 
+## Location, 24 December 2026
+
+200,000 places, half of them in one city, read as 2,000 people who see the open
+ones and their own (`test/perf/places.py`,
+[raw report](../../test/perf/places-linux-x86_64.json)). PostGIS 3.4, the same kind
+of machine, 15 s each at 100 a second, no failures. Milliseconds.
+
+| Operation | v2 p50 / p95 | pg-gql p50 / p95 | SQL by hand p50 / p95 | Engine CPU, v2 / pg-gql | DB CPU, v2 / pg-gql / SQL |
+|---|---|---|---|---|---|
+| Within 500 m | 2.38 / 2.89 | 2.04 / 2.68 | 1.7 / 2.09 | 0.92 / 0.31 | 1.07 / 1.25 / 1.81 |
+| In an area | 1.95 / 2.37 | 1.39 / 1.72 | 0.76 / 1.03 | 0.91 / 0.29 | 0.66 / 0.67 / 0.72 |
+| Nearest 10 | – | 1.93 / 2.87 | 1.35 / 1.9 | – / 0.29 | – / 1.19 / 1.37 |
+| Nearest 10 on a map | – | 1.22 / 1.63 | 0.54 / 0.8 | – / 0.29 | – / 0.4 / 0.47 |
+
+v2 cannot sort by distance. The SQL is sent by `pgbench` with no HTTP; its database
+CPU includes opening 16 connections.
+
 ## Held in CI
 
 - **Every pull request** that touches the server is built beside what it would
@@ -123,12 +140,15 @@ The most each answers a second, asked by 32 connections at once:
   machine ([`performance.yml`](../../.github/workflows/performance.yml),
   [`compare.py`](../../test/perf/compare.py)). It fails on 20% more latency, CPU of
   the engine or of PostgreSQL, or memory at rest, on 20% fewer requests a second, or on one more
-  statement in two requests. What looks slower is measured again first.
+  statement in two requests. What looks slower is measured again first. Location
+  queries are asked too, on PostGIS. What main cannot answer yet is held to the
+  database's cost of the same SQL by hand, within 50% and 0.3 ms: with the index
+  kept from the ordering, "nearest" cost 100 times as much, and the check failed.
 - **A change that has to cost more** gets the label `accept-slower`. The figures
   stay on the run's page.
 - **Every release** is compared so with the one before, and is not published if slower.
 - **Every Monday** main runs beside Hasura v2 (`benchmark.yml`), and fails if p95
-  is more than 10% behind on anything.
+  is more than 10% behind on anything, location included.
 
 On your own machine, with a built checkout of each:
 `python3 test/perf/compare.py BASE HEAD`.

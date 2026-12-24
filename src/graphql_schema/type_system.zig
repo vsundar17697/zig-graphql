@@ -162,6 +162,34 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
     try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
 }
 
+/// The arguments of a measure, as a field takes them and, with a direction, as
+/// `order_by` does.
+fn measureInputs(allocator: std.mem.Allocator, ts: *TypeSystem, measure: schema.extension.Measure) Error![]const InputField {
+    var inputs: std.ArrayListUnmanaged(InputField) = .empty;
+    try inputs.append(allocator, .{ .name = measure.argument, .type = try nonNull(allocator, try operandScalar(allocator, ts, measure.methods[0].scalar)) });
+    if (measure.methods.len > 1) {
+        const name = try concatName(allocator, "{s}_by", .{measure.type});
+        if (!ts.types.contains(name)) {
+            const values = try allocator.alloc([]const u8, measure.methods.len);
+            for (measure.methods, values) |method, *value| value.* = method.name;
+            try ts.register(allocator, name, .{ .enum_ = .{ .name = name, .values = values } });
+        }
+        try inputs.append(allocator, .{ .name = "by", .type = named(name), .default_value = measure.methods[0].name });
+    }
+    return inputs.items;
+}
+
+fn measureOrder(allocator: std.mem.Allocator, ts: *TypeSystem, measure: schema.extension.Measure) Error!TypeRef {
+    const name = try concatName(allocator, "{s}_order_by", .{measure.type});
+    if (!ts.types.contains(name)) {
+        const inputs = try std.mem.concat(allocator, InputField, &.{ try measureInputs(allocator, ts, measure), &.{
+            .{ .name = "direction", .type = named("order_by"), .default_value = if (measure.highest_first) "desc_nulls_last" else "asc" },
+        } });
+        try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = inputs } });
+    }
+    return named(name);
+}
+
 /// What `_st_d_within` takes: a distance and the value it is from, and for a
 /// `geography` whether to measure on the spheroid.
 fn distanceInput(allocator: std.mem.Allocator, ts: *TypeSystem, scalar_name: []const u8) Error!TypeRef {
@@ -202,6 +230,8 @@ fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const sch
         if (isBooleanConnective(name)) continue;
         const comparison_type_name = try comparisonTypeName(allocator, entry.value_ptr.*);
         try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = named(comparison_type_name) });
+        for (entry.value_ptr.filters) |filter|
+            try fields.append(allocator, .{ .name = filter.name, .type = try operandScalar(allocator, ts, filter.scalar) });
     }
 
     if (relationships) |rels| {
@@ -276,6 +306,7 @@ fn buildOrderBy(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const sch
             }
         }
         try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = named("order_by") });
+        for (entry.value_ptr.measures) |measure| try fields.append(allocator, .{ .name = measure.field, .type = try measureOrder(allocator, ts, measure) });
     }
 
     if (relationships) |rels| {
@@ -573,6 +604,13 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
         else
             &.{};
         try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = field_type, .arguments = arguments });
+        for (entry.value_ptr.measures) |measure| {
+            const inputs = try measureInputs(allocator, ts, measure);
+            const taken = try allocator.alloc(FieldArgument, inputs.len);
+            for (inputs, taken) |input, *argument| argument.* = .{ .name = input.name, .type = input.type, .default_value = input.default_value };
+            // Null where the column is, or where a role does not see it.
+            try fields.append(allocator, .{ .name = measure.field, .type = try operandScalar(allocator, ts, "Float"), .arguments = taken });
+        }
     }
 
     if (schema_model.relationships.get(collection_name)) |rel_map| {
@@ -993,6 +1031,8 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         else
             .{ .scalar = name.* });
     }
+    var listed = schema_model.scalar_types.iterator();
+    while (listed.next()) |entry| if (entry.value_ptr.lists) try ts.open_scalars.put(allocator, entry.key_ptr.*, {});
     try ts.register(allocator, "order_by", .{ .enum_ = .{ .name = "order_by", .values = std.meta.fieldNames(ndc_ir.OrderDirection) } });
 
     const collection_names = try sortedKeys(allocator, @TypeOf(schema_model.collections), schema_model.collections);

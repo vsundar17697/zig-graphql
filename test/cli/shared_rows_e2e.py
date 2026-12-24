@@ -37,6 +37,7 @@ TENANTS = ("north", "south", "west")
 # `note` refers to a task without its tenant, and tenants use the same task
 # numbers: anything not held to the tenant would show another's notes.
 DDL = """
+CREATE EXTENSION pg_trgm;
 CREATE TABLE org (id text PRIMARY KEY, name text NOT NULL);
 CREATE TABLE membership (subject text, tenant_id text REFERENCES org, role text NOT NULL, PRIMARY KEY (subject, tenant_id));
 CREATE TABLE country (code text PRIMARY KEY, name text NOT NULL);
@@ -86,6 +87,7 @@ def relation(source, name, target, kind, *columns):
 METADATA = {
     "version": 1,
     "tables": ["org", "membership", "country", "flag", "project", "task", "note", "handle"],
+    "extensions": [{"name": "pg_trgm", "only": ["task.title", "note.body"]}],
     "column_names": {"handle": {"tenant_id": "account"}},
     "pages": ["task"], "entities": ["task"], "global_ids": [{"table": "task", "type": "task"}],
     "relationships": [
@@ -144,6 +146,7 @@ READS = [
     ("member", '{ find_task(args: {part: "task"}, order_by: {id: asc}) { id title notes_aggregate { aggregate { count } } } find_task_aggregate(args: {part: "1"}) { aggregate { count } } }'),
     ("member", "query @cached { task(order_by: {id: asc}) { title } }"),
     ("member", '{ handle(order_by: {name: asc}) { name uses } note(where: {task: {project: {name: {_like: "%home"}}}}, order_by: {body: asc}) { body } }'),
+    ("member", '{ task(order_by: [{title_similarity: {to: "south task 2"}}, {id: asc}], limit: 3) { id title_similarity(to: "south task 2") } note(where: {body_similar: "note 1.0"}, order_by: {body: asc}) { body } }'),
     ("flagged", "{ task(order_by: {id: asc}) { id title } task_aggregate { aggregate { count } } note(order_by: {body: asc}) { body } }"),
     ("loose", "{ task(order_by: {id: asc}) { id title } }"),
     ("both", "{ task(order_by: {id: asc}) { id title points } }"),

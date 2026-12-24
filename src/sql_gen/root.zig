@@ -107,6 +107,41 @@ test "generate renders _in with a variable as `= ANY($N)` bound to one array par
     try std.testing.expectEqualStrings("titles", rendered.params[0].array_variable_ref);
 }
 
+test "a measure is the schema's, and its value a parameter" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const distance: schema.extension.Call = .{ .name = "cosine", .schema_name = "ext", .function = "<=>", .operator = true, .scalar = "vector", .type_schema = "ext", .type_name = "vector" };
+    const matches: schema.extension.Call = .{ .name = "body_matches", .schema_name = "pg_catalog", .function = "@@", .operator = true, .through = .{ .schema_name = "pg_catalog", .function = "to_query" }, .scalar = "String", .type_schema = "pg_catalog", .type_name = "text" };
+    var model: schema.SchemaModel = .{};
+    var object: schema.ObjectType = .{};
+    try object.fields.put(a, "e", .{ .scalar_type = "vector", .nullable = true, .measures = &.{.{ .field = "e_distance", .type = "vector_distance", .argument = "to", .highest_first = false, .methods = &.{distance} }} });
+    try object.fields.put(a, "body", .{ .scalar_type = "tsvector", .nullable = true, .filters = &.{matches} });
+    try model.object_types.put(a, "item", object);
+    try model.collections.put(a, "item", .{ .db_schema = "public", .db_table = "item", .object_type = "item" });
+
+    var given: std.json.Array = .init(a);
+    try given.append(.{ .integer = 1 });
+    try given.append(.{ .number_string = "0.50" });
+    var order = [_]ndc_ir.OrderByElement{.{ .target = .{ .name = "e", .measured = .{ .name = "e_distance", .value = .{ .array = given } } }, .direction = .asc }};
+    var query = ndc_ir.Query{ .collection = "item", .order_by = &order };
+    query.predicate = .{ .unary_op = .{ .column = .{ .name = "body", .measured = .{ .name = "body_matches", .value = .{ .string = "'; --" } } }, .operator = .holds } };
+    const rendered = try generate(a, &query, &model);
+    // On the bare column, so that an index can answer it.
+    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, " WHERE (\"item\".\"body\" OPERATOR(\"pg_catalog\".@@) \"pg_catalog\".\"to_query\"($1::\"pg_catalog\".\"text\"))" ++
+        " ORDER BY (\"item\".\"e\" OPERATOR(\"ext\".<=>) $2::\"ext\".\"vector\") ASC") != null);
+    try std.testing.expectEqualStrings("'; --", rendered.params[0].text);
+    try std.testing.expectEqualStrings("[1,0.50]", rendered.params[1].text);
+
+    for ([_]ndc_ir.Measured{ .{ .name = "other", .value = .null }, .{ .name = "e_distance", .method = "l2", .value = .null } }) |wrong| {
+        order[0].target.measured = wrong;
+        try std.testing.expectError(error.UnsupportedComparisonValue, generate(a, &query, &model));
+    }
+    query.order_by = &.{};
+    query.predicate = .{ .binary_op = .{ .column = .{ .name = "body", .measured = .{ .name = "body_matches", .value = .null } }, .operator = .eq, .value = .{ .scalar = .null } } };
+    try std.testing.expectError(error.UnsupportedComparisonValue, generate(a, &query, &model));
+}
+
 test {
     std.testing.refAllDecls(@This());
 }

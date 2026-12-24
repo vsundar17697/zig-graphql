@@ -42,6 +42,12 @@ may add it beneath; nothing here depends on it.
   The server warns of such references at start.
 - The C library refuses these projects.
 
-Proof: `test/cli/shared_rows_e2e.py` gives three tenants the same keys, asks one
+## Tests
+
+`test/cli/shared_rows_e2e.py` gives three tenants the same keys, asks one
 shared server and a server over each tenant's own database the same reads and
-writes, and requires equal answers and equal rows.
+writes, and requires equal answers and equal rows. It then tries
+what must be refused: another's rows by key, filter, global ID, cursor, upsert,
+entity and claim, and projects that cannot be held to a tenant. Taking the tenant
+out of reads, looked-into tables, rule relationships or write scopes, one at a
+time, makes it fail. `src/tenancy/root.zig` holds the unit tests of the manifest.

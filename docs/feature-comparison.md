@@ -51,7 +51,7 @@ closed its cloud; its code stays open.
 | SQL functions as fields | ● | ● | ●* | ● | ● | ◐* | ● | ● | ○* | ●* |
 | Computed fields | ● | ● | ? | ◐ | ● | ? | ●* | ● | ? | ? |
 | Native queries | ● | ● | ● | ○ | ◐* code | ○* | ○* | ○* | ○* | ? |
-| Nearest-vector search without SQL | ○ | ○ | ○ | ? | ◐ plugin | ? | ? | ○* | ? | ? |
+| Nearest-vector search without SQL | ● | ○ | ○ | ? | ◐ plugin | ? | ? | ○* | ? | ? |
 
 ### Interfaces
 
@@ -110,7 +110,7 @@ the smallest.
 2. **MCP is the most common thing we lack.** Data API builder, Directus and GraphJin have it,
    and so do the Apollo and Cosmo gateways. Ours has none.
 3. **Vector search is open to all.** v2 and DDN need SQL for it; PostGraphile a
-   third party's plugin.
+   third party's plugin. Ours has it since 24 December 2026, by [declaration](applications.md#extensions).
 4. **We are narrow on databases.** v2, DDN, Data API builder and GraphJin serve
    several. That matters to some buyers and not to teams on PostgreSQL.
 5. **We lack scheduled jobs**, by decision. An application moving from v2 may
@@ -124,7 +124,7 @@ PostgreSQL can run in production today, not one that has every feature here.
 | # | Work | Why | Done when |
 |---|---|---|---|
 | 1 | **Tenants that share tables** | The most common shape of a SaaS database | [Done](applications.md#tenants-that-share-tables): no query rule reaches another tenant's rows |
-| 2 | **Extensions** | A way to add operators, types and functions that the engine does not know, starting from PostgreSQL's own extensions | Vector and text search are the first two built on it: nearest rows and matches under a role's row rules, using the index |
+| 2 | **Extensions** | A way to add operators, types and functions that the engine does not know, starting from PostgreSQL's own extensions | [Done](applications.md#extensions): PostGIS, vector and text search are built on it, under a role's row rules and using the index |
 | 3 | **Shared cache** | Ours is per replica | Optional: with a Redis attached, replicas share answers; without it, or when it is lost, only speed changes |
 
 Not taken on now:

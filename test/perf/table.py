@@ -1,4 +1,4 @@
-"""A report of baseline.py or photos.py as a Markdown table.
+"""A report of baseline.py, photos.py or places.py as a Markdown table.
 
     python3 test/perf/table.py baseline.json [--check]
 
@@ -18,14 +18,16 @@ def held(name, v2, ours):
 
 if "loads" in report:
     print(f"{report['system']}, {report['cpus']} CPUs, load {report['load_before'][0]:.1f} before. {report['seconds']} s each. "
-          "v2 / pg-gql, latency in ms.\n")
+          "v2 / pg-gql, latency in ms. Beside SQL written by hand where v2 cannot.\n")
     print("| Operation, rate | p50 | p95 | Failures | Engine CPU ms | DB CPU ms | RSS MB |\n|---|---|---|---|---|---|---|")
     for name, entry in report["loads"].items():
-        v2, ours = entry["hge"], entry["zig"]
+        v2, ours = entry.get("hge", {}), entry["zig"]
+        beside = v2 or entry["sql"]
         print(f"| {name}, {entry['rate']}/s | " + " | ".join(
-            f"{v2[key]} / {ours[key]}" for key in ("p50", "p95", "failures", "engine_cpu_ms", "db_cpu_ms", "engine_rss_mb")) + " |")
-        held(name, v2, ours)
-    print("\n| Most a second | v2 | pg-gql |\n|---|---:|---:|")
+            f"{beside.get(key, '–')} / {ours[key]}" for key in ("p50", "p95", "failures", "engine_cpu_ms", "db_cpu_ms", "engine_rss_mb")) + " |")
+        held(name, v2 or {"p95": float("inf")}, ours)
+    if report["fastest"]:
+        print("\n| Most a second | v2 | pg-gql |\n|---|---:|---:|")
     for name, most in report["fastest"].items():
         print(f"| {name} | {most['hge'][0]:,} | {most['zig'][0]:,} |")
 else:

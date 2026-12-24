@@ -1,0 +1,13 @@
+{
+  "name": "vector",
+  "requires": "vector",
+  "types": [
+    {"type": "vector", "lists": true, "measures": [
+      {"name": "distance", "argument": "to", "methods": [
+        {"name": "cosine", "operator": "<=>"},
+        {"name": "l2", "operator": "<->"},
+        {"name": "negative_inner_product", "operator": "<#>"}
+      ]}
+    ]}
+  ]
+}

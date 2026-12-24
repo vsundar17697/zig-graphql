@@ -57,6 +57,14 @@ jobs:
           npm ci --no-audit --no-fund --prefix examples/photos/web
           python3 test/perf/photos.py photos.json
           python3 test/perf/table.py photos.json --check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure location queries
+        if: always()
+        shell: bash # so that a failure before `tee` counts
+        env:
+          BASELINE_SECONDS: ${{ inputs.seconds || '60' }}
+        run: |
+          python3 test/perf/places.py places.json
+          python3 test/perf/table.py places.json --check | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -64,3 +72,4 @@ jobs:
           path: |
             baseline.json
             photos.json
+            places.json

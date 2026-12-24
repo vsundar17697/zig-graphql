@@ -300,6 +300,8 @@ pub const Metadata = struct {
     enum_tables: []const []const u8 = &.{},
     functions: []const model.TrackedFunction = &.{},
     computed_fields: []const model.TrackedComputedField = &.{},
+    /// What PostgreSQL extensions add to the columns of their types.
+    extensions: []const @import("extension.zig").Extension = &.{},
     logical_models: []const model.LogicalModel = &.{},
     native_queries: []const model.NativeQuery = &.{},
     relationships: []const Relationship = &.{},
@@ -477,7 +479,7 @@ fn comparable(a: []const u8, b: []const u8) bool {
         (model.isTextScalar(a) and model.isTextScalar(b));
 }
 
-fn validGraphQLName(name: []const u8) bool {
+pub fn validGraphQLName(name: []const u8) bool {
     if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
     for (name, 0..) |byte, index| {
         if (byte == '_' or std.ascii.isAlphabetic(byte)) continue;

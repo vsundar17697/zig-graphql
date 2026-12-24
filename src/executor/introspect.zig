@@ -157,11 +157,11 @@ pub fn introspectRows(allocator: std.mem.Allocator, connection: *pg_wire.Connect
 }
 
 pub fn introspectRowsWithScope(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {
-    return introspectCatalog(allocator, connection, include_other_schemas, &.{}, &.{});
+    return introspectCatalog(allocator, connection, include_other_schemas, &.{}, &.{}, &.{});
 }
 
 /// `enum_tables` are the only tables whose rows are read.
-pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8, probes: []const schema.NativeProbe) Error!schema.IntrospectionRows {
+pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8, probes: []const schema.NativeProbe, callables: []const []const u8) Error!schema.IntrospectionRows {
     var begin = try connection.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", &.{});
     begin.deinit();
     errdefer {
@@ -172,9 +172,64 @@ pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Conn
     }
     var rows = try readRows(allocator, connection, include_other_schemas);
     rows.enum_values = try readEnumValues(allocator, connection, rows, enum_tables);
+    rows.callables = try readCallables(allocator, connection, callables);
     var commit = try connection.query("COMMIT", &.{});
     commit.deinit();
     rows.native_columns = try readNativeColumns(allocator, connection, probes);
+    return rows;
+}
+
+/// Functions and operators by name, wherever they are: the declaration that
+/// names one says which extension or schema it means.
+const callables_query =
+    \\WITH wanted AS (SELECT pg_catalog.jsonb_array_elements_text($1::pg_catalog.jsonb) AS name),
+    \\found AS (
+    \\  SELECT 'pg_catalog.pg_operator'::pg_catalog.regclass AS catalog, o.oid, o.oprnamespace AS namespace, o.oprname::text AS name, true AS operator,
+    \\    o.oprleft AS first, o.oprright AS second, o.oprresult AS result, 2 AS arguments, 2 AS required, p.provolatile = 'v' AS is_volatile
+    \\  FROM pg_catalog.pg_operator o JOIN pg_catalog.pg_proc p ON p.oid = o.oprcode
+    \\  WHERE o.oprkind = 'b' AND o.oprname::text IN (SELECT name FROM wanted)
+    \\  UNION ALL
+    \\  SELECT 'pg_catalog.pg_proc'::pg_catalog.regclass, p.oid, p.pronamespace, p.proname::text, false,
+    \\    p.proargtypes[0], coalesce(p.proargtypes[1], 0), p.prorettype, p.pronargs, p.pronargs - p.pronargdefaults, p.provolatile = 'v'
+    \\  FROM pg_catalog.pg_proc p
+    \\  WHERE p.prokind = 'f' AND NOT p.proretset AND p.provariadic = 0 AND p.pronargs > 0 AND p.proname::text IN (SELECT name FROM wanted)
+    \\)
+    \\SELECT coalesce(e.extname::text, ''), n.nspname::text, f.name, f.operator, ln.nspname::text, l.typname::text,
+    \\  coalesce(rn.nspname::text, ''), coalesce(r.typname::text, ''), t.typname::text, f.arguments, f.required, f.is_volatile
+    \\FROM found f
+    \\JOIN pg_catalog.pg_namespace n ON n.oid = f.namespace
+    \\JOIN pg_catalog.pg_type l ON l.oid = f.first
+    \\JOIN pg_catalog.pg_namespace ln ON ln.oid = l.typnamespace
+    \\JOIN pg_catalog.pg_type t ON t.oid = f.result
+    \\LEFT JOIN pg_catalog.pg_type r ON r.oid = f.second
+    \\LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid = r.typnamespace
+    \\LEFT JOIN pg_catalog.pg_depend d ON d.classid = f.catalog AND d.objid = f.oid AND d.deptype = 'e'
+    \\LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+    \\ORDER BY n.nspname, f.name, l.typname, r.typname, f.arguments
+;
+
+fn readCallables(allocator: std.mem.Allocator, connection: *pg_wire.Connection, names: []const []const u8) Error![]const schema.extension.CallableRow {
+    if (names.len == 0) return &.{};
+    var result = try connection.query(callables_query, &.{.{ .text = try std.json.Stringify.valueAlloc(allocator, names, .{}) }});
+    defer result.deinit();
+    const rows = try allocator.alloc(schema.extension.CallableRow, result.rows.len);
+    for (result.rows, rows) |row, *out| {
+        const column = row.columns;
+        out.* = .{
+            .extension = try allocator.dupe(u8, column[0].?),
+            .schema_name = try allocator.dupe(u8, column[1].?),
+            .name = try allocator.dupe(u8, column[2].?),
+            .operator = std.mem.eql(u8, column[3].?, "t"),
+            .left_schema = try allocator.dupe(u8, column[4].?),
+            .left = try allocator.dupe(u8, column[5].?),
+            .right_schema = try allocator.dupe(u8, column[6].?),
+            .right = try allocator.dupe(u8, column[7].?),
+            .result = try allocator.dupe(u8, column[8].?),
+            .arguments = try std.fmt.parseInt(u32, column[9].?, 10),
+            .required = try std.fmt.parseInt(u32, column[10].?, 10),
+            .is_volatile = std.mem.eql(u8, column[11].?, "t"),
+        };
+    }
     return rows;
 }
 

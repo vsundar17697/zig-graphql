@@ -3262,6 +3262,22 @@ const project = {
    "lesson": "Taking the tenant out of reads, looked-into tables, rule relationships or write scopes, one at a time, makes the test fail each time. Event triggers and asynchronous actions are refused, not served.",
    "link": "../../test/cli/shared_rows_e2e.py",
    "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Extensions are declared in JSON and add measures and filters to columns: PostGIS, pgvector, text search and `pg_trgm` are built in, in the format a project uses for its own. On 20,000 places and 5,000 documents, distance, rank and similarity equal hand-written SQL, and the plans use the GiST, HNSW and GIN indexes. A role without the column cannot show, order or filter by it, a composed role gets null for a cell it is not shown, and a shared tenant's answers are those of a database of its own. Found on the way: a saved REST query could not take a `geometry` from its URL.",
+   "lesson": "HNSW applies row rules after it picks its candidates, so a narrow role can get fewer rows than `limit`; said in `applications.md`. From here a decision is recorded with its tests, and CI checks that (`docs/decisions/check.py`).",
+   "link": "../decisions/0038-extensions-are-declared.md",
+   "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Location queries are in the performance check of every pull request and in Monday's run beside v2: within a distance, in an area, and the nearest ten, under a row rule, over 200,000 places.",
+   "lesson": "The first version of the check timed one query under every name, because checking an answer changed which was asked; a result too good for a change that had not touched it gave it away. With the index kept from the ordering it fails, and ends in minutes. PostGIS is to need no listing: planned in `next.md`.",
+   "link": "performance.md",
+   "id": "G3.22"
   }
  ],
  "reference": [

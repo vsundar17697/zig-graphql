@@ -126,6 +126,11 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             out.column = databaseRef(any.column, alias, collection);
             return .{ .any_ = out };
         },
+        .holds => |measured| {
+            var out = measured;
+            out.column = databaseRef(measured.column, alias, collection);
+            return .{ .holds = out };
+        },
         .is_null => |ref| return .{ .is_null = databaseRef(ref, alias, collection) },
         .aggregate_exists => |aggregate| {
             const where = aggregate.select.where orelse return expr;
@@ -503,7 +508,8 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
     var i: usize = 0;
     while (it.next()) |entry| : (i += 1) {
         out[i] = switch (entry.value_ptr.*) {
-            .column => |c| .{
+            // The engine reads what an extension measures back from the written rows.
+            .column => |c| if (c.measured != null) return Error.UnsupportedReturningField else .{
                 .column = .{ .table_alias = "mutated", .column = c.column },
                 .path = c.path,
                 .alias = entry.key_ptr.*,

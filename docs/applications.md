@@ -156,6 +156,69 @@ one to the other. PostGIS `raster` is not supported: tracking such a column
 fails at startup and names it. Row filters can only test an array column for null, and session variables filter
 integer, text, `uuid`, boolean and enum columns.
 
+## Extensions
+
+`extensions` in the metadata adds what a PostgreSQL extension can compute from a
+column: a distance to sort by and to show, a rank, a filter. Each entry is by
+name, and adds nothing until it is listed:
+
+```json
+"extensions": [{"name": "postgis"}, {"name": "vector"}, {"name": "text_search"},
+               {"name": "pg_trgm", "only": ["place.name"]}]
+```
+
+```graphql
+query ($here: geography!) {
+  place(order_by: {spot_distance: {to: $here}}, limit: 10) {
+    name
+    spot_distance(to: $here)
+  }
+}
+```
+
+| Name | On columns of | Adds to `<column>` |
+|---|---|---|
+| `postgis` | `geometry` | `_distance(to:)`, in the units of its coordinates |
+| | `geography` | `_distance(to:, by:)` in metres, by `sphere` (default, uses the index) or `spheroid` (exact, as `ST_Distance`) |
+| `vector` | `vector` | `_distance(to:, by:)`, by `cosine` (default), `l2` or `negative_inner_product`. `to` is a list of numbers or the type's text, and so is a value written to the column |
+| `text_search` | `tsvector` | the filter `_matches: "cat -dog"`, read as `websearch_to_tsquery` reads it, and `_rank(query:, by:)`, by `frequency` (default) or `cover_density` |
+| `pg_trgm` | `text` | the filter `_similar: "jon smith"`, and `_similarity(to:)`, from 0 to 1 |
+
+In `order_by` each takes the same arguments and a `direction`. A distance puts the
+least first, a rank or similarity the greatest. `only` keeps an entry to the
+columns it names, as `<table>.<column>`. A name the table already has stays the
+table's. Whoever may read the column may use these, and nobody else: a composed
+role sees null for a cell it is not shown. `<table>_page` does not order by them.
+
+**Indexes.** The database answers these from the usual ones, if you make them:
+`USING gist (spot)`, `USING hnsw (embedding vector_cosine_ops)` (one for each `by`
+that you use, ascending), `USING gin (body)`, `USING gin (name gin_trgm_ops)`. An
+HNSW index is approximate: it looks at `hnsw.ef_search` rows (40), and then applies
+filters and the caller's row rules, so a query can answer fewer rows than its
+`limit`, and never a null one. Raise it, or with pgvector 0.8 set
+`hnsw.iterative_scan = 'strict_order'`, for the server's database role with
+`ALTER ROLE … SET`. Text search uses the database's `default_text_search_config`:
+set it to the one the `tsvector` was made with.
+
+**Your own.** An entry with `types` declares one. It names functions and operators
+that are in the database, and holds no SQL:
+
+```json
+{"name": "compass", "schema": "public", "types": [
+  {"type": "geometry",
+   "measures": [{"name": "bearing", "argument": "towards",
+                 "methods": [{"name": "azimuth", "function": "bearing"}]}]}]}
+```
+
+A measure is a function or an operator of the column and a value of the same type
+that returns `real` or `double precision`. The first of its `methods` is the
+default, and `"highest_first": true` turns its order around. `"filters"` lists those that
+return `boolean`, each with a `name`. `"through"` names a function of text that prepares
+the value, as text search has. `"requires"` names the PostgreSQL extension that
+holds them, in whichever schema it is; otherwise `schema` does. The server does
+not start if one is missing or `VOLATILE`. The built-in ones are written the same
+way: [files](../src/schema/extensions), [why](decisions/0038-extensions-are-declared.md).
+
 ## Functions
 
 `functions` in the metadata exposes SQL functions that return rows of a tracked

@@ -328,7 +328,7 @@ fn decode(arena: Allocator, encoded: []const u8, plus_is_space: bool) RequestErr
 }
 
 /// A value from the URL, as the type the variable declares.
-fn typed(type_name: []const u8, text: []const u8) RequestError!Value {
+fn typed(arena: Allocator, type_name: []const u8, text: []const u8) RequestError!Value {
     const name, const single = baseType(type_name);
     if (!single) return error.InvalidParameter;
     const eql = std.mem.eql;
@@ -342,6 +342,11 @@ fn typed(type_name: []const u8, text: []const u8) RequestError!Value {
         if (eql(u8, text, "true")) return .{ .bool = true };
         if (eql(u8, text, "false")) return .{ .bool = false };
         return error.InvalidParameter;
+    }
+    // A place is GeoJSON, whose text can be nothing else.
+    if (schema.isGeoScalar(name)) {
+        const value = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch return error.InvalidParameter;
+        return if (value == .object) value else error.InvalidParameter;
     }
     // Strings, ids, enums and the scalars that accept text.
     return .{ .string = text };
@@ -376,7 +381,7 @@ pub fn variables(
         const value = actual.next() orelse return error.InvalidParameter;
         if (segment.len == 0 or segment[0] != ':') continue;
         const name = segment[1..];
-        try put(arena, &out, name, try typed(try typeOf(endpoint, name), try decode(arena, value, false)));
+        try put(arena, &out, name, try typed(arena, try typeOf(endpoint, name), try decode(arena, value, false)));
     }
     if (query_start) |start| {
         var pairs = std.mem.splitScalar(u8, target[start + 1 ..], '&');
@@ -385,7 +390,7 @@ pub fn variables(
             const equals = std.mem.indexOfScalar(u8, pair, '=') orelse return error.InvalidParameter;
             const name = try decode(arena, pair[0..equals], true);
             const type_name = try typeOf(endpoint, name);
-            try put(arena, &out, name, try typed(type_name, try decode(arena, pair[equals + 1 ..], true)));
+            try put(arena, &out, name, try typed(arena, type_name, try decode(arena, pair[equals + 1 ..], true)));
         }
     }
     if (body) |object| for (object.keys(), object.values()) |name, value| {

@@ -38,6 +38,7 @@
    "function": "post_headline"
   }
  ],
+ "extensions": [],
  "logical_models": [],
  "native_queries": [],
  "relationships": [

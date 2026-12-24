@@ -792,7 +792,8 @@ pub const Server = struct {
         // An export may also name the tables an import will find marked `is_enum`.
         const enums = try std.mem.concat(arena, []const u8, &.{ if (config) |value| value.enum_tables else &.{}, self.export_enum_tables });
         const probes = if (config) |value| try pg_gql.schema.nativeProbes(arena, value.logical_models, value.native_queries) else &.{};
-        return pg_gql.executor.introspectCatalog(arena, lease.conn, tracked, enums, probes);
+        const callables = if (config) |value| try pg_gql.schema.extension.callables(arena, value.extensions) else &.{};
+        return pg_gql.executor.introspectCatalog(arena, lease.conn, tracked, enums, probes, callables);
     }
 
     /// Everything a revision needs, checked against the database as it is now.

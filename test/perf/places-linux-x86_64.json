@@ -1,0 +1,126 @@
+{
+ "system": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+ "cpus": 4,
+ "load_before": [
+  0.15087890625,
+  1.6630859375,
+  1.7783203125
+ ],
+ "seconds": 15,
+ "loads": {
+  "Within 500 m": {
+   "rate": 100,
+   "sql": {
+    "n": 1545,
+    "p50": 1.7,
+    "p95": 2.09,
+    "p99": 12.77,
+    "db_cpu_ms": 1.81
+   },
+   "hge": {
+    "n": 1500,
+    "p50": 2.38,
+    "p95": 2.89,
+    "p99": 3.34,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.0,
+    "engine_cpu_ms": 0.92,
+    "db_cpu_ms": 1.07,
+    "engine_rss_mb": 163.8
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 2.04,
+    "p95": 2.68,
+    "p99": 3.07,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.1,
+    "engine_cpu_ms": 0.31,
+    "db_cpu_ms": 1.25,
+    "engine_rss_mb": 27.9
+   }
+  },
+  "In an area": {
+   "rate": 100,
+   "sql": {
+    "n": 1447,
+    "p50": 0.76,
+    "p95": 1.03,
+    "p99": 7.71,
+    "db_cpu_ms": 0.72
+   },
+   "hge": {
+    "n": 1500,
+    "p50": 1.95,
+    "p95": 2.37,
+    "p99": 2.68,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.1,
+    "engine_cpu_ms": 0.91,
+    "db_cpu_ms": 0.66,
+    "engine_rss_mb": 164.4
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 1.39,
+    "p95": 1.72,
+    "p99": 2.1,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.1,
+    "engine_cpu_ms": 0.29,
+    "db_cpu_ms": 0.67,
+    "engine_rss_mb": 28.5
+   }
+  },
+  "Nearest 10": {
+   "rate": 100,
+   "sql": {
+    "n": 1513,
+    "p50": 1.35,
+    "p95": 1.9,
+    "p99": 12.51,
+    "db_cpu_ms": 1.37
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 1.93,
+    "p95": 2.87,
+    "p99": 3.49,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.1,
+    "engine_cpu_ms": 0.29,
+    "db_cpu_ms": 1.19,
+    "engine_rss_mb": 28.5
+   }
+  },
+  "Nearest 10 on a map": {
+   "rate": 100,
+   "sql": {
+    "n": 1472,
+    "p50": 0.54,
+    "p95": 0.8,
+    "p99": 6.56,
+    "db_cpu_ms": 0.47
+   },
+   "zig": {
+    "n": 1500,
+    "p50": 1.22,
+    "p95": 1.63,
+    "p99": 2.02,
+    "failures": 0,
+    "first_failure": null,
+    "achieved_rps": 100.1,
+    "engine_cpu_ms": 0.29,
+    "db_cpu_ms": 0.4,
+    "engine_rss_mb": 28.5
+   }
+  }
+ },
+ "fastest": {},
+ "live": {}
+}

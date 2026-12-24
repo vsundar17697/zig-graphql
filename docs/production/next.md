@@ -16,7 +16,8 @@ database; what is missing is proof.
 
 **How one goes.** A branch and a draft pull request. "Done when" is measured, not
 argued, and goes to the [journal](journal.md) with its figures. An iteration
-that waits for the owner does not hold up the next. What turns up on the way is
+that waits for the owner does not hold up the next. What it decides is recorded
+with the tests that hold it ([decisions](../decisions/README.md)). What turns up on the way is
 fixed if it breaks "done when", and otherwise goes to the list below.
 
 **Where 1 stands.** Read in full: permissions, identity, tenancy, SQL generation,
@@ -65,12 +66,29 @@ Ordered again after the pilot, by what it lacked.
 
 | Work | Why | Done when |
 |---|---|---|
-| **Extensions** | Needs differ: operators, types and functions the engine does not know. PostgreSQL's own extensions come first | Vector and text search are built on it, under row rules and using the index |
+| **PostGIS, natively** | The owner's: location should need no setting up. [Plan below](#postgis-natively) | A project with a location column sorts by distance with nothing listed, and each step below has its tests, its load in `places.py` and its record |
 | **Shared cache** | Answers are cached per replica | Optional: with a Redis attached, replicas share answers; without it only speed changes |
 | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so memory cannot be bounded from outside | Every suite passes on it, TLS and SCRAM among them; an answer is held once |
 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped |
 | **A memory pool** | Set aside by the owner: with page limits the worst case is 238 MB, most of it libpq's | Taken up if memory must be guaranteed at start. Design below |
 | **Smaller parts** | `engine` and the server's routes are still whole | Only where [a split earns its place](../modules.md#when-to-split) |
+
+### PostGIS, natively
+
+There today: GeoJSON both ways, v2's twelve filters, `_cast`, and distance, which a
+project has to list. A plan, in this order, each step of use alone:
+
+| # | Step | Why |
+|---|---|---|
+| 1 | **On by itself.** A `geometry` or `geography` column has `<column>_distance` with nothing listed; `{"name": "postgis", "only": […]}` narrows it. Changes one decision of [0038](../decisions/0038-extensions-are-declared.md) for this extension alone | It only adds, and v2's documents keep their meaning |
+| 2 | **Lists by distance that page.** `<table>_page` ordered by a distance, its cursor holding the distance and the key | "Load more" on a list of what is near; `offset` repeats and skips rows |
+| 3 | **How far, in a filter with an order.** `<column>_distance: {to, lte}` beside `_st_d_within` | One spelling for "nearest, but within 5 km" |
+| 4 | **Smaller shapes.** `simplify` and `digits` on a shape read, and its `area`, `length` and `centre` | A district's outline can be megabytes, and a list needs its middle |
+| 5 | **The box around rows.** `extent` in `<table>_aggregate` | A map opens on what was found |
+| 6 | **A warning for a missing index.** `pg-gql plan` names a location column without a GiST index | Without one, nearest reads the whole table: 100 times the cost, measured |
+
+Not planned: map tiles, `raster`, routing and geocoding. A SQL function can serve
+the first, and the others are services of their own.
 
 Analytics, scheduled jobs, an MCP server and other databases stay out of scope ([standard](../standard.md)).
 
@@ -87,6 +105,7 @@ Analytics, scheduled jobs, an MCP server and other databases stay out of scope (
 | 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
 | 6a | **A larger application of our own** | Todo has two tables and no private data | One client, unchanged on v2 and here, with queries, mutations and subscriptions | Done: [photos](../../examples/photos/README.md), in CI |
 | 6b | **Tenants that share tables** | The most common shape of a SaaS database; it could be set up but not served | A tenant's rows are out of reach of another's under every query rule | Done: [how](../applications.md#tenants-that-share-tables) |
+| 6c | **Extensions** | Needs differ: operators, types and functions the engine does not know | PostGIS, vector and text search are built on it, under row rules and using the index | Done: [how](../applications.md#extensions), [why](../decisions/0038-extensions-are-declared.md) |
 
 Mac checks run nightly and before a release.
 

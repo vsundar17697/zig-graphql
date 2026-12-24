@@ -1,6 +1,6 @@
 # Fails a change that makes the server slower. It and what it builds on answer the
 # operations of examples/photos in turn on one machine (test/perf/compare.py), so
-# the machine does not matter. Before a release: that version against the last.
+# the machine does not matter; location queries on PostGIS too (test/perf/places.py). Before a release: that version against the last.
 #
 # A change that has to cost more gets the label `accept-slower`: still measured,
 # with the figures on the run's page, and passed.

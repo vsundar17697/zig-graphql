@@ -216,6 +216,9 @@ def main():
                     for other in urls.values():
                         with urllib.request.urlopen(urllib.request.Request(f"{other}/v1/graphql", json.dumps(asked).encode(), {"Content-Type": "application/json", **headers}), timeout=60) as reply:
                             assert "errors" in json.load(reply), (engine, asked["operationName"], asked["variables"], said, other)
+                # Nor is it certain that a page about to be left lives to log its refusal.
+                logged = [f"[GQL Error]: Message: {error['message']}," for _, _, said in refused for error in said["errors"]]
+                screens[engine]["problems"] = [problem for problem in screens[engine]["problems"] if not any(one in problem for one in logged)]
                 screens[engine]["left"] = {table["name"]: pilots.normalize(json.loads(psql(engine,
                     f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY {table['order']}), '[]') FROM {table['name']} t", "-tA"))) for table in tables}
                 for one in screens[engine]["left"]["public.user"]:  # made up for whoever signs up

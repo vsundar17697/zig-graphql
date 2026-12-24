@@ -25,6 +25,11 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   write to the caller's tenant. See
   [applications](docs/applications.md#tenants-that-share-tables). A `shared`
   project's `tenancy.json` has a new shape, with no list of tenants.
+- **Extensions.** `extensions` in the metadata adds sorting by distance for PostGIS
+  and pgvector, text search with its rank, and `pg_trgm` similarity, and lets a
+  project declare its own. Nothing changes until one is listed. See
+  [applications](docs/applications.md#extensions).
+- A REST endpoint takes a `geometry` or `geography` from its URL, as GeoJSON.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
   differ only in their parameters are asked about in one statement.
 - A variable of type `Int`, `smallint` or `Boolean` may arrive as text (`"1"`,

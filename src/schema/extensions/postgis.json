@@ -1,0 +1,15 @@
+{
+  "name": "postgis",
+  "requires": "postgis",
+  "types": [
+    {"type": "geometry", "measures": [
+      {"name": "distance", "argument": "to", "methods": [{"name": "plane", "operator": "<->"}]}
+    ]},
+    {"type": "geography", "measures": [
+      {"name": "distance", "argument": "to", "methods": [
+        {"name": "sphere", "operator": "<->"},
+        {"name": "spheroid", "function": "st_distance"}
+      ]}
+    ]}
+  ]
+}

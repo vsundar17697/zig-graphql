@@ -55,6 +55,8 @@ pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, valu
     }
     if (!field.array) {
         if (json) return jsonbValue(allocator, value);
+        // A list for a type that is not built in is its text, as a `vector` is written.
+        if (value == .array and schema.isEnumScalar(field.scalar_type)) return jsonbValue(allocator, value);
         return toSqlValue(value);
     }
     if (value != .array) return Error.UnsupportedComparisonValue;
@@ -72,6 +74,25 @@ pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, valu
         };
     }
     return .{ .text = try pg_array.encodeLiteral(allocator, elements) };
+}
+
+fn columnNamed(model: *const schema.SchemaModel, collection: []const u8, name: []const u8) Error!schema.ObjectField {
+    const found = model.collections.get(collection) orelse return Error.UnknownCollection;
+    const object = model.object_types.get(found.object_type) orelse return Error.UnknownCollection;
+    return object.fields.get(name) orelse Error.UnsupportedComparisonValue;
+}
+
+fn measure(allocator: std.mem.Allocator, column: ast.ColumnRef, call: schema.extension.Call, value: std.json.Value) Error!ast.Measured {
+    return .{ .column = column, .call = call, .value = try columnValue(allocator, .{ .scalar_type = call.scalar, .nullable = true }, value) };
+}
+
+/// The measure is looked up in the server's own schema: a query names one, and
+/// never what computes it.
+fn measuredColumn(allocator: std.mem.Allocator, model: *const schema.SchemaModel, collection: []const u8, column: ast.ColumnRef, given: ndc_ir.Measured) Error!ast.Measured {
+    const field = try columnNamed(model, collection, column.column);
+    for (field.measures) |known| if (std.mem.eql(u8, known.field, given.name))
+        return measure(allocator, column, known.method(given.method) orelse return Error.UnsupportedComparisonValue, given.value);
+    return Error.UnsupportedComparisonValue;
 }
 
 /// `inner` read as GeoJSON where a `geometry` or a `geography` is expected.
@@ -209,6 +230,7 @@ pub fn translateExpr(
             return .{ .not_ = inner };
         },
         .binary_op => |b| {
+            if (b.column.measured != null) return Error.UnsupportedComparisonValue;
             var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text, .as_type = b.column.cast_to };
             const stored: schema.ObjectField = blk: {
                 const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
@@ -366,8 +388,14 @@ pub fn translateExpr(
             } };
         },
         .unary_op => |u| {
-            // Milestone 1's only unary operator; see docs/roadmap.md.
-            std.debug.assert(u.operator == .is_null);
+            if (u.operator == .holds) {
+                const given = u.column.measured orelse return Error.UnsupportedComparisonValue;
+                const field = try columnNamed(schema_model, current_collection, u.column.name);
+                for (field.filters) |filter| if (std.mem.eql(u8, filter.name, given.name))
+                    return .{ .holds = try measure(allocator, .{ .table_alias = alias, .column = u.column.name }, filter, given.value) };
+                return Error.UnsupportedComparisonValue;
+            }
+            if (u.column.measured != null) return Error.UnsupportedComparisonValue;
             return .{ .is_null = .{ .table_alias = alias, .column = u.column.name } };
         },
         .exists => |e| {
@@ -465,6 +493,10 @@ fn translateOrderValue(
 ) Error!ast.OrderValue {
     if (depth == element.target.path.len) {
         const column: ast.ColumnRef = .{ .table_alias = alias, .column = element.target.name };
+        if (element.target.measured) |given| {
+            if (element.aggregate != null) return Error.InvalidOrderPath;
+            return .{ .measured = try measuredColumn(allocator, model, current, column, given) };
+        }
         if (element.aggregate == .count) return .{ .aggregate = .{ .function = .count, .column = null } };
         if (depth > 0) {
             const collection = model.collections.get(current) orelse return Error.UnknownCollection;
@@ -542,7 +574,7 @@ fn ensureColumnAvailable(
 ) Error![]const u8 {
     for (items.items) |item| {
         switch (item) {
-            .column => |c| if (!c.stringify and !c.geojson and c.path.len == 0 and std.mem.eql(u8, c.column.column, column_name)) return c.alias,
+            .column => |c| if (c.measured == null and !c.stringify and !c.geojson and c.path.len == 0 and std.mem.eql(u8, c.column.column, column_name)) return c.alias,
             .relationship, .call => {},
         }
     }
@@ -598,6 +630,15 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         const field_alias = entry.key_ptr.*;
         switch (entry.value_ptr.*) {
             .column => |c| {
+                if (c.measured) |given| {
+                    const column: ast.ColumnRef = .{ .table_alias = alias, .column = c.column };
+                    try items.append(allocator, .{ .column = .{
+                        .column = column,
+                        .measured = try measuredColumn(allocator, schema_model, query.collection, column, given),
+                        .alias = field_alias,
+                    } });
+                    continue;
+                }
                 if (c.path.len != 0) if (object.fields.get(c.column)) |field| {
                     if (field.array or !schema.isJsonScalar(field.scalar_type)) return Error.UnsupportedJsonPath;
                 };

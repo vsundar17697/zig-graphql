@@ -94,6 +94,7 @@ pub const SqlExpr = union(enum) {
     in_: InExpr,
     any_: AnyExpr,
     is_null: ColumnRef,
+    holds: Measured,
     /// Rendered as `EXISTS (SELECT 1 FROM ... WHERE ...)`. `items` on the
     /// referenced Select is always empty (an existence check needs no column
     /// list); render.zig's ordinary empty-items handling renders `SELECT NULL`,
@@ -119,6 +120,7 @@ pub const OrderDirection = enum { asc, desc, asc_nulls_first, asc_nulls_last, de
 
 pub const OrderValue = union(enum) {
     column: ColumnRef,
+    measured: Measured,
     related: *const RelatedOrder,
     aggregate: struct {
         function: @import("ndc_ir").OrderAggregate,
@@ -178,7 +180,16 @@ pub const row_alias = "__pg_gql";
 
 pub const FunctionArgument = struct { name: []const u8, value: Value };
 
+/// `column <operator> value` or `function(column, value)`, of an extension.
+pub const Measured = struct {
+    column: ColumnRef,
+    call: @import("schema").extension.Call,
+    value: Value,
+};
+
 pub const ColumnItem = struct {
+    /// Computed from the column, and shown in its place.
+    measured: ?Measured = null,
     stringify: bool = false,
     /// `geometry` or `geography`, read as GeoJSON.
     geojson: bool = false,

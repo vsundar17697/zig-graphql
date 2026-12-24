@@ -36,6 +36,7 @@ jobs:
         run: |
           test "$(zig version)" = "$(cat .zig-version)"
           zig fmt --check build.zig src test
+          python3 docs/decisions/check.py
 
       - name: Build
         run: zig build
@@ -248,6 +249,7 @@ jobs:
       - run: python3 test/scalar/scalar_compare.py
       - run: python3 test/types/opaque_compare.py
       - run: python3 test/types/spatial_compare.py
+      - run: python3 test/types/extensions_e2e.py
       - run: python3 test/function/function_compare.py
       - run: python3 test/import/database_logic_e2e.py
       - run: python3 test/http/auth_e2e.py

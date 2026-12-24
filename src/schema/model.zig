@@ -1,4 +1,5 @@
 const std = @import("std");
+const extension = @import("extension.zig");
 const ndc_ir = @import("ndc_ir");
 
 /// Milestone 1 hardcodes the same operator set for every scalar type rather
@@ -9,6 +10,8 @@ pub const ScalarType = struct {
     supports_is_null: bool = true,
     /// A database enum: its values travel as text.
     text_enum: bool = false,
+    /// A client may write it as a list. See `extension`.
+    lists: bool = false,
 };
 
 fn among(name: []const u8, names: []const []const u8) bool {
@@ -88,6 +91,9 @@ pub const ObjectField = struct {
     is_generated: bool = false,
     /// A computed field: readable only, and no column of the table.
     computed: bool = false,
+    /// What extensions add to it. Whoever may read the column may read these.
+    measures: []const extension.Measure = &.{},
+    filters: []const extension.Call = &.{},
 
     pub const NumericKind = enum { integer, float, decimal };
 
