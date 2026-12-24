@@ -1,54 +1,131 @@
-# Hasura v2, Nhost Constellation, and Zig GraphQL
+# The market, feature by feature
 
-Reviewed 2026-12-06. Hasura refers to GraphQL Engine v2, with PostgreSQL as the main comparison. Constellation refers to Nhost's Go engine, with 0.8.2 as the latest entry in the changelog reviewed. Zig GraphQL refers to this checkout, `pg-gql` at `31d39f6`. The first two columns describe documented capabilities. The Zig column reflects source review and local verification. [Hasura v2 documentation](https://hasura.io/docs/2.0/getting-started/how-it-works/index/) · [Constellation documentation](https://docs.nhost.io/products/graphql/constellation) · [Constellation changelog](https://github.com/nhost/nhost/blob/main/services/constellation/CHANGELOG.md)
+Reviewed 24 December 2026, against `0.1.0-rc1`. It replaces the comparison of
+6 December, which described a much smaller engine.
 
-Hasura v2 is the reference for the full PostgreSQL application workflow. Constellation is the closest comparison for replacing the **GraphQL serving path** of a Hasura app while reusing its metadata. Zig GraphQL already offers an embeddable query engine and a working data console. For a general-purpose deployment, its biggest gaps are a versioned API contract and consistent authorization across HTTP and library entry points.
+**How far to trust it.** Our column is from [standard.md](standard.md),
+[applications.md](applications.md) and tests against Hasura v2. The others are
+from their own documentation, read through a search index and not run here.
+`*` is background knowledge that was not looked up again. `?` was not found.
+Check a cell before quoting it in public.
 
-Hasura DDN v3 is a separate federated API product with its own connector and deployment workflow. Nhost's authentication service, storage, functions, and hosting are platform capabilities. The comparison counts only capabilities owned by each engine and identifies where a workflow uses a companion service. [Hasura DDN documentation](https://hasura.io/docs/3.0/index/) · [Nhost platform overview](https://github.com/nhost/nhost)
+## Who is in it
 
-## GraphQL and PostgreSQL
+| Engine | What it is | State |
+|---|---|---|
+| **Hasura v2** | GraphQL over databases, Haskell | Maintained; [2.45 is supported to December 2027 and 2.50 to December 2028](https://hasura.io/docs/2.0/policies/versioning/). Caching, read replicas and rate limits are paid |
+| **Hasura DDN (v3)** | A new product, with connectors and a federated graph | [No upgrade in place from v2](https://hasura.io/docs/3.0/upgrade/guide/). Priced per model: [$5 or $30 a month each](https://hasura.io/blog/for-the-models-that-matter-hasura-ddn-model-based-pricing) |
+| **Constellation** (Nhost) | Serves v2's metadata, Go | [Alpha, opt-in](https://docs.nhost.io/products/graphql/constellation), 0.9.0 of 22 December 2026 |
+| **PostGraphile v5** | GraphQL from a PostgreSQL schema, Node | [Stable since March 2026](https://postgraphile.org/news/2026-03-24-v5-published/), MIT |
+| **Data API builder** (Microsoft) | REST, GraphQL and MCP over databases, .NET | [2.1, October 2026](https://devblogs.microsoft.com/azure-sql/data-api-builder-2-1-5-json-and-vector-data-type-support-and-more/) |
+| **pg_graphql** (Supabase) | A PostgreSQL extension, Rust | Live, but [off by default in new Supabase projects](https://supabase.com/changelog/42180-breaking-change-pg-graphql-no-longer-enabled-automatically-within-approx-3-weeks-from-today) |
+| **PostgREST** | REST over PostgreSQL, Haskell | [16.8](https://github.com/PostgREST/postgrest/releases), active |
+| **Directus** | A content back office with REST and GraphQL, Node | v12. [Source-available licence since v12](https://directus.com/resources/directus-v12-license-change) |
+| **GraphJin** | A GraphQL to SQL compiler, Go | Active; now [presented as data access for AI agents](https://github.com/dosco/graphjin) |
 
-| Capability | Hasura v2 | Nhost Constellation | Zig GraphQL today |
-| --- | --- | --- | --- |
-| Source and schema | Metadata explicitly tracks objects across PostgreSQL schemas. Other connectors have their own feature coverage. | PostgreSQL and SQLite. Consumes Hasura metadata and serves a role-specific schema for supported objects. | One PostgreSQL source. Automatic discovery in `public` and explicit tracking across PostgreSQL schemas, including cross-schema foreign-key relationships. |
-| Queries and relationships | Nested object and array relationships, by-PK reads, aggregates, rich PostgreSQL filters, distinct and related ordering. | Broad Hasura-compatible query surface. Check differences in aggregate eligibility, argument coercion, and relationship behavior for the pinned version. | Nested object and array reads, basic comparisons, existence predicates, aggregates, column ordering and offset/limit. Narrower generated inputs and operators. |
-| Writes | Bulk and nested inserts, conditional upserts, predicate-based update/delete, by-PK operations and returning selections. | Supports bulk/nested inserts and upsert. Nested execution order, permission errors and omitted inputs can differ from Hasura. | Single-object insert, update/delete by primary key, scalar returning and a transaction across mutation roots. The operation arguments and results differ from Hasura. |
-| Scalars | Broad PostgreSQL coverage, with type-specific operators and known representation limits. | PostgreSQL type and operator discovery can yield a different schema, including additional aggregate fields for some types. | Narrow scalar mapping. Dedicated PostgreSQL `bigint` and `numeric` scalars. Big integers use JSON integer output and exact decimals use string output. |
-| Realtime | PostgreSQL live-query and streaming subscriptions. Live queries are multiplexed. | WebSocket GraphQL subscriptions with configurable polling. Verify streaming and workload-specific behavior against the chosen version. | No subscription endpoint. NDC variable batching serves finite requests and currently executes each binding set in sequence. |
-| Extending the schema | Remote schemas and relationships, Actions, computed fields, and native queries. Verify edition and connector availability for the exact feature. | Remote schemas and cross-source remote relationships. Partial PostgreSQL computed fields in 0.8.x. Actions and native queries remain on Hasura in Nhost's documented setup. | Local database relationships. No remote stitching, Actions, computed fields or native-query metadata. |
+**Beside us, not against us.** Gateways sit in front of an engine: Apollo Router,
+[WunderGraph Cosmo](https://wundergraph.com/cosmo/features) (Apache-2.0) and
+Hive. We can be a subgraph of them. Sync engines keep a copy in the client:
+[Zero 1.0](https://infoq.com/news/2026/06/zero-version-1), PowerSync and
+Electric. AWS AppSync can start an API from
+[Aurora tables](https://docs.aws.amazon.com/appsync/latest/devguide/rds-introspection.html),
+on AWS only.
 
-Sources for Hasura and Constellation capabilities and exceptions. [Hasura database feature matrix](https://hasura.io/docs/2.0/databases/feature-support/) · [Hasura nested inserts](https://hasura.io/docs/2.0/mutations/postgres/insert/) · [Hasura upsert](https://hasura.io/docs/2.0/mutations/postgres/upsert/) · [Hasura subscriptions](https://hasura.io/docs/2.0/subscriptions/postgres/index/) · [Constellation supported request path](https://docs.nhost.io/products/graphql/constellation#what-constellation-serves) · [Constellation known differences](https://github.com/nhost/nhost/blob/main/services/constellation/KNOWN_DIFFERENCES.md)
+**Gone.** [Grafbase](https://github.com/grafbase/grafbase) was bought by The Guild
+and archived. [Gel](https://vercel.com/marketplace/gel) (EdgeDB) joined Vercel and
+closed its cloud; its code stays open.
 
-## Project workflow, security, and operation
+## Features
 
-| Capability | Hasura v2 | Nhost Constellation | Zig GraphQL today |
-| --- | --- | --- | --- |
-| Migrations and seeds | CLI manages versioned SQL migrations and seeds. The CLI-served Console can capture schema changes as migrations. SQL migrations and API metadata are separately deployable. | In the documented side-by-side setup, author through Hasura and use the existing project migration and seed workflow. Constellation serves the supported metadata. | External SQL tooling. Verified initial migration, separate seed, populated follow-up migrations and rollback via `psql`. No built-in migration ledger, generator, or seed command. |
-| Metadata and schema changes | Track tables, relationships and policies via Console or metadata API. Export/import YAML or JSON and reload metadata. | Reads Hasura file or catalog metadata. The metadata authoring API remains with Hasura in the documented setup. | Startup introspection builds the API schema. Restart exposed the migrated schema in the local test. No tracking, export/import, or revision activation workflow today. |
-| Authentication | Admin secret, JWT and webhook authentication. | JWT and admin secret documented. Check role claims and exact configuration when migrating. | HTTP routes share one PostgreSQL service credential. No application session or authorization layer in the current routes. |
-| Authorization | Scoped operation grants, row filters, column permissions, presets and write checks. Per-role schema. | Per-role schema, row and column grants, presets and session variables. Inherited roles are listed as unsupported. Release 0.8.2 fixed enforcement of query and subscription root permissions. | No per-role schema, row filters, column rules or post-write checks driven by application identity. GraphQL, raw NDC and embedded callers need a common enforcement contract. |
-| Console | GraphQL explorer, database and metadata workflows, and permission management. | Hasura provides metadata authoring in the Nhost deployment. Nhost CLI supports schema dump/diff to compare serving behavior per role. | Separate React console with endpoint selection, schema explorer, query runner, and data browsing with generated row inserts, edits and deletes. No migration, permission or metadata editor. |
-| Events and other API surfaces | Event and scheduled triggers, REST endpoints and allowlists, subject to edition and deployment details. | Nhost documents these as existing-engine features in the side-by-side deployment. | GraphQL HTTP and NDC-style schema, query and mutation endpoints. No trigger service, REST endpoint generation or allowlist management. |
-| Embedding and integration | Deployable service with HTTP APIs. | Standalone or alongside Hasura. Public integration documented as a service. | Zig query builder and engine modules, C ABI shared library, and standalone HTTP server. A C caller has executed a live relationship query. ABI stability and distribution are planned. |
-| Runtime evidence | Documented deployment options and a mature operational surface. | Nhost reports production usage and resource reductions on its own workloads. Current product docs still describe opt-in operation. | libpq TLS and pooling, cancellation primitive, timeouts and prepared statements. Local tests verified TLS 1.2/1.3 and pool recovery. HTTP cancellation on disconnect, bounded request scheduling, and production telemetry remain work. |
+● built in · ◐ partly, by a plugin, or paid · ○ no · ? not found
 
-Sources for workflow and access behavior. [Hasura migrations, metadata and seeds](https://hasura.io/docs/2.0/migrations-metadata-seeds/overview/) · [Hasura migration capture and apply](https://hasura.io/docs/2.0/migrations-metadata-seeds/manage-migrations/) · [Hasura authentication](https://hasura.io/docs/2.0/auth/authentication/index/) · [Hasura permissions](https://hasura.io/docs/2.0/auth/authorization/permissions/) · [Constellation deployment and schema diffs](https://docs.nhost.io/products/graphql/constellation) · [Local HTTP routes](../src/http_server/routes.zig) · [Local C ABI](../src/c_abi/pg_gql.h) · [Local verification jobs](../.github/workflows/ci.yml)
+### Data
 
-## What changes for a team moving an existing application
+| | Ours | v2 | DDN | Constell. | PostGraphile | DAB | pg_graphql | PostgREST | Directus | GraphJin |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Databases other than PostgreSQL | ○ | ● | ● | ◐ SQLite | ○ | ● | ○ | ○ | ●* | ● |
+| Filters over relations | ● | ● | ●* | ● | ◐ plugin | ●* | ◐* | ●* | ●* | ●* |
+| Aggregates | ● | ● | ● | ● | ◐ plugin | ◐ new | ◐ opt-in | ◐ opt-in | ●* | ●* |
+| Upsert | ● | ● | ? | ● | ◐ plugin | ◐* REST | ○ planned | ● | ? | ●* |
+| Nested writes | ● | ● | ? | ● | ◐ plugin | ○ on PostgreSQL | ○ planned | ○* | ● | ●* |
+| SQL functions as fields | ● | ● | ●* | ● | ● | ◐* | ● | ● | ○* | ●* |
+| Computed fields | ● | ● | ? | ◐ | ● | ? | ●* | ● | ? | ? |
+| Native queries | ● | ● | ● | ○ | ◐* code | ○* | ○* | ○* | ○* | ? |
+| Nearest-vector search without SQL | ○ | ○ | ○ | ? | ◐ plugin | ? | ? | ○* | ? | ? |
 
-**Schema compatibility needs three checks.** Compare the exposed schema per role, replay the application's actual operations, and compare the database state after writes and failures. A matching SDL can coexist with different coercion, error extensions, write-side checks, or rollback behavior. For example, Constellation documents differences in nested insert sequencing and how database errors are returned. Zig GraphQL also has visible contract differences in the generated mutation shapes. [Constellation known differences](https://github.com/nhost/nhost/blob/main/services/constellation/KNOWN_DIFFERENCES.md) · [Local mutation definitions](../src/schema/procedures.zig)
+### Interfaces
 
-**Database history and API history are distinct.** The Zig end-to-end run showed that PostgreSQL can preserve the data and roll back a failed migration, and that restarting the server regenerates the schema. A production rollout also needs to control which migrated objects become public, which role sees them, and which revision is running. For example, adding an internal column should leave the public schema unchanged until metadata tracks it. A rollback test should cover a failed SQL transaction and a failed API revision activation separately. [Hasura metadata management](https://hasura.io/docs/2.0/migrations-metadata-seeds/manage-metadata/) · [Proposed PostgreSQL-first design](postgres-first-design.md)
+| | Ours | v2 | DDN | Constell. | PostGraphile | DAB | pg_graphql | PostgREST | Directus | GraphJin |
+|---|---|---|---|---|---|---|---|---|---|---|
+| GraphQL | ● | ● | ● | ● | ● | ● | ● | ○ | ● | ● |
+| REST | ● | ● | ◐ plugin | ○ | ○* | ● | ○ | ● | ● | ● |
+| OpenAPI | ● | ●* | ? | ○* | ○* | ●* | ○ | ● | ●* | ● |
+| **MCP, tools for AI agents** | **○** | ○ third-party | ◐ PromptQL | ◐ Nhost's own | ? | ● | ? | ? | ● | ● |
+| Live queries | ● | ● | ◐ beta | ● | ○ planned | ○ | ? | ○* | ◐ change events | ● |
+| Streams from a cursor | ● | ● | ○ planned | ●¹ | ◐* events | ○ | ? | ○* | ◐ | ? |
+| Subgraph of a federation | ● | ●* | ●* | ? | ? | ? | ? | ○ | ○* | ? |
+| Remote schemas | ● | ● | ●* | ● | ○* | ○* | ○ | ○ | ○* | ◐* |
+| Global IDs and connections | ● | ●* | ●* | ? | ● | ◐* | ● | ○ | ○* | ? |
 
-**Embedding is the strongest distinct integration path for Zig.** A host application can call the engine via Zig or C, while a separate installation can use the HTTP server and browser console. Both modes need the same policy decisions. The public contract should make the caller's identity explicit and ensure the executor can only consume a validated plan. Raw NDC routes need a defined trust model alongside GraphQL. An NDC-style IR by itself establishes neither NDC conformance nor Hasura API compatibility. [Local architecture](architecture.md) · [Proposed permission-aware planner](postgres-first-design.md#one-planner-enforces-access)
+¹ From its changelog ("harden stream cursors"); its documentation does not say so.
 
-## Recommended release priorities for Zig GraphQL
+### Logic and events
 
-| Order | Deliverable | Evidence required |
-| --- | --- | --- |
-| 1 | **Versioned tracked metadata and one permission-aware read and write.** Compile role schemas and policies from a validated snapshot. Enforce policy in the execution path shared by server and embedded callers. | Two roles produce the intended schema and results. Cover nested reads, filter and aggregate access, post-write checks, and returning fields. Verify parity across exposed entry points. Invalid metadata cannot become active. |
-| 2 | **A reproducible PostgreSQL project workflow.** Keep SQL migrations and seeds independently runnable. Add metadata validate, diff, and activation with explicit revision reporting. Surface those workflows in the console. | Recreate a fresh environment, seed it, upgrade it with existing data, reject an incompatible candidate, and demonstrate a supported rollback strategy. Verify an untracked table or column leaves the role schemas stable. |
-| 3 | **Pilot-driven compatibility breadth.** Import the metadata used by one real Hasura v2 app. Add its required PostgreSQL types, naming, query operators and mutation shapes. | Diff role SDL and replay captured GraphQL operations against the same PostgreSQL schema. Compare responses, errors and affected rows. Report unsupported metadata entries explicitly. |
-| 4 | **Production service and embedding.** Bound connections, queues and query execution. Add readiness, telemetry and release packaging for server, Zig and C consumers. Add subscriptions when required by the pilot. | Exercise contention, cancellation, restarts and recovery. Benchmark a fixed workload across the three engines with the same data, roles and connection budgets. Report latency percentiles, database calls and memory. |
+| | Ours | v2 | DDN | Constell. | PostGraphile | DAB | pg_graphql | PostgREST | Directus | GraphJin |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Webhooks as fields (actions) | ● | ● | ◐ connectors | ○ | ◐ code | ○* | ○ | ○ | ◐* flows | ? |
+| Events when rows change | ● | ● | ○ planned | ○ | ○* | ○* | ○ | ○ | ●* flows | ? |
+| Scheduled jobs | ○ | ● | ? | ○ | ◐* Worker | ○* | ○ | ○ | ●* flows | ? |
+| A library in your own program | ◐ Zig | ○ | ○ | ○ | ● Node | ○ | ○ | ○ | ○* | ● Go |
 
-Hasura v2 is the comparison for owning the complete data API workflow. Constellation is the comparison for compatibility discipline and side-by-side rollout. For Zig GraphQL, the most informative milestone is one real PostgreSQL application running the same authorized operations through both server and library modes, with a repeatable migration and console workflow. The local tests establish a useful baseline. A cross-engine performance ranking would require a controlled benchmark. [Local v1 roadmap](roadmap-v1.md) · [Constellation compatibility workflow](https://docs.nhost.io/products/graphql/constellation#verifying-compatibility)
+### Access and running it
+
+| | Ours | v2 | DDN | Constell. | PostGraphile | DAB | pg_graphql | PostgREST | Directus | GraphJin |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Row and column rules | ● | ● | ● | ● | ◐ PostgreSQL's | ● | ◐ PostgreSQL's | ◐ PostgreSQL's | ● paid in part | ●* |
+| Inherited roles | ● | ● | ? | ○ | ◐* PostgreSQL's | ? | ◐* PostgreSQL's | ◐* PostgreSQL's | ●* policies | ? |
+| Allow list | ● | ●* | ? | ○ | ◐ plugin | ? | ○* | ○ | ? | ● |
+| Depth and cost limits | ● | ●* | ? | ? | ◐ paid (v4) | ◐* depth | ? | ○* | ● | ? |
+| Rate limits | ● | ◐ paid | ? | ? | ? | ? | ○* | ○* | ●* | ? |
+| Cached answers | ◐ per replica | ◐ paid | ? | ? | ? | ● and Redis | ○* | ○ | ●* | ? |
+| Read replicas | ● | ◐ paid | ? | ? | ? | ? | ○ | ? | ? | ●* |
+| A database or schema per tenant | ● | ◐ paid* | ? | ? | ◐* code | ○* | ○* | ◐ schema* | ○* | ? |
+| Migrations and rollback | ● | ● | ○* | ◐ Hasura's | ◐* separate | ○* | ○* | ○* | ◐* | ●* |
+| Console | ● | ● | ● | ◐ Hasura's | ◐ explorer | ◐ VS Code | ◐ Supabase's | ○ | ● | ●* |
+| Single sign-on for operators | ● | ◐ paid | ◐* | ○ | ○ | ○ | ◐* | ○ | ◐ paid | ? |
+
+Resident memory: ours starts at 18 MB, and held 48 MB against v2's 247 MB after
+the same reads ([journal](production/journal.md)). Nhost reports
+[about 15 MB for Constellation against 180 MB for Hasura](https://nhost.io/blog/introducing-constellation)
+on its own traffic. The two were not measured together, so we may not claim to be
+the smallest.
+
+## What it says
+
+1. **The place to take is open v2.** Teams on v2 have no upgrade in place, and
+   what they need in production is paid. Of the engines here, only
+   Constellation reads their metadata too, and it leaves actions, events, REST,
+   allow lists, inherited roles and native queries to Hasura. We serve all of
+   those. It is ahead of us in use: it runs in production, and we do not.
+2. **MCP is the clearest gap.** Data API builder, Directus and GraphJin have it,
+   and so do the Apollo and Cosmo gateways. Ours has none.
+3. **Vector search is open to all.** v2 and DDN need SQL for it; PostGraphile a
+   third party's plugin.
+4. **We are narrow on databases.** v2, DDN, Data API builder and GraphJin serve
+   several. That matters to some buyers and not to teams on PostgreSQL.
+5. **We lack scheduled jobs**, by decision. An application moving from v2 may
+   have them: the first one tried here has 16.
+
+## Proposed order
+
+| # | Work | Why | Size | Done when |
+|---|---|---|---|---|
+| 1 | **MCP server** | Gap 2. Roles, allow lists, limits, stored operations and an audit log exist already, so an agent is one more caller | Medium | A role's stored operations are tools; an agent reads and writes within the role's rules and cannot see past them; writes are off until allowed |
+| 2 | **Vector and text search** | Gap 3. Nearest rows, with the role's filter applied | Medium | `order_by` a distance and filter by text search under row rules, using the index |
+| 3 | **Tenants that share tables** | Already on the list; the most common shape of a SaaS database | Large | No query rule reaches another tenant's rows |
+| 4 | **Scheduled jobs** | Gap 5. Out of scope today; needs the owner to reopen it | Medium | v2's cron triggers import and run once each, across replicas |
+| 5 | **Shared cache** | Ours is per replica; Data API builder has Redis | Small | Replicas share an answer, and a lost cache only costs speed |
+| 6 | **A second database** | Gap 4. The largest work, for buyers we do not have yet | Very large | [G7](production/phases.md) |
+
+Not proposed: storage, user accounts and functions, which are a platform's
+work, and being a gateway, where Cosmo and Hive are open and ahead.
