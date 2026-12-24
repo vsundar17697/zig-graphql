@@ -726,10 +726,26 @@ query @cached(ttl: 120) { todo { id title } }
 ```
 
 The same document, variables, role, session variables and tenant are answered
-from this replica's memory for up to `ttl` seconds (1 to 300, default 60).
+from memory for up to `ttl` seconds (1 to 300, default 60).
 `refresh: true` reads afresh. Writes do not invalidate it; a new revision drops
 it. Queries that reach a remote schema, answers with errors and REST endpoints
 are not cached.
+
+**Shared between servers**, optionally: attach a Redis or Valkey, and what one server
+has answered the others need not ask the database for.
+
+```sh
+PG_GQL_REDIS_URL=rediss://user:password@cache.example.com:6380/0  # redis:// without TLS
+PG_GQL_REDIS_KEY=$(openssl rand -hex 32)                         # the same on every server
+```
+
+Which queries are cached, and for whom, does not change. Everything stored is
+encrypted with `PG_GQL_REDIS_KEY`, and what was altered is ignored. Use another key for
+each environment. If the Redis is slow or gone, servers go on without it: a request
+waits at most `PG_GQL_REDIS_TIMEOUT_MS` (25) for a command. Set `maxmemory` and
+`maxmemory-policy allkeys-lru` on it. Metrics: `pg_gql_shared_cache_up`, `_hits_total`,
+`_misses_total`, `_failures_total` and `_rejected_total`, which should stay 0
+([0039](decisions/0039-a-shared-cache-is-optional.md)).
 
 An authentication hook's answer is reused for the `max-age` of its
 `Cache-Control`, at most an hour

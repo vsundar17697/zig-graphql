@@ -388,6 +388,7 @@ fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Se
 pub fn metricsText(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext) ![]const u8 {
     var rendered: std.Io.Writer.Allocating = .init(a);
     try rendered.writer.writeAll(try ctx.metrics.render(a, try ctx.pool.stats(io)));
+    if (ctx.shared_cache) |shared| try shared.render(&rendered.writer);
     try backlogMetrics(a, io, ctx, &rendered.writer);
     try rendered.writer.print("# TYPE pg_gql_build_info gauge\npg_gql_build_info{{version=\"{s}\"}} 1\n", .{pg_gql.version});
     for (ctx.standbys) |replica| {

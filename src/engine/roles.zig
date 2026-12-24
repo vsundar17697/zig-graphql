@@ -20,6 +20,8 @@ pub const Role = struct {
     type_system: graphql_schema.TypeSystem,
     /// The role with its backend-only writes, where it has any.
     backend: ?*const Role = null,
+    /// It is that one.
+    is_backend: bool = false,
     controls: @import("controls.zig").Controls = .{},
 };
 
@@ -34,6 +36,7 @@ pub fn compile(arena: std.mem.Allocator, base: *const schema.SchemaModel, declar
         if (public != null) {
             const full = try arena.create(Role);
             full.* = try compileOne(arena, base, declaration);
+            full.is_backend = true;
             role.value_ptr.backend = full;
         }
     }

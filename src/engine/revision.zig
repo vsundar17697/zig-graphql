@@ -18,6 +18,8 @@ pub const Generation = struct {
     metadata: ?[]const u8 = null,
     /// Query results, which live and die with the revision that shaped them.
     results: engine.cache.Cache,
+    /// The same on every server that serves this revision alike, for a cache they share.
+    scope: [32]u8 = @splat(0),
     pins: usize = 0,
 
     pub fn create(gpa: std.mem.Allocator) !*Generation {

@@ -284,6 +284,7 @@ jobs:
       - run: python3 test/operations/monitoring_e2e.py
       - run: python3 test/operations/alerts_e2e.py
       - run: python3 test/operations/cache_e2e.py
+      - run: python3 test/operations/shared_cache_e2e.py
       - run: python3 test/operations/replica_e2e.py
       - run: python3 test/operations/operators_e2e.py
       - run: python3 test/operations/directory_e2e.py

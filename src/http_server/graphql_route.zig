@@ -41,6 +41,9 @@ pub const ServerContext = struct {
     remotes: engine.remotes.Remotes = .{},
     results: ?*engine.cache.Cache = null,
     hook_cache: ?*engine.cache.Cache = null,
+    /// What servers share of `results`, and what this revision's are named by.
+    shared_cache: ?*@import("shared_cache.zig").Shared = null,
+    shared_scope: *const [32]u8 = undefined,
     /// Event triggers, whose backlog the metrics report.
     subscriptions: []const engine.events.Published = &.{},
     joins: engine.joins.Joins = .empty,
@@ -515,9 +518,9 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             const options = cache.options(arguments) orelse
                 return respondCodedError(reply, a, refused, "validation-failed", "@cached takes a ttl of 1 to 300 seconds and a boolean refresh");
             const key = try cache.key(a, &document, operation_name, variables, session, routedTo(ctx, session));
-            const now = pg_gql.pg_wire.monotonicMs();
+            const keep: cache.Keep = .{ .io = work.io, .results = results, .key = key, .ttl_ms = options.ttl_ms, .shared = ctx.shared_cache, .scope = ctx.shared_scope };
             // A kept answer may be older than the primary's.
-            if (!options.refresh and !routes.primary_reads) if (try results.get(work.io, a, key, now)) |kept| {
+            if (!options.refresh and !routes.primary_reads) if (try keep.get(a)) |kept| {
                 _ = ctx.metrics.cache_hits.fetchAdd(1, .monotonic);
                 if (reply.slot) |slot| {
                     slot.* = try std.json.parseFromSliceLeaky(std.json.Value, a, kept, .{ .parse_numbers = false });
@@ -526,7 +529,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
                 return write(reply, a, .ok, reply.media.contentType(), kept);
             };
             _ = ctx.metrics.cache_misses.fetchAdd(1, .monotonic);
-            answering.keep = .{ .io = work.io, .results = results, .key = key, .expires_ms = now + options.ttl_ms };
+            answering.keep = keep;
         }
     }
     return handleQueryOperation(a, work.io, answering, ctx, .query, resolved.root_fields, resolved.unset_variables, session, work.deadline);
@@ -1751,11 +1754,11 @@ fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, 
     if (reply.slot) |slot| {
         slot.* = envelope;
         routes.observed.status = @intCast(@backingInt(status));
-        if (keep) |kept| kept.results.put(kept.io, kept.key, try std.json.Stringify.valueAlloc(a, envelope, .{}), kept.expires_ms);
+        if (keep) |kept| kept.put(a, try std.json.Stringify.valueAlloc(a, envelope, .{}));
         return;
     }
     const text = try envelopeText(a, envelope);
-    if (keep) |kept| kept.results.put(kept.io, kept.key, text, kept.expires_ms);
+    if (keep) |kept| kept.put(a, text);
     return write(reply, a, status, reply.media.contentType(), text);
 }
 
