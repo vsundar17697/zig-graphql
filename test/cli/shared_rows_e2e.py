@@ -137,7 +137,7 @@ READS = [
     ("member", "{ task(order_by: {id: asc}) { id notes_aggregate { aggregate { count max { body } } } remarks(order_by: {body: asc}) { body } } }"),
     ("member", "{ task(order_by: [{notes_aggregate: {count: desc}}, {id: asc}]) { id } }"),
     ("member", "{ task(order_by: [{notes_aggregate: {max: {body: desc}}}, {id: asc}]) { id } note(order_by: [{task: {title: desc}}, {body: asc}]) { body } }"),
-    ("member", '{ task(where: {notes: {body: {_like: "%note%"}}}, order_by: {id: asc}) { id } a: task(where: {_not: {notes: {}}}) { id } }'),
+    ("member", '{ task(where: {notes: {body: {_like: "%note%"}}}, order_by: {id: asc}) { id } a: task(where: {_not: {notes: {}}}, order_by: {id: asc}) { id } }'),
     ("member", "{ task(where: {notes_aggregate: {count: {predicate: {_gte: 2}}}}, order_by: {id: asc}) { id } }"),
     ("member", "{ task_aggregate(order_by: {id: asc}) { aggregate { count sum { points } avg { points } max { title } } nodes { id } } project_aggregate(where: {tasks: {}}) { aggregate { count } } }"),
     ("member", "{ note(distinct_on: task_id, order_by: [{task_id: asc}, {body: desc}]) { task_id body } }"),
