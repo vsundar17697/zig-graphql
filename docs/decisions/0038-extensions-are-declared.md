@@ -63,4 +63,5 @@ is the only form GiST and HNSW indexes answer.
 | Relationships, totals, REST, subscriptions, what a write returns, and a declaration of the project's own | `test/types/extensions_e2e.py` |
 | A missing extension, function or column, one that writes, one that returns something else, and SQL in a name are refused | `src/schema/extension.zig`, `test/types/extensions_e2e.py` |
 | Values are parameters, names come from the schema, and the ordering stays on the bare column | `src/sql_gen/root.zig` |
+| Nearest places cost the database what hand-written SQL does, and no pull request makes them slower | `test/perf/places.py`, `test/perf/compare.py` |
 | Nothing is added that a project did not list | `test/types/extensions_e2e.py` |

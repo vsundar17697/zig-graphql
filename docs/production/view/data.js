@@ -3270,6 +3270,14 @@ const project = {
    "lesson": "HNSW applies row rules after it picks its candidates, so a narrow role can get fewer rows than `limit`; said in `applications.md`. From here a decision is recorded with its tests, and CI checks that (`docs/decisions/check.py`).",
    "link": "../decisions/0038-extensions-are-declared.md",
    "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Location queries are in the performance check of every pull request and in Monday's run beside v2: within a distance, in an area, and the nearest ten, under a row rule, over 200,000 places.",
+   "lesson": "The first version of the check timed one query under every name, because checking an answer changed which was asked; a result too good for a change that had not touched it gave it away. With the index kept from the ordering it fails, and ends in minutes. PostGIS is to need no listing: planned in `next.md`.",
+   "link": "performance.md",
+   "id": "G3.22"
   }
  ],
  "reference": [
