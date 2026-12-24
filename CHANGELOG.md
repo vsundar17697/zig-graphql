@@ -21,6 +21,10 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **The console is new, and the server can serve it.** `PG_GQL_CONSOLE_DIR` puts
   it at `/console/` on the management listener; archives and the image hold it.
   See [console](console/README.md).
+- **Tenants may share tables.** One server serves them all and holds every read and
+  write to the caller's tenant. See
+  [applications](docs/applications.md#tenants-that-share-tables). A `shared`
+  project's `tenancy.json` has a new shape, with no list of tenants.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
   differ only in their parameters are asked about in one statement.
 - A variable of type `Int`, `smallint` or `Boolean` may arrive as text (`"1"`,

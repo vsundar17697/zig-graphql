@@ -101,8 +101,6 @@ fn write(io: Io, directory: Io.Dir, path: []const u8, content: []const u8) !void
 }
 
 pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
-    // A server would not start the result.
-    if (request.isolation == .shared) return error.SharedRowsNotSupported;
     if ((request.isolation == .schema) != (request.names != null)) return error.IsolationNeedsMatchingNames;
     var failure: importer.load.Failure = .{};
     var input = try importer.load.load(arena, io, request.source, &failure);
@@ -141,7 +139,12 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
     if (request.names) |names| {
         for (names.tenants) |tenant| try tenants.append(arena, .{ .id = tenant.id, .schema = tenant.schema });
     } else try tenants.append(arena, .{ .id = "main" });
-    const declaration = try std.json.Stringify.valueAlloc(arena, .{
+    // The column is a guess to edit; a server refuses tables that lack it.
+    const declaration = if (request.isolation == .shared) try std.json.Stringify.valueAlloc(arena, .{
+        .project = request.project,
+        .isolation = request.isolation,
+        .shared = .{ .target = "main", .epoch = 1, .column = "tenant_id" },
+    }, .{ .whitespace = .indent_1 }) else try std.json.Stringify.valueAlloc(arena, .{
         .project = request.project,
         .isolation = request.isolation,
         .contract = @as(?[]const u8, if (request.names != null) semantic else null),

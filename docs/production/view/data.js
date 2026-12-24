@@ -3254,6 +3254,14 @@ const project = {
    "lesson": "Runs in CI with one image; the second is optional until a release exists to upgrade from.",
    "link": "../../test/operations/kubernetes_e2e.py",
    "id": "G4.08"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Tenants that share tables: three tenants with the same task keys on one server, against a server over each tenant's own database. 16 reads and 18 writes, with the reads repeated after every write, give the same answers and leave the same rows; reads and writes of another's rows by key, filter, global ID, cursor, upsert, entity and claim reach nothing; 600 interleaved requests stay apart; 14 kinds of project that cannot be held to a tenant do not start. Found on the way: a role's spent rate budget was remembered for the whole server, so one tenant could have locked out the others.",
+   "lesson": "Taking the tenant out of reads, looked-into tables, rule relationships or write scopes, one at a time, makes the test fail each time. Event triggers and asynchronous actions are refused, not served.",
+   "link": "../../test/cli/shared_rows_e2e.py",
+   "id": "G3.22"
   }
  ],
  "reference": [

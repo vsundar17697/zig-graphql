@@ -210,7 +210,13 @@ pub const TrackedComputedField = struct { source: []const u8, name: []const u8, 
 
 pub const Roots = struct { select: bool = true, by_pk: bool = true, aggregate: bool = true, stream: bool = true };
 
+/// The signed claim that selects a tenant, and that its rows are matched to.
+pub const tenant_claim = "x-hasura-tenant-id";
+
 pub const Collection = struct {
+    /// Where tenants share this table, the column (by its API name) that says
+    /// whose a row is. Every read and write of it is held to the caller's.
+    tenant: ?[]const u8 = null,
     db_schema: []const u8,
     db_table: []const u8,
     /// Key into SchemaModel.object_types. Always equal to the collection's own

@@ -971,7 +971,8 @@ drop it to go back to one. A host that pins sessions itself supplies a `Director
 rule is the ready-made server's.
 
 A server serves one tenant, the manifest's `serves`. To serve another tenant,
-run another server, or another `server.Server`.
+run another server, or another `server.Server`. Where [tenants share
+tables](#tenants-that-share-tables), one server serves them all.
 
 With a schema per tenant, the metadata names tables without a schema and each
 tenant says where they are:
@@ -1056,9 +1057,8 @@ alone changes. Test the restore.
 
 The server refuses to start on a database with no lock, when project, model or
 target differ, or when a `schema` project runs without tenancy. A server started from a schema snapshot while the database is away
-checks each connection before using it. Shared rows can be set up and migrated but not served: mandatory tenant
-predicates are not built. The C library loads only a set-up database, and binds
-tenants only in `database` projects. Zig hosts that use the engine without
+checks each connection before using it. The C library loads only a set-up
+database, and binds tenants only in `database` projects. Zig hosts that use the engine without
 `server.Server` call `engine.isolation.read` and `admit` themselves.
 
 ### Settings
@@ -1072,6 +1072,59 @@ An embedded host calls `engine.tenancy.pin` and sets
 `project.model.requires_tenant`; C uses `pg_gql_require_tenancy`. A manifest is
 read once at start; supply `engine.tenancy.Directory` for live membership.
 Application routes are not covered: their handlers authenticate themselves.
+
+### Tenants that share tables
+
+One server for every tenant, and a column that says whose each row is:
+
+```json
+{"project":"shop","isolation":"shared",
+ "shared":{"target":"db","epoch":1,"column":"tenant_id",
+           "columns":{"organization":"id"},"global":["country"]},
+ "registered":{"issuer":"https://id.example","table":"membership","column":"user_id",
+               "tenant":"tenant_id","role":"role","roles":["member","manager"]}}
+```
+
+- `column` is the column's name in the database. `columns` names the tables that
+  call it something else, and `global` those every tenant may read and none may
+  write. A table outside `public` is written `schema.table`.
+- `registered` is as above, with the column that names the member's tenant and,
+  if there is one, the column that holds their role there. The table is asked on
+  every request, so a new tenant needs no restart.
+- `"signed":{"issuer":"…","roles":[…]}` takes the issuer's signed
+  `x-hasura-tenant-id` as membership instead, until the token expires. `members`
+  may list people by hand, and decides for everyone it lists.
+- Somebody in several tenants says which with a token that carries
+  `x-hasura-tenant-id`; without it they are refused.
+
+Roles say nothing of tenants. The engine adds the tenant to every read, total,
+relationship, rule, update and delete, and sets the column on insert. Nobody can
+write it: it is left out of what a role may insert or update, even if granted.
+Rate limits, cached answers, cursors and subscriptions are each tenant's own.
+
+The server does not start on what it cannot hold to a tenant:
+
+| Refusal | Do |
+|---|---|
+| `TableWithoutTenant`, `UnknownTenantTable` | Name the column in `columns`, or list the table in `global`; correct the name |
+| `GlobalTableWritten` | Drop the write grant; change such tables with a migration |
+| `TenantPreset` | Drop the preset of the tenant column |
+| `TenantNativeQuery` | Track a view that has the tenant column |
+| `FunctionWithoutSession` | Give the function a `session_argument` and filter by its `x-hasura-tenant-id` |
+| `TenantEventTrigger`, `TenantAsynchronousAction` | Not served yet with shared tables |
+| `AnonymousRoleNeedsTenant` | Unset `PG_GQL_UNAUTHORIZED_ROLE` |
+
+Yours to look after, since the server cannot see it:
+
+- **Your own SQL.** What a function returns as rows of a tracked table is held to
+  the tenant. What it reads elsewhere, computed fields of one value and typed
+  commands are not: filter them by the tenant.
+- **Keys.** Put the tenant column in unique and foreign keys. Without it a
+  conflict tells one tenant that another's value exists, and a cascade can delete
+  another's rows. Relationships that leave it out are named in a warning at start.
+- **Indexes.** Every read filters by the tenant, so start indexes with that column.
+
+Why it is built so: [0037](decisions/0037-tenants-may-share-tables.md).
 
 ### Rows a write reaches
 

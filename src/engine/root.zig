@@ -126,6 +126,7 @@ pub const events = @import("events");
 pub const event_store = events.store;
 pub const federation = @import("federation.zig");
 pub const isolation = tenancy.isolation;
+pub const shared_rows = @import("shared_rows.zig");
 
 // The executor takes the lock that `tenancy` changes placements under.
 comptime {

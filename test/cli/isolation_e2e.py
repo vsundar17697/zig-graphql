@@ -55,9 +55,9 @@ def main():
             return write(name, {target: {"host": "127.0.0.1", "port": database_port, "user": "pggql", "database": database}
                                 for target, database in databases.items()})
 
-        def manifest(name, isolation, tenants, project="shop", serves=None):
+        def manifest(name, isolation, tenants, project="shop", serves=None, **more):
             value = {"project": project, "tenants": [dict({"epoch": 1}, **tenant) for tenant in tenants],
-                     "members": [{"issuer": "i", "subject": "s", "tenant": tenants[0]["id"], "roles": ["user"]}]}
+                     "members": [{"issuer": "i", "subject": "s", "tenant": tenants[0]["id"] if tenants else "a", "roles": ["user"]}], **more}
             if isolation:
                 value["isolation"] = isolation
             if serves:
@@ -208,7 +208,8 @@ def main():
         assert psql("SELECT count(*) FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'note'", "north_db") == "0"
         # Shared rows: one history per database, however many tenants.
         create("pooled")
-        together = manifest("shared.json", "shared", [{"id": "a", "target": "db"}, {"id": "b", "target": "db"}])
+        held = {"shared": {"target": "db", "epoch": 1, "column": "tenant"}}
+        together = manifest("shared.json", "shared", [], **held)
         pooled = targets("pooled.json", db="pooled")
         cli("setup", together, pooled)
         assert [t["schema"] for t in cli("migrate", together, pooled, first)["targets"]] == [""]
@@ -298,8 +299,12 @@ def main():
         serve("shop", manifest("relabelled.json", "database", [{"id": "north", "target": "db"}], serves="north"), refusal="IsolationMismatch", **placed)
         serve("shop", manifest("stranger.json", "schema", [north], project="other", serves="north"), refusal="ProjectMismatch", **placed)
         serve("shop", manifest("unsaid.json", None, [north], serves="north"), refusal="MissingIsolation", **placed)
-        serve("pooled", manifest("pooled-serve.json", "shared", [{"id": "a", "target": "db"}], serves="a"), refusal="SharedRowsNotSupported",
-              PG_GQL_TRACKED_TABLES="orders")
+        # Nothing says what may be read of tables several tenants share.
+        serve("pooled", together, refusal="SharedRowsRequireMetadata", PG_GQL_TRACKED_TABLES="orders")
+        # Nor whose a row of this one is.
+        serve("pooled", together, refusal="TableWithoutTenant", PG_GQL_METADATA_FILE=str(logical))
+        serve("pooled", manifest("listed.json", "shared", [{"id": "a", "target": "db"}], serves="a", **held), refusal="InvalidTenancyManifest",
+              PG_GQL_METADATA_FILE=str(logical))
         # Started from a snapshot while the database is away, it still will not
         # use a database that turns out to disagree.
         listen = free_port()

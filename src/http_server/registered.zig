@@ -1,6 +1,7 @@
 //! Members an application's own table registers. A verified subject with a row
-//! there belongs to the served tenant for as long as the row does. Anyone the
-//! manifest lists is decided by the list alone, so a suspension holds.
+//! there belongs to the served tenant, or where tenants share tables to the one
+//! the row names, for as long as the row does. Anyone the manifest lists is
+//! decided by the list alone, so a suspension holds.
 
 const std = @import("std");
 const pg_gql = @import("pg_gql");
@@ -38,7 +39,17 @@ pub fn create(arena: std.mem.Allocator, served: *const tenancy_mod.Tenancy, rule
         .epoch = served.epoch,
         .pool = pool,
         .io = io,
-        .sql = try std.fmt.allocPrint(arena, "SELECT 1 FROM \"{s}\".\"{s}\" WHERE \"{s}\" = $1 LIMIT 1", .{ schema, table, rule.column }),
+        .sql = if (rule.tenant) |tenant|
+            // Two rows are enough to know that the caller has to choose.
+            try std.fmt.allocPrint(arena, "SELECT DISTINCT \"{s}\"::pg_catalog.text FROM \"{s}\".\"{s}\" WHERE \"{s}\" = $1 AND \"{s}\" IS NOT NULL " ++
+                "AND ($2::pg_catalog.text IS NULL OR \"{s}\"::pg_catalog.text = $2){s} LIMIT 2", .{
+                // zig fmt: off
+                tenant, schema, table, rule.column, tenant, tenant,
+                if (rule.role) |role| try std.fmt.allocPrint(arena, " AND \"{s}\"::pg_catalog.text = $3", .{role}) else "",
+                // zig fmt: on
+            })
+        else
+            try std.fmt.allocPrint(arena, "SELECT 1 FROM \"{s}\".\"{s}\" WHERE \"{s}\" = $1 LIMIT 1", .{ schema, table, rule.column }),
     };
     return self;
 }
@@ -53,7 +64,7 @@ pub fn check(self: *Registered) !void {
     var lease = try self.pool.acquire(self.io);
     defer lease.release(self.io);
     lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 5000;
-    var result = lease.conn.query(self.sql, &.{.null_}) catch |err| {
+    var result = lease.conn.query(self.sql, ([_]pg_gql.pg_wire.QueryParam{ .null_, .null_, .null_ })[0..self.parameters()]) catch |err| {
         lease.markBrokenUnless(err);
         return if (err == error.ServerError) error.RegisteredMembersUnreadable else err;
     };
@@ -65,23 +76,33 @@ fn resolve(context: *anyopaque, arena: std.mem.Allocator, query: tenancy_mod.Que
     return self.listed.resolveFn(self.listed.context, arena, query) catch |err| {
         if (err != error.Denied or !self.rule.admits(query, self.tenant)) return err;
         if (!self.rule.ready) return error.Unavailable;
-        if (!try self.has(query.identity.subject)) return error.Denied;
-        return .{ .tenant = self.tenant, .target = self.target, .epoch = self.epoch, .valid_ms = 30_000 };
+        const tenant = try self.find(arena, query) orelse return error.Denied;
+        return .{ .tenant = tenant, .target = self.target, .epoch = self.epoch, .valid_ms = 30_000 };
     };
 }
 
 /// Asked for every request, so removing the row takes effect at once. The
 /// subject is compared as the column's type; one that is not of that type is
 /// nobody's.
-fn has(self: *Registered, subject: []const u8) error{Unavailable}!bool {
-    if (std.mem.indexOfScalar(u8, subject, 0) != null) return false;
+fn find(self: *Registered, arena: std.mem.Allocator, query: tenancy_mod.Query) error{ Unavailable, Ambiguous, OutOfMemory }!?[]const u8 {
+    const subject = query.identity.subject;
+    for ([_][]const u8{ subject, query.tenant orelse "" }) |value| if (std.mem.indexOfScalar(u8, value, 0) != null) return null;
     var lease = self.pool.acquire(self.io) catch return error.Unavailable;
     defer lease.release(self.io);
     lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 5000;
-    var result = lease.conn.query(self.sql, &.{.{ .text = subject }}) catch |err| {
+    const bound = [_]pg_gql.pg_wire.QueryParam{ .{ .text = subject }, if (query.tenant) |claimed| .{ .text = claimed } else .null_, .{ .text = query.role } };
+    var result = lease.conn.query(self.sql, bound[0..self.parameters()]) catch |err| {
         lease.markBrokenUnless(err);
-        return if (err == error.ServerError) false else error.Unavailable;
+        return if (err == error.ServerError) null else error.Unavailable;
     };
     defer result.deinit();
-    return result.rows.len != 0;
+    if (result.rows.len == 0) return null;
+    if (self.rule.tenant == null) return self.tenant;
+    if (result.rows.len != 1) return error.Ambiguous;
+    return try arena.dupe(u8, result.rows[0].columns[0].?);
+}
+
+fn parameters(self: *const Registered) usize {
+    if (self.rule.tenant == null) return 1;
+    return if (self.rule.role == null) 2 else 3;
 }

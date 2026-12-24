@@ -156,6 +156,7 @@ fn applyInsert(
         else => return error.InsertDenied,
     };
     const presets = try Presets.insert(grant).bind(arena, object, owner_column, scope.claims);
+    const tenant = try select_policy.tenantCondition(model, grant.collection, object, scope.claims);
     var authorized_rows = try std.json.Array.initCapacity(arena, rows.len);
     for (rows) |row| {
         if (row != .object) return error.InsertDenied;
@@ -166,13 +167,14 @@ fn applyInsert(
                     return error.InsertColumnDenied;
                 continue;
             }
-            if (!contains(writable, column)) return error.InsertColumnDenied;
+            if (!contains(writable, column) or isOwnerColumn(collection.tenant, column)) return error.InsertColumnDenied;
             try record.put(arena, column, cell);
         }
         for (presets.keys(), presets.values()) |column, cell| {
             try record.put(arena, column, cell);
         }
         if (check) |bound| try record.put(arena, owner_column.?, bound.binary_op.value.scalar);
+        if (tenant) |bound| try record.put(arena, collection.tenant.?, bound.binary_op.value.scalar);
         try authorized_rows.append(.{ .object = record });
     }
 
@@ -189,7 +191,7 @@ fn applyInsert(
     if (conflict) |options| {
         try authorized.arguments.put(arena, "on_conflict", options);
         if (options != .null) {
-            if (try validateConflict(options, object, grant)) {
+            if (try validateConflict(options, object, grant, collection.tenant)) {
                 authorized.conflict_presets = try Presets.update(grant).bind(arena, object, owner_column, scope.claims);
                 if (grant.update_check.map.count() != 0 or grant.update_predicate != null) {
                     // An updated row answers to the update's checks alone.
@@ -230,7 +232,7 @@ fn matchesOwner(value: std.json.Value, expected: std.json.Value, uuid: bool) boo
     };
 }
 
-fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: schema.metadata.SelectGrant) Error!bool {
+fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: schema.metadata.SelectGrant, tenant: ?[]const u8) Error!bool {
     if (options != .object) return error.UpdateDenied;
     const selected = options.object.get("update_columns") orelse return false;
     const single = [_]std.json.Value{selected};
@@ -246,7 +248,7 @@ fn validateConflict(options: std.json.Value, object: schema.ObjectType, grant: s
     for (columns) |name| {
         if (name != .string) return error.UpdateColumnDenied;
         const column = object.fields.get(name.string) orelse return error.UpdateColumnDenied;
-        if (column.is_generated or isOwnerColumn(owner_column, name.string) or !contains(writable, name.string))
+        if (column.is_generated or isOwnerColumn(owner_column, name.string) or isOwnerColumn(tenant, name.string) or !contains(writable, name.string))
             return error.UpdateColumnDenied;
     }
     return true;
@@ -307,7 +309,7 @@ fn applyUpdateOrDelete(
                 has_assignment = has_assignment or values.count() != 0;
                 for (values.keys()) |name| {
                     const column = object.fields.get(name) orelse return error.UpdateColumnDenied;
-                    if (column.is_generated or isOwnerColumn(owner_column, name) or !contains(writable, name))
+                    if (column.is_generated or isOwnerColumn(owner_column, name) or isOwnerColumn(collection.tenant, name) or !contains(writable, name))
                         return error.UpdateColumnDenied;
                 }
             }
@@ -354,7 +356,8 @@ fn updatedCheck(
     read: ?ndc_ir.Expression,
     claims: select_policy.SessionClaims,
 ) Error!?ndc_ir.Expression {
-    const kept = if (grant.update_filter == null) read else null;
+    // Whatever else an update may do, the row stays its tenant's.
+    const kept = if (grant.update_filter == null) read else try select_policy.tenantCondition(model, grant.collection, object, claims);
     const check = try select_policy.combineRowFilter(arena, object, grant.update_check, kept, null);
     const raw = grant.update_predicate orelse return check;
     const condition = try select_policy.writeCondition(arena, model, grant.collection, object, raw, claims);

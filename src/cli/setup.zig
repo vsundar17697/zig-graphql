@@ -71,6 +71,8 @@ fn open(arena: Allocator, manifest_json: []const u8, databases_json: []const u8,
 /// Records where each of one target's tenants is, and since when.
 pub fn placeTenants(arena: Allocator, connection: *Connection, manifest: anytype, target: []const u8) !void {
     var placements: std.ArrayListUnmanaged(isolation.Placement) = .empty;
+    // Whose rows are in it is for the application to say; the place is one.
+    if (manifest.shared) |shared| try placements.append(arena, .{ .scope = "", .tenant = "", .epoch = shared.epoch, .ready = true });
     for (manifest.tenants) |tenant| {
         if (!std.mem.eql(u8, tenant.target, target)) continue;
         try placements.append(arena, .{ .scope = tenant.schema, .tenant = tenant.id, .epoch = tenant.epoch, .ready = tenant.state == .ready });
@@ -88,8 +90,6 @@ pub fn setup(arena: Allocator, manifest_json: []const u8, databases_json: []cons
     var outcomes: std.ArrayListUnmanaged(Outcome) = .empty;
     for (project.connections.keys(), project.connections.values()) |target, connection| {
         try outcomes.append(arena, .{ .target = target, .schema = "", .locked = try isolation.lock(arena, connection, project.record(target)) });
-        // Shared rows keep tenants apart by row, which is not served yet.
-        if (project.manifest.isolation.? == .shared) continue;
         try placeTenants(arena, connection, project.manifest, target);
     }
     return .{ .project = project.manifest.project, .isolation = project.manifest.isolation.?, .targets = outcomes.items };

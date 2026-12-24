@@ -294,6 +294,7 @@ jobs:
       - run: python3 test/permission/controls_e2e.py
       - run: python3 test/cli/isolation_e2e.py
       - run: python3 test/cli/tenant_isolation_e2e.py
+      - run: python3 test/cli/shared_rows_e2e.py
       - run: python3 test/cli/recovery_e2e.py
       - run: python3 test/cli/sql_e2e.py
       - run: python3 test/cli/migrations_e2e.py
