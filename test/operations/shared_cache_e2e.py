@@ -228,11 +228,13 @@ def main():
         # An old answer put back with a new time.
         redis(plain, "FLUSHALL")
         write("old")
-        assert one.body(BRIEF) == "old"
+        # Asked nowhere above, so neither server has it in its own memory.
+        replayed = "query @cached(ttl: 4) { note(limit: 9) { body } }"
+        assert one.body(replayed) == "old"
         redis(plain, "EVAL", lua + "for _, k in ipairs(redis.call('KEYS', '*')) do redis.call('PEXPIRE', k, 200000) end return 1", "0")
         write("new")
         time.sleep(4.2)
-        assert two.body(BRIEF) == "new"
+        assert two.body(replayed) == "new"
 
         # Hung, under load: short waits, no errors, and back by itself.
         steady = Server(url)
