@@ -55,7 +55,17 @@ pub const BinaryOperator = enum {
 
     pub const text_patterns = [_]BinaryOperator{ .like, .nlike, .ilike, .nilike, .regex, .nregex, .iregex, .niregex, .similar, .nsimilar };
 };
-pub const UnaryOperator = enum { is_null };
+/// `holds`: the target's `measured` filter is true.
+pub const UnaryOperator = enum { is_null, holds };
+
+/// What an extension computes from a column and a value: one of the column's
+/// measures or filters, by the name the schema publishes it under.
+pub const Measured = struct {
+    name: []const u8,
+    /// The measure's method; its first when empty.
+    method: []const u8 = "",
+    value: std.json.Value,
+};
 
 /// Both GraphQL and the NDC wire format use underscore-prefixed operator names.
 pub fn binaryOperatorFromName(name: []const u8) ?BinaryOperator {
@@ -77,6 +87,8 @@ pub const ComparisonTarget = struct {
     as_text: bool = false,
     /// Compare a `geometry` as a `geography`, or the reverse, as v2's `_cast`.
     cast_to: []const u8 = "",
+    /// Not the column itself but this of it.
+    measured: ?Measured = null,
     path: []const []const u8 = &.{},
 };
 

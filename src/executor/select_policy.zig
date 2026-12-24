@@ -779,3 +779,34 @@ pub fn run(
     const scoped = try apply(arena.allocator(), input, schema_model, grant, claims);
     return executor.run(allocator, connection, &scoped, schema_model);
 }
+
+test "what is measured from a column needs the column, wherever it is asked for" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    var model: schema.SchemaModel = .{};
+    var object: schema.ObjectType = .{};
+    try object.fields.put(a, "id", .{ .scalar_type = "Int", .nullable = false });
+    try object.fields.put(a, "loc", .{ .scalar_type = "geometry", .nullable = true });
+    try model.object_types.put(a, "place", object);
+    try model.collections.put(a, "place", .{ .db_schema = "public", .db_table = "place", .object_type = "place" });
+    const measured: ndc_ir.Measured = .{ .name = "loc_distance", .value = .null };
+    const claims: SessionClaims = .{ .values = &.empty };
+
+    var shown: ndc_ir.Query = .{ .collection = "place" };
+    try shown.fields.put(a, "d", .{ .column = .{ .column = "loc", .measured = measured } });
+    var sorted: ndc_ir.Query = .{ .collection = "place" };
+    var order = [_]ndc_ir.OrderByElement{.{ .target = .{ .name = "loc", .measured = measured }, .direction = .asc }};
+    sorted.order_by = &order;
+    var filtered: ndc_ir.Query = .{ .collection = "place" };
+    filtered.predicate = .{ .unary_op = .{ .column = .{ .name = "loc", .measured = measured }, .operator = .holds } };
+
+    for ([_]*const ndc_ir.Query{ &shown, &sorted, &filtered }) |query| {
+        for ([_][]const []const u8{ &.{"id"}, &.{ "id", "loc" } }) |columns| {
+            var grants: GrantMap = .{};
+            try grants.put(a, "place", .{ .collection = "place", .columns = columns, .predicate = .{ .object = .empty } });
+            const result = applyRole(a, query, &model, grants, claims);
+            if (columns.len == 1) try std.testing.expectError(Error.ColumnDenied, result) else _ = try result;
+        }
+    }
+}

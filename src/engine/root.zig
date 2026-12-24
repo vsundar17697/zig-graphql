@@ -170,6 +170,13 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     }
     const identified: []const schema.metadata.GlobalId = if (metadata) |config| config.global_ids else &.{};
     try identity.apply(arena, &model, identified);
+    if (metadata) |config| {
+        var problem: schema.extension.Problem = .{};
+        schema.extension.apply(arena, &model, rows.callables, config.extensions, &problem) catch |err| {
+            std.log.scoped(.metadata).err("extension {s}: {t} ({s})", .{ problem.extension, err, problem.about });
+            return err;
+        };
+    }
     var types = try graphql_schema.buildTypeSystem(arena, &model);
     const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles), config.inherited_roles) else &.{};
     // A role with no table is there to call an action, itself or as a parent,
@@ -317,11 +324,15 @@ fn singleRow(field: graphql_parser.Field) bool {
         (std.mem.startsWith(u8, field.name, "insert_") and std.mem.endsWith(u8, field.name, "_one"));
 }
 
-/// Whether some table computes a field of this name, so the written columns
-/// alone cannot answer it.
+/// Whether some table computes or measures a field of this name, so the
+/// written columns alone cannot answer it.
 fn isComputed(model: *const schema.SchemaModel, name: []const u8) bool {
     var collections = model.collections.valueIterator();
-    while (collections.next()) |collection| if (collection.computedField(name) != null) return true;
+    while (collections.next()) |collection| {
+        if (collection.computedField(name) != null) return true;
+        const object = model.object_types.getPtr(collection.object_type) orelse continue;
+        if (schema.extension.measureNamed(object, name) != null) return true;
+    }
     return false;
 }
 

@@ -1,0 +1,13 @@
+{
+  "name": "text_search",
+  "types": [
+    {"type": "tsvector",
+     "filters": [{"name": "matches", "operator": "@@", "through": "websearch_to_tsquery"}],
+     "measures": [
+       {"name": "rank", "argument": "query", "highest_first": true, "methods": [
+         {"name": "frequency", "function": "ts_rank", "through": "websearch_to_tsquery"},
+         {"name": "cover_density", "function": "ts_rank_cd", "through": "websearch_to_tsquery"}
+       ]}
+     ]}
+  ]
+}

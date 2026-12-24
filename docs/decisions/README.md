@@ -1,0 +1,53 @@
+# Decisions, and the tests that hold them
+
+One file for each decision that a later reader could ask "why?" about: what was
+chosen, what was not and why, its limits, and its tests.
+
+**The rule.** A change that decides something is not finished until its record is
+here, its *Tests* section says which test proves each claim, and its line is in the
+table below. A decision that changes gets a new record, and the old line says
+what replaced it. CI runs `python3 docs/decisions/check.py`, which fails when a
+record has no line, a record from 0037 on has no *Tests* section, or a test it
+names does not exist. What was measured on the way goes to the
+[journal](../production/journal.md).
+
+| | Decision | Tests |
+|---|---|---|
+| [0001](0001-native-postgres-wire-protocol.md) | Native Postgres wire protocol instead of libpq | Superseded by 0016 |
+| [0002](0002-scram-auth-not-md5.md) | SCRAM-SHA-256 auth, not MD5 | Superseded by 0016 |
+| [0003](0003-json-shaping-sql-in-generator.md) | JSON-shaping SQL in the generator | `test/query/query_compare.py`, `src/sql_gen/render.zig` |
+| [0004](0004-schema-reconciliation-runtime-validation.md) | Schema reconciliation via runtime validation | `src/query_builder/validate.zig` |
+| [0005](0005-query-response-array-of-rowsets.md) | `executor.run` returns an array of RowSets, not a bare RowSet | `src/executor/run.zig` |
+| [0006](0006-relationship-naming-stopgap.md) | Relationship naming: stopgap for milestone 2, hard gate for milestone 4 | Superseded by 0012 |
+| [0007](0007-sql-gen-honors-query-relationships.md) | `sql_gen` resolves relationships from `query.relationships` first | `src/sql_gen/ir_to_sql.zig` |
+| [0008](0008-aggregate-rendering.md) | Aggregates render via a `RowSetQuery` sibling node, single-pass | `test/query/query_compare.py`, `src/sql_gen/render.zig` |
+| [0009](0009-query-variables.md) | Query variables: reuse existing parameterization, N sequential executions | `src/executor/run.zig` |
+| [0010](0010-mutation-procedure-naming.md) | Mutation procedure naming, argument surface, and insertability policy | `test/mutation/surface_compare.py` |
+| [0011](0011-mutation-transactions.md) | Mutation SQL shape, missing-row semantics, and transaction handling | `test/mutation/mutation_compare.py` |
+| [0012](0012-permanent-relationship-naming.md) | Permanent relationship naming (supersedes 0006) | `test/schema/schema_compare.py`, `src/schema/introspect.zig` |
+| [0013](0013-graphql-type-system.md) | GraphQL type system as a cached derived artifact; SDL naming and Gate 2 | `test/schema/schema_compare.py` |
+| [0014](0014-graphql-post-endpoint.md) | `/graphql` as a post-processing envelope over the existing NDC pipeline | `test/http/graphql_http_e2e.py` |
+| [0015](0015-connection-pool.md) | Connection pool: fixed-size, blocking acquire, lazy invalidation | `src/pg_wire/pool.zig`, `test/operations/pooler_e2e.py` |
+| [0016](0016-adopt-libpq.md) | Adopt libpq for Postgres communication (supersedes 0001) | Every end-to-end suite |
+| [0017](0017-connections-wait-off-workers.md) | Connections wait off the workers | `test/http/connections_e2e.py` |
+| [0018](0018-actions-are-declared-http-operations.md) | Actions are declared HTTP operations | `test/mutation/action_compare.py` |
+| [0019](0019-remote-schemas-are-pinned-snapshots.md) | Remote schemas are pinned snapshots | `test/remote/remote_schema_e2e.py` |
+| [0020](0020-remote-joins-run-after-the-rows.md) | Remote joins run after the rows | `test/remote/join_compare.py` |
+| [0021](0021-events-are-captured-by-migrated-triggers.md) | Events are captured by triggers a migration installs | `test/event/capture_e2e.py` |
+| [0022](0022-events-are-delivered-at-least-once.md) | Events are delivered at least once, under one ID | `test/event/delivery_e2e.py` |
+| [0023](0023-effects-keep-their-tenant.md) | An effect keeps its tenant, and is sent only from where it is placed | `test/event/tenant_effects_e2e.py` |
+| [0024](0024-one-budget-in-the-database.md) | A role's request budget is a row of the database | `test/operations/limits_e2e.py` |
+| [0025](0025-cached-answers.md) | Cached answers are asked for, keyed by everything, and bounded | `test/operations/cache_e2e.py` |
+| [0026](0026-queries-read-a-replica-that-keeps-up.md) | Queries read a replica that keeps up | `test/operations/replica_e2e.py` |
+| [0027](0027-operators-have-scopes-and-changes-a-record.md) | Operators have scopes, and every change has a record | `test/operations/operators_e2e.py` |
+| [0028](0028-one-replacement-and-native-controls.md) | One replacement of the metadata, and native control calls | `test/operations/control_e2e.py` |
+| [0029](0029-replicas-follow-the-published-revision.md) | Replicas follow the published revision | `test/operations/sync_e2e.py` |
+| [0030](0030-failover-and-idle-connections.md) | An older timeline is refused, and idle connections are given back | `test/cli/recovery_e2e.py`, `test/operations/replica_e2e.py` |
+| [0031](0031-console-sql-runs-where-the-migrations-are.md) | The console's SQL runs where the migrations are | `test/cli/sql_e2e.py` |
+| [0032](0032-declared-names-and-public-roles-in-a-tenant.md) | Declared names and public roles in a tenant | `test/cli/tenant_isolation_e2e.py` |
+| [0033](0033-members-from-the-applications-table.md) | Members from the application's table | `src/tenancy/root.zig`, `test/cli/shared_rows_e2e.py` |
+| [0034](0034-subscriptions-are-queries-read-again.md) | Subscriptions are queries read again | `test/http/subscriptions_e2e.py` |
+| [0035](0035-metadata-changes-by-name.md) | Metadata is changed a part at a time, by name | `src/schema/edit.zig`, `test/operations/control_e2e.py` |
+| [0036](0036-streams-follow-a-cursor.md) | Streams follow a cursor | `test/http/streams_e2e.py`, `test/http/stream_compare.py` |
+| [0037](0037-tenants-may-share-tables.md) | Tenants may share tables | `test/cli/shared_rows_e2e.py` |
+| [0038](0038-extensions-are-declared.md) | Extensions are declared, and only name what PostgreSQL has | `test/types/extensions_e2e.py` |

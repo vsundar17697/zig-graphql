@@ -71,7 +71,7 @@ the general ones among them, and what each may import.
 
 ## Non-obvious decisions
 
-Recorded as ADRs under [`docs/decisions/`](decisions/):
+All are listed, with the tests that hold each, in [`docs/decisions/`](decisions/README.md). The first of them:
 
 - [0001 — Native Postgres wire protocol instead of libpq](decisions/0001-native-postgres-wire-protocol.md)
 - [0002 — SCRAM-SHA-256 auth, not MD5](decisions/0002-scram-auth-not-md5.md)

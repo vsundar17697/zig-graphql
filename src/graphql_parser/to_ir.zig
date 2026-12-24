@@ -136,6 +136,11 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
                 try clauses.append(allocator, try lowerAggregateFilter(allocator, query, schema_model, rel.target_collection, name, operation, reject_empty_column_filters));
             }
             if (std.mem.eql(u8, query.collection, collection)) try query.relationships.put(allocator, name, rel);
+        } else if (extensionFilter(schema_model, collection, field.name)) |column| {
+            try clauses.append(allocator, .{ .unary_op = .{
+                .column = .{ .name = column, .measured = .{ .name = field.name, .value = try toJsonValue(allocator, field.value) } },
+                .operator = .holds,
+            } });
         } else {
             const comparisons = try expectObject(field.value);
             if (reject_empty_column_filters and comparisons.len == 0) return Error.InvalidArgumentType;
@@ -159,6 +164,31 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
 
     if (clauses.items.len == 1) return clauses.items[0];
     return .{ .and_ = try clauses.toOwnedSlice(allocator) };
+}
+
+fn columnsOf(model: *const schema.SchemaModel, collection: []const u8) ?*const schema.ObjectType {
+    return model.object_types.getPtr((model.collections.get(collection) orelse return null).object_type);
+}
+
+/// The column that a filter of an extension, `<column>_<filter>`, is on.
+fn extensionFilter(model: *const schema.SchemaModel, collection: []const u8, key: []const u8) ?[]const u8 {
+    const object = columnsOf(model, collection) orelse return null;
+    if (object.fields.contains(key)) return null;
+    return (schema.extension.filterNamed(object, key) orelse return null).column;
+}
+
+fn extensionMeasure(model: *const schema.SchemaModel, collection: []const u8, key: []const u8) ?schema.extension.Found {
+    const object = columnsOf(model, collection) orelse return null;
+    if (object.fields.contains(key)) return null;
+    return schema.extension.measureNamed(object, key);
+}
+
+fn methodName(value: ?ast.Value) Error![]const u8 {
+    return switch (value orelse return "") {
+        .null_ => "",
+        .enum_, .string => |name| name,
+        else => Error.InvalidArgumentType,
+    };
 }
 
 /// The array relationship a filter key `<name>_aggregate` summarizes.
@@ -259,6 +289,26 @@ fn appendOrderFields(
                     continue;
                 }
             }
+            if (extensionMeasure(model, collection, field.name)) |found| {
+                var element: ndc_ir.OrderByElement = .{
+                    .target = .{ .name = found.column, .path = path },
+                    .direction = if (found.measure.highest_first) .desc_nulls_last else .asc,
+                };
+                var measured: ndc_ir.Measured = .{ .name = field.name, .value = .null };
+                for (field.value.object) |part| {
+                    if (std.mem.eql(u8, part.name, found.measure.argument)) {
+                        measured.value = try toJsonValue(allocator, part.value);
+                    } else if (std.mem.eql(u8, part.name, "by")) {
+                        measured.method = try methodName(part.value);
+                    } else if (std.mem.eql(u8, part.name, "direction")) {
+                        element.direction = (try orderDirection(part.value)) orelse element.direction;
+                    } else return Error.InvalidArgumentType;
+                }
+                if (measured.value == .null) return Error.InvalidArgumentType;
+                element.target.measured = measured;
+                try elements.append(allocator, element);
+                continue;
+            }
             const suffix = "_aggregate";
             if (!std.mem.endsWith(u8, field.name, suffix)) return Error.UnknownRelationship;
             const name = field.name[0 .. field.name.len - suffix.len];
@@ -351,6 +401,16 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
             continue;
         };
         if (!sub_field.hasSelection()) {
+            if (extensionMeasure(schema_model, collection, sub_field.name)) |found| {
+                const given = findArgument(sub_field.arguments, found.measure.argument) orelse return Error.InvalidArgumentType;
+                if (given == .null_) return Error.InvalidArgumentType;
+                try query.fields.put(allocator, sub_field.responseKey(), .{ .column = .{ .column = found.column, .measured = .{
+                    .name = sub_field.name,
+                    .method = try methodName(findArgument(sub_field.arguments, "by")),
+                    .value = try toJsonValue(allocator, given),
+                } } });
+                continue;
+            }
             try query.fields.put(allocator, sub_field.responseKey(), try columnField(allocator, sub_field));
             continue;
         }

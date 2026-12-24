@@ -147,6 +147,33 @@ fn binaryOpText(op: ast.BinaryOp) []const u8 {
     };
 }
 
+fn writeMeasured(bufs: *Buffers, allocator: std.mem.Allocator, measured: ast.Measured) Error!void {
+    const call = measured.call;
+    if (call.operator) {
+        try bufs.sql.append(allocator, '(');
+        try writeColumnRef(&bufs.sql, allocator, measured.column);
+        try bufs.sql.appendSlice(allocator, " OPERATOR(");
+        try writeIdent(&bufs.sql, allocator, call.schema_name);
+        try bufs.sql.print(allocator, ".{s}) ", .{call.function});
+    } else {
+        try writeFunctionName(&bufs.sql, allocator, call.schema_name, call.function);
+        try bufs.sql.append(allocator, '(');
+        try writeColumnRef(&bufs.sql, allocator, measured.column);
+        try bufs.sql.appendSlice(allocator, ", ");
+    }
+    if (call.through) |through| {
+        try writeFunctionName(&bufs.sql, allocator, through.schema_name, through.function);
+        try bufs.sql.append(allocator, '(');
+    }
+    try writePlaceholder(bufs, allocator, measured.value);
+    if (measured.value != .geo) {
+        try bufs.sql.appendSlice(allocator, "::");
+        try writeFunctionName(&bufs.sql, allocator, call.type_schema, call.type_name);
+    }
+    if (call.through != null) try bufs.sql.append(allocator, ')');
+    try bufs.sql.append(allocator, ')');
+}
+
 fn renderBinaryRhs(bufs: *Buffers, allocator: std.mem.Allocator, rhs: ast.BinaryRhs) Error!void {
     switch (rhs) {
         .arguments => |values| for (values) |value| {
@@ -234,6 +261,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try writeColumnRef(&bufs.sql, allocator, col);
             try bufs.sql.appendSlice(allocator, " IS NULL");
         },
+        .holds => |measured| try writeMeasured(bufs, allocator, measured),
         .exists => |sub_select| {
             try bufs.sql.appendSlice(allocator, "EXISTS (");
             try renderExists(bufs, allocator, sub_select);
@@ -287,6 +315,7 @@ fn renderBoolList(bufs: *Buffers, allocator: std.mem.Allocator, list: []const as
 }
 
 fn writeColumnValue(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.ColumnItem) Error!void {
+    if (item.measured) |measured| return writeMeasured(bufs, allocator, measured);
     if (item.path.len == 0) return writeColumnRef(&bufs.sql, allocator, item.column);
     try bufs.sql.append(allocator, '(');
     try writeColumnRef(&bufs.sql, allocator, item.column);
@@ -328,6 +357,7 @@ fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.Sele
 fn renderOrderValue(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.OrderValue) Error!void {
     switch (value) {
         .column => |column| try writeColumnRef(&bufs.sql, allocator, column),
+        .measured => |measured| try writeMeasured(bufs, allocator, measured),
         .aggregate => |aggregate| {
             try bufs.sql.appendSlice(allocator, if (aggregate.function == .column_count) "count" else @tagName(aggregate.function));
             try bufs.sql.appendSlice(allocator, "(");

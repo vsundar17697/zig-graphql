@@ -110,6 +110,8 @@ pub const IntrospectionRows = struct {
     conflict_constraints: []const ConflictConstraintRow = &.{},
     enum_values: []const EnumValueRow = &.{},
     functions: []const FunctionRow = &.{},
+    /// What the metadata's extensions name.
+    callables: []const @import("extension.zig").CallableRow = &.{},
 };
 
 pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource, InvalidLogicalModel, InvalidNativeQuery, NativeQueryColumnMismatch } || std.mem.Allocator.Error;
@@ -157,6 +159,11 @@ fn pgTypeToScalarName(pg_type: []const u8) ?[]const u8 {
     if (PG_TYPE_NAMES.get(pg_type)) |name| return name;
     for (model.builtin_scalars) |name| if (std.mem.eql(u8, pg_type, name)) return name;
     return null;
+}
+
+/// The scalar a column of this type has, an extension's included.
+pub fn scalarName(pg_type: []const u8) []const u8 {
+    return pgTypeToScalarName(pg_type) orelse pg_type;
 }
 
 /// A type v2 reads and writes as GeoJSON, which text would not match, and this does not yet.

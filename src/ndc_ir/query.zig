@@ -33,6 +33,8 @@ pub const ColumnField = struct {
     column: []const u8,
     /// Keys and indexes to read out of a `jsonb` column; empty is all of it.
     path: []const []const u8 = &.{},
+    /// Not the column itself but this of it.
+    measured: ?expression.Measured = null,
     /// Read to join on, and not shown: column permissions do not cover it.
     join_key: bool = false,
 };
@@ -151,7 +153,7 @@ pub const Query = struct {
         if (self.order_by.len < self.distinct_on.len) return false;
         const prefix = self.order_by[0..self.distinct_on.len];
         for (prefix) |order| {
-            if (order.target.path.len != 0) return false;
+            if (order.target.path.len != 0 or order.target.measured != null) return false;
             for (self.distinct_on) |column| {
                 if (std.mem.eql(u8, column, order.target.name)) break;
             } else return false;

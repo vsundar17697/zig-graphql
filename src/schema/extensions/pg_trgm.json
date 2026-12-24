@@ -1,0 +1,11 @@
+{
+  "name": "pg_trgm",
+  "requires": "pg_trgm",
+  "types": [
+    {"type": "text",
+     "filters": [{"name": "similar", "operator": "%"}],
+     "measures": [
+       {"name": "similarity", "argument": "to", "highest_first": true, "methods": [{"name": "trigram", "function": "similarity"}]}
+     ]}
+  ]
+}

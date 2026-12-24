@@ -8,6 +8,7 @@ const procedures = @import("procedures.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const metadata = @import("metadata.zig");
 pub const edit = @import("edit.zig");
+pub const extension = @import("extension.zig");
 
 pub const SchemaModel = model.SchemaModel;
 pub const ScalarType = model.ScalarType;
