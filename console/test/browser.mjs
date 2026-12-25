@@ -199,7 +199,8 @@ async function keyboard() {
   await edit.focus()
   await page.keyboard.press("Enter")
   await page.getByRole("dialog").waitFor()
-  assert.ok(await page.evaluate(() => document.querySelector("[role=dialog]").contains(document.activeElement)), "a dialog takes the focus")
+  // It is on the page a moment before it takes the focus.
+  await page.waitForFunction(() => document.querySelector("[role=dialog]").contains(document.activeElement), null, { timeout: 5000 })
   await page.keyboard.press("Escape")
   await page.getByRole("dialog").waitFor({ state: "detached" })
 }
