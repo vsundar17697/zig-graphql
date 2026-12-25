@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import select
 import subprocess
 import sys
 import time
@@ -142,7 +143,20 @@ def watch(port, headers, documents, usage):
     [answer(socket) for socket in sockets]
     time.sleep(3)
     before = usage()
-    time.sleep(SECONDS)
+    # Pings are answered, as a browser does: a server hangs up on who does not.
+    until = time.monotonic() + SECONDS
+    while (left := until - time.monotonic()) > 0:
+        for socket in select.select(sockets, [], [], left)[0]:
+            while True:
+                opcode, data = socket.raw()
+                if opcode == 9:
+                    socket.socket.sendall(socket.frame(10, data))
+                else:
+                    assert opcode == 1 and (kind := json.loads(data)["type"]) in ("ping", "pong"), (opcode, data)
+                    if kind == "ping":
+                        socket.send({"type": "pong"})
+                if not socket.buffer:
+                    break
     after = usage()
     heard, writer = [], PLAIN(port, dict(headers))
     for turn in range(10):
