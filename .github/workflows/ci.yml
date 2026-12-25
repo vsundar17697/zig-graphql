@@ -241,6 +241,7 @@ jobs:
       - run: python3 test/cli/cli_e2e.py
       - run: python3 test/http/graphql_http_e2e.py
       - run: python3 test/schema/schema_e2e.py
+      - run: python3 test/schema/large_e2e.py
       - run: python3 test/schema/schema_compare.py
       - run: python3 test/query/query_compare.py
       - run: python3 test/query/query_calls.py

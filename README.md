@@ -18,6 +18,68 @@ capability target, current limitations and validation results.
 
 [Agent mission](MISSION.md) · [Execution handoff](docs/production/handoff.md) · [What this build serves and lacks](docs/standard.md)
 
+## What to use it for
+
+It fits when your data is in **one PostgreSQL database** and people or programs
+should read and change it through an API, each seeing only what they may.
+
+| Use | What does it | Held by |
+|---|---|---|
+| **The backend of a web or mobile app**: lists, details, search, forms, likes, comments | Queries and writes made from your tables, with [rules for each role](docs/applications.md#tables-views-and-enums) | [`photos_test.py`](test/app/photos_test.py), a small Instagram in a browser; [`photos.py`](test/perf/photos.py) times it |
+| **Software sold to many customers** | [Tenants that share tables](docs/applications.md#tenants-that-share-tables), or [a database or schema each](docs/applications.md#isolation) | [`shared_rows_e2e.py`](test/cli/shared_rows_e2e.py), [`tenant_isolation_e2e.py`](test/cli/tenant_isolation_e2e.py), [`uses.py`](test/perf/uses.py) |
+| **Moving off Hasura v2** on PostgreSQL, with its metadata and clients | [The importer](docs/importing.md), which names what it cannot convert | [`uwflow_app.py`](test/corpus/uwflow_app.py), a whole application on both; [`query_compare.py`](test/query/query_compare.py) and others |
+| **Lists that stay current**: comments, orders, a dashboard's numbers, within about a second | [Subscriptions](docs/applications.md#subscriptions) and [streams](docs/applications.md#streams) | [`subscriptions_e2e.py`](test/http/subscriptions_e2e.py), [`streams_e2e.py`](test/http/streams_e2e.py) |
+| **What is near, and what is in this area** | [PostGIS](docs/applications.md#extensions) filters, and sorting by distance | [`extensions_e2e.py`](test/types/extensions_e2e.py), [`places.py`](test/perf/places.py) |
+| **Search and "more like this"** by words, misspelt names or embeddings | [Text search, `pg_trgm` and pgvector](docs/applications.md#extensions), under the caller's own row rules | [`extensions_e2e.py`](test/types/extensions_e2e.py), [`uses.py`](test/perf/uses.py) |
+| **Internal tools**, where each team sees different rows and columns | [Roles that combine](docs/applications.md#role-composition), allow lists and limits | [`permission_compare.py`](test/permission/permission_compare.py), [`controls_e2e.py`](test/permission/controls_e2e.py) |
+| **One API over the database and services you have** | [Actions](docs/applications.md#actions), [remote schemas](docs/applications.md#remote-schemas), and [a subgraph](docs/applications.md#apollo-federation) for a gateway | [`action_compare.py`](test/mutation/action_compare.py), [`join_compare.py`](test/remote/join_compare.py), [`federation_compare.py`](test/federation/federation_compare.py) |
+| **Telling other systems** that a row changed | [Database events](docs/applications.md#database-events), kept with the write and sent at least once | [`capture_e2e.py`](test/event/capture_e2e.py), [`delivery_e2e.py`](test/event/delivery_e2e.py) |
+| **REST for partners** who do not want GraphQL | [Endpoints over stored operations](docs/applications.md#rest-endpoints-over-stored-operations), with OpenAPI | [`openapi_e2e.py`](test/cli/openapi_e2e.py), [`uses.py`](test/perf/uses.py) |
+| **Many readers of the same answers** | [Cached answers](docs/applications.md#cached-answers), shared through a Redis if there is one; [read replicas](docs/applications.md#read-replicas-and-rotated-secrets) | [`shared_cache_e2e.py`](test/operations/shared_cache_e2e.py), [`replica_e2e.py`](test/operations/replica_e2e.py), [`uses.py`](test/perf/uses.py) |
+
+### What not to use it for
+
+| If you need | Because | Use |
+|---|---|---|
+| Something proven in production today, or a vendor to call | It is not released, and no application has run on it for real yet | Hasura v2, or PostGraphile |
+| MySQL, SQL Server, MongoDB, or several databases in one graph | It serves one PostgreSQL database | Hasura, Data API builder or GraphJin |
+| Analytics over millions of rows, or large exports | A read answers at most 5,000 rows and 5 MB, and runs on your live database | A warehouse; `COPY` for exports |
+| Updates in milliseconds: shared editing, cursors, games | Subscriptions look once a second | Your own WebSocket service |
+| An app that works offline | Nothing is kept on the device | A sync engine: PowerSync, Electric or Zero |
+| A stream of events at high volume, or a queue | Events are rows in PostgreSQL | Kafka, NATS or a cloud queue |
+| Work that takes many steps, waits or retries for days | An action is one call | Temporal, or your own service |
+| Jobs on a schedule | Not built, by choice | `pg_cron`, or your platform's scheduler calling an endpoint |
+| Sign-up, passwords and user accounts | It checks tokens and issues none | authentik, Keycloak, Auth0 or any OpenID provider |
+| Files and images | Rows hold their addresses | Object storage |
+| One graph over many teams' GraphQL services | It can be one of the services, not the gateway | Apollo Router or WunderGraph Cosmo |
+| A back office for editors, with drafts and workflow | The console is for operators | Directus or another CMS |
+
+**Not yet:** event triggers and asynchronous actions where tenants share tables, and
+`<table>_page` sorted by distance. [Everything it lacks](docs/standard.md#not-provided).
+
+### Making it yours
+
+Start at the top, and go down only when you must: each step is more code to keep.
+
+| To | Do | You write |
+|---|---|---|
+| Say who sees and changes what | [Roles in the metadata](#scoped-graphql-roles) | JSON |
+| Add a filter, a distance or a rank from a PostgreSQL extension | [Declare the extension](docs/applications.md#extensions) | JSON |
+| Give an operation its own address | [An endpoint](docs/applications.md#rest-endpoints-over-stored-operations) | JSON, GraphQL |
+| Add a value worked out from a row | [A computed field](docs/applications.md#computed-fields) | An SQL function |
+| Answer what the generated queries cannot | [A function](docs/applications.md#functions) or [a native query](docs/applications.md#native-queries) | SQL |
+| Check a write, or run your own code in it | [Input validation](docs/applications.md#input-validation) or [an action](docs/applications.md#actions) | An HTTP handler, in any language |
+| Do something after a write | [An event trigger](docs/applications.md#database-events) | An HTTP handler |
+| Put business rules in the same process and transaction | [A command](docs/applications.md#commands), as in [`examples/reservations`](examples/reservations) | Zig |
+| Use one part without the server | [The modules](docs/modules.md), or [the C interface](docs/embedding.md) (experimental) | Zig, or anything that calls C |
+
+**How this list is kept.** A use is recommended only while a test holds it, and each
+that is about speed has a load in the performance check. CI fails if a test named
+here is gone or no longer runs for each change, or a link leads nowhere
+([`check.py`](docs/decisions/check.py), [why](docs/decisions/0040-a-recommended-use-has-a-test.md)). A change to
+what the engine does changes this list in the same pull request. What is tested, and
+what is not: [testing](docs/testing.md).
+
 ## Target architecture
 
 **CRUD first. Workflows on the [horizon](docs/production/horizon.md).** Model business transitions in the app and generate functional coverage from their definitions.

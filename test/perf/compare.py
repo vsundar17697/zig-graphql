@@ -4,8 +4,8 @@
 
 BASE and HEAD are checkouts, each built with `zig build -Doptimize=ReleaseSafe`;
 this one needs `npm ci` in examples/photos/web. Both servers answer the operations
-of examples/photos, then the location queries of places.py, on one PostgreSQL, a
-database each, taking turns. What looks slower is measured again, and fails only if
+of examples/photos, the location queries of places.py and the other uses of uses.py,
+on one PostgreSQL, a database each, taking turns. What looks slower is measured again, and fails only if
 it is slower again (exit code 3). What BASE cannot answer yet is held to the
 database's cost of the same SQL written by hand.
 
@@ -29,6 +29,7 @@ import baseline  # noqa: E402
 import bind as binding  # noqa: E402
 import photos  # noqa: E402
 import places  # noqa: E402
+import uses  # noqa: E402
 from replay import POSTGRES, docker, free_port, http_ok, port, wait  # noqa: E402
 
 ROUNDS = 5
@@ -69,6 +70,7 @@ class Photos:
 
 class Places:
     title, image, client, loads, fastest, seed = "places", places.IMAGE, places.Place, places.LOADS, (), places.SEED
+    check = staticmethod(places.check)
 
     @staticmethod
     def metadata(tree, directory):
@@ -85,22 +87,41 @@ class Side:
 
     def __init__(self, scope, name, tree, load, directory, database, key, psql):
         self.name, self.psql, self.database, self.load = name, psql, database, load
-        psql("pggql", f"CREATE DATABASE {name}")
-        psql(name, load.seed)
-        psql(name, "CREATE EXTENSION pg_stat_statements")
+        # Copies of one database: an HNSW index built twice is two indexes, 14% apart.
+        if psql("pggql", "SELECT count(*) FROM pg_database WHERE datname = 'seeded'") == "0":
+            psql("pggql", "CREATE DATABASE seeded")
+            psql("seeded", load.seed)
+            psql("seeded", "CREATE EXTENSION pg_stat_statements")
+        psql("pggql", f"CREATE DATABASE {name} TEMPLATE seeded")
         binding.ROOT = tree  # set up by its own command
-        binding.bind(name, "127.0.0.1", port(database, 5432), "pggql", key)
+        extra, project = {}, tree / "test/fixtures/project.json"
+        if hasattr(load, "environment"):
+            extra = load.environment(scope, key)
+        if hasattr(load, "project"):
+            project = Path(directory) / f"project-{name}.json"
+            project.write_text(json.dumps(load.project))
+            extra["PG_GQL_TENANCY_PATH"] = str(project)
+        binding.bind(name, "127.0.0.1", port(database, 5432), "pggql", key, project)
         self.port = free_port()
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "HASURA_"))}
-        self.process = subprocess.Popen([str(tree / "zig-out/bin/pg-gql-server")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(
+        log = Path(directory) / f"log-{load.title}-{name}"
+        self.process = subprocess.Popen([str(tree / "zig-out/bin/pg-gql-server")], stdout=subprocess.DEVNULL, stderr=open(log, "w"), env=dict(
             clean, PG_GQL_DB_PORT=port(database, 5432), PG_GQL_DB_PASSWORD=key, PG_GQL_DB_NAME=name, PG_GQL_ADMIN_SECRET=key,
-            PG_GQL_METADATA_FILE=str(load.metadata(tree, directory)), PG_GQL_POOL_SIZE="16",
-            PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=self.port))
+            PG_GQL_METADATA_FILE=str(self.metadata(tree, directory)), PG_GQL_POOL_SIZE="16",
+            PG_GQL_LISTEN_HOST="127.0.0.1", PG_GQL_LISTEN_PORT=self.port, **extra))
         scope.callback(self.process.wait, timeout=10)
         scope.callback(self.process.terminate)
-        wait(lambda: self.process.poll() is None and http_ok(f"http://127.0.0.1:{self.port}/readyz"), f"{name} startup")
+        wait(lambda: self.process.poll() is not None or http_ok(f"http://127.0.0.1:{self.port}/readyz"), f"{name} startup")
+        assert self.process.poll() is None, log.read_text()
         self.headers = {"Content-Type": "application/json", "x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": "p1"}
         self.client = load.client(self.port, self.headers)
+
+    def metadata(self, tree, directory):
+        if hasattr(self.load, "metadata"):
+            return self.load.metadata(tree, directory)
+        path = Path(directory) / f"metadata-{self.name}.json"
+        path.write_text(json.dumps(self.load.described))
+        return path
 
     def can(self, title):
         self.load.client.load = title
@@ -180,26 +201,33 @@ def beside_sql(side, key, chosen, offset):
     return found
 
 
+def database(scope, load):
+    """A PostgreSQL for the load, a way to ask it, and its password."""
+    key = secrets.token_hex(32)
+    started = docker("run", "-d", "-p", f"127.0.0.1:{free_port()}:5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + key,
+                      "--shm-size=256m", load.image, "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB",
+                      "-c", "autovacuum=off", "-c", "checkpoint_timeout=1h", "-c", "max_wal_size=8GB")
+    scope.callback(docker, "rm", "-f", "-v", started)
+    wait(lambda: subprocess.run(["docker", "exec", started, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]).returncode == 0, "database startup")
+
+    def psql(name, sql):
+        return subprocess.run(["docker", "exec", "-i", started, "psql", "-qtA", "-v", "ON_ERROR_STOP=1", "-U", "pggql", "-d", name],
+                              input=sql, text=True, check=True, stdout=subprocess.PIPE, timeout=300).stdout.strip()
+    return started, psql, key
+
+
 def compare(load, given, documents, directory):
     """What was found, what looked slower, and what was slower again."""
-    key = secrets.token_hex(32)
     with contextlib.ExitStack() as scope:
-        database = docker("run", "-d", "-p", f"127.0.0.1:{free_port()}:5432", "-e", "POSTGRES_USER=pggql", "-e", "POSTGRES_PASSWORD=" + key,
-                          "--shm-size=256m", load.image, "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB",
-                          "-c", "autovacuum=off", "-c", "checkpoint_timeout=1h", "-c", "max_wal_size=8GB")
-        scope.callback(docker, "rm", "-f", "-v", database)
-        wait(lambda: subprocess.run(["docker", "exec", database, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "pggql"]).returncode == 0, "database startup")
-
-        def psql(name, sql):
-            return subprocess.run(["docker", "exec", "-i", database, "psql", "-qtA", "-v", "ON_ERROR_STOP=1", "-U", "pggql", "-d", name],
-                                  input=sql, text=True, check=True, stdout=subprocess.PIPE, timeout=300).stdout.strip()
-        base, head = sides = [Side(scope, name, tree, load, directory, database, key, psql) for name, tree in (("base", given.base), ("head", given.head))]
+        running, psql, key = database(scope, load)
+        base, head = sides = [Side(scope, name, tree, load, directory, running, key, psql) for name, tree in (("base", given.base), ("head", given.head))]
         assert all(head.can(title) for title in load.loads)
-        if load is Places:
+        if hasattr(load, "check"):
             for title in load.loads:
-                places.check(lambda sql: psql("head", sql), head.client, title)
+                load.check(lambda sql: psql("head", sql), head.client, title)
         shared = [title for title in load.loads if base.can(title)]
         alone = [title for title in load.loads if title not in shared]
+        assert not alone or load is Places, alone
         once = lambda titles, offset: {**measure(sides, documents, [t for t in shared if t in titles], offset),
                                        **beside_sql(head, key, [t for t in alone if t in titles], offset)}
         found = once(load.loads, 1)
@@ -223,7 +251,7 @@ def main():
     photos.Person.documents = documents
     found, suspects, failed = {}, set(), set()
     with tempfile.TemporaryDirectory() as directory:
-        for load in (Photos, Places):
+        for load in (Photos, Places, uses.Documents, uses.Tenants):
             one = compare(load, given, documents, directory)
             found |= one[0]
             suspects |= one[1]

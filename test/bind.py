@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def bind(database, host=None, port=None, user=None, password=None):
+def bind(database, host=None, port=None, user=None, password=None, project=ROOT / "test/fixtures/project.json"):
     def setting(value, name, default):
         return str(value if value is not None else os.getenv("PGGQL_TEST_" + name, default))
 
@@ -24,7 +24,7 @@ def bind(database, host=None, port=None, user=None, password=None):
         json.dump({"main": target}, targets)
         targets.flush()
         done = subprocess.run(
-            [str(ROOT / "zig-out/bin/pg-gql"), "setup", str(ROOT / "test/fixtures/project.json"), targets.name],
+            [str(ROOT / "zig-out/bin/pg-gql"), "setup", str(project), targets.name],
             env=dict(os.environ, PGPASSWORD=setting(password, "PASSWORD", "")), capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, (database, done.stdout, done.stderr[-2000:])
 

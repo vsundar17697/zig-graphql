@@ -3286,6 +3286,14 @@ const project = {
    "lesson": "The metadata was first named by its text, and an activated revision is stored spaced differently from its file, so servers would have stopped sharing after an activation; it is named by what it says.",
    "link": "../../test/operations/shared_cache_e2e.py",
    "id": "G6.03"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "The README says what the engine is for, what it is not for and how to shape it, and CI holds each recommended use to a test that runs for each change. Five uses had no load: tenants that share tables, search, similar rows, REST and cached answers now have, and a thousand tables start in 0.8 s.",
+   "lesson": "Two builds of the same source looked 14% apart in vector search, since each side had built its own index; they now get copies of one database. With the cache broken on purpose the check fails.",
+   "link": "../testing.md",
+   "id": "G3.22"
   }
  ],
  "reference": [
