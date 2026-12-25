@@ -133,6 +133,31 @@ of machine, 15 s each at 100 a second, no failures. Milliseconds.
 v2 cannot sort by distance. The SQL is sent by `pgbench` with no HTTP; its database
 CPU includes opening 16 connections.
 
+## Documents and shared tenants, 25 December 2026
+
+20,000 documents with vectors of 128 numbers under a row rule, and 100,000 tasks of
+200 tenants in the same tables (`test/perf/uses.py`). The same kind of machine, one
+caller at a time, so not to be compared with the tables above. Milliseconds.
+
+| Operation | p50 | Engine CPU | DB CPU |
+|---|---|---|---|
+| Most alike 10, by vector | 2.08 | 0.38 | 1.26 |
+| Search by words, ranked | 1.02 | 0.24 | 0.46 |
+| Search by a misspelt name | 1.24 | 0.25 | 0.66 |
+| One row over REST | 0.3 | 0.12 | 0.08 |
+| Cached, from the server's memory | 0.16 | 0.09 | 0.02 |
+| Cached, first asked: Redis, then the database, then kept in both | 0.67 | 0.24 | 0.14 |
+| A tenant's open tasks | 1.24 | 0.31 | 0.56 |
+| A tenant's task and its notes | 0.8 | 0.27 | 0.32 |
+| A tenant's totals | 0.73 | 0.22 | 0.31 |
+| A tenant's task, changed | 2.23 | 0.44 | 1.02 |
+
+A tenant's request costs one statement more, which looks up the caller's membership.
+
+**A thousand tables** (`test/schema/large_e2e.py`): the server starts in 0.8 s, answers
+in 1.2 ms, and describes its whole schema, 20 MB of it, in 0.8 s. That answer takes
+its memory to 457 MB; limit introspection to operators on a schema so large.
+
 ## Held in CI
 
 - **Every pull request** that touches the server is built beside what it would
@@ -141,7 +166,8 @@ CPU includes opening 16 connections.
   [`compare.py`](../../test/perf/compare.py)). It fails on 20% more latency, CPU of
   the engine or of PostgreSQL, or memory at rest, on 20% fewer requests a second, or on one more
   statement in two requests. What looks slower is measured again first. Location
-  queries are asked too, on PostGIS. What main cannot answer yet is held to the
+  queries are asked too, on PostGIS, and documents and shared tenants. Both sides get
+  copies of one database: built twice, a vector index alone differed by 14%. What main cannot answer yet is held to the
   database's cost of the same SQL by hand, within 50% and 0.3 ms: with the index
   kept from the ordering, "nearest" cost 100 times as much, and the check failed.
 - **A change that has to cost more** gets the label `accept-slower`. The figures

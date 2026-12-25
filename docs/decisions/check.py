@@ -1,4 +1,5 @@
-"""Every decision is listed with its tests, and the tests exist.
+"""Every decision is listed with its tests, and the tests exist. So are the uses the
+README recommends (0040), whose tests must also run for each change.
 
     python3 docs/decisions/check.py
 """
@@ -16,8 +17,51 @@ def named(text):
     return re.findall(r"`((?:test|src|console)/[\w./-]+\.\w+)`", text)
 
 
+def headings(path):
+    """As GitHub makes them into anchors."""
+    text = re.sub(r"^```.*?^```", "", path.read_text(), flags=re.M | re.S)
+    return {re.sub(r"[^\w\- ]", "", line.strip().lower().replace("`", "")).replace(" ", "-") for line in re.findall(r"^#+ (.*)$", text, re.M)}
+
+
+def broken(page):
+    """Links of a page that lead nowhere."""
+    for text, target in re.findall(r"\[([^\]]*)\]\(([^)\s]+)\)", page.read_text()):
+        if re.match(r"\w+:", target):
+            continue
+        name, _, anchor = target.partition("#")
+        path = (page.parent / name).resolve() if name else page
+        if not path.exists():
+            yield f"{page.name} links to {target}, which does not exist"
+        elif anchor and path.suffix == ".md" and anchor not in headings(path):
+            yield f"{page.name} links to {target}, and there is no such heading"
+
+
+def ran():
+    """What every change is put through: the two workflows, and what they run in turn."""
+    text = "\n".join((ROOT / ".github/workflows" / name).read_text() for name in ("ci.yml", "performance.yml"))
+    text += "".join((ROOT / path).read_text() for path in set(re.findall(r"scripts/[\w-]+\.sh", text)))
+    found = set(re.findall(r"test/[\w/]+\.py", text))
+    if "test/perf/compare.py" in found:
+        found |= {f"test/perf/{name}.py" for name in re.findall(r"^import (\w+)", (ROOT / "test/perf/compare.py").read_text(), re.M)}
+    return found
+
+
+def uses():
+    """The README's recommended uses, each with a test that is run."""
+    text = (ROOT / "README.md").read_text().partition("\n## What to use it for\n")[2].partition("\n### ")[0]
+    rows = [line for line in text.splitlines() if line.startswith("| **")]
+    if not rows:
+        yield "README.md recommends no use"
+    running = ran()
+    for row in rows:
+        tests = re.findall(r"\]\((test/[\w/]+\.py)\)", row.rpartition(" | ")[2])
+        if not tests:
+            yield f"README.md recommends without a test: {row[:70]}"
+        yield from (f"README.md relies on {test}, which is not run for each change" for test in tests if test not in running)
+
+
 def main():
-    wrong = []
+    wrong = [*broken(ROOT / "README.md"), *broken(ROOT / "docs/testing.md"), *uses()]
     listed = {name: tests for name, tests in re.findall(r"^\| \[\d{4}\]\((\S+?)\) \|.*\| (.*?) \|$", (HERE / "README.md").read_text(), re.M)}
     records = {path.name: path.read_text() for path in HERE.glob("[0-9]*.md")}
     wrong += [f"{name} has no line in README.md" for name in sorted(records.keys() - listed.keys())]
@@ -35,7 +79,7 @@ def main():
         wrong += [f"{name} names {path}, which does not exist" for path in named(section) if not (ROOT / path).is_file()]
     if wrong:
         sys.exit("\n".join(wrong))
-    print(f"{len(records)} decisions, each with its tests")
+    print(f"{len(records)} decisions, each with its tests; every recommended use has one that runs")
 
 
 if __name__ == "__main__":

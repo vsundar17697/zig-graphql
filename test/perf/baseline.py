@@ -87,12 +87,12 @@ class Client:
     def __init__(self, port_number, headers):
         self.port, self.headers, self.connection = int(port_number), headers, None
 
-    def request(self, body):
+    def request(self, body, method="POST", path="/v1/graphql"):
         for attempt in (0, 1):
             if self.connection is None:
                 self.connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
             try:
-                self.connection.request("POST", "/v1/graphql", body, self.headers)
+                self.connection.request(method, path, body, self.headers)
                 response = self.connection.getresponse()
                 raw = response.read()
                 if response.will_close:
