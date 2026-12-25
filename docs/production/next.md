@@ -67,7 +67,6 @@ Ordered again after the pilot, by what it lacked.
 | Work | Why | Done when |
 |---|---|---|
 | **PostGIS, natively** | The owner's: location should need no setting up. [Plan below](#postgis-natively) | A project with a location column sorts by distance with nothing listed, and each step below has its tests, its load in `places.py` and its record |
-| **Shared cache** | Answers are cached per replica | Optional: with a Redis attached, replicas share answers; without it only speed changes |
 | **`zigpg`**, a PostgreSQL client in Zig in place of libpq | libpq holds two copies of a large answer and calls `malloc` itself, so memory cannot be bounded from outside | Every suite passes on it, TLS and SCRAM among them; an answer is held once |
 | **Agent efficiency** (G6.08) | Tokens were 2.4 times the control; the target is half | The target is met, or the claim is dropped |
 | **A memory pool** | Set aside by the owner: with page limits the worst case is 238 MB, most of it libpq's | Taken up if memory must be guaranteed at start. Design below |

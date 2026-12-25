@@ -151,6 +151,11 @@ pub const Config = struct {
         .{ .name = "CURSOR_TTL_SECONDS", .help = "Cursor lifetime [86400]" },
         .{ .name = "RECEIPT_TTL_SECONDS", .help = "Idempotency receipt lifetime [86400]" },
         .{ .name = "EVENT_CLEANUP_SECONDS", .help = "How often events past their trigger's retention are removed [60]" },
+        .{ .name = "Shared cache", .help = null },
+        .{ .name = "REDIS_URL", .help = "redis:// or rediss:// (TLS) URL of a Redis or Valkey that servers share @cached answers through; unset: each keeps its own" },
+        .{ .name = "REDIS_KEY", .help = "Seals what is kept there (>= 32 bytes); the same on every server that shares, another for each environment" },
+        .{ .name = "REDIS_CA_FILE", .help = "CA bundle for rediss; unset: the system's" },
+        .{ .name = "REDIS_TIMEOUT_MS", .help = "The longest a request waits for it, at most 1000 [25]" },
         .{ .name = "Telemetry", .help = null },
         .{ .name = "OTLP_ENDPOINT", .help = "OTLP/HTTP traces endpoint" },
         .{ .name = "OTLP_LOGS_ENDPOINT", .help = "OTLP/HTTP logs endpoint" },
@@ -335,6 +340,8 @@ pub const Server = struct {
     /// Bounds each revision's cached results.
     cache_bytes: usize = 16 * 1024 * 1024,
     hook_cache: pg_gql.engine.cache.Cache = undefined,
+    shared_cache: ?@import("shared_cache.zig").Shared = null,
+    sharing: ?std.Thread = null,
     /// The standbys queries may read: the replica and any named connections.
     standbys: std.ArrayListUnmanaged(*@import("replica.zig").Replica) = .empty,
     watching: std.ArrayListUnmanaged(std.Thread) = .empty,
@@ -631,7 +638,10 @@ pub const Server = struct {
         }
 
         self.hook_cache = .{ .gpa = allocator };
+        try self.openSharedCache(app, a, io);
+        errdefer if (self.shared_cache) |*shared| shared.client.deinit(io);
         self.context = .{
+            .shared_cache = if (self.shared_cache) |*shared| shared else null,
             .hook_cache = &self.hook_cache,
             .standbys = self.standbys.items,
             .behind = &self.behind,
@@ -703,6 +713,7 @@ pub const Server = struct {
         }
         if (self.sync_seconds != 0) self.syncing = try std.Thread.spawn(.{}, followRevisions, .{self});
         self.reaping = try std.Thread.spawn(.{}, reapIdle, .{self});
+        if (self.shared_cache != null) self.sharing = try std.Thread.spawn(.{}, keepShared, .{self});
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try http_transport.listen(address);
         self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
@@ -971,6 +982,11 @@ pub const Server = struct {
         if (self.has_tenancy) generation.project.model.fence = .{ .scope = self.tenancy.schema, .tenant = self.tenancy.tenant, .epoch = self.tenancy.epoch };
         pg_gql.engine.identity.nameTenant(&generation.project.model, if (self.has_tenancy) self.tenancy.tenant else "");
         generation.manifest = try pg_gql.engine.bundle.manifest(arena, &generation.project, rows);
+        // The digest leaves out what a client cannot see, such as which function measures.
+        var named: std.crypto.hash.sha2.Sha256 = .init(.{});
+        named.update(&generation.manifest.bundle);
+        if (generation.metadata) |text| named.update(&try pg_gql.engine.bundle.textDigest(arena, text));
+        named.final(&generation.scope);
         // The deployment's pin: this build, metadata and schema, or nothing.
         if (self.config.get("PG_GQL_CONTRACT")) |expected| if (!std.mem.eql(u8, expected, &generation.manifest.contract)) {
             std.log.warn("this deployment pins contract {s}; this build and database give {s}", .{ expected, &generation.manifest.contract });
@@ -1175,6 +1191,7 @@ pub const Server = struct {
         self.stopServices();
         self.revisions.deinit();
         self.hook_cache.deinit();
+        if (self.shared_cache) |*shared| shared.client.deinit(self.threaded.io());
         self.pool.deinit();
         for (self.standbys.items) |standby| standby.pool.deinit();
         self.threaded.deinit();
@@ -1207,6 +1224,8 @@ pub const Server = struct {
         self.syncing = null;
         if (self.reaping) |thread| thread.join();
         self.reaping = null;
+        if (self.sharing) |thread| thread.join();
+        self.sharing = null;
         if (self.listener) |*listener| listener.deinit(io);
         self.listener = null;
         if (self.management_listener) |*listener| listener.deinit(io);
@@ -1256,6 +1275,67 @@ pub const Server = struct {
             const service = self.config.services[self.services_started];
             service.stop(service.context);
         }
+    }
+
+    /// The Redis is not waited for: a server serves without it.
+    fn openSharedCache(self: *Server, app: Config, a: std.mem.Allocator, io: std.Io) !void {
+        const redis = @import("redis.zig");
+        const url = app.getOr("PG_GQL_REDIS_URL", "");
+        if (url.len == 0) {
+            for ([_][:0]const u8{ "PG_GQL_REDIS_KEY", "PG_GQL_REDIS_CA_FILE", "PG_GQL_REDIS_TIMEOUT_MS" }) |name| if (app.get(name) != null) return error.RedisUrlRequired;
+            return;
+        }
+        const address = try redis.Address.parse(a, url);
+        const secret = app.getOr("PG_GQL_REDIS_KEY", "");
+        if (secret.len < 32) return error.RedisKeyRequired;
+        const ca_file = app.get("PG_GQL_REDIS_CA_FILE");
+        if (ca_file != null and !address.tls) return error.InvalidRedisUrl;
+        const timeout = try app.positive(u32, "PG_GQL_REDIS_TIMEOUT_MS", 25);
+        if (timeout > 1000) return error.InvalidPositiveConfiguration;
+        if (!address.tls and !address.loopback() and address.password.len != 0)
+            std.log.warn("PG_GQL_REDIS_URL sends its password in the clear: use rediss:// outside a private network", .{});
+        const workers = try app.positive(u16, "PG_GQL_HTTP_WORKERS", 16);
+        self.shared_cache = .{
+            .client = try .init(self.allocator, io, address, timeout, workers, if (ca_file) |path| try a.dupe(u8, path) else null),
+            .keys = .from(secret),
+            .identity = self.identity(app, io),
+        };
+    }
+
+    /// Names this database among all that might share a Redis. What cannot be
+    /// told apart is not shared.
+    fn identity(self: *Server, app: Config, io: std.Io) [32]u8 {
+        var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+        const tenant: [2][]const u8 = if (self.has_tenancy) .{ self.tenancy.schema, self.tenancy.tenant } else .{ "", "" };
+        for ([_][]const u8{
+            pg_gql.version,                       app.getOr("PG_GQL_DB_HOST", "127.0.0.1"), app.getOr("PG_GQL_DB_PORT", "15432"),
+            app.getOr("PG_GQL_DB_NAME", "pggql"), app.getOr("PG_GQL_DB_USER", "pggql"),     tenant[0],
+            tenant[1],
+        }) |part| {
+            hash.update(part);
+            hash.update(&.{0});
+        }
+        if (self.systemIdentifier(io)) |id| hash.update(&id) else |err| {
+            std.log.warn("the database does not say which it is ({t}): this server shares no answers", .{err});
+            var alone: [32]u8 = undefined;
+            io.random(&alone);
+            hash.update(&alone);
+        }
+        var digest: [32]u8 = undefined;
+        hash.final(&digest);
+        return digest;
+    }
+
+    fn systemIdentifier(self: *Server, io: std.Io) ![20]u8 {
+        var lease = try self.pool.acquire(io);
+        defer lease.release(io);
+        var found = try lease.conn.query("SELECT system_identifier FROM pg_catalog.pg_control_system()", &.{});
+        defer found.deinit();
+        var id: [20]u8 = @splat(' ');
+        const text = found.rows[0].columns[0] orelse return error.Unnamed;
+        if (text.len > id.len) return error.Unnamed;
+        @memcpy(id[0..text.len], text);
+        return id;
     }
 
     /// Each provider checked, and its keys fetched, before anything listens.
@@ -1532,6 +1612,12 @@ fn eventWorker(self: *Server) void {
         .cleanup_ms = @as(i64, self.event_cleanup_seconds) * std.time.ms_per_s,
     };
     worker.run(threaded.io());
+}
+
+fn keepShared(self: *Server) void {
+    var threaded: std.Io.Threaded = .init(self.allocator, .{});
+    defer threaded.deinit();
+    self.shared_cache.?.client.keep(threaded.io(), &self.stopping);
 }
 
 fn reapIdle(self: *Server) void {
@@ -1857,6 +1943,7 @@ pub fn contextOf(ctx: *const routes.ServerContext, generation: *pg_gql.engine.re
     pinned.remotes = generation.project.remotes;
     pinned.subscriptions = generation.project.subscriptions;
     pinned.results = &generation.results;
+    pinned.shared_scope = &generation.scope;
     pinned.joins = generation.project.joins;
     pinned.entities = generation.project.entities;
     pinned.endpoints = generation.project.endpoints;
@@ -1913,6 +2000,8 @@ test {
     _ = logs;
     _ = @import("otlp.zig");
     _ = @import("console_files.zig");
+    _ = @import("redis.zig");
+    _ = @import("shared_cache.zig");
 }
 
 test "every PG_GQL_* name the server reads is a described setting, and --help lists each" {

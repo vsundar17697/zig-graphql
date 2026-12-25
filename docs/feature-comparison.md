@@ -87,7 +87,7 @@ closed its cloud; its code stays open.
 | Allow list | ● | ●* | ? | ○ | ◐ plugin | ? | ○* | ○ | ? | ● |
 | Depth and cost limits | ● | ●* | ? | ? | ◐ paid (v4) | ◐* depth | ? | ○* | ● | ? |
 | Rate limits | ● | ◐ paid | ? | ? | ? | ? | ○* | ○* | ●* | ? |
-| Cached answers | ◐ per replica | ◐ paid | ? | ? | ? | ● and Redis | ○* | ○ | ●* | ? |
+| Cached answers | ● and Redis | ◐ paid | ? | ? | ? | ● and Redis | ○* | ○ | ●* | ? |
 | Read replicas | ● | ◐ paid | ? | ? | ? | ? | ○ | ? | ? | ●* |
 | A database or schema per tenant | ● | ◐ paid* | ? | ? | ◐* code | ○* | ○* | ◐ schema* | ○* | ? |
 | Migrations and rollback | ● | ● | ○* | ◐ Hasura's | ◐* separate | ○* | ○* | ○* | ◐* | ●* |
@@ -125,7 +125,7 @@ PostgreSQL can run in production today, not one that has every feature here.
 |---|---|---|---|
 | 1 | **Tenants that share tables** | The most common shape of a SaaS database | [Done](applications.md#tenants-that-share-tables): no query rule reaches another tenant's rows |
 | 2 | **Extensions** | A way to add operators, types and functions that the engine does not know, starting from PostgreSQL's own extensions | [Done](applications.md#extensions): PostGIS, vector and text search are built on it, under a role's row rules and using the index |
-| 3 | **Shared cache** | Ours is per replica | Optional: with a Redis attached, replicas share answers; without it, or when it is lost, only speed changes |
+| 3 | **Shared cache** | Each server had its own | [Done](applications.md#cached-answers). Optional: with a Redis attached, replicas share answers; without it, or when it is lost, only speed changes |
 
 Not taken on now:
 

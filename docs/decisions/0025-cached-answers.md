@@ -27,7 +27,8 @@ never with `no-store` or `no-cache`. The key is every header the hook would see,
 except `traceparent`, `tracestate` and `x-request-id`. Refusals are not kept.
 
 **Each replica keeps its own**, 16 MiB of each, with no value over 1 MiB. Time
-bounds what another replica may serve, so no shared store is needed.
+bounds what another replica may serve, so no shared store is needed. One may be
+attached since [0039](0039-a-shared-cache-is-optional.md).
 
 ## Limits
 

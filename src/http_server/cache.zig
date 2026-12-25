@@ -4,10 +4,32 @@ const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const ast = pg_gql.graphql_parser.ast;
 
+const Shared = @import("shared_cache.zig").Shared;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-/// Where one answer goes.
-pub const Keep = struct { io: std.Io, results: *engine.cache.Cache, key: engine.cache.Key, expires_ms: i64 };
+/// Where one answer goes: this server's memory, and what it shares with others.
+pub const Keep = struct {
+    io: std.Io,
+    results: *engine.cache.Cache,
+    key: engine.cache.Key,
+    ttl_ms: i64,
+    shared: ?*Shared = null,
+    scope: *const [32]u8 = undefined,
+
+    pub fn put(self: *const Keep, arena: std.mem.Allocator, answer: []const u8) void {
+        self.results.put(self.io, self.key, answer, pg_gql.pg_wire.monotonicMs() + self.ttl_ms);
+        if (self.shared) |shared| shared.put(self.io, arena, self.scope, &self.key, answer, self.ttl_ms);
+    }
+
+    /// An answer kept by this server, or by another.
+    pub fn get(self: *const Keep, arena: std.mem.Allocator) !?[]const u8 {
+        if (try self.results.get(self.io, arena, self.key, pg_gql.pg_wire.monotonicMs())) |answer| return answer;
+        const found = (self.shared orelse return null).get(self.io, arena, self.scope, &self.key) orelse return null;
+        // For what is left of its time, not for all of it again.
+        self.results.put(self.io, self.key, found.answer, pg_gql.pg_wire.monotonicMs() + found.remaining_ms);
+        return found.answer;
+    }
+};
 
 pub const Options = struct { ttl_ms: i64 = 60 * std.time.ms_per_s, refresh: bool = false };
 
@@ -29,7 +51,8 @@ pub fn options(arguments: []const ast.Argument) ?Options {
 }
 
 /// The role as compiled, every session variable, the tenant, the document and
-/// its variables. The revision is not named: the cache is its own.
+/// its variables. The revision is not named: the cache is its own, and a shared
+/// one names it beside this. Nothing here may differ between two servers.
 pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: ?[]const u8, variables: ?std.json.Value, session: ?engine.Session, read_from: []const u8) !engine.cache.Key {
     var claims: std.json.ObjectMap = .empty;
     if (session) |bound| {
@@ -44,7 +67,8 @@ pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: 
     }
     const text = try std.json.Stringify.valueAlloc(a, .{
         // A role's backend variant has its own permissions.
-        .role = if (session) |bound| @intFromPtr(bound.role) else 0,
+        .role = if (session) |bound| bound.role.name else null,
+        .backend = if (session) |bound| bound.role.is_backend else false,
         .claims = std.json.Value{ .object = claims },
         .tenant = if (session) |bound| if (bound.tenant) |pinned| pinned.id else "" else "",
         .operation = operation_name,

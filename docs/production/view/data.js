@@ -3278,6 +3278,14 @@ const project = {
    "lesson": "The first version of the check timed one query under every name, because checking an answer changed which was asked; a result too good for a change that had not touched it gave it away. With the index kept from the ordering it fails, and ends in minutes. PostGIS is to need no listing: planned in `next.md`.",
    "link": "performance.md",
    "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Servers share `@cached` answers through an optional Redis or Valkey: a second server answers from the first one's work, and no other user, role, claim, database, key or metadata gets it. Entries are sealed; swapped, altered, oversized and replayed ones are ignored. A Redis paused, killed and restarted under eight callers caused no error.",
+   "lesson": "The metadata was first named by its text, and an activated revision is stored spaced differently from its file, so servers would have stopped sharing after an activation; it is named by what it says.",
+   "link": "../../test/operations/shared_cache_e2e.py",
+   "id": "G6.03"
   }
  ],
  "reference": [

@@ -116,6 +116,22 @@ fn canonical(arena: Allocator, data: anytype) ![]const u8 {
     return out.items;
 }
 
+/// Of a JSON text, however it is spaced and its keys are ordered.
+pub fn textDigest(arena: Allocator, text: []const u8) !Digest {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    try writeCanonical(arena, &out, try std.json.parseFromSliceLeaky(Value, arena, text, .{ .parse_numbers = false }));
+    return digest(out.items);
+}
+
+test "a JSON text's digest is of what it says" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const one = try textDigest(a, "{\"a\": [1, 2.0], \"b\": null}");
+    try std.testing.expectEqual(one, try textDigest(a, "{\"b\":null,\"a\":[1,2.0]}"));
+    try std.testing.expect(!std.mem.eql(u8, &one, &try textDigest(a, "{\"a\":[2.0,1],\"b\":null}")));
+}
+
 /// Rows as a set: query order is not part of the catalog.
 fn rowSet(arena: Allocator, comptime Row: type, rows: []const Row, model: *const schema.SchemaModel) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;

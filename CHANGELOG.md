@@ -29,6 +29,10 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   and pgvector, text search with its rank, and `pg_trgm` similarity, and lets a
   project declare its own. Nothing changes until one is listed. See
   [applications](docs/applications.md#extensions).
+- **Servers can share cached answers.** With `PG_GQL_REDIS_URL` and `PG_GQL_REDIS_KEY`
+  set, `@cached` answers are kept, encrypted, in a Redis or Valkey too. Without it, or
+  when it is lost, each server uses its own memory as before. See
+  [applications](docs/applications.md#cached-answers).
 - A REST endpoint takes a `geometry` or `geography` from its URL, as GeoJSON.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
   differ only in their parameters are asked about in one statement.

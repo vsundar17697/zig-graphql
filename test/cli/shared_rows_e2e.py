@@ -25,8 +25,9 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-for directory in ("test/replay", "test/http", "test/cli"):
+for directory in ("test/replay", "test/http", "test/cli", "test/operations"):
     sys.path.insert(0, str(ROOT / directory))
+from shared_cache_e2e import REDIS  # noqa: E402
 from replay import POSTGRES, docker, free_port, http_ok, port, post, wait  # noqa: E402
 from subscriptions_e2e import client  # noqa: E402
 from tenant_isolation_e2e import global_id  # noqa: E402
@@ -268,7 +269,11 @@ def main():
                   "members": [{"issuer": "signer", "subject": "banned", "tenant": "north", "roles": ["member"], "suspended": True}]}
         declared = prepare("pooled", shared)
         psql(GLOBAL + "".join(seed(tenant) for tenant in TENANTS), "pooled")
-        pooled = serve("pooled", declared)
+        redis = docker("run", "-d", "-p", "127.0.0.1::6379", REDIS)
+        scope.callback(docker, "rm", "-f", "-v", redis)
+        wait(lambda: "Ready to accept" in docker("logs", redis), "Redis")
+        sharing = {"PG_GQL_REDIS_URL": f"redis://127.0.0.1:{port(redis, 6379)}", "PG_GQL_REDIS_KEY": secrets.token_hex(32), "PG_GQL_REDIS_TIMEOUT_MS": "500"}
+        pooled = serve("pooled", declared, **sharing)
         alone = {}
         for tenant in TENANTS:
             own = prepare(tenant, {"project": "shop", "isolation": "database", "serves": tenant, "tenants": [{"id": tenant, "target": "db", "epoch": 1}],
@@ -297,6 +302,18 @@ def main():
                 found, expected = ask(pooled, tenant, step, role), ask(alone[tenant], tenant, step, role)
                 assert found == expected, (tenant, role, step, found["body"], expected["body"])
                 assert found["status"] == 200, (tenant, step, found)
+
+        # What one server kept in the Redis, another gives to the same tenant alone.
+        role, step = next(read for read in READS if "@cached" in read[1])
+        same(role, step)
+        kept = lambda: int(docker("exec", redis, "redis-cli", "DBSIZE"))  # noqa: E731
+        assert kept() == len(TENANTS), kept()
+        beside = serve("pooled", declared, **sharing)
+        time.sleep(0.5)
+        for tenant in TENANTS:
+            assert ask(beside, tenant, step, role) == ask(alone[tenant], tenant, step, role), tenant
+        assert kept() == len(TENANTS), kept()
+        assert docker("exec", redis, "redis-cli", "INFO", "stats").split("keyspace_hits:")[1].split()[0] == str(2 * len(TENANTS))
 
         differ = 0
         for role, step in READS:
