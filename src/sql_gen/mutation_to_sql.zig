@@ -110,6 +110,11 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             out.* = try databaseExpr(allocator, child.*, alias, collection);
             return .{ .not_ = out };
         },
+        .ruled => |both| {
+            const out = try allocator.alloc(ast.SqlExpr, 2);
+            for ([_]*const ast.SqlExpr{ both.rule, both.asked }, out) |child, *renamed| renamed.* = try databaseExpr(allocator, child.*, alias, collection);
+            return .{ .ruled = .{ .rule = &out[0], .asked = &out[1] } };
+        },
         .binary => |binary| {
             var out = binary;
             out.column = databaseRef(binary.column, alias, collection);
@@ -405,6 +410,8 @@ fn validateWritePredicate(expr: ndc_ir.Expression, object: schema.ObjectType, mo
             try validateWritePredicate(child, object, model, collection, depth + 1);
         },
         .not_ => |child| try validateWritePredicate(child.*, object, model, collection, depth + 1),
+        .ruled => |both| for ([_]*const ndc_ir.Expression{ both.rule, both.asked }) |child|
+            try validateWritePredicate(child.*, object, model, collection, depth + 1),
         .exists => |exists| {
             // Only a permission names an unrelated collection; callers'
             // predicates are refused one before they reach here.

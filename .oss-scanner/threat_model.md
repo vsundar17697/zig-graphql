@@ -28,7 +28,9 @@ Row values are not trusted: users wrote them.
 1. **Permissions**: `src/executor`, `src/engine` (`roles.zig`, `inherit.zig`, `identity.zig`,
    `cache.zig`, `pages.zig`, `joins.zig`), `src/tenancy`. Look for a filter not applied: in nested
    reads and writes, aggregates, `order_by`, `_exists`, upserts, `returning`, computed fields,
-   functions, cursors, global IDs, subscriptions, cached answers and shared polls.
+   functions, cursors, global IDs, subscriptions, cached answers and shared polls. Look too for an
+   answer or an error that changes with a row the caller may not see. Known limits: how long a query
+   takes, and SQL the application wrote (`docs/decisions/0042-failing-tells-nothing.md`).
 2. **SQL**: `src/sql_gen`. Values must travel as parameters and names be quoted. Text a caller sends must
    never be read as SQL.
 3. **Who is asking**: `src/jwt`, `src/http_server/` `claims.zig`, `jwt_session.zig`, `session_headers.zig`,

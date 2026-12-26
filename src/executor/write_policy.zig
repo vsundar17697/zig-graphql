@@ -213,7 +213,7 @@ fn applyInsert(
                 policy;
             authorized.conflict_predicate = if (operation.conflict_predicate) |predicate| blk: {
                 const caller = try scope.callerPredicate(arena, model, grant, predicate);
-                break :blk if (updatable) |bound| try intersect(arena, bound, caller) else caller;
+                break :blk if (updatable) |bound| try select_policy.ruled(arena, bound, caller) else caller;
             } else updatable;
         }
     }
@@ -327,7 +327,7 @@ fn applyUpdateOrDelete(
     var authorized = operation;
     if (operation.predicate) |predicate| {
         const caller = try scope.callerPredicate(arena, model, grant, predicate);
-        authorized.predicate = try intersect(arena, policy, caller);
+        authorized.predicate = try select_policy.ruled(arena, policy, caller);
     } else {
         // SQL adds the policy predicate alongside every primary-key equality.
         authorized.predicate = policy;

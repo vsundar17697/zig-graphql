@@ -1672,6 +1672,14 @@ const project = {
    "id": "G4.06"
   },
   {
+   "date": "2026-12-23",
+   "kind": "Review",
+   "finding": "Two databases that differ only in what a role may not see were asked the same random questions. A filter PostgreSQL fails on told whether a hidden row was there and what it held, also between tenants that share tables. A statement that fails is now asked again with the rule first; the answers are the same.",
+   "lesson": "Comparing two worlds finds what no list of attacks does: the planner itself tries a pattern on sampled hidden values. So does an index on a distance, read before any rule. Taking a protection out showed two that the first version of the test could not see",
+   "link": "../decisions/0042-failing-tells-nothing.md",
+   "id": "G3.09"
+  },
+  {
    "date": "2026-12-22",
    "kind": "Baseline",
    "finding": "All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results level with v2 in latency and CPU, after answers stopped going through a tree. A request in two packets no longer waits 20 ms.",

@@ -99,6 +99,11 @@ pub fn databaseFailed(code: []const u8) void {
     if (code.len == 5) failed_state = code[0..5].*;
 }
 
+/// It was asked again in another way, and that is what counts.
+pub fn recovered() void {
+    failed_state = null;
+}
+
 pub fn sqlstate() ?[5]u8 {
     return failed_state;
 }

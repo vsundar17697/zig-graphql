@@ -96,6 +96,8 @@ pub const SqlExpr = union(enum) {
     is_null: ColumnRef,
     holds: Measured,
     compared: Compared,
+    /// What a role may see, and what its caller asked for.
+    ruled: struct { rule: *const SqlExpr, asked: *const SqlExpr },
     /// Rendered as `EXISTS (SELECT 1 FROM ... WHERE ...)`. `items` on the
     /// referenced Select is always empty (an existence check needs no column
     /// list); render.zig's ordinary empty-items handling renders `SELECT NULL`,

@@ -6,6 +6,17 @@ pub const RenderedSql = struct {
     params: []const ast.Value,
     /// Where the statement's final SELECT starts.
     result_offset: usize = 0,
+    /// It joins a rule with something asked, so the order they are tried in
+    /// matters if it fails.
+    ruled: bool = false,
+};
+
+/// PostgreSQL tries conditions in the order it finds cheapest. One that fails on a
+/// value may so be tried on a row the rule hides, and failing would tell of it.
+pub const Order = enum {
+    any,
+    /// Reads fewer indexes, so it is for a statement that has failed.
+    rule_first,
 };
 
 /// Explicit (rather than inferred) because renderSelect/renderSelectItem/
@@ -18,6 +29,8 @@ const Buffers = struct {
     sql: std.ArrayListUnmanaged(u8) = .empty,
     params: std.ArrayListUnmanaged(ast.Value) = .empty,
     masks: []const ast.Mask = &.{},
+    order: Order = .any,
+    ruled: bool = false,
 };
 
 /// Writes `"name"` with embedded double-quotes doubled, the standard SQL
@@ -162,11 +175,20 @@ fn writeCompared(bufs: *Buffers, allocator: std.mem.Allocator, compared: ast.Com
         try bufs.sql.appendSlice(allocator, ", ");
         try writeGiven(bufs, allocator, measured);
         try bufs.sql.appendSlice(allocator, ", ");
+        // PostGIS fails on a negative distance, which nothing is within.
+        try bufs.sql.appendSlice(allocator, "GREATEST(");
         try writePlaceholder(bufs, allocator, value);
-        try bufs.sql.appendSlice(allocator, "::pg_catalog.float8");
+        try bufs.sql.appendSlice(allocator, "::pg_catalog.float8, 0)");
         if (within.last) |last| try bufs.sql.appendSlice(allocator, if (last) ", TRUE" else ", FALSE");
         try bufs.sql.append(allocator, ')');
-        if (compared.op == .lte) return bufs.sql.append(allocator, ')');
+        if (compared.op == .lte) {
+            try bufs.sql.appendSlice(allocator, " AND (");
+            try writePlaceholder(bufs, allocator, value);
+            try bufs.sql.appendSlice(allocator, "::pg_catalog.float8 >= 0 OR (");
+            // Of no place it stays unknown.
+            try writeColumnRef(&bufs.sql, allocator, measured.column);
+            return bufs.sql.appendSlice(allocator, " IS NULL AND NULL)))");
+        }
         try bufs.sql.appendSlice(allocator, " AND ");
     };
     try writeMeasured(bufs, allocator, measured);
@@ -244,6 +266,15 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try bufs.sql.appendSlice(allocator, "NOT (");
             try renderExpr(bufs, allocator, child.*);
             try bufs.sql.appendSlice(allocator, ")");
+        },
+        .ruled => |both| {
+            bufs.ruled = true;
+            if (bufs.order == .any) return renderBoolList(bufs, allocator, &.{ both.rule.*, both.asked.* }, " AND ");
+            try bufs.sql.appendSlice(allocator, "CASE WHEN ");
+            try renderExpr(bufs, allocator, both.rule.*);
+            try bufs.sql.appendSlice(allocator, " THEN ");
+            try renderExpr(bufs, allocator, both.asked.*);
+            try bufs.sql.appendSlice(allocator, " ELSE FALSE END");
         },
         .binary => |b| {
             if (b.op == .jsonb_path_exists or b.op == .jsonb_path_match) {
@@ -569,7 +600,20 @@ fn writeOrderBy(bufs: *Buffers, allocator: std.mem.Allocator, order_by: anytype)
         try bufs.sql.appendSlice(allocator, " ORDER BY ");
         for (order_by, 0..) |item, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
+            // An index on a distance measures each row it reads before any condition is
+            // tried on it. Never null here, but nothing an index is on.
+            const measured = item.value == .measured;
+            bufs.ruled = bufs.ruled or measured;
+            const veiled = measured and bufs.order == .rule_first;
+            if (veiled) {
+                try bufs.sql.appendSlice(allocator, "CASE WHEN ");
+                try writeColumnRef(&bufs.sql, allocator, item.value.measured.column);
+                try bufs.sql.appendSlice(allocator, " IS NULL AND ");
+                try writeColumnRef(&bufs.sql, allocator, item.value.measured.column);
+                try bufs.sql.appendSlice(allocator, " IS NOT NULL THEN NULL ELSE ");
+            }
             try renderOrderValue(bufs, allocator, item.value);
+            if (veiled) try bufs.sql.appendSlice(allocator, " END");
             try bufs.sql.appendSlice(allocator, switch (item.direction) {
                 .asc => " ASC",
                 .desc => " DESC",
@@ -747,10 +791,15 @@ fn appendScan(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast.S
 /// NDC QueryResponse RowSet shape directly — see
 /// docs/decisions/0003-json-shaping-sql-in-generator.md and
 /// docs/decisions/0008-aggregate-rendering.md.
-pub fn renderRowSet(allocator: std.mem.Allocator, rsq: *const ast.RowSetQuery, masks: []const ast.Mask) Error!RenderedSql {
-    var bufs = Buffers{ .masks = masks };
+fn renderRowSet(allocator: std.mem.Allocator, rsq: *const ast.RowSetQuery, masks: []const ast.Mask) Error!RenderedSql {
+    return renderRowSetIn(.any, allocator, rsq, masks);
+}
+
+pub fn renderRowSetIn(order: Order, allocator: std.mem.Allocator, rsq: *const ast.RowSetQuery, masks: []const ast.Mask) Error!RenderedSql {
+    var bufs = Buffers{ .masks = masks, .order = order };
     try appendRowSet(&bufs, allocator, rsq, false);
     return .{
+        .ruled = bufs.ruled,
         .sql = try bufs.sql.toOwnedSlice(allocator),
         .params = try bufs.params.toOwnedSlice(allocator),
     };
@@ -779,10 +828,18 @@ fn writeMasked(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef
             try renderExpr(bufs, allocator, condition);
             try bufs.sql.appendSlice(allocator, " THEN ");
         }
+        // Always the column. But a plain one PostgreSQL would look up in its
+        // statistics, which sample hidden rows, and try the condition on those.
+        const veiled = when == null and bufs.order == .rule_first;
+        if (veiled) {
+            try bufs.sql.appendSlice(allocator, "CASE WHEN ");
+            try writeIdent(&bufs.sql, allocator, ast.masked_alias);
+            try bufs.sql.appendSlice(allocator, " IS NULL THEN NULL ELSE ");
+        }
         try writeIdent(&bufs.sql, allocator, ast.masked_alias);
         try bufs.sql.append(allocator, '.');
         try writeIdent(&bufs.sql, allocator, name);
-        if (when != null) try bufs.sql.appendSlice(allocator, " END");
+        if (when != null or veiled) try bufs.sql.appendSlice(allocator, " END");
         try bufs.sql.appendSlice(allocator, " AS ");
         try writeIdent(&bufs.sql, allocator, name);
         if (when == null) continue;
@@ -802,6 +859,9 @@ fn writeMasked(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef
     if (mask.filter) |filter| {
         try bufs.sql.appendSlice(allocator, " WHERE ");
         try renderExpr(bufs, allocator, filter);
+        // What is asked of the narrowed rows stays outside.
+        bufs.ruled = true;
+        if (bufs.order == .rule_first) try bufs.sql.appendSlice(allocator, " OFFSET 0");
     }
     try bufs.sql.append(allocator, ')');
 }
@@ -1041,8 +1101,8 @@ fn renderDelete(bufs: *Buffers, allocator: std.mem.Allocator, del: ast.DeleteSta
 /// nonexistent row), rather than the naive `SELECT ... FROM mutated` form
 /// returning zero rows in that case. See
 /// docs/decisions/0011-mutation-transactions.md.
-pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationStatement) Error!RenderedSql {
-    var bufs = Buffers{};
+pub fn renderMutation(order: Order, allocator: std.mem.Allocator, stmt: *const ast.MutationStatement) Error!RenderedSql {
+    var bufs = Buffers{ .order = order };
     if (stmt.op == .insert and stmt.op.insert.rows.len == 0) {
         try bufs.sql.appendSlice(allocator, "SELECT json_build_object('affected_rows', 0");
         if (stmt.returning != null) try bufs.sql.appendSlice(allocator, ", 'returning', '[]'::json");
@@ -1116,6 +1176,7 @@ pub fn renderMutation(allocator: std.mem.Allocator, stmt: *const ast.MutationSta
     try bufs.sql.appendSlice(allocator, ")");
 
     return .{
+        .ruled = bufs.ruled,
         .sql = try bufs.sql.toOwnedSlice(allocator),
         .params = try bufs.params.toOwnedSlice(allocator),
         .result_offset = result_offset,
@@ -1224,6 +1285,23 @@ test "renders order_by, limit and offset" {
     defer allocator.free(rendered.params);
 
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "ORDER BY \"album\".\"Title\" ASC LIMIT 10 OFFSET 5") != null);
+}
+
+test "a sort by a measure that failed is asked again without its index, though nothing is filtered" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const spot: ast.ColumnRef = .{ .table_alias = "place", .column = "spot" };
+    const select = ast.Select{
+        .items = &.{},
+        .from = .{ .schema = "public", .table = "place", .alias = "place" },
+        .order_by = &.{.{ .value = .{ .measured = .{ .column = spot, .call = .{ .name = "to", .schema_name = "public", .function = "<->", .operator = true, .scalar = "geometry", .type_schema = "public", .type_name = "geometry" }, .value = .{ .text = "x" } } }, .direction = .asc }},
+    };
+    const first = try renderRowSetIn(.any, arena.allocator(), &.{ .select = &select }, &.{});
+    const again = try renderRowSetIn(.rule_first, arena.allocator(), &.{ .select = &select }, &.{});
+    try std.testing.expect(first.ruled);
+    try std.testing.expectEqual(first.params.len, again.params.len);
+    try std.testing.expect(std.mem.indexOf(u8, first.sql, "CASE WHEN") == null);
+    try std.testing.expect(std.mem.indexOf(u8, again.sql, "ORDER BY CASE WHEN") != null);
 }
 
 test "renders a relationship field as a correlated subquery, forcing LIMIT 1 for object relationships" {
@@ -1402,7 +1480,7 @@ test "renders an insert with RETURNING data as one always-one-row statement" {
         },
     };
 
-    const rendered = try renderMutation(allocator, &stmt);
+    const rendered = try renderMutation(.any, allocator, &stmt);
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -1426,7 +1504,7 @@ test "renders an update by pk with a multi-column SET and WHERE" {
         } },
     };
 
-    const rendered = try renderMutation(allocator, &stmt);
+    const rendered = try renderMutation(.any, allocator, &stmt);
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -1447,7 +1525,7 @@ test "renders a delete by pk with no RETURNING key when fields were not requeste
         } },
     };
 
-    const rendered = try renderMutation(allocator, &stmt);
+    const rendered = try renderMutation(.any, allocator, &stmt);
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
@@ -1468,7 +1546,7 @@ test "a multi-column primary key ANDs every pk equality in WHERE" {
         } },
     };
 
-    const rendered = try renderMutation(allocator, &stmt);
+    const rendered = try renderMutation(.any, allocator, &stmt);
     defer allocator.free(rendered.sql);
     defer allocator.free(rendered.params);
 
