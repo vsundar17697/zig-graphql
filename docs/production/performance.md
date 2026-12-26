@@ -111,8 +111,17 @@ The most each answers a second, asked by 32 connections at once:
   costs v2 2.4% of a core and pg-gql 0.2%, and PostgreSQL 1.3% under v2 against
   1.0% here. It was 2.7% and 4.1% before. This line was measured again on another
   machine; the raw report has the figures before.
-- **Behind on:** what a small write (a like, a comment, one refused) costs
-  PostgreSQL.
+- **Small writes** (a like, a comment, one refused) cost PostgreSQL more here, until
+  they were kept prepared on 26 December 2026. Before and after, 12 s each, on one
+  machine but another than the table's:
+
+  | DB CPU, ms | Before | After | v2, beside each |
+  |---|---|---|---|
+  | Like | 1.22 | 0.52 | 0.93, 1.04 |
+  | Comment | 1.26 | 0.57 | 1.18, 1.16 |
+  | Comment refused | 1.29 | 0.47 | 1.0, 0.98 |
+
+  A like's p50 went from 2.19 to 1.59 ms.
 - "Everything, most liked" counts the likes of every post. Neither can serve that
   often: such a page needs a kept count.
 

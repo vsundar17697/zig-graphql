@@ -715,7 +715,7 @@ max_prepared_statements = 200
 - Before 1.20 PgBouncer cannot pass on `standard_conforming_strings`, which the SQL
   pg-gql writes is only safe with. It is on unless a role or database turns it off;
   the server refuses a connection where it is.
-- Without the third repeated reads are not prepared, and cost PostgreSQL more. Each
+- Without the third repeated reads and writes are not prepared, and cost PostgreSQL more. Each
   connection notices that by itself; answers are the same.
 - Run migrations and `pg-gql` commands against PostgreSQL itself: they hold a lock
   for a session.
@@ -1642,12 +1642,13 @@ Compose from the schema of a role that may read what the graph is to offer.
 Every request has a trace id: the caller's `traceparent`, or a new one. The
 response returns it as `x-request-id`, and each statement ends with
 `/*trace_id='…'*/`, so PostgreSQL's logs and activity views name the request.
-Not a read that repeats: PostgreSQL keeps those prepared, under one text for all
+Not one that repeats: PostgreSQL keeps those prepared, under one text for all
 who ask. The `sql` span below still has its time.
 
-**Prepared reads.** A connection prepares a read the second time it sees it, up to
+**Prepared statements.** A connection prepares a read or a write the second time it sees it, up to
 64 of them, and again every minute, so that a changed column is not read by its old
-type. PostgreSQL picks between a plan for the values given and one for any value; if
+type for longer (see [decision 0043](decisions/0043-repeated-writes-are-prepared.md) before
+changing a `timestamp` to a `timestamptz`). PostgreSQL picks between a plan for the values given and one for any value; if
 it picks badly for tenants of very different sizes, set `plan_cache_mode` to
 `force_custom_plan` on the server's role.
 

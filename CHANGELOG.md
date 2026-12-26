@@ -45,6 +45,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   when it is lost, each server uses its own memory as before. See
   [applications](docs/applications.md#cached-answers).
 - A REST endpoint takes a `geometry` or `geography` from its URL, as GeoJSON.
+- Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
+  prepared, as it does reads.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
   differ only in their parameters are asked about in one statement.
 - A variable of type `Int`, `smallint` or `Boolean` may arrive as text (`"1"`,

@@ -1680,6 +1680,14 @@ const project = {
    "id": "G3.09"
   },
   {
+   "date": "2026-12-23",
+   "kind": "Evidence",
+   "finding": "A like or a comment costs PostgreSQL 0.5 ms of CPU, from 1.2, where v2 takes 1.0: writes that repeat are kept prepared. Each is made once through changed types, a replaced table, lost statements and a lost connection.",
+   "lesson": "PostgreSQL's log of bind and execute times gave the cause in one look: three quarters of the time was planning",
+   "link": "../decisions/0043-repeated-writes-are-prepared.md",
+   "id": "G0.08"
+  },
+  {
    "date": "2026-12-22",
    "kind": "Baseline",
    "finding": "All three engines on one Linux kernel. pg-gql ahead of v2 at p50 and p95 on point, hot tenant and join, with under half its CPU. 815 KB results level with v2 in latency and CPU, after answers stopped going through a tree. A request in two packets no longer waits 20 ms.",

@@ -384,6 +384,39 @@ pub const Connection = struct {
         };
     }
 
+    /// `queryKept` for a statement of an open transaction. A failure ends the
+    /// transaction, so it is the caller who asks again: all of it, without this,
+    /// where `mayBeStale`.
+    pub fn queryKeptWithin(self: *Connection, sql: []const u8, params: []const QueryParam) Error!QueryResult {
+        const kept = &self.kept;
+        if (!kept.usable) return self.query(sql, params);
+        const now_ms = monotonicMs();
+        const name = KeptStatements.nameOf(sql);
+        const index = kept.find(name) orelse blk: {
+            if (!kept.again(name)) return self.query(sql, params);
+            const slot = kept.room(now_ms) orelse return self.query(sql, params);
+            if (!try self.keep(slot, name, sql, now_ms)) return error.ServerError;
+            break :blk slot;
+        };
+        if (now_ms - kept.list[index].?.since_ms >= KeptStatements.keep_ms and !try self.keep(index, name, sql, now_ms))
+            return error.ServerError;
+        const statement: Prepared = .{ .conn = self, .verb = trace.verbOf(sql), .name = name };
+        return statement.query(params) catch |err| {
+            if (err != error.ServerError or !mayBeStale()) return err;
+            kept.list[index].?.since_ms = now_ms - KeptStatements.keep_ms;
+            if (std.mem.eql(u8, &trace.sqlstate().?, "26000")) kept.usable = false;
+            return err;
+        };
+    }
+
+    /// Whether the statement that just failed may have because a kept one no
+    /// longer fits the schema, or is not there.
+    pub fn mayBeStale() bool {
+        const state = trace.sqlstate() orelse return false;
+        for ([_][]const u8{ "0A", "22", "26", "42" }) |class| if (std.mem.startsWith(u8, &state, class)) return true;
+        return false;
+    }
+
     /// Prepares `sql` into a slot, in place of what it held. False if the server
     /// would not.
     fn keep(self: *Connection, slot: usize, name: KeptStatements.Name, sql: []const u8, now_ms: i64) Error!bool {
@@ -647,7 +680,7 @@ pub fn libpqVersion() u32 {
     return @intCast(c.PQlibVersion());
 }
 
-/// The reads a connection has PostgreSQL keep.
+/// The statements a connection has PostgreSQL keep.
 const KeptStatements = struct {
     /// Prepared again after this long. PostgreSQL plans anew when a table
     /// changes, but holds on to the types its parameters had.
@@ -657,9 +690,9 @@ const KeptStatements = struct {
     const Name = [32:0]u8;
     const Kept = struct { name: Name, since_ms: i64 };
 
-    /// Each costs the server a plan's memory. Beyond them reads run as `query`.
+    /// Each costs the server a plan's memory. Beyond them a statement runs as `query`.
     list: [64]?Kept = @splat(null),
-    /// What came lately, so that a read which comes once is not kept.
+    /// What came lately, so that one which comes once is not kept.
     seen: [256]Name = @splat(@splat(0)),
     next_seen: u8 = 0,
     usable: bool = true,

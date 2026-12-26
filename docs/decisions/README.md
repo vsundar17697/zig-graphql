@@ -55,3 +55,4 @@ names does not exist. What was measured on the way goes to the
 | [0040](0040-a-recommended-use-has-a-test.md) | A recommended use has a test | `test/perf/uses.py`, `test/schema/large_e2e.py` |
 | [0041](0041-postgis-is-native.md) | Location needs no setting up | `test/types/extensions_e2e.py`, `test/perf/places.py` |
 | [0042](0042-failing-tells-nothing.md) | A query that fails tells nothing of a hidden row | `test/permission/hidden_e2e.py`, `test/cli/shared_rows_e2e.py` |
+| [0043](0043-repeated-writes-are-prepared.md) | Writes that repeat are prepared | `test/mutation/kept_writes_e2e.py`, `test/operations/pooler_e2e.py` |
