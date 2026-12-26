@@ -35,8 +35,21 @@ pub const ColumnField = struct {
     path: []const []const u8 = &.{},
     /// Not the column itself but this of it.
     measured: ?expression.Measured = null,
+    /// How a `geometry` or `geography` is shown.
+    shape: Shape = .{},
     /// Read to join on, and not shown: column permissions do not cover it.
     join_key: bool = false,
+};
+
+/// Less of a shape than all of it.
+pub const Shape = struct {
+    /// Its middle, alone.
+    centre: bool = false,
+    /// Leaves out points that move the outline by less than this, in the units
+    /// of its coordinates.
+    simplify: ?f64 = null,
+    /// Decimal digits of a coordinate.
+    digits: u4 = 15,
 };
 
 pub const RelationshipField = struct {

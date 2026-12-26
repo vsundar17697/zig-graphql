@@ -9,6 +9,9 @@ pub const TableRow = struct {
     table_name: []const u8,
 };
 
+/// A spatial column of a table with many rows and no index to find what is near.
+pub const UnindexedRow = struct { schema_name: []const u8, table_name: []const u8, column_name: []const u8 };
+
 pub const ColumnRow = struct {
     schema_name: []const u8 = "public",
     table_name: []const u8,
@@ -112,6 +115,8 @@ pub const IntrospectionRows = struct {
     functions: []const FunctionRow = &.{},
     /// What the metadata's extensions name.
     callables: []const @import("extension.zig").CallableRow = &.{},
+    /// Not kept in a snapshot: an index changes no answer, so it is no drift.
+    unindexed: []const UnindexedRow = &.{},
 };
 
 pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource, InvalidLogicalModel, InvalidNativeQuery, NativeQueryColumnMismatch } || std.mem.Allocator.Error;

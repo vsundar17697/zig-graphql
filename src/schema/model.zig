@@ -134,12 +134,13 @@ pub const ObjectField = struct {
                 if (kind == null) return null;
                 return if (self.isExactDecimal()) "numeric" else "Float";
             },
+            .extent => return if (isGeoScalar(self.scalar_type) and !self.array) "Float" else null,
         }
     }
 
     /// Whether the result of `function` is itself an array.
     pub fn aggregateResultIsArray(self: ObjectField, function: ndc_ir.AggregateFunction) bool {
-        return self.array and (function == .min or function == .max);
+        return function == .extent or (self.array and (function == .min or function == .max));
     }
 
     pub fn supportsAggregateOrder(self: ObjectField, function: ndc_ir.OrderAggregate) bool {

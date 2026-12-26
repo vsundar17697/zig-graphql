@@ -53,3 +53,4 @@ names does not exist. What was measured on the way goes to the
 | [0038](0038-extensions-are-declared.md) | Extensions are declared, and only name what PostgreSQL has | `test/types/extensions_e2e.py` |
 | [0039](0039-a-shared-cache-is-optional.md) | A shared cache is optional, and trusted with nothing | `test/operations/shared_cache_e2e.py`, `test/cli/shared_rows_e2e.py`, `src/http_server/shared_cache.zig` |
 | [0040](0040-a-recommended-use-has-a-test.md) | A recommended use has a test | `test/perf/uses.py`, `test/schema/large_e2e.py` |
+| [0041](0041-postgis-is-native.md) | Location needs no setting up | `test/types/extensions_e2e.py`, `test/perf/places.py` |

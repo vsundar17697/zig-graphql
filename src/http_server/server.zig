@@ -803,7 +803,11 @@ pub const Server = struct {
         // An export may also name the tables an import will find marked `is_enum`.
         const enums = try std.mem.concat(arena, []const u8, &.{ if (config) |value| value.enum_tables else &.{}, self.export_enum_tables });
         const probes = if (config) |value| try pg_gql.schema.nativeProbes(arena, value.logical_models, value.native_queries) else &.{};
-        const callables = if (config) |value| try pg_gql.schema.extension.callables(arena, value.extensions) else &.{};
+        const extensions = if (config) |value| value.extensions else &.{};
+        const callables: pg_gql.schema.Callables = .{
+            .listed = try pg_gql.schema.extension.callables(arena, extensions),
+            .spatial = try pg_gql.schema.extension.nativeCallables(arena, extensions),
+        };
         return pg_gql.executor.introspectCatalog(arena, lease.conn, tracked, enums, probes, callables);
     }
 
@@ -947,6 +951,12 @@ pub const Server = struct {
         const config = try self.configured(arena, generation.metadata);
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null or self.exports_catalog, config);
         generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
+        if (exact) for (rows.unindexed) |row| {
+            if (pg_gql.schema.findCollection(&generation.project.model, row.schema_name, row.table_name) == null) continue;
+            std.log.warn("{s}.{s}.{s} has no index for location: what is near reads the whole table. CREATE INDEX ON {s}.{s} USING gist ({s})", .{
+                row.schema_name, row.table_name, row.column_name, row.schema_name, row.table_name, row.column_name,
+            });
+        };
         if (self.has_tenancy) if (self.tenancy.rows) |shared| try pg_gql.engine.shared_rows.apply(arena, &generation.project, shared);
         try generation.project.publishCommands(arena, self.config.modules);
         // A route to a database this server was not given would read another.

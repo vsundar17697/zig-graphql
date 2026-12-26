@@ -130,6 +130,11 @@ of machine, 15 s each at 100 a second, no failures. Milliseconds.
 | Nearest 10 | – | 1.93 / 2.87 | 1.35 / 1.9 | – / 0.29 | – / 1.19 / 1.37 |
 | Nearest 10 on a map | – | 1.22 / 1.63 | 0.54 / 0.8 | – / 0.29 | – / 0.4 / 0.47 |
 
+**A tie-break after a distance** used to cost the index, before PostgreSQL 17. On
+26 December, one caller at a time: "nearest 10, ties by id" fell from 76.6 to 2.1 ms,
+and from 147 to 1.4 ms of database CPU. "Nearest 10 within 2 km" takes 0.73 ms of
+database CPU, and SQL by hand 0.52.
+
 v2 cannot sort by distance. The SQL is sent by `pgbench` with no HTTP; its database
 CPU includes opening 16 connections.
 

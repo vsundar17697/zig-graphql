@@ -147,8 +147,52 @@ fn binaryOpText(op: ast.BinaryOp) []const u8 {
     };
 }
 
+/// The condition is written on the bare column where an index can answer it.
+fn writeCompared(bufs: *Buffers, allocator: std.mem.Allocator, compared: ast.Compared) Error!void {
+    const measured = compared.measured;
+    const value = compared.value orelse {
+        try writeMeasured(bufs, allocator, measured);
+        return bufs.sql.appendSlice(allocator, " IS NULL");
+    };
+    if (measured.call.within) |within| if (compared.op == .lte or compared.op == .lt) {
+        try bufs.sql.append(allocator, '(');
+        try writeFunctionName(&bufs.sql, allocator, within.schema_name, within.function);
+        try bufs.sql.append(allocator, '(');
+        try writeColumnRef(&bufs.sql, allocator, measured.column);
+        try bufs.sql.appendSlice(allocator, ", ");
+        try writeGiven(bufs, allocator, measured);
+        try bufs.sql.appendSlice(allocator, ", ");
+        try writePlaceholder(bufs, allocator, value);
+        try bufs.sql.appendSlice(allocator, "::pg_catalog.float8");
+        if (within.last) |last| try bufs.sql.appendSlice(allocator, if (last) ", TRUE" else ", FALSE");
+        try bufs.sql.append(allocator, ')');
+        if (compared.op == .lte) return bufs.sql.append(allocator, ')');
+        try bufs.sql.appendSlice(allocator, " AND ");
+    };
+    try writeMeasured(bufs, allocator, measured);
+    try bufs.sql.print(allocator, " {s} ", .{binaryOpText(compared.op)});
+    try writePlaceholder(bufs, allocator, value);
+    // A `real` equals itself only as one.
+    try bufs.sql.print(allocator, "::pg_catalog.{s}", .{if (std.mem.eql(u8, measured.call.result, "float4")) "float4" else "float8"});
+    if (measured.call.within != null and compared.op == .lt) try bufs.sql.append(allocator, ')');
+}
+
+/// The value a measure is taken against, as the type it is taken in.
+fn writeGiven(bufs: *Buffers, allocator: std.mem.Allocator, measured: ast.Measured) Error!void {
+    try writePlaceholder(bufs, allocator, measured.value);
+    if (measured.value == .geo) return;
+    try bufs.sql.appendSlice(allocator, "::");
+    try writeFunctionName(&bufs.sql, allocator, measured.call.type_schema, measured.call.type_name);
+}
+
 fn writeMeasured(bufs: *Buffers, allocator: std.mem.Allocator, measured: ast.Measured) Error!void {
     const call = measured.call;
+    if (call.scalar.len == 0) {
+        try writeFunctionName(&bufs.sql, allocator, call.schema_name, call.function);
+        try bufs.sql.append(allocator, '(');
+        try writeColumnRef(&bufs.sql, allocator, measured.column);
+        return bufs.sql.append(allocator, ')');
+    }
     if (call.operator) {
         try bufs.sql.append(allocator, '(');
         try writeColumnRef(&bufs.sql, allocator, measured.column);
@@ -165,11 +209,7 @@ fn writeMeasured(bufs: *Buffers, allocator: std.mem.Allocator, measured: ast.Mea
         try writeFunctionName(&bufs.sql, allocator, through.schema_name, through.function);
         try bufs.sql.append(allocator, '(');
     }
-    try writePlaceholder(bufs, allocator, measured.value);
-    if (measured.value != .geo) {
-        try bufs.sql.appendSlice(allocator, "::");
-        try writeFunctionName(&bufs.sql, allocator, call.type_schema, call.type_name);
-    }
+    try writeGiven(bufs, allocator, measured);
     if (call.through != null) try bufs.sql.append(allocator, ')');
     try bufs.sql.append(allocator, ')');
 }
@@ -262,6 +302,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try bufs.sql.appendSlice(allocator, " IS NULL");
         },
         .holds => |measured| try writeMeasured(bufs, allocator, measured),
+        .compared => |compared| try writeCompared(bufs, allocator, compared),
         .exists => |sub_select| {
             try bufs.sql.appendSlice(allocator, "EXISTS (");
             try renderExists(bufs, allocator, sub_select);
@@ -327,13 +368,25 @@ fn writeColumnValue(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.Colu
     try bufs.sql.appendSlice(allocator, "]::text[])");
 }
 
+/// As v2 reads it unless asked for less: 15 decimal digits, and the CRS.
+fn writeShape(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.ColumnItem) Error!void {
+    try bufs.sql.appendSlice(allocator, "ST_AsGeoJSON(");
+    if (item.shape.centre) try bufs.sql.appendSlice(allocator, "ST_Centroid(");
+    if (item.shape.simplify != null) try bufs.sql.appendSlice(allocator, "ST_SimplifyPreserveTopology(");
+    try writeColumnValue(bufs, allocator, item);
+    if (item.shape.simplify) |tolerance| {
+        try bufs.sql.appendSlice(allocator, "::geometry, ");
+        try writePlaceholder(bufs, allocator, .{ .float = tolerance });
+        try bufs.sql.appendSlice(allocator, "::float8)");
+    }
+    if (item.shape.centre) try bufs.sql.append(allocator, ')');
+    try bufs.sql.print(allocator, ", {d}, 4)::json", .{item.shape.digits});
+}
+
 fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.SelectItem) Error!void {
     switch (item) {
         .column => |c| {
-            // As v2 reads it: 15 decimal digits, and the CRS.
-            if (c.geojson) try bufs.sql.appendSlice(allocator, "ST_AsGeoJSON(");
-            try writeColumnValue(bufs, allocator, c);
-            if (c.geojson) try bufs.sql.appendSlice(allocator, ", 15, 4)::json");
+            if (c.geojson) try writeShape(bufs, allocator, c) else try writeColumnValue(bufs, allocator, c);
             if (c.stringify) try bufs.sql.appendSlice(allocator, if (c.array) "::text[]" else "::text");
             try bufs.sql.appendSlice(allocator, " AS ");
             try writeIdent(&bufs.sql, allocator, c.alias);
@@ -456,31 +509,14 @@ fn renderSelect(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast
         try renderSelectItem(bufs, allocator, item);
     }
 
-    try bufs.sql.appendSlice(allocator, " FROM ");
-    try writeSource(bufs, allocator, select.from);
-    try bufs.sql.appendSlice(allocator, " AS ");
-    try writeIdent(&bufs.sql, allocator, select.from.alias);
-
-    if (select.where) |where_expr| {
-        try bufs.sql.appendSlice(allocator, " WHERE ");
-        try renderExpr(bufs, allocator, where_expr);
-    }
-
-    if (select.order_by.len > 0) {
-        try bufs.sql.appendSlice(allocator, " ORDER BY ");
-        for (select.order_by, 0..) |item, i| {
-            if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
-            try renderOrderValue(bufs, allocator, item.value);
-            try bufs.sql.appendSlice(allocator, switch (item.direction) {
-                .asc => " ASC",
-                .desc => " DESC",
-                .asc_nulls_first => " ASC NULLS FIRST",
-                .asc_nulls_last => " ASC NULLS LAST",
-                .desc_nulls_first => " DESC NULLS FIRST",
-                .desc_nulls_last => " DESC NULLS LAST",
-            });
-        }
-    }
+    if (nearestFirst(select)) |rows| {
+        try bufs.sql.appendSlice(allocator, " FROM (SELECT *");
+        try writeFrom(bufs, allocator, select);
+        try writeOrderBy(bufs, allocator, select.order_by[0..1]);
+        try bufs.sql.print(allocator, " FETCH FIRST {d} ROWS WITH TIES) AS ", .{rows});
+        try writeIdent(&bufs.sql, allocator, select.from.alias);
+    } else try writeFrom(bufs, allocator, select);
+    try writeOrderBy(bufs, allocator, select.order_by);
 
     // A forced single_row LIMIT 1 (see appendRowSet) always wins over this;
     // appendRowSet is the only caller and passes select.limit through as-is,
@@ -497,6 +533,55 @@ fn renderSelect(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast
     }
 }
 
+/// How many rows to take by distance alone before the rest of the order is
+/// applied to them and those level with the last. Before version 17 PostgreSQL
+/// reads what is nearest from an index only if nothing else is ordered by, and
+/// a tie-break, which every page has, would sort the whole table.
+fn nearestFirst(select: *const ast.Select) ?u64 {
+    const limit = select.limit orelse return null;
+    if (select.order_by.len < 2 or select.with_ties or select.distinct_on.len != 0) return null;
+    const first = select.order_by[0];
+    if (first.value != .measured or (first.direction != .asc and first.direction != .asc_nulls_last)) return null;
+    // A computed field takes the row as the table's own type.
+    if (select.from.computed.len != 0 or select.from.function != null or select.from.template != null) return null;
+    for (select.items) |item| switch (item) {
+        .column => {},
+        .call => return null,
+        .relationship => |found| if (found.subquery.select.from.function_row != null) return null,
+    };
+    return @as(u64, limit) + (select.offset orelse 0);
+}
+
+fn writeFrom(bufs: *Buffers, allocator: std.mem.Allocator, select: *const ast.Select) Error!void {
+    try bufs.sql.appendSlice(allocator, " FROM ");
+    try writeSource(bufs, allocator, select.from);
+    try bufs.sql.appendSlice(allocator, " AS ");
+    try writeIdent(&bufs.sql, allocator, select.from.alias);
+
+    if (select.where) |where_expr| {
+        try bufs.sql.appendSlice(allocator, " WHERE ");
+        try renderExpr(bufs, allocator, where_expr);
+    }
+}
+
+fn writeOrderBy(bufs: *Buffers, allocator: std.mem.Allocator, order_by: anytype) Error!void {
+    if (order_by.len > 0) {
+        try bufs.sql.appendSlice(allocator, " ORDER BY ");
+        for (order_by, 0..) |item, i| {
+            if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
+            try renderOrderValue(bufs, allocator, item.value);
+            try bufs.sql.appendSlice(allocator, switch (item.direction) {
+                .asc => " ASC",
+                .desc => " DESC",
+                .asc_nulls_first => " ASC NULLS FIRST",
+                .asc_nulls_last => " ASC NULLS LAST",
+                .desc_nulls_first => " DESC NULLS FIRST",
+                .desc_nulls_last => " DESC NULLS LAST",
+            });
+        }
+    }
+}
+
 fn writeStringLiteral(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, s: []const u8) Error!void {
     try buf.append(allocator, '\'');
     for (s) |c| {
@@ -504,6 +589,12 @@ fn writeStringLiteral(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Alloc
         try buf.append(allocator, c);
     }
     try buf.append(allocator, '\'');
+}
+
+fn writeExtent(bufs: *Buffers, allocator: std.mem.Allocator, alias: []const u8) Error!void {
+    try bufs.sql.appendSlice(allocator, "ST_Extent(");
+    try writeColumnRef(&bufs.sql, allocator, .{ .table_alias = "t", .column = alias });
+    try bufs.sql.appendSlice(allocator, "::geometry)");
 }
 
 /// Every aggregate reads from the row-set wrapper's own alias ("t", the same
@@ -526,7 +617,18 @@ fn renderAggregateExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.A
             }
             try bufs.sql.appendSlice(allocator, "))");
         },
-        .single_column => |sc| {
+        .single_column => |sc| if (sc.function == .extent) {
+            // One pass: PostgreSQL computes equal aggregates once.
+            try bufs.sql.appendSlice(allocator, "CASE WHEN ");
+            try writeExtent(bufs, allocator, sc.column_alias);
+            try bufs.sql.appendSlice(allocator, " IS NOT NULL THEN json_build_array(");
+            for ([_][]const u8{ "ST_XMin(", ", ST_YMin(", ", ST_XMax(", ", ST_YMax(" }) |edge| {
+                try bufs.sql.appendSlice(allocator, edge);
+                try writeExtent(bufs, allocator, sc.column_alias);
+                try bufs.sql.append(allocator, ')');
+            }
+            try bufs.sql.appendSlice(allocator, ") END");
+        } else {
             try bufs.sql.appendSlice(allocator, @tagName(sc.function));
             try bufs.sql.appendSlice(allocator, "(");
             try writeColumnRef(&bufs.sql, allocator, .{ .table_alias = "t", .column = sc.column_alias });

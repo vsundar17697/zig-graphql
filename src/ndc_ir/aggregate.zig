@@ -1,6 +1,7 @@
 const std = @import("std");
 
-pub const AggregateFunction = enum { min, max, sum, avg, stddev, stddev_pop, stddev_samp, variance, var_pop, var_samp };
+/// `extent` is the box around spatial values: west, south, east, north.
+pub const AggregateFunction = enum { min, max, sum, avg, stddev, stddev_pop, stddev_samp, variance, var_pop, var_samp, extent };
 
 /// NDC's three aggregate shapes: `star_count` needs no column, `column_count`
 /// counts non-null (or distinct) values of one column, `single_column` applies

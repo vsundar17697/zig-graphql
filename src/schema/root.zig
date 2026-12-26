@@ -40,6 +40,8 @@ pub const primaryKeyCollection = model.primaryKeyCollection;
 pub const aggregateCollection = model.aggregateCollection;
 
 pub const TableRow = introspect.TableRow;
+pub const UnindexedRow = introspect.UnindexedRow;
+pub const Callables = extension.Callables;
 pub const ColumnRow = introspect.ColumnRow;
 pub const ForeignKeyRow = introspect.ForeignKeyRow;
 pub const PrimaryKeyRow = introspect.PrimaryKeyRow;

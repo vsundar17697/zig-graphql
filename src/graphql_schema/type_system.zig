@@ -166,7 +166,8 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar
 /// `order_by` does.
 fn measureInputs(allocator: std.mem.Allocator, ts: *TypeSystem, measure: schema.extension.Measure) Error![]const InputField {
     var inputs: std.ArrayListUnmanaged(InputField) = .empty;
-    try inputs.append(allocator, .{ .name = measure.argument, .type = try nonNull(allocator, try operandScalar(allocator, ts, measure.methods[0].scalar)) });
+    if (measure.argument.len != 0)
+        try inputs.append(allocator, .{ .name = measure.argument, .type = try nonNull(allocator, try operandScalar(allocator, ts, measure.methods[0].scalar)) });
     if (measure.methods.len > 1) {
         const name = try concatName(allocator, "{s}_by", .{measure.type});
         if (!ts.types.contains(name)) {
@@ -184,6 +185,21 @@ fn measureOrder(allocator: std.mem.Allocator, ts: *TypeSystem, measure: schema.e
     if (!ts.types.contains(name)) {
         const inputs = try std.mem.concat(allocator, InputField, &.{ try measureInputs(allocator, ts, measure), &.{
             .{ .name = "direction", .type = named("order_by"), .default_value = if (measure.highest_first) "desc_nulls_last" else "asc" },
+        } });
+        try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = inputs } });
+    }
+    return named(name);
+}
+
+fn measureFilter(allocator: std.mem.Allocator, ts: *TypeSystem, measure: schema.extension.Measure) Error!TypeRef {
+    const name = try concatName(allocator, "{s}_bool_exp", .{measure.type});
+    if (!ts.types.contains(name)) {
+        const number = try operandScalar(allocator, ts, "Float");
+        const inputs = try std.mem.concat(allocator, InputField, &.{ try measureInputs(allocator, ts, measure), &.{
+            .{ .name = "_gt", .type = number },
+            .{ .name = "_gte", .type = number },
+            .{ .name = "_lt", .type = number },
+            .{ .name = "_lte", .type = number },
         } });
         try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = inputs } });
     }
@@ -232,6 +248,8 @@ fn buildBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, model: *const sch
         try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = named(comparison_type_name) });
         for (entry.value_ptr.filters) |filter|
             try fields.append(allocator, .{ .name = filter.name, .type = try operandScalar(allocator, ts, filter.scalar) });
+        for (entry.value_ptr.measures) |measure|
+            try fields.append(allocator, .{ .name = measure.field, .type = try measureFilter(allocator, ts, measure) });
     }
 
     if (relationships) |rels| {
@@ -601,6 +619,12 @@ fn buildObjectType(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
         const field_type = if (entry.value_ptr.nullable) column_ref else try nonNull(allocator, column_ref);
         const arguments: []const FieldArgument = if (!entry.value_ptr.array and schema.isJsonScalar(entry.value_ptr.scalar_type))
             try allocator.dupe(FieldArgument, &.{.{ .name = "path", .type = named("String") }})
+        else if (!entry.value_ptr.array and schema.isGeoScalar(entry.value_ptr.scalar_type))
+            try allocator.dupe(FieldArgument, &.{
+                .{ .name = "centre", .type = try operandScalar(allocator, ts, "Boolean"), .default_value = "false" },
+                .{ .name = "digits", .type = try operandScalar(allocator, ts, "Int"), .default_value = "15" },
+                .{ .name = "simplify", .type = try operandScalar(allocator, ts, "Float") },
+            })
         else
             &.{};
         try fields.append(allocator, .{ .name = entry.key_ptr.*, .type = field_type, .arguments = arguments });

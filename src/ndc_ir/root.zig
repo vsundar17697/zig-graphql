@@ -34,6 +34,7 @@ pub const ScalarValue = expression.ScalarValue;
 pub const BinaryOperator = expression.BinaryOperator;
 pub const UnaryOperator = expression.UnaryOperator;
 pub const Measured = expression.Measured;
+pub const Shape = @import("query.zig").Shape;
 pub const binaryOperatorFromName = expression.binaryOperatorFromName;
 pub const ExistsExpression = expression.ExistsExpression;
 pub const Mask = @import("query.zig").Mask;

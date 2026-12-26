@@ -29,7 +29,7 @@ should read and change it through an API, each seeing only what they may.
 | **Software sold to many customers** | [Tenants that share tables](docs/applications.md#tenants-that-share-tables), or [a database or schema each](docs/applications.md#isolation) | [`shared_rows_e2e.py`](test/cli/shared_rows_e2e.py), [`tenant_isolation_e2e.py`](test/cli/tenant_isolation_e2e.py), [`uses.py`](test/perf/uses.py) |
 | **Moving off Hasura v2** on PostgreSQL, with its metadata and clients | [The importer](docs/importing.md), which names what it cannot convert | [`uwflow_app.py`](test/corpus/uwflow_app.py), a whole application on both; [`query_compare.py`](test/query/query_compare.py) and others |
 | **Lists that stay current**: comments, orders, a dashboard's numbers, within about a second | [Subscriptions](docs/applications.md#subscriptions) and [streams](docs/applications.md#streams) | [`subscriptions_e2e.py`](test/http/subscriptions_e2e.py), [`streams_e2e.py`](test/http/streams_e2e.py) |
-| **What is near, and what is in this area** | [PostGIS](docs/applications.md#extensions) filters, and sorting by distance | [`extensions_e2e.py`](test/types/extensions_e2e.py), [`places.py`](test/perf/places.py) |
+| **What is near, and what is in this area** | [PostGIS](docs/applications.md#location), with nothing to set up: nearest first page by page, within a distance, small outlines, the box for a map | [`extensions_e2e.py`](test/types/extensions_e2e.py), [`places.py`](test/perf/places.py) |
 | **Search and "more like this"** by words, misspelt names or embeddings | [Text search, `pg_trgm` and pgvector](docs/applications.md#extensions), under the caller's own row rules | [`extensions_e2e.py`](test/types/extensions_e2e.py), [`uses.py`](test/perf/uses.py) |
 | **Internal tools**, where each team sees different rows and columns | [Roles that combine](docs/applications.md#role-composition), allow lists and limits | [`permission_compare.py`](test/permission/permission_compare.py), [`controls_e2e.py`](test/permission/controls_e2e.py) |
 | **One API over the database and services you have** | [Actions](docs/applications.md#actions), [remote schemas](docs/applications.md#remote-schemas), and [a subgraph](docs/applications.md#apollo-federation) for a gateway | [`action_compare.py`](test/mutation/action_compare.py), [`join_compare.py`](test/remote/join_compare.py), [`federation_compare.py`](test/federation/federation_compare.py) |
@@ -54,8 +54,8 @@ should read and change it through an API, each seeing only what they may.
 | One graph over many teams' GraphQL services | It can be one of the services, not the gateway | Apollo Router or WunderGraph Cosmo |
 | A back office for editors, with drafts and workflow | The console is for operators | Directus or another CMS |
 
-**Not yet:** event triggers and asynchronous actions where tenants share tables, and
-`<table>_page` sorted by distance. [Everything it lacks](docs/standard.md#not-provided).
+**Not yet:** event triggers and asynchronous actions where tenants share tables.
+[Everything it lacks](docs/standard.md#not-provided).
 
 ### Making it yours
 
