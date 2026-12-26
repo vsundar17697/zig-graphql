@@ -23,8 +23,15 @@ pub const MutationError = mutation_to_sql.Error;
 pub const bounded = render.bounded;
 pub const boundedByParam = render.boundedByParam;
 
+pub const Order = render.Order;
+
 pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!RenderedSql {
-    if (query.masks.len == 0) return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, schema_model), &.{});
+    return generateIn(.any, allocator, query, schema_model);
+}
+
+/// `generate`, saying in which order a rule and what is asked are tried.
+pub fn generateIn(order: Order, allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!RenderedSql {
+    if (query.masks.len == 0) return render.renderRowSetIn(order, allocator, try ir_to_sql.translate(allocator, query, schema_model), &.{});
     // Every read of a masked table, at any depth, comes from its narrowed source.
     var narrowed = schema_model.*;
     narrowed.collections = try schema_model.collections.clone(allocator);
@@ -56,15 +63,19 @@ pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema
         collection.mask = @intCast(index);
         collection.masked = nulled;
     }
-    return render.renderRowSet(allocator, try ir_to_sql.translate(allocator, query, &narrowed), masks);
+    return render.renderRowSetIn(order, allocator, try ir_to_sql.translate(allocator, query, &narrowed), masks);
 }
 
 /// Translates and renders one mutation operation in one step -- the
 /// mutation-side counterpart to `generate`. See
 /// docs/decisions/0011-mutation-transactions.md.
 pub fn generateMutation(allocator: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel) MutationError!RenderedSql {
+    return generateMutationIn(.any, allocator, operation, schema_model);
+}
+
+pub fn generateMutationIn(order: Order, allocator: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel) MutationError!RenderedSql {
     const stmt = try mutation_to_sql.translateMutation(allocator, operation, schema_model);
-    return render.renderMutation(allocator, stmt);
+    return render.renderMutation(order, allocator, stmt);
 }
 
 test "generate produces a full statement end-to-end from IR + schema" {

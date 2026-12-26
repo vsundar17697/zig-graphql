@@ -320,6 +320,24 @@ def main():
             same(role, step)
             differ += len({json.dumps(ask(pooled, tenant, step, role)["body"]) for tenant in TENANTS}) > 1
         assert differ == len(READS), "a read no tenant's rows change shows nothing"
+        # A pattern PostgreSQL fails on only once it meets the letters before its end:
+        # failing on another tenant's rows, or on what was sampled of them, would tell of them.
+        for database in ("pooled", *TENANTS):
+            psql("ANALYZE", database)
+        failed = 0
+        for part in ("nor", "sou", "wes", "ome", "zzz"):
+            pattern = json.dumps("%" + part + "\\")
+            for role, step in [(role, "{ task(where: {title: {_like: %s}}, order_by: {id: asc}) { id } }" % pattern) for role in ("member", "flagged", "loose", "both")] + [
+                    ("member", "{ note(where: {body: {_like: %s}}) { body } }" % pattern), ("member", "{ project(where: {tasks: {title: {_like: %s}}}) { id } }" % pattern),
+                    ("member", "{ task_aggregate(where: {notes: {body: {_like: %s}}}) { aggregate { count } } }" % pattern),
+                    ("member", "{ find_task(args: {part: \"task\"}, where: {title: {_like: %s}}) { id } }" % pattern),
+                    ("member", "mutation { update_task(where: {title: {_like: %s}}, _set: {done: true}) { affected_rows } }" % pattern),
+                    ("member", "mutation { delete_note(where: {task: {title: {_like: %s}}}) { affected_rows } }" % pattern)]:
+                for tenant in TENANTS:
+                    found, expected = ask(pooled, tenant, step, role)["body"], ask(alone[tenant], tenant, step, role)["body"]
+                    assert found == expected, (tenant, role, step, found, expected)
+                    failed += "errors" in found
+        assert failed >= 3 * 6, failed
         for role, step in WRITES:
             same(role, step)
             for tenant in TENANTS:

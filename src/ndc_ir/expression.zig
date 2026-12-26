@@ -147,6 +147,10 @@ pub const AggregateExists = struct {
 
 pub const aggregate_value = "pg_gql_value";
 
+/// Both, and which is which: `asked` may fail on a value, and must then not have
+/// been tried on a row that `rule` hides.
+pub const Ruled = struct { rule: *Expression, asked: *Expression };
+
 /// Recursive boolean expression tree (predicate / filter). `and_`/`or_`/`not_`
 /// own their child expressions (and the `and_`/`or_` slice itself); `exists`
 /// owns its boxed predicate the same way `not_` owns its child; leaf nodes
@@ -160,6 +164,7 @@ pub const Expression = union(enum) {
     unary_op: UnaryComparison,
     exists: ExistsExpression,
     aggregate: AggregateExists,
+    ruled: Ruled,
 
     pub fn deinit(self: *Expression, allocator: std.mem.Allocator) void {
         switch (self.*) {
@@ -184,6 +189,10 @@ pub const Expression = union(enum) {
                 }
                 a.condition.deinit(allocator);
                 allocator.destroy(a.condition);
+            },
+            .ruled => |both| for ([_]*Expression{ both.rule, both.asked }) |child| {
+                child.deinit(allocator);
+                allocator.destroy(child);
             },
             .binary_op, .unary_op => {},
         }

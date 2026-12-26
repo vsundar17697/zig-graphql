@@ -18,6 +18,12 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   times their fields, and comparing fields of one name is bounded. Over that a
   request is refused with `DocumentTooComplex`. Any earlier build: take this one
   if callers you do not trust can reach it.
+- **A filter that fails no longer tells of a hidden row.** PostgreSQL may try a
+  caller's condition before the role's rule or the tenant's, so one that fails on
+  some values, such as `_like: "a\\"`, answered differently when a row the caller
+  may not see held one. Any earlier build: take this one if callers you do not
+  trust can write their own filters. See
+  [decision 0042](docs/decisions/0042-failing-tells-nothing.md).
 - **The console is new, and the server can serve it.** `PG_GQL_CONSOLE_DIR` puts
   it at `/console/` on the management listener; archives and the image hold it.
   See [console](console/README.md).

@@ -296,6 +296,7 @@ jobs:
       - run: python3 test/cli/openapi_e2e.py
       - run: python3 test/permission/permission_compare.py
       - run: python3 test/permission/controls_e2e.py
+      - run: python3 test/permission/hidden_e2e.py
       - run: python3 test/cli/isolation_e2e.py
       - run: python3 test/cli/tenant_isolation_e2e.py
       - run: python3 test/cli/shared_rows_e2e.py

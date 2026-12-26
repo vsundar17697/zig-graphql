@@ -230,6 +230,12 @@ pub fn translateExpr(
             inner.* = try translateExpr(allocator, query, schema_model, current_collection, alias, child.*);
             return .{ .not_ = inner };
         },
+        .ruled => |both| {
+            const out = try allocator.alloc(ast.SqlExpr, 2);
+            for ([_]*const ndc_ir.Expression{ both.rule, both.asked }, out) |child, *translated|
+                translated.* = try translateExpr(allocator, query, schema_model, current_collection, alias, child.*);
+            return .{ .ruled = .{ .rule = &out[0], .asked = &out[1] } };
+        },
         .binary_op => |b| {
             if (b.column.measured) |given| {
                 switch (b.operator) {

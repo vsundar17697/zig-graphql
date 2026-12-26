@@ -221,6 +221,18 @@ pub const Answer = struct {
     }
 };
 
+/// Whether PostgreSQL may have failed on what one row holds. It may be a row that the
+/// caller's role hides, so the statement is then asked again with the rule first.
+/// `raised`: also where SQL of the application's own raised it.
+pub fn failedOnValue(err: anyerror, raised: bool) bool {
+    if (err != error.ServerError) return false;
+    const state = pg_wire.trace.sqlstate() orelse return false;
+    if (raised and std.mem.eql(u8, state[0..2], "P0")) return true;
+    // Data, cardinality, functions, and `XX000`, which PostGIS has for everything.
+    for ([_]*const [2]u8{ "22", "21", "38", "39", "XX" }) |class| if (std.mem.eql(u8, state[0..2], class)) return true;
+    return false;
+}
+
 /// Runs the statement `query` becomes and leaves its answer as text.
 pub fn ask(
     allocator: std.mem.Allocator,
@@ -238,7 +250,14 @@ pub fn ask(
     for (rendered.params, params[0..rendered.params.len]) |value, *param| param.* = try toQueryParam(a, value);
     params[rendered.params.len] = .{ .text = try std.fmt.allocPrint(a, "{d}", .{connection.byte_budget orelse connection.max_answer_bytes}) };
 
-    var result = try connection.queryKept(try sql_gen.boundedByParam(a, rendered), params);
+    var result = connection.queryKept(try sql_gen.boundedByParam(a, rendered), params) catch |err| again: {
+        if (!rendered.ruled or !connection.isIdle() or !failedOnValue(err, true)) return err;
+        const ordered = try sql_gen.generateIn(.rule_first, a, query, schema_model);
+        // The same values in the same places: only what joins them differs.
+        std.debug.assert(ordered.params.len == rendered.params.len);
+        pg_wire.trace.recovered();
+        break :again try connection.query(try sql_gen.boundedByParam(a, ordered), params);
+    };
     errdefer result.deinit();
     if (connection.byte_budget) |*left| left.* -|= (try rowSetText(&result)).len;
     return .{ .result = result, .connection = connection, .query = query };

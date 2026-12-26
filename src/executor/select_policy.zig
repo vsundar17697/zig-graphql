@@ -376,6 +376,8 @@ const Planner = struct {
                 child.* = try self.predicate(grant, term.*, depth + 1);
                 break :blk .{ .not_ = child };
             },
+            // Only this file makes one, of what it has already scoped.
+            .ruled => Error.UnsupportedPolicyQuery,
             .binary_op => |term| blk: {
                 try requireTarget(grant, term.column);
                 break :blk expr;
@@ -443,7 +445,7 @@ fn validatePredicate(grant: Grant, predicate: ndc_ir.Expression, depth: usize) E
         .not_ => |term| try validatePredicate(grant, term.*, depth + 1),
         .binary_op => |term| try requireTarget(grant, term.column),
         .unary_op => |term| try requireTarget(grant, term.column),
-        .exists, .aggregate => return Error.UnsupportedPolicyQuery,
+        .exists, .aggregate, .ruled => return Error.UnsupportedPolicyQuery,
     }
 }
 
@@ -574,10 +576,7 @@ const PolicyTarget = struct {
         };
         const own = try tenantCondition(self.model, self.collection, self.object, session) orelse return condition;
         const given = condition orelse return own;
-        const terms = try arena.alloc(ndc_ir.Expression, 2);
-        terms[0] = own;
-        terms[1] = given;
-        return .{ .and_ = terms };
+        return try ruled(arena, own, given);
     }
 };
 
@@ -730,8 +729,16 @@ pub fn combineRowFilter(
         else
             equality(column, value));
     }
-    if (caller) |term| terms.appendAssumeCapacity(term);
-    return if (terms.items.len == 1) terms.items[0] else .{ .and_ = terms.items };
+    const rule: ndc_ir.Expression = if (terms.items.len == 1) terms.items[0] else .{ .and_ = terms.items };
+    return if (caller) |asked| try ruled(arena, rule, asked) else rule;
+}
+
+/// Rows that `rule` admits and `asked` keeps.
+pub fn ruled(arena: std.mem.Allocator, rule: ndc_ir.Expression, asked: ndc_ir.Expression) std.mem.Allocator.Error!ndc_ir.Expression {
+    const both = try arena.alloc(ndc_ir.Expression, 2);
+    both[0] = rule;
+    both[1] = asked;
+    return .{ .ruled = .{ .rule = &both[0], .asked = &both[1] } };
 }
 
 fn equality(column: []const u8, value: std.json.Value) ndc_ir.Expression {
