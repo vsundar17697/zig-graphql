@@ -46,6 +46,8 @@ pub fn submit(
     io: std.Io,
     pool: *pg_gql.pg_wire.Pool,
     model: *const pg_gql.schema.SchemaModel,
+    /// The caller's; empty without tenants.
+    tenant: []const u8,
     session: ?engine.Session,
     declared: *const engine.actions.Action,
     field: pg_gql.graphql_parser.Field,
@@ -58,6 +60,7 @@ pub fn submit(
     }
     const call: store.Submitted = .{
         .action = declared.declared.name,
+        .tenant = tenant,
         .role = if (session) |bound| bound.role.name else "admin",
         .session = try sessionText(a, session),
         .payload = try handler_call.payload(a, session, declared, field, null),
@@ -74,6 +77,7 @@ pub fn read(
     a: Allocator,
     io: std.Io,
     pool: *pg_gql.pg_wire.Pool,
+    tenant: []const u8,
     session: ?engine.Session,
     declared: *const engine.actions.Action,
     field: pg_gql.graphql_parser.Field,
@@ -86,7 +90,7 @@ pub fn read(
         var lease = try pool.acquire(io);
         defer lease.release(io);
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
-        break :blk try store.find(a, lease.conn, holding(tables.model), declared.declared.name, id, try owner(a, session)) orelse return .{ .value = .null };
+        break :blk try store.find(a, lease.conn, holding(tables.model), tenant, declared.declared.name, id, try owner(a, session)) orelse return .{ .value = .null };
     };
     const output = if (found.output) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null;
     var judged = try engine.actions.result(a, types, declared, field.selection_set, .{
@@ -198,7 +202,8 @@ pub const Worker = struct {
         }
         // A handler can tell a repeat of one call from another call.
         try from_client.append(a, .{ .name = "idempotency-key", .value = job.call.id });
-        const outcome: Outcome = if (try handler_call.headers(a, self.environment, definition.headers, from_client.items)) |sent|
+        const environment: handler_call.Environment = .{ .variables = self.environment.variables, .tenant = job.call.tenant orelse "" };
+        const outcome: Outcome = if (try handler_call.headers(a, environment, definition.headers, from_client.items)) |sent|
             try self.judge(io, a, job, &definition, sent)
         else
             .{ .errors = try failure(a, "unexpected", "internal error") };
@@ -257,6 +262,7 @@ const Job = struct {
             .payload = try a.dupe(u8, call.payload),
             .headers = if (call.headers) |value| try a.dupe(u8, value) else null,
             .lease = try a.dupe(u8, call.lease),
+            .tenant = if (call.tenant) |value| try a.dupe(u8, value) else null,
         };
         return job;
     }

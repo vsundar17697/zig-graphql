@@ -1508,8 +1508,8 @@ fn storedAction(
     tables: handler_call.Tables,
     deadline: i64,
 ) !handler_call.Outcome {
-    if (writes) return .{ .value = .{ .string = try action_delivery.submit(a, io, ctx.pool, ctx.schema_model, session, declared, field) } };
-    return switch (try action_delivery.read(a, io, ctx.pool, session, declared, field, types, tables, deadline)) {
+    if (writes) return .{ .value = .{ .string = try action_delivery.submit(a, io, ctx.pool, ctx.schema_model, ctx.environment.tenant, session, declared, field) } };
+    return switch (try action_delivery.read(a, io, ctx.pool, ctx.environment.tenant, session, declared, field, types, tables, deadline)) {
         .value => |value| .{ .value = value },
         .invalid => |why| blk: {
             std.log.warn("action {s} holds an answer of another shape: {s}", .{ declared.declared.name, why });

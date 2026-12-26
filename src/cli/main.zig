@@ -92,7 +92,7 @@ const usage =
     \\       pg-gql openapi <url> [--role r] [--against <document>]
     \\       pg-gql openapi-actions <document> <base-url> <out.json> [--operations a,b]
     \\       pg-gql remote-schema <metadata> <name> [--out schema.graphql]
-    \\       pg-gql event-triggers <metadata> <catalog> <migrations dir> <version_name> [--previous <metadata>]
+    \\       pg-gql event-triggers <metadata> <catalog> <migrations dir> <version_name> [--previous <metadata>] [--tenancy <tenancy.json>]
     \\       pg-gql request <url> <path> [--role r] [--session json]
 ;
 
@@ -257,8 +257,16 @@ const Cli = struct {
         }
         if (eql(u8, command, "event-triggers") and args.len == 4) {
             const rows = try self.catalog(args[1]);
-            const wanted = (try self.compile(args[0], rows)).project.events;
-            const before = if (options.get("previous")) |path| (try self.compile(path, rows)).project.events else &.{};
+            // Where tenants share tables, what is captured says whose it is.
+            const shared = if (options.get("tenancy")) |path| (try pg_gql.engine.tenancy.Manifest.decode(self.arena, try self.read(path))).rows() else null;
+            const compiled = try self.compile(args[0], rows);
+            if (shared) |tenants| try pg_gql.engine.shared_rows.apply(self.arena, &compiled.project, tenants);
+            const wanted = compiled.project.events;
+            const before = if (options.get("previous")) |path| before: {
+                const replaced = try self.compile(path, rows);
+                if (shared) |tenants| try pg_gql.engine.shared_rows.nameEvents(self.arena, &replaced.project, tenants);
+                break :before replaced.project.events;
+            } else &.{};
             if (wanted.len == 0 and before.len == 0) return error.NoEventTriggers;
             try self.create(args[2], try std.fmt.allocPrint(self.arena, "{s}.sql", .{args[3]}), try pg_gql.engine.events.script(self.arena, wanted, before));
             try self.create(args[2], try std.fmt.allocPrint(self.arena, "{s}.down.sql", .{args[3]}), try pg_gql.engine.events.script(self.arena, before, wanted));
@@ -623,7 +631,7 @@ pub fn main(init: std.process.Init) !u8 {
                 try options.put(a, argument[2..], "");
                 continue;
             }
-            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls", "--previous", "--origin" }) |name| {
+            const known = for ([_][]const u8{ "--role", "--after", "--limit", "--expect", "--engine", "--port", "--management-port", "--args", "--session", "--names", "--isolation", "--project", "--clients", "--against", "--operations", "--out", "--remote-sdls", "--previous", "--tenancy", "--origin" }) |name| {
                 if (std.mem.eql(u8, argument, name)) break true;
             } else false;
             if (!known or index + 1 == arguments.len) {

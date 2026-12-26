@@ -56,3 +56,5 @@ names does not exist. What was measured on the way goes to the
 | [0041](0041-postgis-is-native.md) | Location needs no setting up | `test/types/extensions_e2e.py`, `test/perf/places.py` |
 | [0042](0042-failing-tells-nothing.md) | A query that fails tells nothing of a hidden row | `test/permission/hidden_e2e.py`, `test/cli/shared_rows_e2e.py` |
 | [0043](0043-repeated-writes-are-prepared.md) | Writes that repeat are prepared | `test/mutation/kept_writes_e2e.py`, `test/operations/pooler_e2e.py` |
+| [0044](0044-shared-tenants-have-their-own-effects.md) | Events and calls of tenants that share tables are named by the row and the caller | `test/event/shared_effects_e2e.py` |
+| [0045](0045-a-busy-server-is-ready.md) | A busy server is ready | `test/operations/ready_e2e.py`, `src/pg_wire/pool.zig` |

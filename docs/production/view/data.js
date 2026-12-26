@@ -3318,6 +3318,22 @@ const project = {
    "lesson": "The plan test of the first page found that PostgreSQL 16 leaves the index as soon as anything follows the distance, which every page has: 77 ms against 2 over 200,000 places. Ordinary lists had it too. The nearest are now taken first, with all level with the last, and ordered after.",
    "link": "../decisions/0041-postgis-is-native.md",
    "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Tenants that share tables have events and asynchronous actions: each goes out under the tenant of its row or its caller, a person in two tenants reads a call in one, and a server left behind by a failover sends nothing.",
+   "lesson": "Setup, run at every release, would have ended every waiting event as a removed tenant's; an older control schema would have wiped the names. Both are now tested. One tenant's large batch still delays the others' events. Eight protections taken out one at a time each made the test fail.",
+   "link": "../../test/event/shared_effects_e2e.py",
+   "id": "G5.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "A server under steady load answered `/readyz` with 503 at every probe, since it asked for a spare database connection. An orchestrator would have taken it away and overloaded the rest. Found because a test failed once in a full run.",
+   "lesson": "The failure looked like a crash: every client was cut off, but by the test's own cleanup. Repeating it beside other work showed the probe. A failure seen once is worth its cause.",
+   "link": "../../test/operations/ready_e2e.py",
+   "id": "G6.01"
   }
  ],
  "reference": [

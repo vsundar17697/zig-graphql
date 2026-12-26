@@ -54,7 +54,7 @@ should read and change it through an API, each seeing only what they may.
 | One graph over many teams' GraphQL services | It can be one of the services, not the gateway | Apollo Router or WunderGraph Cosmo |
 | A back office for editors, with drafts and workflow | The console is for operators | Directus or another CMS |
 
-**Not yet:** event triggers and asynchronous actions where tenants share tables.
+**Not yet:** a public role where tenants share tables.
 [Everything it lacks](docs/standard.md#not-provided).
 
 ### Making it yours
