@@ -66,6 +66,8 @@ pub fn PoolOf(comptime Conn: type) type {
         idle: std.ArrayListUnmanaged(Idle) = .empty,
         open_count: usize = 0,
         waiting: usize = 0,
+        /// When a caller last gave back a connection that worked, by `Conn.now`.
+        proven_ms: ?i64 = null,
 
         pub const Stats = struct {
             capacity: usize,
@@ -181,6 +183,14 @@ pub fn PoolOf(comptime Conn: type) type {
             return (try self.acquireInternal(io, true)).?;
         }
 
+        /// Whether the database has answered in the last `within_ms`. A pool whose
+        /// every connection is busy says so without one to ask.
+        pub fn provenWithin(self: *Self, io: std.Io, within_ms: i64) std.Io.Cancelable!bool {
+            try self.mutex.lock(io);
+            defer self.mutex.unlock(io);
+            return Conn.now() - (self.proven_ms orelse return false) <= within_ms;
+        }
+
         /// Returns null when all slots are in use. A reserved slot can still
         /// require connection validation or a new connection.
         pub fn acquireIfAvailable(self: *Self, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
@@ -276,12 +286,14 @@ pub fn PoolOf(comptime Conn: type) type {
         fn releaseConnection(self: *Self, io: std.Io, conn: *Conn, broken: bool) void {
             // A lease returned mid-transaction or with a dead socket is never
             // reused, whatever error the borrower reported.
-            const discard = broken or !conn.isIdle() or conn.swollen(Conn.now());
+            const works = !broken and conn.isIdle();
+            const discard = !works or conn.swollen(Conn.now());
             conn.deadline_ms = null;
             conn.row_budget = null;
             conn.byte_budget = null;
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
+            if (works) self.proven_ms = Conn.now();
 
             if (discard) {
                 conn.close();
@@ -373,6 +385,25 @@ test "an unreachable database is redialed after a pause, not by every caller" {
     var second = try pool.acquire(io);
     second.release(io);
     first.release(io);
+}
+
+test "a pool that is all in use has proof of its database for a while" {
+    const io = std.testing.io;
+    FakeConn.up = true;
+    var pool: PoolOf(FakeConn) = .init(std.testing.allocator, .{}, 1);
+    defer pool.deinit();
+    var lease = try pool.acquire(io);
+    try std.testing.expect(try pool.acquireIfAvailable(io) == null and !try pool.provenWithin(io, 100));
+    lease.release(io);
+    lease = try pool.acquire(io);
+    FakeConn.clock += 100;
+    try std.testing.expect(try pool.provenWithin(io, 100));
+    FakeConn.clock += 1;
+    try std.testing.expect(!try pool.provenWithin(io, 100));
+    // One that failed proves nothing.
+    lease.broken = true;
+    lease.release(io);
+    try std.testing.expect(!try pool.provenWithin(io, 100));
 }
 
 test "a connection holding a large buffer is not kept" {

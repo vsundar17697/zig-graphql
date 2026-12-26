@@ -426,7 +426,7 @@ fn backlogMetrics(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, w
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 1000;
         break :read engine.event_store.backlog(a, lease.conn, .{
             .schemas = try std.json.Stringify.valueAlloc(a, declared.items, .{}),
-            .tenant = if (ctx.tenancy) |pinned| pinned.tenant else "",
+            .tenant = if (ctx.tenancy) |pinned| pinned.tenant else null,
             .epoch = if (ctx.tenancy) |pinned| pinned.epoch else 0,
         }) catch |err| {
             lease.markBrokenUnless(err);
@@ -459,7 +459,13 @@ fn handleReadiness(io: std.Io, request: *std.http.Server.Request, ctx: *const Se
         return respondJson(request, "{\"status\":\"revision behind\"}", .service_unavailable);
     const available = ctx.pool.acquireIfAvailable(io) catch
         return respondJson(request, unavailable, .service_unavailable);
-    var lease = available orelse return respondJson(request, unavailable, .service_unavailable);
+    var lease = available orelse {
+        // Every connection is busy, which is load and not an outage: taking this
+        // server away would leave its load to the others. One that nothing has
+        // come back from for as long as a caller waits is not serving.
+        const serving = ctx.pool.provenWithin(io, ctx.pool.acquire_timeout_ms) catch false;
+        return if (serving) respondJson(request, "{\"status\":\"ok\"}", .ok) else respondJson(request, unavailable, .service_unavailable);
+    };
     const alive = lease.conn.ping();
     lease.broken = !alive;
     lease.release(io);

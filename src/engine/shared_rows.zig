@@ -7,6 +7,7 @@ const std = @import("std");
 const schema = @import("schema");
 const executor = @import("executor");
 const tenancy = @import("tenancy");
+const events = @import("events");
 const Project = @import("root.zig").Project;
 
 const log = std.log.scoped(.tenancy);
@@ -18,17 +19,12 @@ pub const Error = std.mem.Allocator.Error || error{
     UnsupportedTenantColumn,
     /// Its SQL writes, and it is not told for whom.
     FunctionWithoutSession,
-    /// Not kept apart by tenant yet.
-    TenantEventTrigger,
-    TenantAsynchronousAction,
-};
+} || events.Error;
 
 /// Call once, after `compileProject` and before anything is planned.
 pub fn apply(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) Error!void {
     const model = &project.model;
     model.requires_tenant = true;
-    if (project.events.len != 0 or project.subscriptions.len != 0) return error.TenantEventTrigger;
-    if (project.actions.anyAsynchronous()) return error.TenantAsynchronousAction;
 
     var named: std.StringHashMapUnmanaged(void) = .empty;
     var collections = model.collections.iterator();
@@ -36,10 +32,7 @@ pub fn apply(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) Er
         const collection = entry.value_ptr;
         // Rows only a native query produces, and there are none.
         if (collection.logical) continue;
-        const table = if (std.mem.eql(u8, collection.db_schema, "public"))
-            collection.db_table
-        else
-            try std.fmt.allocPrint(arena, "{s}.{s}", .{ collection.db_schema, collection.db_table });
+        const table = try tableName(arena, collection);
         try named.put(arena, table, {});
         if (rows.isGlobal(table)) continue;
         const column = collection.apiColumn(rows.columns.map.get(table) orelse rows.column);
@@ -65,6 +58,28 @@ pub fn apply(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) Er
         return error.FunctionWithoutSession;
     }
     try warnOfLooseKeys(arena, model);
+    try nameEvents(arena, project, rows);
+}
+
+/// Has what is captured say whose each row is. Asks nothing of the rest, so
+/// that metadata since replaced can still be undone.
+pub fn nameEvents(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) events.Error!void {
+    const model = &project.model;
+    const declared = try arena.alloc(schema.metadata.EventTrigger, project.subscriptions.len);
+    for (project.subscriptions, declared) |subscription, *out| {
+        out.* = subscription.declared;
+        const collection = model.collections.getPtr(subscription.declared.table).?;
+        const table = try tableName(arena, collection);
+        if (rows.isGlobal(table)) continue;
+        const column = collection.apiColumn(rows.columns.map.get(table) orelse rows.column);
+        if (model.object_types.get(collection.object_type).?.fields.contains(column)) collection.tenant = column;
+    }
+    project.events = try events.plan(arena, model, declared);
+}
+
+fn tableName(arena: std.mem.Allocator, collection: *const schema.Collection) std.mem.Allocator.Error![]const u8 {
+    if (std.mem.eql(u8, collection.db_schema, "public")) return collection.db_table;
+    return std.fmt.allocPrint(arena, "{s}.{s}", .{ collection.db_schema, collection.db_table });
 }
 
 /// A reference that leaves out the tenant may point at another tenant's row.

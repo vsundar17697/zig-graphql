@@ -55,7 +55,8 @@ pg-gql convert hasura/metadata catalog.json out --project shop \
 `--clients` holds every GraphQL document your clients send, as `.graphql` or
 `.gql` files. For a [schema per tenant](#per-tenant-names), pass
 `--isolation schema --names names.json` and one directory per tenant.
-`--isolation shared` is refused: the server cannot serve it yet.
+`--isolation shared` writes a `tenancy.json` to finish: say which column holds the
+tenant and who is in one ([tenants that share tables](applications.md#tenants-that-share-tables)).
 
 Nothing is written, and the exit code is 2, when anything is blocked, a client
 directory is missing, a file is not a document, or a root field or type does not

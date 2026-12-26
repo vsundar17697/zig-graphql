@@ -37,7 +37,8 @@ pub const Worker = struct {
     pool: *pg_gql.pg_wire.Pool,
     revisions: *engine.revision.Active,
     environment: handler_call.Environment,
-    /// The placement the served tenant was given here.
+    /// Whose events, as `store.Served` has it, and the placement given here.
+    tenant: ?[]const u8 = null,
     epoch: u64 = 0,
     stopping: *const std.atomic.Value(bool),
     in_flight: std.atomic.Value(u32) = .init(0),
@@ -110,7 +111,7 @@ pub const Worker = struct {
             lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
             const removed = try store.prune(scratch.allocator(), lease.conn, .{
                 .schemas = "[]",
-                .tenant = self.environment.tenant,
+                .tenant = self.tenant,
                 .epoch = self.epoch,
             }, .{
                 .older_than_seconds = @as(u64, hours) * 3600,
@@ -145,7 +146,7 @@ pub const Worker = struct {
             var lease = try self.pool.acquire(io);
             defer lease.release(io);
             lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
-            const holder: store.Served = .{ .schemas = "[]", .tenant = self.environment.tenant, .epoch = self.epoch };
+            const holder: store.Served = .{ .schemas = "[]", .tenant = self.tenant, .epoch = self.epoch };
             if (sweep) try store.recover(a, lease.conn, source, holder);
             const mine = try self.counter(declared.name);
             const room = @min(max_in_flight - self.in_flight.load(.acquire), max_per_trigger -| mine.load(.acquire));
@@ -238,7 +239,8 @@ pub const Worker = struct {
 
     fn post(self: *Worker, io: std.Io, a: Allocator, job: *const Job, declared: *const pg_gql.schema.metadata.EventTrigger) !outbound.Answer {
         const body = try payload(a, job, declared);
-        const sent = try handler_call.headers(a, self.environment, declared.headers, &.{
+        const environment: handler_call.Environment = .{ .variables = self.environment.variables, .tenant = job.event.tenant orelse "" };
+        const sent = try handler_call.headers(a, environment, declared.headers, &.{
             .{ .name = "user-agent", .value = "pg-gql" },
             .{ .name = "idempotency-key", .value = job.event.id },
         }) orelse return error.MissingHookSecret;
@@ -313,6 +315,7 @@ const Job = struct {
             .old = if (event.old) |value| try a.dupe(u8, value) else null,
             .new = if (event.new) |value| try a.dupe(u8, value) else null,
             .session = if (event.session) |value| try a.dupe(u8, value) else null,
+            .tenant = if (event.tenant) |value| try a.dupe(u8, value) else null,
         };
         return job;
     }

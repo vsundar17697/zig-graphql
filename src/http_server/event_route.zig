@@ -68,7 +68,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     }
     const holder: store.Served = .{
         .schemas = try std.json.Stringify.valueAlloc(a, declared_schemas.items, .{}),
-        .tenant = if (server.has_tenancy) server.tenancy.tenant else "",
+        .tenant = if (server.has_tenancy) server.tenancy.tenant else null,
         .epoch = if (server.has_tenancy) server.tenancy.epoch else 0,
     };
 
@@ -77,11 +77,12 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     const rest = target["/events".len .. query orelse target.len];
     const method = request.head.method;
 
-    const Invocation = struct { trigger: []const u8, payload: std.json.Value };
+    const Invocation = struct { trigger: []const u8, payload: std.json.Value, tenant: ?[]const u8 = null };
     const Pruning = struct {
         older_than_seconds: u64,
         status: []const []const u8 = &.{ "delivered", "error" },
         trigger: ?[]const u8 = null,
+        tenant: ?[]const u8 = null,
         limit: u32 = 10_000,
     };
     const Action = union(enum) { list, find: []const u8, redeliver: []const u8, invoke: Invocation, prune: Pruning };
@@ -119,7 +120,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
             const equals = std.mem.indexOfScalar(u8, pair, '=') orelse return failed(a, request, .bad_request, "invalid query");
             const name = pair[0..equals];
             const value = pair[equals + 1 ..];
-            if (std.mem.eql(u8, name, "trigger")) filter.trigger = value else if (std.mem.eql(u8, name, "status")) filter.status = value else if (std.mem.eql(u8, name, "limit")) {
+            if (std.mem.eql(u8, name, "trigger")) filter.trigger = value else if (std.mem.eql(u8, name, "status")) filter.status = value else if (std.mem.eql(u8, name, "tenant")) filter.tenant = std.Uri.percentDecodeInPlace(try a.dupe(u8, value)) else if (std.mem.eql(u8, name, "limit")) {
                 filter.limit = std.fmt.parseInt(u32, value, 10) catch 0;
                 if (filter.limit == 0 or filter.limit > 500) return failed(a, request, .bad_request, "limit must be 1 to 500");
             } else return failed(a, request, .bad_request, "invalid query");
@@ -131,6 +132,9 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
             if (std.mem.eql(u8, subscription.declared.name, action.invoke.trigger)) break subscription;
         } else return failed(a, request, .not_found, "no such event trigger");
         if (!found.declared.manual) return failed(a, request, .bad_request, "the trigger is not declared manual");
+        const shares = generation.project.model.collections.get(found.declared.table).?.tenant != null;
+        if (shares != (action.invoke.tenant != null and action.invoke.tenant.?.len != 0))
+            return failed(a, request, .bad_request, if (shares) "tenant must say whose the event is" else "the trigger's table is not shared by tenants");
         break :blk .{ .trigger = found.declared.name, .table = found.table, .relation = found.relation };
     } else null;
 
@@ -150,7 +154,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         },
         .invoke => |invocation| {
             const payload = try std.json.Stringify.valueAlloc(a, invocation.payload, .{});
-            const id = try store.invoke(a, lease.conn, source.?, holder, payload) orelse
+            const id = try store.invoke(a, lease.conn, source.?, holder, invocation.tenant, payload) orelse
                 return failed(a, request, .conflict, "the trigger's table is gone, or the tenant is not placed here");
             return reply(a, request, .ok, .{ .event_id = id });
         },
@@ -160,6 +164,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
                 .older_than_seconds = pruning.older_than_seconds,
                 .statuses = statuses,
                 .trigger = pruning.trigger,
+                .tenant = pruning.tenant,
                 .limit = pruning.limit,
             });
             return reply(a, request, .ok, .{ .removed = removed });

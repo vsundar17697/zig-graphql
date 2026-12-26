@@ -8,6 +8,7 @@ const { APP, CHANNEL, SHOTS, TRANSCRIPT, AHEAD } = process.env
 const seen = []
 let last = null
 const problems = []
+const failed = []
 let stopped = null
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 const browser = await chromium.launch(CHANNEL ? { channel: CHANNEL } : {})
@@ -31,6 +32,8 @@ async function open(name) {
   })
   page.on("console", (message) => /GQL Error|ApolloError/.test(message.text()) && problems.push(`${name}: ${message.text()}`))
   page.on("pageerror", (error) => problems.push(`${name}: ${error}`))
+  // Why a request failed: a page being left aborts its own.
+  page.on("requestfailed", (request) => new URL(request.url()).origin === APP && failed.push(`${name}: ${request.failure()?.errorText} ${request.method()} ${request.url()} ${request.postData()?.slice(0, 200) ?? ""}`))
   page.setDefaultTimeout(15000)
   return page
 }
@@ -325,4 +328,4 @@ try {
   if (SHOTS) await last.screenshot({ path: `${SHOTS}/stopped.png` })
 }
 await browser.close()
-console.log(JSON.stringify({ seen, problems, stopped }))
+console.log(JSON.stringify({ seen, problems, failed, stopped }))

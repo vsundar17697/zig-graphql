@@ -80,6 +80,8 @@ test "a project with shared tables is held to a tenant or refused" {
     };
     const text =
         \\{"version": 1, "tables": ["note", "country"], "column_names": {"note": {"tenant_id": "account"}},
+        \\ "event_triggers": [{"name": "noted", "table": "note", "insert": {"payload": ["id"]}, "delete": {}},
+        \\  {"name": "named", "table": "country", "insert": {}}],
         \\ "roles": [{"name": "member", "select": [
         \\  {"collection": "note", "columns": ["id"], "predicate": {}, "insert_columns": ["id", "account"], "update_columns": ["account"],
         \\   "insert_session_presets": {"account": "X-Hasura-Tenant-Id"}},
@@ -98,6 +100,14 @@ test "a project with shared tables is held to a tenant or refused" {
     try root.shared_rows.apply(a, &project, rows);
     try std.testing.expectEqualStrings("account", project.model.collections.get("note").?.tenant.?);
     try std.testing.expect(project.model.collections.get("country").?.tenant == null and project.model.requires_tenant);
+
+    // An event says whose its row is, under the database's name for the column.
+    try std.testing.expectEqual(3, project.events.len);
+    for (project.events, [_]?[]const u8{ "NEW.\"tenant_id\"::pg_catalog.text", "OLD.\"tenant_id\"::pg_catalog.text", null }) |trigger, expected| {
+        const named = std.mem.indexOf(u8, trigger.body, "session, tenant)") != null;
+        try std.testing.expectEqual(expected != null, named);
+        if (expected) |column| try std.testing.expect(std.mem.indexOf(u8, trigger.body, column) != null);
+    }
 
     // Without the claim there is no condition to do without.
     const object = project.model.object_types.get("note").?;

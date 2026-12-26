@@ -366,7 +366,7 @@ pub const Manifest = struct {
         else
             (manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest).*;
         return .{
-            .rows = if (manifest.shared) |shared| .{ .column = shared.column, .columns = shared.columns, .global = shared.global } else null,
+            .rows = manifest.rows(),
             .project = manifest.project,
             .isolation = manifest.isolation,
             .tenant = served.id,
@@ -430,6 +430,12 @@ pub const Manifest = struct {
             }
         }
         return manifest;
+    }
+
+    /// Whose each row is, where tenants share tables.
+    pub fn rows(self: *const Manifest) ?Rows {
+        const shared = self.shared orelse return null;
+        return .{ .column = shared.column, .columns = shared.columns, .global = shared.global };
     }
 
     /// The places migrations go: each database, or each tenant's schema.

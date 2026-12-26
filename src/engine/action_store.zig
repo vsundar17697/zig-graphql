@@ -29,15 +29,17 @@ fn run(connection: *Connection, sql: []const u8, params: []const pg_wire.QueryPa
 }
 
 /// Whose calls an instance may touch: nobody's in particular without tenants,
-/// else one tenant's for as long as setup places it here at this epoch.
-pub const Holder = struct { scope: []const u8 = "", tenant: []const u8 = "", epoch: u64 = 0 };
+/// else one tenant's for as long as setup places it here at this epoch. The
+/// tenant is empty where they share tables: every tenant's calls, and each says
+/// whose it is.
+pub const Holder = struct { scope: []const u8 = "", tenant: ?[]const u8 = null, epoch: u64 = 0 };
 
 /// The clause for the holder given as parameters `first` and the two after it.
 fn held(comptime first: u8) []const u8 {
     const scope = std.fmt.comptimePrint("${d}", .{first});
     const tenant = std.fmt.comptimePrint("${d}", .{first + 1});
     const epoch = std.fmt.comptimePrint("${d}", .{first + 2});
-    return "scope = " ++ scope ++ " AND (" ++ tenant ++ " = '' OR (tenant = " ++ tenant ++
+    return "scope = " ++ scope ++ " AND (" ++ tenant ++ "::text IS NULL OR (" ++ tenant ++ " IN ('', tenant)" ++
         " AND pggql_control.serves(scope, " ++ tenant ++ ", " ++ epoch ++ "::bigint)))";
 }
 
@@ -53,6 +55,8 @@ pub fn ready(connection: *Connection) !bool {
 
 pub const Submitted = struct {
     action: []const u8,
+    /// The caller's; empty without tenants.
+    tenant: []const u8,
     role: []const u8,
     /// Session variables, as JSON.
     session: []const u8,
@@ -66,11 +70,11 @@ pub const Submitted = struct {
 pub fn submit(arena: Allocator, connection: *Connection, holder: Holder, call: Submitted) ![]const u8 {
     var buffer: [20]u8 = undefined;
     var found = try connection.query("INSERT INTO " ++ table ++ " (action, role, session, payload, headers, scope, tenant) " ++
-        "SELECT $1, $2, $3::jsonb, $4, $5::jsonb, $6, NULLIF($7, '') " ++
-        "WHERE $7 = '' OR pggql_control.serves($6, $7, $8::bigint) RETURNING id", &.{
-        text(call.action),   text(call.role),                                             text(call.session),
-        text(call.payload),  optional(call.headers),                                      text(holder.scope),
-        text(holder.tenant), text(try std.fmt.bufPrint(&buffer, "{d}", .{holder.epoch})),
+        "SELECT $1, $2, $3::jsonb, $4, $5::jsonb, $6, NULLIF($9, '') " ++
+        "WHERE $7::text IS NULL OR pggql_control.serves($6, $7, $8::bigint) RETURNING id", &.{
+        text(call.action),       text(call.role),                                             text(call.session),
+        text(call.payload),      optional(call.headers),                                      text(holder.scope),
+        optional(holder.tenant), text(try std.fmt.bufPrint(&buffer, "{d}", .{holder.epoch})), text(call.tenant),
     });
     defer found.deinit();
     if (found.rows.len == 0) return error.StalePlacement;
@@ -81,16 +85,16 @@ pub const Stored = struct { id: []const u8, created_at: []const u8, output: ?[]c
 
 pub const Owner = struct { role: []const u8, session: []const u8 };
 
-/// A call of `action`, to whoever asked for it; `owner` null is the operator.
-pub fn find(arena: Allocator, connection: *Connection, holder: Holder, action: []const u8, id: []const u8, owner: ?Owner) !?Stored {
+/// A call of `action` by `tenant`, to whoever asked for it; `owner` null is the operator.
+pub fn find(arena: Allocator, connection: *Connection, holder: Holder, tenant: []const u8, action: []const u8, id: []const u8, owner: ?Owner) !?Stored {
     var buffer: [20]u8 = undefined;
     var found = try connection.query("SELECT id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), " ++
         "output, errors FROM " ++ table ++ " WHERE id = $1::uuid AND action = $2 " ++
-        "AND ($3::text IS NULL OR (role = $3 AND session = $4::jsonb)) AND " ++ comptime held(5), &.{
+        "AND ($3::text IS NULL OR (role = $3 AND session = $4::jsonb)) AND tenant IS NOT DISTINCT FROM NULLIF($8, '') AND " ++ comptime held(5), &.{
         text(id),                                                    text(action),
         optional(if (owner) |who| who.role else null),               optional(if (owner) |who| who.session else null),
-        text(holder.scope),                                          text(holder.tenant),
-        text(try std.fmt.bufPrint(&buffer, "{d}", .{holder.epoch})),
+        text(holder.scope),                                          optional(holder.tenant),
+        text(try std.fmt.bufPrint(&buffer, "{d}", .{holder.epoch})), text(tenant),
     });
     defer found.deinit();
     if (found.rows.len == 0) return null;
@@ -103,7 +107,7 @@ pub fn find(arena: Allocator, connection: *Connection, holder: Holder, action: [
     };
 }
 
-pub const Claimed = struct { id: []const u8, payload: []const u8, headers: ?[]const u8, lease: []const u8 };
+pub const Claimed = struct { id: []const u8, payload: []const u8, headers: ?[]const u8, lease: []const u8, tenant: ?[]const u8 };
 
 /// The oldest pending calls of `action`, now this worker's for `seconds`.
 pub fn claim(arena: Allocator, connection: *Connection, holder: Holder, action: []const u8, seconds: u32, limit: usize) ![]const Claimed {
@@ -111,12 +115,12 @@ pub fn claim(arena: Allocator, connection: *Connection, holder: Holder, action: 
     var found = try connection.query("UPDATE " ++ table ++ " SET status = 'sending', " ++
         "claimed_until = clock_timestamp() + make_interval(secs => $2::int) " ++
         "WHERE id IN (SELECT id FROM " ++ table ++ " WHERE action = $1 AND status = 'pending' AND " ++ comptime held(4) ++ " " ++
-        "ORDER BY created_at LIMIT $3::int FOR UPDATE SKIP LOCKED) RETURNING id, payload, headers, claimed_until", &.{
+        "ORDER BY created_at LIMIT $3::int FOR UPDATE SKIP LOCKED) RETURNING id, payload, headers, claimed_until, tenant", &.{
         text(action),
         text(try std.fmt.bufPrint(&buffer[0], "{d}", .{seconds})),
         text(try std.fmt.bufPrint(&buffer[1], "{d}", .{limit})),
         text(holder.scope),
-        text(holder.tenant),
+        optional(holder.tenant),
         text(try std.fmt.bufPrint(&buffer[2], "{d}", .{holder.epoch})),
     });
     defer found.deinit();
@@ -126,6 +130,7 @@ pub fn claim(arena: Allocator, connection: *Connection, holder: Holder, action: 
         .payload = try arena.dupe(u8, row.columns[1].?),
         .headers = if (row.columns[2]) |value| try arena.dupe(u8, value) else null,
         .lease = try arena.dupe(u8, row.columns[3].?),
+        .tenant = if (row.columns[4]) |value| try arena.dupe(u8, value) else null,
     };
     return out;
 }
@@ -153,10 +158,10 @@ pub fn recover(connection: *Connection, holder: Holder, action: []const u8, idem
     const expired = " WHERE action = $1 AND status = 'sending' AND claimed_until < clock_timestamp() AND ";
     if (idempotent) {
         try run(connection, "UPDATE " ++ table ++ " SET status = 'pending', claimed_until = NULL" ++ expired ++ comptime held(2), &.{
-            text(action), text(holder.scope), text(holder.tenant), text(epoch),
+            text(action), text(holder.scope), optional(holder.tenant), text(epoch),
         });
     } else try run(connection, "UPDATE " ++ table ++ " SET status = 'error', errors = $2::json, payload = NULL, " ++
         "headers = NULL, claimed_until = NULL" ++ expired ++ comptime held(3), &.{
-        text(action), text(errors), text(holder.scope), text(holder.tenant), text(epoch),
+        text(action), text(errors), text(holder.scope), optional(holder.tenant), text(epoch),
     });
 }
