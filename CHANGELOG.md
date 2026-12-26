@@ -27,6 +27,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A busy server is still ready.** `/readyz` answered 503 while every database
   connection was in use, so an orchestrator could take servers away for being under
   load. Any earlier build: take this one if `/readyz` decides where requests go.
+- **A nested insert may repeat what the role presets.** One whose link includes
+  the tenant's column, or another the role presets, was refused with
+  `LinkedColumnAssigned`. It is still refused where the two values differ.
 - **The console is new, and the server can serve it.** `PG_GQL_CONSOLE_DIR` puts
   it at `/console/` on the management listener; archives and the image hold it.
   See [console](console/README.md).

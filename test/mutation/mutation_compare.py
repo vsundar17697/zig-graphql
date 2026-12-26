@@ -22,6 +22,8 @@ CREATE TABLE book (id serial PRIMARY KEY, author_id int NOT NULL REFERENCES auth
                    title text NOT NULL, price int, UNIQUE (author_id, title));
 CREATE TABLE review (id serial PRIMARY KEY, book_id int NOT NULL REFERENCES book ON DELETE CASCADE, body text);
 CREATE TABLE audit (id serial PRIMARY KEY, entry text NOT NULL);
+CREATE TABLE crew (owner text, id int, name text, PRIMARY KEY (owner, id));
+CREATE TABLE hand (owner text, crew_id int, name text, PRIMARY KEY (owner, name), FOREIGN KEY (owner, crew_id) REFERENCES crew);
 CREATE FUNCTION book_triggers() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_WHEN = 'AFTER' THEN
@@ -41,7 +43,7 @@ INSERT INTO book (author_id, title, price) VALUES (1, 'Alpha', 10), (1, 'Beta', 
 """
 METADATA = {
     "version": 1,
-    "tables": ["author", "book", "review", "audit"],
+    "tables": ["author", "book", "review", "audit", "crew", "hand"],
     "relationships": [
         {"source": "author", "name": "books", "target": "book", "kind": "array",
          "columns": [{"source": "id", "target": "author_id"}]},
@@ -49,6 +51,12 @@ METADATA = {
          "columns": [{"source": "id", "target": "book_id"}]},
         {"source": "book", "name": "writer", "target": "author", "kind": "object",
          "columns": [{"source": "author_id", "target": "id"}]},
+        {"source": "crew", "name": "hands", "target": "hand", "kind": "array",
+         "columns": [{"source": "owner", "target": "owner"}, {"source": "id", "target": "crew_id"}]},
+        {"source": "hand", "name": "crew", "target": "crew", "kind": "object",
+         "columns": [{"source": "owner", "target": "owner"}, {"source": "crew_id", "target": "id"}]},
+        {"source": "crew", "name": "namesakes", "target": "hand", "kind": "array",
+         "columns": [{"source": "name", "target": "owner"}]},
     ],
     "roles": [{"name": "writer", "select": [
         {"collection": "author", "columns": ["id", "name", "rating", "note", "owner"],
@@ -66,6 +74,10 @@ METADATA = {
         {"collection": "review", "columns": ["id", "book_id", "body"],
          "predicate": {"id": {"_gt": 0}}, "relationships": ["book"],
          "insert_columns": ["body"], "insert_predicate": {"body": {"_neq": ""}}},
+        {"collection": "crew", "columns": ["owner", "id", "name"], "predicate": {"owner": {"_eq": {"session": "x-hasura-user"}}}, "relationships": ["hands", "namesakes"],
+         "insert_columns": ["id", "name"], "insert_session_presets": {"owner": "x-hasura-user"}, "insert_predicate": {}},
+        {"collection": "hand", "columns": ["owner", "crew_id", "name"], "predicate": {"owner": {"_eq": {"session": "x-hasura-user"}}}, "relationships": ["crew"],
+         "insert_columns": ["crew_id", "name"], "insert_session_presets": {"owner": "x-hasura-user"}, "insert_predicate": {}},
     ]}],
 }
 
@@ -239,6 +251,12 @@ writer("role insert check fails", 'insert_author_one(object: {name: "Vic", ratin
 writer("role preset column", 'insert_author_one(object: {name: "Wyn", owner: "u2"}) { id }')
 writer("role nested", 'insert_author_one(object: {name: "Xan", books: {data: [{title: "X1", price: 3}]}}) '
   "{ name books { title } }")
+# The key both rows share is one the role presets.
+writer("role nested, a preset in the link", 'insert_crew_one(object: {id: 1, name: "C1", hands: {data: [{name: "H1"}, {name: "H2"}]}}) '
+  "{ owner hands(order_by: {name: asc}) { owner crew_id name } }")
+writer("role nested object, a preset in the link", 'insert_hand_one(object: {name: "H3", crew: {data: {id: 2, name: "C2"}}}) { owner crew { owner id name } }')
+q("state after presets in links", "{ crew(order_by: {id: asc}) { owner id name } hand(order_by: {name: asc}) { owner crew_id name } }")
+writer("role nested, a link against the preset", 'insert_crew_one(object: {id: 3, name: "u2", namesakes: {data: [{crew_id: 1, name: "H4"}]}}) { id namesakes { owner name } }')
 writer("role nested child check fails", 'insert_author_one(object: {name: "Yul", books: {data: [{title: "Y1", price: 500}]}}) '
   "{ id }")
 writer("role nested children, one fails", 'insert_author_one(object: {name: "Yan", books: {data: [{title: "Y2", price: 3}, '
@@ -292,12 +310,14 @@ state("refusals")
 NOTHING = {"affected_rows": 0, "returning": []}
 # Writes that set nothing. v2 answers no entries at all when every one is
 # empty, fails when only some are, and returns `{}` for a row by key. pg-gql
-# answers each with what it did: nothing.
+# answers each with what it did: nothing. And where the role presets another value
+# than a link's, v2 writes a child that is not its parent's; pg-gql refuses.
 DIFFERENT = {
     "update many only empty": {"data": {"update_author_many": [NOTHING]}},
     "update many partly empty": {"data": {"update_author_many": [
         NOTHING, {"affected_rows": 1, "returning": [{"id": 2}]}, NOTHING]}},
     "update by pk without operators": {"data": {"update_book_by_pk": None}},
+    "role nested, a link against the preset": {"errors": [{"message": "mutation failed: LinkedColumnAssigned"}]},
 }
 
 

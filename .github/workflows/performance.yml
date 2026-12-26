@@ -67,3 +67,6 @@ jobs:
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" = 3 ] && [ "$ACCEPTED" = true ]; then echo "Slower, and accepted by label." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
           exit "$status"
+      - name: Read no more of a large table than SQL by hand
+        if: env.BASE
+        run: python3 test/perf/large.py --orders 2000000 --plans force_custom_plan

@@ -28,5 +28,5 @@ change* is every pull request; the rest is said. The last table is what is missi
 | Real traffic | A two-week pilot ([roadmap](production/next.md)) |
 | A look by somebody else | An outside security review |
 | 24 hours on the current build | A machine of the owner's; the longest run since subscriptions were added is an hour |
-| A database of hundreds of gigabytes | The largest tables here have a million rows. The engine sends one statement whatever the size, so this tests your indexes more than it |
+| A database of hundreds of gigabytes | [`large.py`](../test/perf/large.py) reads and writes 12 GB of 82 million rows on 3 GB of memory by hand, and a tenth of that for each change. The engine sends one statement whatever the size, so past that this tests your indexes and disks more than it |
 | A network between server and database | Every figure is from one machine |

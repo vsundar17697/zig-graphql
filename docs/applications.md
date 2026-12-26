@@ -1261,6 +1261,12 @@ Yours to look after, since the server cannot see it:
   conflict tells one tenant that another's value exists, and a cascade can delete
   another's rows. Relationships that leave it out are named in a warning at start.
 - **Indexes.** Every read filters by the tenant, so start indexes with that column.
+- **One tenant far larger than the rest.** PostgreSQL soon keeps one plan for a
+  repeated statement, made for a tenant of average size. For a tenant 200 times
+  that, one read in ten measured took 16 ms where a plan of its own takes 2.4. With
+  tenants that uneven, run `ALTER ROLE <the server's> SET plan_cache_mode =
+  force_custom_plan`. It costs each statement a planning, up to 0.6 ms there
+  ([0047](decisions/0047-one-plan-for-tenants-of-all-sizes.md)).
 
 Why it is built so: [0037](decisions/0037-tenants-may-share-tables.md).
 
