@@ -23,7 +23,7 @@ CREATE TABLE book (id serial PRIMARY KEY, author_id int NOT NULL REFERENCES auth
 CREATE TABLE review (id serial PRIMARY KEY, book_id int NOT NULL REFERENCES book ON DELETE CASCADE, body text);
 CREATE TABLE audit (id serial PRIMARY KEY, entry text NOT NULL);
 CREATE TABLE crew (owner text, id int, name text, PRIMARY KEY (owner, id));
-CREATE TABLE hand (owner text, crew_id int, name text, PRIMARY KEY (owner, name), FOREIGN KEY (owner, crew_id) REFERENCES crew);
+CREATE TABLE hand (owner text, crew_id int, name text, PRIMARY KEY (owner, name));
 CREATE FUNCTION book_triggers() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_WHEN = 'AFTER' THEN

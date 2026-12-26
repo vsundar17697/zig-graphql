@@ -65,6 +65,11 @@ pub const Tenancy = struct {
     registered: ?Registration = null,
     /// Set where tenants share tables.
     rows: ?Rows = null,
+    /// Tenants anybody may look at, where the application's table lists them.
+    public: ?Manifest.Public = null,
+    /// Finds one of those for a caller who shows no identity: the query's is
+    /// empty. The server sets it from `public`; a host may supply its own.
+    public_directory: ?Directory = null,
 };
 
 /// Whose each row of a shared table is.
@@ -283,10 +288,24 @@ pub const public_valid_ms: u32 = 30_000;
 
 /// What a caller with no identity sees where the operator configured an
 /// unauthenticated role: the one tenant this process holds, at the epoch it was
-/// placed, as the signed claim that row policies read. Nothing the caller sent
-/// reaches it.
-pub fn publicAccess(arena: std.mem.Allocator, tenancy: *const Tenancy) std.mem.Allocator.Error!Bound {
-    const id = try arena.dupe(u8, tenancy.tenant);
+/// placed, as the signed claim that row policies read. Where tenants share
+/// tables it is the one `named`, if the application lists it as public. Nothing
+/// else the caller sent reaches it.
+pub fn publicAccess(arena: std.mem.Allocator, tenancy: *const Tenancy, role: []const u8, named: ?[]const u8) PinError!Bound {
+    const id = if (tenancy.rows == null) try arena.dupe(u8, tenancy.tenant) else blk: {
+        const directory = tenancy.public_directory orelse return error.Denied;
+        const wanted = named orelse return error.AmbiguousTenant;
+        const placement = try directory.resolveFn(directory.context, arena, .{
+            .project = tenancy.project,
+            .identity = .{ .issuer = "", .subject = "" },
+            .tenant = wanted,
+            .role = role,
+        });
+        if (placement.tenant.len == 0) return error.Denied;
+        if (!std.mem.eql(u8, placement.target, tenancy.target)) return error.WrongPlacement;
+        if (placement.epoch != tenancy.epoch) return error.StalePlacement;
+        break :blk try arena.dupe(u8, placement.tenant);
+    };
     var claims: std.json.ObjectMap = .empty;
     try claims.put(arena, claim_name, .{ .string = id });
     return .{ .claims = claims, .pinned = .{ .id = id, .epoch = tenancy.epoch, .valid_ms = public_valid_ms } };
@@ -297,7 +316,8 @@ pub fn publicAccess(arena: std.mem.Allocator, tenancy: *const Tenancy) std.mem.A
 ///   "members": [{"issuer","subject","tenant","roles"}],
 ///   "registered": {"issuer","table","column","roles"}}`. Where tenants share
 /// tables they are not listed: `"shared": {"target","epoch","column"}` says
-/// which database holds them all, and `registered` or `signed` who is in one.
+/// which database holds them all, `registered` or `signed` who is in one, and
+/// `public` which of them callers with no identity may see.
 pub const Manifest = struct {
     project: []const u8,
     /// Chosen once; `isolation.zig` writes it into each database.
@@ -313,6 +333,8 @@ pub const Manifest = struct {
     /// Also a member, where tenants share tables: whoever this issuer signs a
     /// tenant claim for, in these roles, for as long as the token lives.
     signed: ?Signed = null,
+    /// Where tenants share tables: those the unauthenticated role may be used in.
+    public: ?Public = null,
     /// The `contract` digest every tenant must serve.
     contract: ?[]const u8 = null,
     /// The newest migration of the release being served.
@@ -355,6 +377,9 @@ pub const Manifest = struct {
         role: ?[]const u8 = null,
     };
 
+    /// The table, or view, whose `column` holds the id of each public tenant.
+    pub const Public = struct { table: []const u8, column: []const u8 };
+
     pub const Error = std.mem.Allocator.Error || error{ InvalidTenancyManifest, MissingIsolation };
 
     /// The result and what it points to live in `arena`.
@@ -367,6 +392,7 @@ pub const Manifest = struct {
             (manifest.find(manifest.serves) orelse return error.InvalidTenancyManifest).*;
         return .{
             .rows = manifest.rows(),
+            .public = manifest.public,
             .project = manifest.project,
             .isolation = manifest.isolation,
             .tenant = served.id,
@@ -414,6 +440,12 @@ pub const Manifest = struct {
             const dots = std.mem.count(u8, rule.table, ".");
             if (rule.table.len == 0 or rule.column.len == 0 or dots > 1) return error.InvalidTenancyManifest;
             for ([_][]const u8{ rule.table, rule.column, rule.tenant orelse "-", rule.role orelse "-" }) |name| {
+                if (name.len == 0 or std.mem.indexOfAny(u8, name, "\"\x00") != null) return error.InvalidTenancyManifest;
+            }
+        }
+        if (manifest.public) |rule| {
+            if (model != .shared or std.mem.count(u8, rule.table, ".") > 1) return error.InvalidTenancyManifest;
+            for ([_][]const u8{ rule.table, rule.column }) |name| {
                 if (name.len == 0 or std.mem.indexOfAny(u8, name, "\"\x00") != null) return error.InvalidTenancyManifest;
             }
         }

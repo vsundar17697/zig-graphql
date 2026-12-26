@@ -12,6 +12,7 @@ import contextlib
 import copy
 import hashlib
 import hmac
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -469,6 +470,75 @@ def main():
         assert data(ask(strict, "south", "{ project { id } }", "manager", **with_two))["project"]
         assert data(ask(strict, "north", names, **with_two)) == {"org": [{"id": "north"}]}
         assert ask(strict, "south", names, "member", claimed="south", **with_two)["status"] == 403
+
+        # Callers with no identity see the tenants the application calls public, as a role
+        # of their own, and exactly what a server of that tenant's alone shows them.
+        GUEST = {"name": "guest", "select": [
+            {"collection": "country", "columns": ["code"], "predicate": {}},
+            {"collection": "project", "columns": ["id", "name"], "predicate": {}, "relationships": ["tasks"]},
+            {"collection": "task", "columns": ["id", "title"], "predicate": {"done": {"_eq": False}}, "allow_aggregates": True, "relationships": ["project"]},
+            {"collection": "note", "columns": ["task_id", "body"], "predicate": {}, "insert_columns": ["task_id", "body"]}]}
+        greeted = copy.deepcopy(metadata)
+        greeted["roles"].append(GUEST)
+        psql("CREATE EXTENSION citext; CREATE TABLE published (org text PRIMARY KEY); INSERT INTO published VALUES ('north'), ('south');"
+             "CREATE VIEW open_org AS SELECT org::citext AS id FROM published", "pooled")
+        opened = copy.deepcopy(shared)
+        opened["public"] = {"table": "open_org", "column": "id"}
+        guests = {"PG_GQL_UNAUTHORIZED_ROLE": "guest", "PG_GQL_CORS_ORIGINS": "https://app.example"}
+        public = serve("pooled", write("opened.json", opened), greeted, **guests)
+        ask_as = lambda url, query, **headers: post(url + "/v1/graphql", {"query": query}, {name.replace("_", "-"): value for name, value in headers.items()})
+        looks = ("{ country(order_by: {code: asc}) { code } }", "{ task(order_by: {id: asc}) { id title project { name } } task_aggregate { aggregate { count } } }",
+                 "{ project(order_by: {id: asc}) { name tasks(order_by: {id: asc}) { title } } }", '{ task(where: {title: {_like: "%a%"}}, order_by: {id: asc}) { id } }')
+        for tenant in ("north", "south"):
+            own = prepare(tenant + "_open", {"project": "shop", "isolation": "database", "serves": tenant, "tenants": [{"id": tenant, "target": "db", "epoch": 1}],
+                                             "members": []})
+            psql(GLOBAL + seed(tenant), tenant + "_open")
+            single = serve(tenant + "_open", own, greeted, **guests)
+            psql(f"DELETE FROM project WHERE tenant_id = '{tenant}'; DELETE FROM task WHERE tenant_id = '{tenant}';" +
+                 "".join(f"INSERT INTO {table} SELECT * FROM json_populate_recordset(NULL::{table}, $j${psql(f'SELECT json_agg(t) FROM {table} t', tenant + '_open')}$j$);" for table in ("project", "task")), "pooled")
+            for query in looks:
+                found = ask_as(public, query, **{CLAIM: tenant})
+                assert data(found) == data(ask_as(single, query)) and (len(data(found)) and all(data(found).values())), (tenant, query, found)
+            # Written as the column compares it, and known by its one name.
+            assert data(ask_as(public, looks[1], **{CLAIM: tenant.upper()})) == data(ask_as(public, looks[1], **{CLAIM: tenant}))
+        data(ask_as(public, 'mutation { insert_note_one(object: {task_id: 1, body: "hello"}) { body } }', **{CLAIM: "SOUTH"}))
+        assert psql("SELECT tenant_id FROM note WHERE body = 'hello'", "pooled") == "south"
+        # Not one that is not public, is none at all, or is not said; and nobody who shows anything else.
+        for headers, status in (({CLAIM: "west"}, 403), ({CLAIM: "nowhere"}, 403), ({CLAIM: ""}, 403), ({}, 403), ({CLAIM: "north, south"}, 403), ({CLAIM: "' OR true --"}, 403),
+                                ({CLAIM: "north", "x-hasura-role": "member"}, 401), ({CLAIM: "north", **secret}, 401), ({CLAIM: "north", "authorization": "Bearer x"}, 401)):
+            found = post(public + "/v1/graphql", {"query": looks[1]}, headers)
+            assert found["status"] == status and "data" not in found["body"], (headers, found)
+        listen = int(public.rsplit(":", 1)[1])
+        connection = http.client.HTTPConnection("127.0.0.1", listen, timeout=10)
+        connection.putrequest("POST", "/v1/graphql")
+        for name, value in ((CLAIM, "north"), (CLAIM, "south"), ("content-type", "application/json"), ("content-length", "2")):
+            connection.putheader(name, value)
+        connection.endheaders(b"{}")
+        assert connection.getresponse().status == 403
+        connection.close()
+        # A member's tenant is their token's or their row's, whatever the header says.
+        named_other = post(public + "/v1/graphql", {"query": names}, {**bearer("north", "member"), CLAIM: "south"})
+        assert data(named_other) == {"org": [{"id": "north"}]}, named_other
+        assert post(public + "/v1/graphql", {"query": "{ project { owner } }"}, {CLAIM: "north"})["body"].get("errors")
+        with urllib.request.urlopen(urllib.request.Request(public + "/api/v1/tasks", headers={CLAIM: "south"}), timeout=10) as response:
+            assert json.loads(response.read()) == data(ask_as(public, "{ task(order_by: {id: asc}) { id title } }", **{CLAIM: "south"}))["task"]
+            assert "no-store" in response.headers["cache-control"], response.headers
+        with urllib.request.urlopen(urllib.request.Request(public + "/v1/graphql", method="OPTIONS", headers={
+                "origin": "https://app.example", "access-control-request-method": "POST"}), timeout=10) as response:
+            assert CLAIM in response.headers["access-control-allow-headers"], response.headers
+        visitors = {tenant: client(listen, {CLAIM: tenant}) for tenant in ("north", "south")}
+        for tenant, one in visitors.items():
+            one.subscribe("1", watch)
+            assert one.next("1")["data"] == data(ask_as(public, watch.replace("subscription", "query"), **{CLAIM: tenant}))
+        data(ask(public, "north", 'mutation { update_task(where: {id: {_eq: 2}}, _set: {title: "seen", done: false}) { affected_rows } }'))
+        assert "seen" in json.dumps(visitors["north"].next("1"))
+        visitors["south"].silent(1)
+        # One the application takes back is gone at the next request.
+        psql("DELETE FROM published WHERE org = 'north'", "pooled")
+        assert ask_as(public, looks[0], **{CLAIM: "north"})["status"] == 403
+        assert ask_as(public, looks[0], **{CLAIM: "south"})["status"] == 200
+        refused("PublicTenantsUnreadable", write("edited.json", {**opened, "public": {"table": "open_orgs", "column": "id"}}), greeted, **guests)
+        refused("InvalidTenancyManifest", write("edited.json", {**opened, "public": {"table": 'a"b', "column": "id"}}), greeted, **guests)
 
         # What cannot be held to a tenant is not served.
         def changed(edit):

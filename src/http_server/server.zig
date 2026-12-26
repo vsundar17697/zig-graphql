@@ -579,6 +579,11 @@ pub const Server = struct {
             registered.check() catch |err| if (err != error.ConnectionFailed or snapshot_path.len == 0) return err;
             self.tenancy.directory = registered.directory();
         };
+        if (export_path.len == 0 and self.has_tenancy and self.tenancy.public_directory == null) if (self.tenancy.public) |rule| {
+            const listed = try @import("public_tenants.zig").create(a, &self.tenancy, rule, &self.pool, io);
+            listed.check() catch |err| if (err != error.ConnectionFailed or snapshot_path.len == 0) return err;
+            self.tenancy.public_directory = listed.directory();
+        };
         if (app.get("PG_GQL_SYNC_SECONDS") != null and export_path.len == 0) {
             const sync = @import("revision_sync.zig");
             self.sync_seconds = try app.positive(u32, "PG_GQL_SYNC_SECONDS", 2);
@@ -1035,8 +1040,8 @@ pub const Server = struct {
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
             if (role.claim_names.count() != 0 or role.takes_session) return error.AnonymousRoleRequiresSessionClaims;
-            // Whoever does not say who they are does not say whose rows to show.
-            if (self.has_tenancy and self.tenancy.rows != null) return error.AnonymousRoleNeedsTenant;
+            // Whoever does not say who they are sees only tenants declared public.
+            if (self.has_tenancy and self.tenancy.rows != null and self.tenancy.public == null and self.tenancy.public_directory == null) return error.AnonymousRoleNeedsTenant;
             generation.anonymous = role;
         }
         return generation;

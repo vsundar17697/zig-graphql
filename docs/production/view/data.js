@@ -3350,6 +3350,14 @@ const project = {
    "lesson": "The test that should have shown it compared two servers that failed alike. It now names the only writes that may fail.",
    "link": "../decisions/0046-a-link-may-repeat-a-preset.md",
    "id": "G5.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Visitors who are not signed in may use a public role where tenants share tables, in the tenants the application lists. Their answers are those of a server that holds the tenant alone.",
+   "lesson": "Without a list, setting the role would have opened every tenant, and each invented name would have had a rate limit of its own.",
+   "link": "../../test/cli/shared_rows_e2e.py",
+   "id": "G3.09"
   }
  ],
  "reference": [

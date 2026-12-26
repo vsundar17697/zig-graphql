@@ -161,6 +161,8 @@ pub fn screenOrigin(request: *std.http.Server.Request, ctx: *const ServerContext
         for (ctx.jwt) |config| {
             if (config.source == .header) try allowed_headers.print(", {s}", .{config.source.header});
         }
+        if (ctx.anonymous_role != null) if (ctx.tenancy) |tenancy| if (tenancy.rows != null)
+            try allowed_headers.writeAll(", " ++ engine.tenancy.claim_name);
         try respond(request, "", .{
             .status = .no_content,
             .extra_headers = &.{
@@ -290,15 +292,19 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         return handleBearer(allocator, io, request, ctx, credentials, carried, named_target);
     }
     // With tenants, an admin secret names no member, and a caller with no identity is served only
-    // as the unauthenticated role the operator configured, in the one tenant this process holds.
+    // as the unauthenticated role the operator configured: in the one tenant this process holds,
+    // or where tenants share tables in the public one that they name.
     if (api and ctx.tenancy != null) {
         if (credentials.secret == null and credentials.role == null and !credentials.duplicate) {
-            if (ctx.anonymous_role) |role| if (ctx.tenancy.?.rows == null) {
+            if (ctx.anonymous_role) |role| {
                 var arena = std.heap.ArenaAllocator.init(allocator);
                 defer arena.deinit();
-                const open = try pg_gql.engine.tenancy.publicAccess(arena.allocator(), ctx.tenancy.?);
-                return serve(allocator, io, request, ctx, named_target, .{ .role = role, .signed_claims = open.claims, .tenant = open.pinned });
-            };
+                const open = pg_gql.engine.tenancy.publicAccess(arena.allocator(), ctx.tenancy.?, role.name, namedTenant(request)) catch |err|
+                    return refuseTenant(request, rest, err);
+                var held: pg_gql.engine.Tenancy = undefined;
+                const own = @import("server.zig").forTenant(ctx, &held, open.pinned);
+                return serve(allocator, io, request, &own, named_target, .{ .role = role, .signed_claims = open.claims, .tenant = open.pinned });
+            }
         }
         if (rest) return rest_route.problem(request, .unauthorized, "identity_required");
         return respondJson(request, "{\"errors\":[{\"message\":\"a signed identity is required\"}]}", .unauthorized);
@@ -619,16 +625,7 @@ fn handleBearer(
             .subject = session.subject orelse "",
         }, .{ .role = role, .claims = .{ .signed = session.claims } }) catch |err| {
             std.log.warn("tenant resolution failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
-            const status: std.http.Status, const code: []const u8 = switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.InvalidIdentity => .{ .unauthorized, "identity_required" },
-                error.Unavailable, error.StalePlacement => .{ .service_unavailable, "tenant_unavailable" },
-                error.Denied, error.Ambiguous, error.AmbiguousTenant, error.WrongPlacement => .{ .forbidden, "tenant_denied" },
-            };
-            if (rest) return rest_route.problem(request, status, code);
-            var buffer: [128]u8 = undefined;
-            const body = try std.fmt.bufPrint(&buffer, "{{\"errors\":[{{\"message\":\"{s}\"}}]}}", .{code});
-            return respondJson(request, body, status);
+            return refuseTenant(request, rest, err);
         };
         access.signed_claims = pinned.claims.signed;
         access.tenant = pinned.tenant;
@@ -637,6 +634,31 @@ fn handleBearer(
         return serve(allocator, io, request, &own, named, access);
     }
     return serve(allocator, io, request, ctx, named, access);
+}
+
+fn refuseTenant(request: *std.http.Server.Request, rest: bool, err: pg_gql.engine.tenancy.PinError) !void {
+    const status: std.http.Status, const code: []const u8 = switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidIdentity => .{ .unauthorized, "identity_required" },
+        error.Unavailable, error.StalePlacement => .{ .service_unavailable, "tenant_unavailable" },
+        error.Denied, error.Ambiguous, error.AmbiguousTenant, error.WrongPlacement => .{ .forbidden, "tenant_denied" },
+    };
+    if (rest) return rest_route.problem(request, status, code);
+    var buffer: [128]u8 = undefined;
+    const body = try std.fmt.bufPrint(&buffer, "{{\"errors\":[{{\"message\":\"{s}\"}}]}}", .{code});
+    return respondJson(request, body, status);
+}
+
+/// The tenant a caller with no identity asks for, if they name just one.
+fn namedTenant(request: *const std.http.Server.Request) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, engine.tenancy.claim_name)) continue;
+        if (found != null) return null;
+        found = header.value;
+    }
+    return found;
 }
 
 /// Reads the request body into `arena`, requiring Content-Length -- the

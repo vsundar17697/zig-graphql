@@ -35,7 +35,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   See [console](console/README.md).
 - **Tenants may share tables.** One server serves them all and holds every read and
   write to the caller's tenant, and sends events and asynchronous actions under
-  its name. See [applications](docs/applications.md#tenants-that-share-tables). A
+  its name. Visitors who are not signed in see the tenants you call public. See
+  [applications](docs/applications.md#tenants-that-share-tables). A
   `shared` project's `tenancy.json` has a new shape, with no list of tenants. Run
   `pg-gql setup` before the first start with event triggers.
 - **Extensions.** `extensions` in the metadata adds sorting by distance for PostGIS
