@@ -122,6 +122,7 @@ const Statement = union(enum) {
 };
 
 const Write = struct {
+    kept: bool = false,
     sql: []const u8,
     params: []const pg_wire.QueryParam,
     reads: []const Read = &.{},
@@ -129,6 +130,7 @@ const Write = struct {
 
 /// One returning selection, read from the rows the write returned.
 const Read = struct {
+    kept: bool = false,
     key: []const u8,
     sql: []const u8,
     params: []const pg_wire.QueryParam,
@@ -137,7 +139,13 @@ const Read = struct {
 };
 
 /// In which order rules and what is asked are tried, and whether that mattered.
-const Attempt = struct { order: sql_gen.Order = .any, ruled: bool = false };
+/// `kept`: PostgreSQL keeps the statements that repeat, so all of it can be asked again.
+const Attempt = struct { order: sql_gen.Order = .any, ruled: bool = false, kept: bool = false };
+
+fn send(connection: anytype, kept: bool, sql: []const u8, params: []const pg_wire.QueryParam) Error!pg_wire.QueryResult {
+    if (kept and @hasDecl(@TypeOf(connection.*), "queryKeptWithin")) return connection.queryKeptWithin(sql, params);
+    return connection.query(sql, params);
+}
 
 fn prepareWrite(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_answer_bytes: usize, attempt: *Attempt) Error!Write {
     const rendered = try sql_gen.generateMutationIn(attempt.order, a, operation, schema_model);
@@ -146,7 +154,7 @@ fn prepareWrite(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation
     for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
 
     const reads = try prepareReads(a, operation, schema_model, max_answer_bytes, attempt);
-    return .{ .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .reads = reads };
+    return .{ .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .reads = reads, .kept = attempt.kept };
 }
 
 fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation, schema_model: *const schema.SchemaModel, max_answer_bytes: usize, attempt: *Attempt) Error![]const Read {
@@ -160,7 +168,7 @@ fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation
             if (value == .written_rows) try rows.append(a, i);
             bound[i] = try toQueryParam(a, value);
         }
-        read.* = .{ .key = returning.key, .sql = try sql_gen.bounded(a, query, max_answer_bytes), .params = bound, .rows = rows.items };
+        read.* = .{ .key = returning.key, .sql = try sql_gen.bounded(a, query, max_answer_bytes), .params = bound, .rows = rows.items, .kept = attempt.kept };
     }
     return reads;
 }
@@ -195,7 +203,7 @@ fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationReques
             attempt.ruled = attempt.ruled or rendered.ruled;
             const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
             for (rendered.params, params) |value, *param| param.* = try toQueryParam(a, value);
-            statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .rows = &.{} } };
+            statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .rows = &.{}, .kept = attempt.kept } };
         } else if (operation.nested != null) {
             statement.* = .{ .nested = try prepareReads(a, operation, schema_model, max_answer_bytes, attempt) };
         } else if (operation.batch) |batch| {
@@ -216,7 +224,7 @@ fn resultText(result: *const pg_wire.QueryResult) Error![]const u8 {
 
 /// One write's result document, refused if its check failed.
 fn runWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, write: Write) Error!std.json.Value {
-    var result = try connection.query(write.sql, write.params);
+    var result = try send(connection, write.kept, write.sql, write.params);
     defer result.deinit();
     var decoded = try ndc_ir.numbers.parseStored(a, try resultText(&result));
     if (operation.post_check != null) {
@@ -238,7 +246,7 @@ fn readWritten(a: std.mem.Allocator, connection: anytype, decoded: *std.json.Val
     for (reads) |read| {
         const params = try a.dupe(pg_wire.QueryParam, read.params);
         for (read.rows) |position| params[position] = .{ .text = rows.value.string };
-        var row_set = try connection.query(read.sql, params);
+        var row_set = try send(connection, read.kept, read.sql, params);
         defer row_set.deinit();
         try returned.put(a, read.key, try ndc_ir.numbers.parseStored(a, try resultText(&row_set)));
     }
@@ -291,7 +299,7 @@ const Written = struct {
         self.attempt.ruled = self.attempt.ruled or rendered.ruled;
         const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
         for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
-        const write: Write = .{ .sql = try sql_gen.bounded(a, rendered, self.max_answer_bytes), .params = params };
+        const write: Write = .{ .sql = try sql_gen.bounded(a, rendered, self.max_answer_bytes), .params = params, .kept = self.attempt.kept };
         const result = try runWrite(a, connection, &operation, write);
         try countWritten(&self.affected, result, self.max_rows);
 
@@ -406,7 +414,7 @@ fn executeOperations(
                 try results.append(.{ .array = batch });
             },
             .call => |read| {
-                var row_set = try connection.query(read.sql, read.params);
+                var row_set = try send(connection, read.kept, read.sql, read.params);
                 defer row_set.deinit();
                 try results.append(try ndc_ir.numbers.parseStored(ha, try resultText(&row_set)));
             },
@@ -522,13 +530,15 @@ fn runTransaction(
     procedures: []const Procedure,
     read_only: bool,
 ) Error!std.json.Parsed(std.json.Value) {
-    var attempt: Attempt = .{};
+    // A command may have done more than its transaction undid: it runs once.
+    var attempt: Attempt = .{ .kept = procedures.len == 0 };
     return attemptTransaction(allocator, connection, request, schema_model, procedures, read_only, &attempt) catch |err| {
-        // A command may have done more than its transaction undid. Connections
-        // of the simulator report no SQLSTATE, so never come here.
-        if (!attempt.ruled or procedures.len != 0 or !connection.isIdle() or !@import("run.zig").failedOnValue(err, false)) return err;
+        if (procedures.len != 0 or err != error.ServerError or !connection.isIdle()) return err;
+        // Connections of the simulator report no SQLSTATE, so never pass this.
+        if (!pg_wire.Connection.mayBeStale() and !(attempt.ruled and @import("run.zig").failedOnValue(err, false))) return err;
         pg_wire.trace.recovered();
         attempt.order = .rule_first;
+        attempt.kept = false;
         return attemptTransaction(allocator, connection, request, schema_model, procedures, read_only, &attempt);
     };
 }
