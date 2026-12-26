@@ -165,7 +165,7 @@ WRITES = [
     ("member", 'mutation { update_task_many(updates: [{where: {id: {_eq: 2}}, _set: {title: "two"}}, {where: {}, _inc: {points: 1}}]) { affected_rows } }'),
     ("member", 'mutation { update_note(where: {}, _set: {body: "same"}) { affected_rows } update_org(where: {}, _set: {name: "renamed"}) { affected_rows } }'),
     ("member", "mutation { finish(args: {task_id: 1}) { id done } }"),
-    ("flagged", 'mutation { update_task(where: {}, _set: {title: "flagged"}) { affected_rows } }'),
+    ("flagged", 'mutation { update_task(where: {id: {_eq: 1}}, _set: {title: "flagged"}) { affected_rows } }'),
     ("flagged", 'mutation { insert_task_one(object: {id: 70, project_id: 1, title: "scoped"}) { id } }'),
     ("flagged", "mutation { delete_task(where: {id: {_eq: 70}}) { affected_rows } }"),
     ("loose", "mutation { update_task(where: {id: {_gt: 0}}, _set: {done: true}) { affected_rows } }"),
@@ -297,11 +297,15 @@ def main():
             out["note"] = psql(f"SELECT coalesce(json_agg(json_build_array(tenant_id, task_id, body) ORDER BY task_id, body), '[]') FROM note WHERE tenant_id = '{tenant}'", database)
             return out
 
+        # Two servers that fail alike agree, and show nothing: these may, and no other.
+        alike = set()
+
         def same(role, step):
             for tenant in TENANTS:
                 found, expected = ask(pooled, tenant, step, role), ask(alone[tenant], tenant, step, role)
                 assert found == expected, (tenant, role, step, found["body"], expected["body"])
                 assert found["status"] == 200, (tenant, step, found)
+                alike.update([(tenant, step)] if "errors" in found["body"] else [])
 
         # What one server kept in the Redis, another gives to the same tenant alone.
         role, step = next(read for read in READS if "@cached" in read[1])
@@ -344,6 +348,10 @@ def main():
                 assert rows("pooled", tenant) == rows(tenant, tenant), (tenant, role, step)
             for role_, read in READS:
                 same(role_, read.replace("@cached", "@cached(refresh: true)"))
+
+        # A key that is taken, and a rule that asks for a flag only `south` has.
+        taken, scoped = (next(step for _, step in WRITES if word in step) for word in ('"taken"', '"scoped"'))
+        assert alike == {(tenant, taken) for tenant in TENANTS} | {("north", scoped), ("west", scoped)}, alike
 
         def data(answer):
             assert "errors" not in answer["body"], answer

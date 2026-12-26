@@ -58,3 +58,5 @@ names does not exist. What was measured on the way goes to the
 | [0043](0043-repeated-writes-are-prepared.md) | Writes that repeat are prepared | `test/mutation/kept_writes_e2e.py`, `test/operations/pooler_e2e.py` |
 | [0044](0044-shared-tenants-have-their-own-effects.md) | Events and calls of tenants that share tables are named by the row and the caller | `test/event/shared_effects_e2e.py` |
 | [0045](0045-a-busy-server-is-ready.md) | A busy server is ready | `test/operations/ready_e2e.py`, `src/pg_wire/pool.zig` |
+| [0046](0046-a-link-may-repeat-a-preset.md) | A link may repeat what the role presets, and nothing else | `test/cli/shared_rows_e2e.py`, `test/mutation/mutation_compare.py` |
+| [0047](0047-one-plan-for-tenants-of-all-sizes.md) | One plan for tenants of all sizes, unless told otherwise | `test/perf/large.py` |

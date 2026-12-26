@@ -3334,6 +3334,22 @@ const project = {
    "lesson": "The failure looked like a crash: every client was cut off, but by the test's own cleanup. Repeating it beside other work showed the probe. A failure seen once is worth its cause.",
    "link": "../../test/operations/ready_e2e.py",
    "id": "G6.01"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "A database of 82 million rows on a quarter of its size in memory, with 2,000 tenants and one of them holding a tenth: every read, write and page touches about what SQL by hand does, for the small tenant and the large.",
+   "lesson": "At a tenth of that size one read took nine times as many for the large tenant, on the plan PostgreSQL keeps for tenants of all sizes. The guide says when to turn that off, and what it costs.",
+   "link": "../../test/perf/large.py",
+   "id": "G5.06"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Finding",
+   "finding": "Where tenants share tables, no row could be inserted with its children: the link and the server both set the tenant, and the insert was refused.",
+   "lesson": "The test that should have shown it compared two servers that failed alike. It now names the only writes that may fail.",
+   "link": "../decisions/0046-a-link-may-repeat-a-preset.md",
+   "id": "G5.06"
   }
  ],
  "reference": [
