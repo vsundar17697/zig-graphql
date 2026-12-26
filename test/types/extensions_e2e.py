@@ -41,6 +41,14 @@ INSERT INTO place SELECT i, 'u' || i % 3, 'place ' || i, 1 + i % 5, p::geography
 INSERT INTO place (id, owner, name) VALUES (0, 'u1', 'nowhere');
 CREATE INDEX ON place USING gist (loc);
 CREATE INDEX ON place USING gist (spot);
+-- Ten at one spot, so that a distance alone does not say which comes next.
+INSERT INTO place (id, owner, name, spot, loc) SELECT i, 'u1', 'tower', p::geography, p FROM generate_series(30001, 30010) i, LATERAL (SELECT ST_SetSRID(ST_MakePoint(3.26, 7.5), 4326) p) q;
+CREATE TABLE district (id int PRIMARY KEY, outline geometry(Polygon, 4326), land geography(Polygon, 4326), road geography(LineString, 4326));
+INSERT INTO district SELECT i, p, p::geography, ST_ExteriorRing(p)::geography FROM generate_series(1, 5) i,
+  LATERAL (SELECT ST_Buffer(ST_SetSRID(ST_MakePoint(i * 10, i), 4326), i / 3.0, 32) p) q;
+INSERT INTO district (id) VALUES (6);
+CREATE TABLE unindexed (id int PRIMARY KEY, loc geometry(Point, 4326));
+INSERT INTO unindexed SELECT i, ST_SetSRID(ST_MakePoint(1, 1), 4326) FROM generate_series(1, 2000) i;
 CREATE FUNCTION public.bearing(geometry, geometry) RETURNS double precision LANGUAGE sql IMMUTABLE AS 'SELECT ST_Azimuth($1, $2)';
 CREATE FUNCTION public.shaky(geometry, geometry) RETURNS double precision LANGUAGE sql VOLATILE AS 'SELECT random()';
 ANALYZE;
@@ -155,8 +163,7 @@ def main():
         # PostGIS.
         places, sql = database(POSTGIS, PLACES)
         metadata = {
-            "tables": ["place", "city"], "pages": ["place"], "extensions": [
-                {"name": "postgis"},
+            "tables": ["place", "city", "district"], "pages": ["place", "district"], "extensions": [
                 {"name": "compass", "schema": "public", "types": [{"type": "geometry", "measures": [
                     {"name": "bearing", "argument": "towards", "methods": [{"name": "azimuth", "function": "bearing"}]}]}]}],
             "relationships": [{"source": "city", "name": "places", "target": "place", "kind": "array", "columns": [{"source": "id", "target": "city_id"}]},
@@ -225,6 +232,7 @@ def main():
         found = data(near, "query ($to: geometry!) { place(where: {id: {_lt: 50}}, order_by: [{loc_distance: {to: $to}}, {id: asc}]) { id name loc loc_distance(to: $to) } }", {"to": HERE}, role="both")["place"]
         hidden = [r for r in found if r["loc"] is None]
         assert len(found) == 50 and len(hidden) > 30 and all(r["loc_distance"] is None for r in hidden)
+        found_by_both = found
         assert [r["id"] for r in hidden] == sorted(r["id"] for r in hidden) and found[-len(hidden):] == hidden
         # What a write returns, and a write's own filter.
         found = data(near, """mutation ($at: geometry!, $to: geometry!) { insert_place(objects: [{id: 90001, name: "new", loc: $at}]) { returning { id loc_distance(to: $to) } } }""",
@@ -246,8 +254,127 @@ def main():
             assert "INTERNAL" not in error(near, "query ($to: geometry!) { place(limit: 1) { loc_distance(to: $to) } }", {"to": value}).upper(), value
         for wrong in ("{ place { loc_distance } }", '{ place { spot_distance(to: "x", by: other) } }', "{ place(order_by: {loc_distance: asc}) { id } }", "{ place(order_by: {loc_distance: {}}) { id } }"):
             error(near, wrong)
-        # A page needs a position that can be compared.
-        error(near, "query ($to: geometry!) { place_page(first: 2, order_by: {loc_distance: {to: $to}}) { items { id } } }", {"to": HERE})
+
+        # Pages of what is near: every row once, though ten are equally far and some are nowhere.
+        def pages(kind, order, where="{id: {_gt: 19990}}", size=7, backward=False, **who):
+            seen, cursor = [], None
+            while True:
+                at = f'{"last" if backward else "first"}: {size}' + (f', {"before" if backward else "after"}: "{cursor}"' if cursor else "")
+                found = data(near, "query ($to: %s!) { place_page(%s, where: %s, order_by: %s) { items { id } nextCursor previousCursor } }" % (kind, at, where, order), {"to": HERE}, **who)["place_page"]
+                ids = [r["id"] for r in found["items"]]
+                seen = ids + seen if backward else seen + ids
+                cursor = found["previousCursor" if backward else "nextCursor"]
+                if not cursor:
+                    return seen
+
+        few = "(id > 19990 OR id = 0)"
+        for kind, order, exact in (
+                ("geometry", "{loc_distance: {to: $to}}", f"loc <-> {SQL_HERE}, id"),
+                ("geography", "{spot_distance: {to: $to}}", f"spot <-> {SQL_HERE}::geography, id"),
+                ("geography", "{spot_distance: {to: $to, by: spheroid, direction: desc}}", f"ST_Distance(spot, {SQL_HERE}::geography) DESC, id"),
+                ("geography", "[{owner: asc}, {spot_distance: {to: $to, direction: asc_nulls_first}}, {id: desc}]", f"owner, spot <-> {SQL_HERE}::geography NULLS FIRST, id DESC")):
+            expected = [i for [i] in rows(f"SELECT id FROM place WHERE {few} ORDER BY {exact}")]
+            for backward in (False, True):
+                assert pages(kind, order, "{_or: [{id: {_gt: 19990}}, {id: {_eq: 0}}]}", backward=backward) == expected, (order, backward)
+        assert pages("geometry", "{loc_distance: {to: $to}}", size=3, role="owner") == [i for [i] in rows(
+            f"SELECT id FROM place WHERE id > 19990 AND owner = 'u1' ORDER BY loc <-> {SQL_HERE}, id")]
+        # A composed role's hidden places come last, and their position is not told.
+        # The same page over REST.
+        query = urllib.parse.urlencode({"first": 4, "fields": "id", "order_by": json.dumps([{"loc_distance": {"to": HERE}}])})
+        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{near}/api/v1/pages/place?{query}", headers={"x-hasura-admin-secret": admin}), timeout=10) as response:
+            assert [row["id"] for row in json.load(response)["items"]] == [i for [i] in rows(f"SELECT id FROM place ORDER BY loc <-> {SQL_HERE}, id LIMIT 4")]
+        both = pages("geometry", "{loc_distance: {to: $to}}", "{id: {_lt: 50}}", role="both")
+        assert both == [r["id"] for r in found_by_both], (both, found_by_both)
+        first = data(near, "query ($to: geometry!) { place_page(first: 2, order_by: {loc_distance: {to: $to}}) { nextCursor } }", {"to": HERE})["place_page"]["nextCursor"]
+        names("InvalidCursor", near, 'query ($to: geometry!) { place_page(first: 2, after: "%s", order_by: {loc_distance: {to: $to}}) { items { id } } }' % first, {"to": {"type": "Point", "coordinates": [1, 1]}})
+        shown = plan(places, sql, '"_pggql_key_1"')
+        assert "Index Scan using place_loc_idx" in shown, shown
+
+        # How far, with the index; between two distances; and on the spheroid.
+        for kind, column, by, measured_sql, narrow in (
+                ("geometry", "loc", "", f"loc <-> {SQL_HERE}", (1, 3)),
+                ("geography", "spot", "", f"spot <-> {SQL_HERE}::geography", (100000, 300000)),
+                ("geography", "spot", ", by: spheroid", f"ST_Distance(spot, {SQL_HERE}::geography)", (100000, 300000))):
+            low, high = narrow
+            for bounds, exact in ((f"_lte: {high}", f"<= {high}"), (f"_lt: {high}", f"< {high}"), (f"_gt: {low}, _lte: {high}", f"BETWEEN {low} AND {high}"), (f"_gte: {high * 5}", f">= {high * 5}")):
+                found = data(near, "query ($to: %s!) { place(where: {id: {_gt: 15000}, %s_distance: {to: $to%s, %s}}, order_by: {id: asc}) { id } }" % (kind, column, by, bounds), {"to": HERE})["place"]
+                expected = [i for [i] in rows(f"SELECT id FROM place WHERE id > 15000 AND {measured_sql} {exact} ORDER BY id LIMIT 6000")]
+                assert expected and [r["id"] for r in found] == expected, (column, by, bounds, len(found), len(expected))
+            data(near, "query ($to: %s!) { place(where: {%s_distance: {to: $to%s, _lte: %d}}) { id } }" % (kind, column, by, low), {"to": HERE})
+            shown = plan(places, sql, "dwithin")
+            assert f"place_{column}_idx" in shown, shown
+        # Nearest, but no farther than: also of related rows, not, and in a write.
+        found = data(near, "query ($to: geography!) { place(where: {spot_distance: {to: $to, _lte: 200000}}, order_by: {spot_distance: {to: $to}}, limit: 5) { id } }", {"to": HERE})["place"]
+        assert [r["id"] for r in found] and len(found) == 5
+        found = data(near, "query ($to: geometry!) { city(where: {places: {loc_distance: {to: $to, _lt: 0.005}}}, order_by: {id: asc}) { id } }", {"to": {"type": "Point", "coordinates": [3.26, 7.5]}})["city"]
+        assert [r["id"] for r in found] == [i for [i] in rows("SELECT DISTINCT city_id FROM place WHERE city_id IS NOT NULL AND ST_DWithin(loc, ST_SetSRID(ST_MakePoint(3.26, 7.5), 4326), 0.004) ORDER BY 1")]
+        found = data(near, 'mutation ($to: geometry!) { update_place(where: {loc_distance: {to: $to, _lte: 0.0001}, id: {_gt: 30000, _lt: 30011}}, _set: {name: "spire"}) { affected_rows } }',
+                     {"to": {"type": "Point", "coordinates": [3.26, 7.5]}}, role="owner")
+        assert found == {"update_place": {"affected_rows": 10}}, found
+        # A bound that is not there is not a filter that keeps every row.
+        for wrong in ("{to: $to}", "{_lte: 5}", '{to: $to, _lte: "far"}'):
+            assert "INTERNAL" not in error(near, "query ($to: geometry!) { place(where: {loc_distance: %s}) { id } }" % wrong, {"to": HERE}).upper(), wrong
+        assert data(near, "query ($to: geometry!) { place(where: {loc_distance: {to: $to, _lte: null}}) { id } }", {"to": HERE}) == {"place": []}
+        # Nothing is nearer than nought, and no number is a fault of the server's.
+        for kind, column in (("geometry", "loc"), ("geography", "spot")):
+            for bound, some in (("_lte: -1", False), ("_lt: 0", False), ("_lte: 1e300", True), ("_lt: 1e300", True), ("_lte: 0", False), ("_gte: -1e300", True)):
+                found = data(near, "query ($to: %s!) { place(where: {id: {_lt: 20}, %s_distance: {to: $to, %s}}) { id } }" % (kind, column, bound), {"to": HERE})["place"]
+                assert bool(found) == some, (column, bound, found)
+        for extreme in ("simplify: 1e300", "simplify: 0", "digits: 0", "centre: true, simplify: 1e300"):
+            assert len(data(near, "{ district { outline(%s) } }" % extreme)["district"]) == 6, extreme
+        # By halving a distance one could find a place, so it takes the column's grant.
+        for role, wrong in (("blind", "{loc_distance: {to: $to, _lte: 5}}"), ("blind", "{_not: {loc_distance: {to: $to, _lte: 5}}}"), ("owner", "{city: {centre_distance: {to: $to, _lte: 5}}}")):
+            names("InvalidFieldArgument", near, "query ($to: geometry!) { place(where: %s) { id } }" % wrong, {"to": HERE}, role=role)
+        names("InvalidFieldArgument", near, "query ($to: geometry!) { place_page(first: 1, order_by: {loc_distance: {to: $to}}) { items { id } nextCursor } }", {"to": HERE}, role="blind")
+        found = data(near, "query ($to: geometry!) { place(where: {id: {_lt: 50}, loc_distance: {to: $to, _gte: 0}}) { id loc } }", {"to": HERE}, role="both")["place"]
+        assert found and all(r["loc"] for r in found), "a filter told of a cell that is not shown"
+
+        # Less of a shape than all of it.
+        def shape(expression, digits=15):
+            return f"ST_AsGeoJSON({expression}, {digits}, 4)::json"
+        found = data(near, """{ district(order_by: {id: asc}) { id middle: outline(centre: true, digits: 3) rough: outline(simplify: 0.1, digits: 2) flat: land(simplify: 0.1) outline
+            outline_area outline_length land_area road_length } }""")["district"]
+        expected = rows(f"""SELECT id, {shape('ST_Centroid(outline)', 3)} a, {shape('ST_SimplifyPreserveTopology(outline, 0.1)', 2)} b, {shape('ST_SimplifyPreserveTopology(land::geometry, 0.1)')} c,
+            {shape('outline')} d, ST_Area(outline) e, ST_Length(outline) f, ST_Area(land) g, ST_Length(road) h FROM district ORDER BY id""")
+        # The helper reads objects as lists, so both sides are.
+        flat = lambda value: json.loads(json.dumps(value), object_pairs_hook=lambda pairs: [v for _, v in pairs])  # noqa: E731
+        assert [flat(r) for r in found] == expected, (flat(found)[0], expected[0])
+        assert len(json.dumps(found[4]["rough"])) * 4 < len(json.dumps(found[4]["outline"]))
+        found = data(near, "{ district(where: {land_area: {_gt: 20000000000}}, order_by: {land_area: {direction: desc_nulls_last}}) { id } }")["district"]
+        assert [r["id"] for r in found] == [i for [i] in rows("SELECT id FROM district WHERE ST_Area(land) > 20000000000 ORDER BY ST_Area(land) DESC")] != []
+        found = data(near, "{ district_page(first: 2, order_by: {outline_area: {direction: desc_nulls_last}}) { items { id } nextCursor } }")["district_page"]
+        assert [r["id"] for r in found["items"]] == [5, 4]
+        found = data(near, '{ district_page(first: 9, after: "%s", order_by: {outline_area: {direction: desc_nulls_last}}) { items { id } nextCursor } }' % found["nextCursor"])["district_page"]
+        assert found == {"items": [{"id": i} for i in (3, 2, 1, 6)], "nextCursor": None}
+        for wrong in ("digits: 16", "digits: -1", "simplify: -1", 'simplify: "much"'):
+            assert "INTERNAL" not in error(near, "{ district { outline(%s) } }" % wrong).upper(), wrong
+        # What a write returns can be made smaller too.
+        found = data(near, "mutation ($at: geometry!) { insert_place_one(object: {id: 90003, name: \"thin\", loc: $at}) { loc(digits: 1) } }", {"at": {"type": "Point", "coordinates": [1.234, 5.678]}}, role="owner")
+        assert found["insert_place_one"]["loc"]["coordinates"] == [1.2, 5.7], found
+
+        # The box around what was found, of those rows alone.
+        box = "json_build_array(ST_XMin(e), ST_YMin(e), ST_XMax(e), ST_YMax(e))"
+        found = data(near, "{ place_aggregate(where: {id: {_lt: 100}}) { aggregate { count extent { loc spot } } } district_aggregate { aggregate { extent { outline } } } }")
+        [[expected]] = rows(f"SELECT {box} FROM (SELECT ST_Extent(loc) e FROM place WHERE id < 100) q")
+        [[districts]] = rows(f"SELECT {box} FROM (SELECT ST_Extent(outline) e FROM district) q")
+        assert found == {"place_aggregate": {"aggregate": {"count": 100, "extent": {"loc": expected, "spot": expected}}}, "district_aggregate": {"aggregate": {"extent": {"outline": districts}}}}, (found, expected)
+        assert data(near, "{ place_aggregate(where: {id: {_eq: 0}}) { aggregate { extent { loc } } } }") == {"place_aggregate": {"aggregate": {"extent": {"loc": None}}}}
+        found = data(near, "{ place_aggregate(where: {id: {_lt: 100}}) { aggregate { extent { loc } } } }", role="owner")["place_aggregate"]["aggregate"]["extent"]["loc"]
+        assert found == rows(f"SELECT {box} FROM (SELECT ST_Extent(loc) e FROM place WHERE id < 100 AND owner = 'u1') q")[0][0]
+        error(near, "{ place_aggregate { aggregate { extent { id } } } }")
+
+        # A missing index is told of, once, where the table is served and large.
+        def warned(log):
+            return re.findall(r"public\.(\S+) has no index for location", log.read_text())
+        assert warned(directory / f"log-{near}") == ["place.hidden"]
+        _, _, log = start(places, {"tables": ["unindexed", "place"]})
+        assert warned(log) == ["place.hidden", "unindexed.loc"], log.read_text()
+        # It is there with no metadata at all, can be narrowed, and be left out.
+        fields = '{ __type(name: "place") { fields { name } } }'
+        for entry, expected in (({"name": "postgis", "only": ["place.loc"]}, {"loc_distance", "loc_area", "loc_length"}), ({"name": "postgis", "only": []}, set())):
+            port_ = serve(places, dict(metadata, roles=[], inherited_roles=[], endpoints=[], extensions=[entry]))
+            listed = {f["name"] for f in data(port_, fields)["__type"]["fields"]}
+            assert {name for name in listed if name.endswith(("_distance", "_area", "_length"))} - {"hidden_distance"} == expected, (entry, listed)
 
         def with_types(**call):
             return dict(metadata, extensions=[{"name": "own", "schema": "public", "types": [
@@ -262,7 +389,7 @@ def main():
         # pgvector, text search and pg_trgm.
         documents, sql_documents = database(PGVECTOR, DOCUMENTS)
         library = serve(documents, {
-            "tables": ["document"], "extensions": [{"name": "vector"}, {"name": "text_search"}, {"name": "pg_trgm", "only": ["document.title"]}],
+            "tables": ["document"], "pages": ["document"], "extensions": [{"name": "vector"}, {"name": "text_search"}, {"name": "pg_trgm", "only": ["document.title"]}],
             "roles": [{"name": "owner", "select": [{"collection": "document", "columns": ["id", "title", "body", "embedding"], "predicate": OWN,
                                                    "insert_columns": ["id", "title", "embedding"], "insert_session_presets": {"owner": "x-hasura-user-id"}}]},
                       {"name": "blind", "select": [{"collection": "document", "columns": ["id", "note"], "predicate": {}}]}]})
@@ -317,6 +444,17 @@ def main():
                         '{ document(order_by: {title_similarity: {to: "river"}}) { id } }', '{ document { body_rank(query: "cat") } }'):
             error(library, attempt, role="blind")
         assert data(library, 'mutation { delete_document(where: {title_similar: "list", id: {_eq: 9001}}) { affected_rows } }') == {"delete_document": {"affected_rows": 1}}
+
+        # A rank and a similarity can be compared and paged by, exactly though they are `real`; a vector's distance, whose index skips rows, is not paged by.
+        found = data(library, '{ document(where: {title_similarity: {to: "river report 4", _gte: 0.5}, id: {_lt: 1000}}, order_by: {id: asc}) { id } }')["document"]
+        assert [r["id"] for r in found] == [i for [i] in written("SELECT id FROM document WHERE extensions.similarity(title, 'river report 4') >= 0.5::real AND id < 1000 ORDER BY id")] != []
+        seen, after = [], ""
+        while after is not None:
+            found = data(library, '{ document_page(first: 9%s, where: {id: {_lt: 60}}, order_by: {title_similarity: {to: "river report 4"}}) { items { id } nextCursor } }' % after)["document_page"]
+            seen += [r["id"] for r in found["items"]]
+            after = found["nextCursor"] and ', after: "%s"' % found["nextCursor"]
+        assert seen == [i for [i] in written("SELECT id FROM document WHERE id < 60 ORDER BY extensions.similarity(title, 'river report 4') DESC NULLS LAST, id")], seen
+        names("InvalidPage", library, "{ document_page(first: 2, order_by: {embedding_distance: {to: [1, 2, 3]}}) { items { id } } }")
 
         # Nothing is added that was not asked for.
         plain = serve(documents, {"tables": ["document"]})

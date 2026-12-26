@@ -64,7 +64,8 @@ pub const Measured = struct {
     name: []const u8,
     /// The measure's method; its first when empty.
     method: []const u8 = "",
-    value: std.json.Value,
+    /// Null for a measure that takes none.
+    value: std.json.Value = .null,
 };
 
 /// Both GraphQL and the NDC wire format use underscore-prefixed operator names.

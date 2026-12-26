@@ -1,6 +1,7 @@
 # 0038: Extensions are declared, and only name what PostgreSQL has
 
-Status: accepted and implemented, 24 December 2026.
+Status: accepted and implemented, 24 December 2026. PostGIS no longer needs listing,
+and measures can be filtered and paged by: [0041](0041-postgis-is-native.md).
 
 An application needs types and functions the engine does not know: distances,
 vectors, text search. Each could be built into the engine, or something could
@@ -42,9 +43,8 @@ is the only form GiST and HNSW indexes answer.
 
 ## Limits
 
-- `<table>_page` refuses to order by a measure: its cursor compares positions, and
-  a distance has no `_gt`. Use `limit` and `offset`.
-- A measure cannot be filtered on or aggregated. PostGIS has `_st_d_within`.
+- `<table>_page` refuses to order by a `vector`'s distance. Use `limit` and `offset`.
+- A measure cannot be aggregated.
 - An HNSW index looks at a number of rows, then applies the filters and the
   caller's row rules, so it can return fewer than `limit`. That is pgvector's
   nature, and never shows a row that is not the caller's. See

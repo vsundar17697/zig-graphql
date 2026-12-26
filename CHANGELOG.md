@@ -27,8 +27,13 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   project's `tenancy.json` has a new shape, with no list of tenants.
 - **Extensions.** `extensions` in the metadata adds sorting by distance for PostGIS
   and pgvector, text search with its rank, and `pg_trgm` similarity, and lets a
-  project declare its own. Nothing changes until one is listed. See
+  project declare its own. Nothing changes until one is listed, but for PostGIS. See
   [applications](docs/applications.md#extensions).
+- **Location needs no setting up.** A `geometry` or `geography` column can be sorted,
+  paged and filtered by distance, shown smaller, measured, and boxed for a map. This
+  adds fields such as `spot_distance` to a schema that has such columns;
+  `{"name": "postgis", "only": []}` in `extensions` leaves them out. See
+  [applications](docs/applications.md#location).
 - **Servers can share cached answers.** With `PG_GQL_REDIS_URL` and `PG_GQL_REDIS_KEY`
   set, `@cached` answers are kept, encrypted, in a Redis or Valkey too. Without it, or
   when it is lost, each server uses its own memory as before. See

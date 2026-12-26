@@ -83,6 +83,7 @@ fn columnNamed(model: *const schema.SchemaModel, collection: []const u8, name: [
 }
 
 fn measure(allocator: std.mem.Allocator, column: ast.ColumnRef, call: schema.extension.Call, value: std.json.Value) Error!ast.Measured {
+    if (call.scalar.len == 0) return if (value == .null) .{ .column = column, .call = call, .value = .null_ } else Error.UnsupportedComparisonValue;
     return .{ .column = column, .call = call, .value = try columnValue(allocator, .{ .scalar_type = call.scalar, .nullable = true }, value) };
 }
 
@@ -230,7 +231,18 @@ pub fn translateExpr(
             return .{ .not_ = inner };
         },
         .binary_op => |b| {
-            if (b.column.measured != null) return Error.UnsupportedComparisonValue;
+            if (b.column.measured) |given| {
+                switch (b.operator) {
+                    .eq, .gt, .gte, .lt, .lte => {},
+                    else => return Error.UnsupportedComparisonValue,
+                }
+                if (b.value != .scalar) return Error.UnsupportedComparisonValue;
+                return .{ .compared = .{
+                    .measured = try measuredColumn(allocator, schema_model, current_collection, .{ .table_alias = alias, .column = b.column.name }, given),
+                    .op = toBinaryOp(b.operator),
+                    .value = try columnValue(allocator, .{ .scalar_type = "Float", .nullable = true }, b.value.scalar),
+                } };
+            }
             var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text, .as_type = b.column.cast_to };
             const stored: schema.ObjectField = blk: {
                 const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
@@ -395,7 +407,10 @@ pub fn translateExpr(
                     return .{ .holds = try measure(allocator, .{ .table_alias = alias, .column = u.column.name }, filter, given.value) };
                 return Error.UnsupportedComparisonValue;
             }
-            if (u.column.measured != null) return Error.UnsupportedComparisonValue;
+            if (u.column.measured) |given| return .{ .compared = .{
+                .measured = try measuredColumn(allocator, schema_model, current_collection, .{ .table_alias = alias, .column = u.column.name }, given),
+                .value = null,
+            } };
             return .{ .is_null = .{ .table_alias = alias, .column = u.column.name } };
         },
         .exists => |e| {
@@ -648,6 +663,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     .alias = field_alias,
                     .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
                     .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
+                    .shape = c.shape,
                     .array = if (object.fields.get(c.column)) |field| field.array else false,
                 } });
             },

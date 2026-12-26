@@ -170,13 +170,11 @@ pub fn compileProject(arena: std.mem.Allocator, rows: schema.IntrospectionRows, 
     }
     const identified: []const schema.metadata.GlobalId = if (metadata) |config| config.global_ids else &.{};
     try identity.apply(arena, &model, identified);
-    if (metadata) |config| {
-        var problem: schema.extension.Problem = .{};
-        schema.extension.apply(arena, &model, rows.callables, config.extensions, &problem) catch |err| {
-            std.log.scoped(.metadata).err("extension {s}: {t} ({s})", .{ problem.extension, err, problem.about });
-            return err;
-        };
-    }
+    var problem: schema.extension.Problem = .{};
+    schema.extension.apply(arena, &model, rows.callables, if (metadata) |config| config.extensions else &.{}, &problem) catch |err| {
+        std.log.scoped(.metadata).err("extension {s}: {t} ({s})", .{ problem.extension, err, problem.about });
+        return err;
+    };
     var types = try graphql_schema.buildTypeSystem(arena, &model);
     const declared = if (metadata) |config| try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles), config.inherited_roles) else &.{};
     // A role with no table is there to call an action, itself or as a parent,
@@ -346,9 +344,9 @@ fn readBack(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: g
     var follows = false;
     for (field.selection_set) |selection| {
         if (single) {
-            if (selection.hasSelection() or isComputed(model, selection.name)) follows = true;
+            if (selection.hasSelection() or selection.arguments.len != 0 or isComputed(model, selection.name)) follows = true;
         } else for (selection.selection_set) |column| {
-            if (column.hasSelection() or isComputed(model, column.name)) follows = true;
+            if (column.hasSelection() or column.arguments.len != 0 or isComputed(model, column.name)) follows = true;
         }
     }
     if (!follows) return .{ .written = field, .selections = &.{} };

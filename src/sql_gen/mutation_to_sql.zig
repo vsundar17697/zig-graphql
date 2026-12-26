@@ -131,6 +131,11 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             out.column = databaseRef(measured.column, alias, collection);
             return .{ .holds = out };
         },
+        .compared => |compared| {
+            var out = compared;
+            out.measured.column = databaseRef(compared.measured.column, alias, collection);
+            return .{ .compared = out };
+        },
         .is_null => |ref| return .{ .is_null = databaseRef(ref, alias, collection) },
         .aggregate_exists => |aggregate| {
             const where = aggregate.select.where orelse return expr;
@@ -447,7 +452,8 @@ fn validateWritePredicate(expr: ndc_ir.Expression, object: schema.ObjectType, mo
 
 fn writeFilterScalar(column: ndc_ir.ComparisonTarget, object: schema.ObjectType) Error![]const u8 {
     if (column.path.len != 0) return Error.InvalidWriteFilter;
-    return (object.fields.get(column.name) orelse return Error.UnknownColumn).scalar_type;
+    const field = object.fields.get(column.name) orelse return Error.UnknownColumn;
+    return if (column.measured != null) "Float" else field.scalar_type;
 }
 
 fn validFilterScalar(value: std.json.Value, name: []const u8) bool {
@@ -509,7 +515,7 @@ fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelectio
     while (it.next()) |entry| : (i += 1) {
         out[i] = switch (entry.value_ptr.*) {
             // The engine reads what an extension measures back from the written rows.
-            .column => |c| if (c.measured != null) return Error.UnsupportedReturningField else .{
+            .column => |c| if (c.measured != null or !std.meta.eql(c.shape, ndc_ir.Shape{})) return Error.UnsupportedReturningField else .{
                 .column = .{ .table_alias = "mutated", .column = c.column },
                 .path = c.path,
                 .alias = entry.key_ptr.*,

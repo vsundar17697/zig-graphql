@@ -69,6 +69,11 @@ LOADS = {
                    spot, f"SELECT id, name, spot <-> {POINT}::geography AS spot_distance FROM place WHERE {SEEN} ORDER BY spot <-> {POINT}::geography LIMIT 10", False),
     "Nearest 10 on a map": (100, "query($at: geometry!) { place(order_by: {loc_distance: {to: $at}}, limit: 10) { id name loc_distance(to: $at) } }",
                             spot, f"SELECT id, name, loc <-> {POINT} AS loc_distance FROM place WHERE {SEEN} ORDER BY loc <-> {POINT} LIMIT 10", False),
+    # As a page asks: the tie-break after a distance must not cost its index.
+    "Nearest 10, ties by id": (100, "query($at: geography!) { place(order_by: [{spot_distance: {to: $at}}, {id: asc}], limit: 10) { id name spot_distance(to: $at) } }",
+                               spot, f"SELECT id, name, spot <-> {POINT}::geography AS spot_distance FROM place WHERE {SEEN} ORDER BY spot <-> {POINT}::geography LIMIT 10", False),
+    "Nearest 10 within 2 km": (100, "query($at: geography!) { place(where: {spot_distance: {to: $at, _lte: 2000}}, order_by: {spot_distance: {to: $at}}, limit: 10) { id name spot_distance(to: $at) } }",
+                               spot, f"SELECT id, name, spot <-> {POINT}::geography AS spot_distance FROM place WHERE ST_DWithin(spot, {POINT}::geography, 2000, false) AND {SEEN} ORDER BY spot <-> {POINT}::geography LIMIT 10", False),
 }
 PLAIN = baseline.Client
 

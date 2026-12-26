@@ -119,7 +119,27 @@ const Direction = enum {
     }
 };
 
-const Key = struct { column: []const u8, direction: Direction };
+const Key = struct {
+    /// A column, or what an extension measures from one.
+    column: []const u8,
+    direction: Direction,
+    /// The measure's `to` and `by`.
+    given: []ObjectField = &.{},
+
+    /// `{column: {operator: value}}`, of the measure where it is one.
+    fn compare(self: Key, arena: std.mem.Allocator, operator: []const u8, value: Value) !Value {
+        const all = try arena.alloc(ObjectField, self.given.len + 1);
+        @memcpy(all[0..self.given.len], self.given);
+        all[self.given.len] = .{ .name = operator, .value = value };
+        return object(arena, self.column, .{ .object = all });
+    }
+
+    fn turned(self: Key) Key {
+        var out = self;
+        out.direction = self.direction.reversed();
+        return out;
+    }
+};
 
 pub const Codec = struct {
     /// The first signs; any verifies, so a key can be replaced without
@@ -152,14 +172,18 @@ fn passed(field: Field, name: []const u8) ?Value {
 }
 
 /// The caller's order, then the primary key, so that no two rows tie.
-fn order(arena: std.mem.Allocator, types: *const graphql_schema.TypeSystem, name: []const u8, key: []const []const u8, given: ?Value) ![]const Key {
+fn order(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, name: []const u8, key: []const []const u8, given: ?Value) ![]const Key {
     var keys: std.ArrayListUnmanaged(Key) = .empty;
     const entries: []const Value = if (given) |value| if (value == .list) value.list else try arena.dupe(Value, &.{value}) else &.{};
     for (entries) |entry| {
         if (entry != .object) return Error.InvalidPage;
         for (entry.object) |part| {
             if (part.value == .null_) continue;
-            // A column only: related rows and aggregates give no stable position.
+            if (part.value == .object) {
+                try keys.append(arena, try measured(arena, model, name, part));
+                continue;
+            }
+            // Related rows and aggregates give no stable position.
             const direction = switch (part.value) {
                 .enum_, .string => |text| Direction.parse(text) orelse return Error.InvalidPage,
                 else => return Error.InvalidPage,
@@ -175,6 +199,28 @@ fn order(arena: std.mem.Allocator, types: *const graphql_schema.TypeSystem, name
         } else try keys.append(arena, .{ .column = column, .direction = .asc_nulls_last });
     }
     return keys.items;
+}
+
+fn measured(arena: std.mem.Allocator, model: *const schema.SchemaModel, name: []const u8, part: ObjectField) !Key {
+    const row = model.object_types.getPtr((model.collections.get(name) orelse return Error.InvalidPage).object_type) orelse return Error.InvalidPage;
+    if (row.fields.contains(part.name)) return Error.InvalidPage;
+    const found = schema.extension.measureNamed(row, part.name) orelse return Error.InvalidPage;
+    if (found.measure.approximate) return Error.InvalidPage;
+    var out: Key = .{ .column = part.name, .direction = if (found.measure.highest_first) .desc_nulls_last else .asc_nulls_last };
+    var given: std.ArrayListUnmanaged(ObjectField) = .empty;
+    for (part.value.object) |one| {
+        if (!std.mem.eql(u8, one.name, "direction")) {
+            try given.append(arena, one);
+            continue;
+        }
+        switch (one.value) {
+            .null_ => {},
+            .enum_, .string => |text| out.direction = Direction.parse(text) orelse return Error.InvalidPage,
+            else => return Error.InvalidPage,
+        }
+    }
+    out.given = given.items;
+    return out;
 }
 
 /// Whether the column's filter offers `_gt`, which a position needs.
@@ -218,22 +264,21 @@ fn after(arena: std.mem.Allocator, keys: []const Key, position: []const std.json
         var past: ?Value = null;
         if (is_null) {
             // Nothing follows a trailing null; every value follows a leading one.
-            if (!nulls_last) past = try object(arena, key.column, try object(arena, "_is_null", .{ .boolean = false }));
+            if (!nulls_last) past = try key.compare(arena, "_is_null", .{ .boolean = false });
         } else {
-            const beyond = try object(arena, key.column, try object(arena, if (ascending) "_gt" else "_lt", try literal(value)));
+            const beyond = try key.compare(arena, if (ascending) "_gt" else "_lt", try literal(value));
             past = if (nulls_last) try object(arena, "_or", .{ .list = try arena.dupe(Value, &.{
-                beyond, try object(arena, key.column, try object(arena, "_is_null", .{ .boolean = true })),
+                beyond, try key.compare(arena, "_is_null", .{ .boolean = true }),
             }) }) else beyond;
         }
         if (past) |step| {
             const all = try std.mem.concat(arena, Value, &.{ level.items, &.{step} });
             try alternatives.append(arena, try object(arena, "_and", .{ .list = all }));
         }
-        const same = if (is_null)
-            try object(arena, "_is_null", .{ .boolean = true })
+        try level.append(arena, if (is_null)
+            try key.compare(arena, "_is_null", .{ .boolean = true })
         else
-            try object(arena, "_eq", try literal(value));
-        try level.append(arena, try object(arena, key.column, same));
+            try key.compare(arena, "_eq", try literal(value)));
     }
     return object(arena, "_or", .{ .list = alternatives.items });
 }
@@ -279,7 +324,10 @@ fn scopeOf(arena: std.mem.Allocator, name: []const u8, session: ?commands.Sessio
     }, .{}) else "operator";
     try out.print(arena, "{d}:{s}{d}:{s}", .{ name.len, name, who.len, who });
     if (where) |value| try canonical(arena, value, &out);
-    for (keys) |key| try out.print(arena, "|{d}:{s} {t}", .{ key.column.len, key.column, key.direction });
+    for (keys) |key| {
+        try out.print(arena, "|{d}:{s} {t}", .{ key.column.len, key.column, key.direction });
+        if (key.given.len != 0) try canonical(arena, .{ .object = key.given }, &out);
+    }
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(out.items, &digest, .{});
     return std.fmt.bytesToHex(digest, .lower);
@@ -354,11 +402,11 @@ pub fn plan(
 
     const key = (model.collections.get(name) orelse return Error.InvalidPage).primary_key;
     const where = passed(field, "where");
-    const keys = try order(arena, types, name, key, passed(field, "order_by"));
+    const keys = try order(arena, model, types, name, key, passed(field, "order_by"));
     const scope = try scopeOf(arena, name, session, where, keys);
 
     const scan = try arena.alloc(Key, keys.len);
-    for (keys, scan) |from, *to| to.* = .{ .column = from.column, .direction = if (backward) from.direction.reversed() else from.direction };
+    for (keys, scan) |from, *to| to.* = if (backward) from.turned() else from;
 
     var filters: std.ArrayListUnmanaged(Value) = .empty;
     if (where) |value| try filters.append(arena, value);
@@ -382,11 +430,19 @@ pub fn plan(
     }
     if (listed > 1) return Error.InvalidPage;
     try selected.appendSlice(arena, shown.items);
-    for (keys, 0..) |part, index|
-        try selected.append(arena, .{ .alias = try std.fmt.allocPrint(arena, hidden ++ "{d}", .{index}), .name = part.column });
+    for (keys, 0..) |part, index| {
+        const arguments = try arena.alloc(Argument, part.given.len);
+        for (part.given, arguments) |one, *out| out.* = .{ .name = one.name, .value = one.value };
+        try selected.append(arena, .{ .alias = try std.fmt.allocPrint(arena, hidden ++ "{d}", .{index}), .name = part.column, .arguments = arguments });
+    }
 
     const directions = try arena.alloc(Value, scan.len);
-    for (scan, directions) |part, *out| out.* = try object(arena, part.column, .{ .enum_ = @tagName(part.direction) });
+    for (scan, directions) |part, *out| {
+        const direction: Value = .{ .enum_ = @tagName(part.direction) };
+        // Only one that takes no value says nothing but its direction.
+        const row = model.object_types.getPtr(model.collections.get(name).?.object_type).?;
+        out.* = if (row.fields.contains(part.column)) try object(arena, part.column, direction) else try part.compare(arena, "direction", direction);
+    }
     const size: usize = @intCast(wanted.int);
     var arguments: std.ArrayListUnmanaged(Argument) = .empty;
     try arguments.append(arena, .{ .name = "order_by", .value = .{ .list = directions } });

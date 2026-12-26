@@ -157,11 +157,11 @@ pub fn introspectRows(allocator: std.mem.Allocator, connection: *pg_wire.Connect
 }
 
 pub fn introspectRowsWithScope(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool) Error!schema.IntrospectionRows {
-    return introspectCatalog(allocator, connection, include_other_schemas, &.{}, &.{}, &.{});
+    return introspectCatalog(allocator, connection, include_other_schemas, &.{}, &.{}, .{});
 }
 
 /// `enum_tables` are the only tables whose rows are read.
-pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8, probes: []const schema.NativeProbe, callables: []const []const u8) Error!schema.IntrospectionRows {
+pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Connection, include_other_schemas: bool, enum_tables: []const []const u8, probes: []const schema.NativeProbe, callables: schema.Callables) Error!schema.IntrospectionRows {
     var begin = try connection.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", &.{});
     begin.deinit();
     errdefer {
@@ -172,7 +172,11 @@ pub fn introspectCatalog(allocator: std.mem.Allocator, connection: *pg_wire.Conn
     }
     var rows = try readRows(allocator, connection, include_other_schemas);
     rows.enum_values = try readEnumValues(allocator, connection, rows, enum_tables);
-    rows.callables = try readCallables(allocator, connection, callables);
+    const spatial = for (rows.columns) |column| {
+        if (schema.isGeoScalar(column.pg_type)) break true;
+    } else false;
+    rows.callables = try readCallables(allocator, connection, if (spatial) try std.mem.concat(allocator, []const u8, &.{ callables.listed, callables.spatial }) else callables.listed);
+    if (spatial) rows.unindexed = try readUnindexed(allocator, connection);
     var commit = try connection.query("COMMIT", &.{});
     commit.deinit();
     rows.native_columns = try readNativeColumns(allocator, connection, probes);
@@ -185,23 +189,24 @@ const callables_query =
     \\WITH wanted AS (SELECT pg_catalog.jsonb_array_elements_text($1::pg_catalog.jsonb) AS name),
     \\found AS (
     \\  SELECT 'pg_catalog.pg_operator'::pg_catalog.regclass AS catalog, o.oid, o.oprnamespace AS namespace, o.oprname::text AS name, true AS operator,
-    \\    o.oprleft AS first, o.oprright AS second, o.oprresult AS result, 2 AS arguments, 2 AS required, p.provolatile = 'v' AS is_volatile
+    \\    o.oprleft AS first, o.oprright AS second, 0 AS third, o.oprresult AS result, 2 AS arguments, 2 AS required, p.provolatile = 'v' AS is_volatile
     \\  FROM pg_catalog.pg_operator o JOIN pg_catalog.pg_proc p ON p.oid = o.oprcode
     \\  WHERE o.oprkind = 'b' AND o.oprname::text IN (SELECT name FROM wanted)
     \\  UNION ALL
     \\  SELECT 'pg_catalog.pg_proc'::pg_catalog.regclass, p.oid, p.pronamespace, p.proname::text, false,
-    \\    p.proargtypes[0], coalesce(p.proargtypes[1], 0), p.prorettype, p.pronargs, p.pronargs - p.pronargdefaults, p.provolatile = 'v'
+    \\    p.proargtypes[0], coalesce(p.proargtypes[1], 0), coalesce(p.proargtypes[2], 0), p.prorettype, p.pronargs, p.pronargs - p.pronargdefaults, p.provolatile = 'v'
     \\  FROM pg_catalog.pg_proc p
     \\  WHERE p.prokind = 'f' AND NOT p.proretset AND p.provariadic = 0 AND p.pronargs > 0 AND p.proname::text IN (SELECT name FROM wanted)
     \\)
     \\SELECT coalesce(e.extname::text, ''), n.nspname::text, f.name, f.operator, ln.nspname::text, l.typname::text,
-    \\  coalesce(rn.nspname::text, ''), coalesce(r.typname::text, ''), t.typname::text, f.arguments, f.required, f.is_volatile
+    \\  coalesce(rn.nspname::text, ''), coalesce(r.typname::text, ''), t.typname::text, f.arguments, f.required, f.is_volatile, coalesce(h.typname::text, '')
     \\FROM found f
     \\JOIN pg_catalog.pg_namespace n ON n.oid = f.namespace
     \\JOIN pg_catalog.pg_type l ON l.oid = f.first
     \\JOIN pg_catalog.pg_namespace ln ON ln.oid = l.typnamespace
     \\JOIN pg_catalog.pg_type t ON t.oid = f.result
     \\LEFT JOIN pg_catalog.pg_type r ON r.oid = f.second
+    \\LEFT JOIN pg_catalog.pg_type h ON h.oid = f.third
     \\LEFT JOIN pg_catalog.pg_namespace rn ON rn.oid = r.typnamespace
     \\LEFT JOIN pg_catalog.pg_depend d ON d.classid = f.catalog AND d.objid = f.oid AND d.deptype = 'e'
     \\LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
@@ -228,8 +233,36 @@ fn readCallables(allocator: std.mem.Allocator, connection: *pg_wire.Connection, 
             .arguments = try std.fmt.parseInt(u32, column[9].?, 10),
             .required = try std.fmt.parseInt(u32, column[10].?, 10),
             .is_volatile = std.mem.eql(u8, column[11].?, "t"),
+            .third = try allocator.dupe(u8, column[12].?),
         };
     }
+    return rows;
+}
+
+/// Spatial columns of tables large enough to matter, with no index that can
+/// answer what is near.
+const unindexed_query =
+    \\SELECT n.nspname::text, c.relname::text, a.attname::text
+    \\FROM pg_catalog.pg_attribute a
+    \\JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    \\JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    \\JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+    \\WHERE t.typname IN ('geometry', 'geography') AND a.attnum > 0 AND NOT a.attisdropped
+    \\  AND c.relkind IN ('r', 'm', 'p') AND c.reltuples >= 1000
+    \\  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class x ON x.oid = i.indexrelid JOIN pg_catalog.pg_am m ON m.oid = x.relam
+    \\    WHERE i.indrelid = c.oid AND i.indisvalid AND i.indkey[0] = a.attnum AND m.amname IN ('gist', 'spgist'))
+    \\ORDER BY 1, 2, 3
+;
+
+fn readUnindexed(allocator: std.mem.Allocator, connection: *pg_wire.Connection) Error![]const schema.UnindexedRow {
+    var result = try connection.query(unindexed_query, &.{});
+    defer result.deinit();
+    const rows = try allocator.alloc(schema.UnindexedRow, result.rows.len);
+    for (result.rows, rows) |row, *out| out.* = .{
+        .schema_name = try allocator.dupe(u8, row.columns[0].?),
+        .table_name = try allocator.dupe(u8, row.columns[1].?),
+        .column_name = try allocator.dupe(u8, row.columns[2].?),
+    };
     return rows;
 }
 

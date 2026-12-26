@@ -136,6 +136,17 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
                 try clauses.append(allocator, try lowerAggregateFilter(allocator, query, schema_model, rel.target_collection, name, operation, reject_empty_column_filters));
             }
             if (std.mem.eql(u8, query.collection, collection)) try query.relationships.put(allocator, name, rel);
+        } else if (extensionMeasure(schema_model, collection, field.name)) |found| {
+            const given = try expectObject(field.value);
+            const target = try measuredTarget(allocator, field.name, found, given);
+            var compared = false;
+            for (given) |part| {
+                if (part.name[0] != '_') continue;
+                compared = true;
+                try clauses.append(allocator, try lowerComparison(allocator, target, part));
+            }
+            // A distance beside nothing would be a filter that keeps every row.
+            if (!compared) return Error.InvalidArgumentType;
         } else if (extensionFilter(schema_model, collection, field.name)) |column| {
             try clauses.append(allocator, .{ .unary_op = .{
                 .column = .{ .name = column, .measured = .{ .name = field.name, .value = try toJsonValue(allocator, field.value) } },
@@ -181,6 +192,20 @@ fn extensionMeasure(model: *const schema.SchemaModel, collection: []const u8, ke
     const object = columnsOf(model, collection) orelse return null;
     if (object.fields.contains(key)) return null;
     return schema.extension.measureNamed(object, key);
+}
+
+/// `{to: …, by: …}`, whatever else the object says.
+fn measuredTarget(allocator: std.mem.Allocator, name: []const u8, found: schema.extension.Found, given: []const ast.ObjectField) Error!ndc_ir.ComparisonTarget {
+    var measured: ndc_ir.Measured = .{ .name = name };
+    for (given) |part| {
+        if (std.mem.eql(u8, part.name, "by")) {
+            measured.method = try methodName(part.value);
+        } else if (std.mem.eql(u8, part.name, found.measure.argument)) {
+            measured.value = try toJsonValue(allocator, part.value);
+        } else if (part.name[0] != '_' and !std.mem.eql(u8, part.name, "direction")) return Error.InvalidArgumentType;
+    }
+    if (measured.value == .null and found.measure.argument.len != 0) return Error.InvalidArgumentType;
+    return .{ .name = found.column, .measured = measured };
 }
 
 fn methodName(value: ?ast.Value) Error![]const u8 {
@@ -294,18 +319,11 @@ fn appendOrderFields(
                     .target = .{ .name = found.column, .path = path },
                     .direction = if (found.measure.highest_first) .desc_nulls_last else .asc,
                 };
-                var measured: ndc_ir.Measured = .{ .name = field.name, .value = .null };
+                element.target.measured = (try measuredTarget(allocator, field.name, found, field.value.object)).measured;
                 for (field.value.object) |part| {
-                    if (std.mem.eql(u8, part.name, found.measure.argument)) {
-                        measured.value = try toJsonValue(allocator, part.value);
-                    } else if (std.mem.eql(u8, part.name, "by")) {
-                        measured.method = try methodName(part.value);
-                    } else if (std.mem.eql(u8, part.name, "direction")) {
-                        element.direction = (try orderDirection(part.value)) orelse element.direction;
-                    } else return Error.InvalidArgumentType;
+                    if (part.name[0] == '_') return Error.InvalidArgumentType;
+                    if (std.mem.eql(u8, part.name, "direction")) element.direction = (try orderDirection(part.value)) orelse element.direction;
                 }
-                if (measured.value == .null) return Error.InvalidArgumentType;
-                element.target.measured = measured;
                 try elements.append(allocator, element);
                 continue;
             }
@@ -402,8 +420,8 @@ fn lowerField(allocator: std.mem.Allocator, field: ast.Field, collection: []cons
         };
         if (!sub_field.hasSelection()) {
             if (extensionMeasure(schema_model, collection, sub_field.name)) |found| {
-                const given = findArgument(sub_field.arguments, found.measure.argument) orelse return Error.InvalidArgumentType;
-                if (given == .null_) return Error.InvalidArgumentType;
+                const given: ast.Value = findArgument(sub_field.arguments, found.measure.argument) orelse .null_;
+                if (given == .null_ and found.measure.argument.len != 0) return Error.InvalidArgumentType;
                 try query.fields.put(allocator, sub_field.responseKey(), .{ .column = .{ .column = found.column, .measured = .{
                     .name = sub_field.name,
                     .method = try methodName(findArgument(sub_field.arguments, "by")),
@@ -445,6 +463,23 @@ fn columnField(allocator: std.mem.Allocator, field: ast.Field) Error!ndc_ir.Fiel
     if (findArgument(field.arguments, "path")) |path| if (path != .null_) {
         if (path != .string) return Error.InvalidArgumentType;
         column.path = try jsonPath(allocator, path.string);
+    };
+    if (findArgument(field.arguments, "centre")) |centre| if (centre != .null_) {
+        column.shape.centre = try expectBool(centre);
+    };
+    if (findArgument(field.arguments, "simplify")) |tolerance| {
+        const value: ?f64 = switch (tolerance) {
+            .null_ => null,
+            .int => |n| @floatFromInt(n),
+            .float => |n| n,
+            .decimal => |text| std.fmt.parseFloat(f64, text) catch return Error.InvalidArgumentType,
+            else => return Error.InvalidArgumentType,
+        };
+        if (value) |number| if (!std.math.isFinite(number) or number < 0) return Error.InvalidArgumentType;
+        column.shape.simplify = value;
+    }
+    if (findArgument(field.arguments, "digits")) |digits| if (digits != .null_) {
+        column.shape.digits = std.math.cast(u4, try expectInt(digits)) orelse return Error.InvalidArgumentType;
     };
     return .{ .column = column };
 }

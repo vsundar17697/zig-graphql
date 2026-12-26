@@ -95,6 +95,7 @@ pub const SqlExpr = union(enum) {
     any_: AnyExpr,
     is_null: ColumnRef,
     holds: Measured,
+    compared: Compared,
     /// Rendered as `EXISTS (SELECT 1 FROM ... WHERE ...)`. `items` on the
     /// referenced Select is always empty (an existence check needs no column
     /// list); render.zig's ordinary empty-items handling renders `SELECT NULL`,
@@ -187,12 +188,20 @@ pub const Measured = struct {
     value: Value,
 };
 
+/// A measure beside a number, or with none, whether it is null.
+pub const Compared = struct {
+    measured: Measured,
+    op: BinaryOp = .eq,
+    value: ?Value,
+};
+
 pub const ColumnItem = struct {
     /// Computed from the column, and shown in its place.
     measured: ?Measured = null,
     stringify: bool = false,
     /// `geometry` or `geography`, read as GeoJSON.
     geojson: bool = false,
+    shape: @import("ndc_ir").Shape = .{},
     /// `stringify` applies to each element of an array.
     array: bool = false,
     /// Read from within a `jsonb` column, bound as parameters.

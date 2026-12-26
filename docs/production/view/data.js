@@ -3294,6 +3294,14 @@ const project = {
    "lesson": "Two builds of the same source looked 14% apart in vector search, since each side had built its own index; they now get copies of one database. With the cache broken on purpose the check fails.",
    "link": "../testing.md",
    "id": "G3.22"
+  },
+  {
+   "date": "2026-12-14",
+   "kind": "Evidence",
+   "finding": "Location needs no setting up: distance with nothing listed, pages and bounds by it, smaller shapes, area, length, the box for a map, and a warning for a missing index. Every answer equals SQL by hand, on its index.",
+   "lesson": "The plan test of the first page found that PostgreSQL 16 leaves the index as soon as anything follows the distance, which every page has: 77 ms against 2 over 200,000 places. Ordinary lists had it too. The nearest are now taken first, with all level with the last, and ordered after.",
+   "link": "../decisions/0041-postgis-is-native.md",
+   "id": "G3.22"
   }
  ],
  "reference": [

@@ -3,13 +3,17 @@
   "requires": "postgis",
   "types": [
     {"type": "geometry", "measures": [
-      {"name": "distance", "argument": "to", "methods": [{"name": "plane", "operator": "<->"}]}
+      {"name": "distance", "argument": "to", "methods": [{"name": "plane", "operator": "<->", "within": {"function": "st_dwithin"}}]},
+      {"name": "area", "argument": null, "methods": [{"name": "plane", "function": "st_area"}]},
+      {"name": "length", "argument": null, "methods": [{"name": "plane", "function": "st_length"}]}
     ]},
     {"type": "geography", "measures": [
       {"name": "distance", "argument": "to", "methods": [
-        {"name": "sphere", "operator": "<->"},
-        {"name": "spheroid", "function": "st_distance"}
-      ]}
+        {"name": "sphere", "operator": "<->", "within": {"function": "st_dwithin", "last": false}},
+        {"name": "spheroid", "function": "st_distance", "within": {"function": "st_dwithin"}}
+      ]},
+      {"name": "area", "argument": null, "methods": [{"name": "spheroid", "function": "st_area"}]},
+      {"name": "length", "argument": null, "methods": [{"name": "spheroid", "function": "st_length"}]}
     ]}
   ]
 }
