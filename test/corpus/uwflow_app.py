@@ -191,7 +191,7 @@ def main():
             return json.loads((directory / "converted/project/metadata.json").read_text())
 
         def observe(urls, password, psql):
-            screens = {}
+            screens, failed = {}, {}
             for engine, url in urls.items():
                 service_port = replay.free_port()
                 log = directory / f"{engine}.log"
@@ -210,6 +210,7 @@ def main():
                                                TRANSCRIPT=str(repository / "flow/api/parse/transcript/testdata/transcript-simple.pdf")))
                 assert done.returncode == 0, done.stderr[-3000:]
                 screens[engine] = json.loads(done.stdout)
+                failed[engine] = screens[engine].pop("failed")
                 assert not screens[engine]["stopped"], (engine, screens[engine]["stopped"], [(asked["operationName"], asked["variables"], said) for asked, _, said in refused], log.read_text()[-1500:])
                 # Some are asked by a page about to be left, so how many come varies. The other must refuse the same.
                 for asked, headers, said in refused:
@@ -226,7 +227,7 @@ def main():
             if given.shots:
                 (Path(given.shots) / "seen.json").write_text(json.dumps(screens, indent=1))
             before, after = (json.dumps(screens[engine], indent=1).splitlines() for engine in ("hge", "zig"))
-            assert before == after, "\n".join(difflib.unified_diff(before, after, "v2", "pg-gql", lineterm=""))
+            assert before == after, "\n".join([*difflib.unified_diff(before, after, "v2", "pg-gql", lineterm=""), "requests that failed:", json.dumps(failed, indent=1)])
             print(f"the application: {len(screens['zig']['seen'])} screens and steps the same on both")
 
         replay.run_engines(
