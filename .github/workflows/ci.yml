@@ -281,8 +281,10 @@ jobs:
       - run: python3 test/event/delivery_compare.py
       - run: python3 test/event/delivery_e2e.py
       - run: python3 test/event/tenant_effects_e2e.py
+      - run: python3 test/event/shared_effects_e2e.py
       - run: python3 test/event/exit_e2e.py
       - run: python3 test/operations/limits_e2e.py
+      - run: python3 test/operations/ready_e2e.py
       - run: python3 test/operations/monitoring_e2e.py
       - run: python3 test/operations/alerts_e2e.py
       - run: python3 test/operations/cache_e2e.py

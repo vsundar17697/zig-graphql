@@ -482,7 +482,6 @@ def main():
         refused("TenantNativeQuery", declared, changed(lambda m: m.update(
             logical_models=[{"name": "row", "fields": [{"name": "id", "type": "Int"}]}],
             native_queries=[{"name": "all_tasks", "sql": "SELECT id FROM task", "returns": "row"}])))
-        refused("TenantAsynchronousAction", declared, changed(lambda m: m["actions"][0].update(operation="mutation", kind="asynchronous")))
         refused("AnonymousRoleNeedsTenant", declared, changed(lambda m: m["roles"].append(
             {"name": "guest", "select": [{"collection": "country", "columns": ["code"], "predicate": {}}]})), PG_GQL_UNAUTHORIZED_ROLE="guest")
         refused("InvalidTenancyManifest", without(lambda m: m.pop("shared")))

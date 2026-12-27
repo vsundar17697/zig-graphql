@@ -979,6 +979,10 @@ pub const Server = struct {
             var lease = try self.pool.acquire(io);
             defer lease.release(io);
             try pg_gql.engine.events.verify(arena, lease.conn, generation.project.events, exact);
+            if (self.has_tenancy and self.tenancy.rows != null and !try pg_gql.engine.event_store.keepsRowTenant(lease.conn)) {
+                std.log.err("run `pg-gql setup`: this database does not keep whose an event is", .{});
+                return error.EventStoreUnavailable;
+            }
         }
         for (generation.project.subscriptions) |subscription| {
             if (subscription.declared.url == null and !subscription.declared.manual) continue;
@@ -1617,6 +1621,7 @@ fn eventWorker(self: *Server) void {
         .pool = &self.pool,
         .revisions = &self.revisions,
         .environment = self.context.environment,
+        .tenant = if (self.has_tenancy) self.tenancy.tenant else null,
         .epoch = if (self.has_tenancy) self.tenancy.epoch else 0,
         .stopping = &self.stopping,
         .cleanup_ms = @as(i64, self.event_cleanup_seconds) * std.time.ms_per_s,

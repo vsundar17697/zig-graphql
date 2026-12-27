@@ -624,7 +624,8 @@ Before the first request:
 | Recovery | Backups of the database, restored once as a rehearsal. The server keeps nothing itself |
 
 `/healthz` answers while the process is well, `/readyz` only while it can reach
-a database it may serve. Restart on the first, route on the second. In
+a database it may serve. A server whose connections are all busy is still ready,
+unless none has come back for five seconds. Restart on the first, route on the second. In
 Kubernetes set `enableServiceLinks: false`: for a Service named `pg-gql` it
 otherwise adds `PG_GQL_…` variables, and the server refuses names it does not
 know.
@@ -1233,8 +1234,23 @@ The server does not start on what it cannot hold to a tenant:
 | `TenantPreset` | Drop the preset of the tenant column |
 | `TenantNativeQuery` | Track a view that has the tenant column |
 | `FunctionWithoutSession` | Give the function a `session_argument` and filter by its `x-hasura-tenant-id` |
-| `TenantEventTrigger`, `TenantAsynchronousAction` | Not served yet with shared tables |
+| `EventTriggerStale` | Generate the triggers with `--tenancy tenancy.json`, and migrate |
 | `AnonymousRoleNeedsTenant` | Unset `PG_GQL_UNAUTHORIZED_ROLE` |
+
+**Events and asynchronous actions** go out under the name of their tenant, in
+`x-pggql-tenant`. An event's is read from its row by the trigger, whoever wrote
+it, so generate the triggers with the same declaration:
+
+```bash
+zig-out/bin/pg-gql event-triggers project/metadata.json catalog.json migrations 0002_events --tenancy tenancy.json
+```
+
+A row given to another tenant sends its new one's name, and an event of a
+`global` table none. All tenants wait in one queue, oldest first and eight at a
+time for each trigger, so a tenant that writes very many rows at once delays the
+others' events. On the management listener `GET /events` takes `&tenant=`, `prune`
+takes `"tenant"` to clear one away, and `invoke` must be given one
+([0044](decisions/0044-shared-tenants-have-their-own-effects.md)).
 
 Yours to look after, since the server cannot see it:
 
@@ -1505,7 +1521,7 @@ On the management listener, with the admin secret:
 
 | Request | Does |
 | --- | --- |
-| `GET /events?trigger=&status=&limit=` | Backlog by trigger and status, and recent events |
+| `GET /events?trigger=&status=&tenant=&limit=` | Backlog by trigger and status, and recent events |
 | `GET /events/<id>` | One event and its attempts |
 | `POST /events/<id>/redeliver` | Sends it again, with a fresh set of retries |
 | `POST /events/invoke` `{"trigger": ..., "payload": ...}` | Sends a payload of your own, for a `manual` trigger |

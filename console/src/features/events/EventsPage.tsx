@@ -17,6 +17,8 @@ interface Event {
   trigger_name: string
   schema_name: string
   table_name: string
+  /** Whose it is, where there are tenants. */
+  tenant?: string | null
   status: "pending" | "sending" | "delivered" | "error"
   tries: number
   created_at: string
@@ -62,6 +64,8 @@ function Events({ triggers }: { triggers: string[] }) {
   }, [call, status, trigger])
   useEffect(() => void load(), [load])
 
+  const tenants = events?.some((event) => event.tenant)
+
   return (
     <>
       <PageHeader title="Events" note="The newest 100">
@@ -104,6 +108,7 @@ function Events({ triggers }: { triggers: string[] }) {
               <TableRow>
                 <TableHead className="px-4">Trigger</TableHead>
                 <TableHead>Table</TableHead>
+                {tenants && <TableHead>Tenant</TableHead>}
                 <TableHead>Status</TableHead>
                 <TableHead>Attempts</TableHead>
                 <TableHead>Written</TableHead>
@@ -120,6 +125,7 @@ function Events({ triggers }: { triggers: string[] }) {
                   <TableCell className="font-mono text-[13px]">
                     {event.schema_name}.{event.table_name}
                   </TableCell>
+                  {tenants && <TableCell className="font-mono text-[13px]">{event.tenant}</TableCell>}
                   <TableCell>
                     <Status of={event.status} />
                   </TableCell>
@@ -179,6 +185,7 @@ function Detail({ id, onClose, onChanged }: { id: string; onClose: () => void; o
           <>
             <p className="flex flex-wrap items-center gap-2">
               <Status of={found.event.status} />
+              {found.event.tenant && <span className="font-mono text-[13px]">{found.event.tenant}</span>}
               {found.event.next_attempt_at && <span className="text-muted-foreground">next attempt {when(found.event.next_attempt_at)}</span>}
             </p>
             <section className="flex min-w-0 flex-col gap-2">

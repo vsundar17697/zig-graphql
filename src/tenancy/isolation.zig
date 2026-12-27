@@ -162,7 +162,7 @@ const create_control =
     \\CREATE OR REPLACE FUNCTION pggql_control.stamp() RETURNS trigger
     \\  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
     \\  $$ BEGIN
-    \\    NEW.tenant := (SELECT p.tenant FROM pggql_control.placement p WHERE p.scope IN (NEW.scope, '') LIMIT 1);
+    \\    NEW.tenant := COALESCE((SELECT NULLIF(p.tenant, '') FROM pggql_control.placement p WHERE p.scope IN (NEW.scope, '') LIMIT 1), NEW.tenant);
     \\    RETURN NEW;
     \\  END $$;
     \\CREATE OR REPLACE TRIGGER stamp BEFORE INSERT ON pggql_control.event
@@ -207,6 +207,7 @@ pub fn lock(arena: std.mem.Allocator, connection: *Connection, wanted: Record) !
 pub const Placement = struct {
     /// The tenant's schema; empty where the database is the tenant's own.
     scope: []const u8,
+    /// Empty where tenants share the tables, and each row says whose it is.
     tenant: []const u8,
     epoch: u64,
     ready: bool,
@@ -239,12 +240,12 @@ pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []co
     });
     try run(connection, "WITH gone AS (UPDATE pggql_control.event e SET status = 'error', lease = NULL, claimed_until = NULL " ++
         "WHERE e.status IN ('pending', 'sending') AND e.tenant IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pggql_control.placement p " ++
-        "WHERE p.scope IN (e.scope, '') AND p.tenant = e.tenant AND p.state <> 'removed') RETURNING e.id) " ++
+        "WHERE p.scope IN (e.scope, '') AND p.tenant IN (e.tenant, '') AND p.state <> 'removed') RETURNING e.id) " ++
         "INSERT INTO pggql_control.event_invocation (event_id, response) SELECT id, 'the tenant was removed' FROM gone", &.{});
     try run(connection, "UPDATE pggql_control.action_call c SET status = 'error', payload = NULL, headers = NULL, claimed_until = NULL, " ++
         "errors = '{\"code\":\"unexpected\",\"error\":\"the tenant was removed\",\"path\":\"$\"}' " ++
         "WHERE c.status IN ('pending', 'sending') AND c.tenant IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pggql_control.placement p " ++
-        "WHERE p.scope IN (c.scope, '') AND p.tenant = c.tenant AND p.state <> 'removed')", &.{});
+        "WHERE p.scope IN (c.scope, '') AND p.tenant IN (c.tenant, '') AND p.state <> 'removed')", &.{});
     try connection.commit();
 }
 

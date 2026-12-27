@@ -129,9 +129,9 @@ fn source(
     } else try out.appendSlice(arena, "OLD::pg_catalog.text IS DISTINCT FROM NEW::pg_catalog.text");
     try out.print(arena,
         \\ THEN
-        \\    INSERT INTO pggql_control.event (scope, trigger_name, table_schema, table_name, op, old, new, session)
+        \\    INSERT INTO pggql_control.event (scope, trigger_name, table_schema, table_name, op, old, new, session{s})
         \\    VALUES (TG_TABLE_SCHEMA, '{s}', TG_TABLE_SCHEMA,
-    , .{declared.name});
+    , .{ if (collection.tenant != null) ", tenant" else "", declared.name });
     try out.append(arena, ' ');
     try quoted(arena, &out, collection.db_table, '\'');
     try out.appendSlice(arena, ", TG_OP,\n      ");
@@ -142,7 +142,16 @@ fn source(
     try out.appendSlice(arena,
         \\,
         \\      CASE WHEN pg_catalog.pg_input_is_valid(pg_catalog.current_setting('hasura.user', true), 'jsonb')
-        \\        THEN pg_catalog.current_setting('hasura.user', true)::pg_catalog.jsonb END);
+        \\        THEN pg_catalog.current_setting('hasura.user', true)::pg_catalog.jsonb END
+    );
+    // Where tenants share the table the row says whose the event is, whoever wrote it.
+    if (collection.tenant) |name| {
+        try out.print(arena, ",\n      {s}.", .{if (op == .delete) "OLD" else "NEW"});
+        try quoted(arena, &out, try databaseColumn(model, collection, name), '"');
+        try out.appendSlice(arena, "::pg_catalog.text");
+    }
+    try out.appendSlice(arena,
+        \\);
         \\  END IF;
         \\  RETURN NULL;
         \\END

@@ -33,8 +33,8 @@ may add it beneath; nothing here depends on it.
 
 ## Limits
 
-- Event triggers and asynchronous actions are refused for now: their queue
-  records the tenant of a schema or a database, not of a row.
+- Event triggers and asynchronous actions were refused at first;
+  [0044](0044-shared-tenants-have-their-own-effects.md) serves them.
 - SQL the application writes is trusted: query functions' bodies over other
   tables, computed fields that return one value, typed commands.
 - A unique or foreign key without the tenant column tells one tenant that

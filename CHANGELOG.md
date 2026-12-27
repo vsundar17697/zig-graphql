@@ -24,13 +24,17 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   may not see held one. Any earlier build: take this one if callers you do not
   trust can write their own filters. See
   [decision 0042](docs/decisions/0042-failing-tells-nothing.md).
+- **A busy server is still ready.** `/readyz` answered 503 while every database
+  connection was in use, so an orchestrator could take servers away for being under
+  load. Any earlier build: take this one if `/readyz` decides where requests go.
 - **The console is new, and the server can serve it.** `PG_GQL_CONSOLE_DIR` puts
   it at `/console/` on the management listener; archives and the image hold it.
   See [console](console/README.md).
 - **Tenants may share tables.** One server serves them all and holds every read and
-  write to the caller's tenant. See
-  [applications](docs/applications.md#tenants-that-share-tables). A `shared`
-  project's `tenancy.json` has a new shape, with no list of tenants.
+  write to the caller's tenant, and sends events and asynchronous actions under
+  its name. See [applications](docs/applications.md#tenants-that-share-tables). A
+  `shared` project's `tenancy.json` has a new shape, with no list of tenants. Run
+  `pg-gql setup` before the first start with event triggers.
 - **Extensions.** `extensions` in the metadata adds sorting by distance for PostGIS
   and pgvector, text search with its rank, and `pg_trgm` similarity, and lets a
   project declare its own. Nothing changes until one is listed, but for PostGIS. See
