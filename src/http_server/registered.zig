@@ -24,12 +24,7 @@ sql: []const u8,
 /// `arena` outlives the server. The names are quoted here and were checked to
 /// hold no quote when the manifest was read.
 pub fn create(arena: std.mem.Allocator, served: *const tenancy_mod.Tenancy, rule: tenancy_mod.Registration, pool: *Pool, io: std.Io) !*Registered {
-    var table: []const u8 = rule.table;
-    var schema: []const u8 = "public";
-    if (std.mem.indexOfScalar(u8, table, '.')) |dot| {
-        schema = table[0..dot];
-        table = table[dot + 1 ..];
-    }
+    const schema, const table = split(rule.table);
     const self = try arena.create(Registered);
     self.* = .{
         .listed = served.directory,
@@ -52,6 +47,12 @@ pub fn create(arena: std.mem.Allocator, served: *const tenancy_mod.Tenancy, rule
             try std.fmt.allocPrint(arena, "SELECT 1 FROM \"{s}\".\"{s}\" WHERE \"{s}\" = $1 LIMIT 1", .{ schema, table, rule.column }),
     };
     return self;
+}
+
+/// The schema and name of a table the manifest names.
+pub fn split(named: []const u8) struct { []const u8, []const u8 } {
+    const dot = std.mem.indexOfScalar(u8, named, '.') orelse return .{ "public", named };
+    return .{ named[0..dot], named[dot + 1 ..] };
 }
 
 pub fn directory(self: *Registered) tenancy_mod.Directory {

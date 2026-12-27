@@ -286,8 +286,9 @@ const Written = struct {
             if (item != .object) return Error.UnexpectedResultShape;
             var record = try item.object.clone(a);
             for (values.keys(), values.values()) |column, value| {
-                // A linked key is set by the link and nothing else.
-                if (record.contains(column)) return Error.LinkedColumnAssigned;
+                // The caller gave none, or planning refused it. What the role presets,
+                // or the tenant, holds for both rows: a link may say the same again.
+                if (record.get(column)) |preset| if (!sameKey(self.model, operation.name["insert_".len..], column, preset, value)) return Error.LinkedColumnAssigned;
                 try record.put(a, column, value);
             }
             try records.append(.{ .object = record });
@@ -321,6 +322,27 @@ const Written = struct {
         return .{ .result = result, .row = written };
     }
 };
+
+/// Whether two values of `column` are one: a session gives text for a number,
+/// and either case of a UUID.
+fn sameKey(model: *const schema.SchemaModel, collection: []const u8, column: []const u8, one: std.json.Value, other: std.json.Value) bool {
+    const found = model.collections.get(collection) orelse return false;
+    const field = (model.object_types.get(found.object_type) orelse return false).fields.get(column) orelse return false;
+    var buffers: [2][24]u8 = undefined;
+    const left = scalarText(&buffers[0], one) orelse return false;
+    const right = scalarText(&buffers[1], other) orelse return false;
+    return if (std.mem.eql(u8, field.scalar_type, "uuid")) std.ascii.eqlIgnoreCase(left, right) else std.mem.eql(u8, left, right);
+}
+
+/// The text a scalar is sent as.
+fn scalarText(buffer: *[24]u8, value: std.json.Value) ?[]const u8 {
+    return switch (value) {
+        .string, .number_string => |text| text,
+        .integer => |number| std.fmt.bufPrint(buffer, "{d}", .{number}) catch unreachable,
+        .bool => |held| if (held) "true" else "false",
+        else => null,
+    };
+}
 
 fn copyKeys(a: std.mem.Allocator, into: *std.json.ObjectMap, keys: []const ndc_ir.InsertLink.Key, row: std.json.ObjectMap) Error!void {
     for (keys) |key| {
@@ -602,4 +624,25 @@ fn attemptTransaction(
     response_obj.putAssumeCapacity("operation_results", .{ .array = results });
 
     return .{ .arena = heap_arena, .value = .{ .object = response_obj } };
+}
+
+test "a link may only say again what is preset" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fields: std.StringArrayHashMapUnmanaged(schema.ObjectField) = .empty;
+    for ([_][2][]const u8{ .{ "n", "Int" }, .{ "u", "uuid" }, .{ "t", "String" } }) |field| try fields.put(a, field[0], .{ .scalar_type = field[1], .nullable = false });
+    var model: schema.SchemaModel = .{};
+    try model.object_types.put(a, "row", .{ .fields = fields });
+    try model.collections.put(a, "row", .{ .object_type = "row", .db_schema = "public", .db_table = "row" });
+    const cases = [_]struct { []const u8, std.json.Value, std.json.Value, bool }{
+        .{ "n", .{ .string = "7" }, .{ .string = "7" }, true },
+        .{ "n", .{ .integer = 7 }, .{ .string = "7" }, true },
+        .{ "n", .{ .integer = 7 }, .{ .string = "8" }, false },
+        .{ "u", .{ .string = "AB" }, .{ .string = "ab" }, true },
+        .{ "t", .{ .string = "AB" }, .{ .string = "ab" }, false },
+        .{ "t", .null, .null, false },
+        .{ "missing", .{ .string = "a" }, .{ .string = "a" }, false },
+    };
+    for (cases) |case| try std.testing.expectEqual(case[3], sameKey(&model, "row", case[0], case[1], case[2]));
 }

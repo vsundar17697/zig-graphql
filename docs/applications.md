@@ -1063,11 +1063,12 @@ covered by this check. Typed commands have no sunset date.
 Set `Config.tenancy`, or `PG_GQL_TENANCY_PATH` to a manifest, to require a
 member of one tenant for every application request. JWT is required, and the
 token needs `sub`. `x-hasura-tenant-id` in the signed Hasura claims selects a
-membership; request headers never do. The directory is asked before the request
+membership; request headers never do for a caller who is signed in. The directory is asked before the request
 is read or a connection is taken. Admin-secret callers are refused, as are
 `/query` and `/mutation` on the management listener. A caller with no
 credentials is refused too, unless the operator set `PG_GQL_UNAUTHORIZED_ROLE`:
-then it is that role in the one tenant this server holds, and nothing it sends
+then it is that role in the one tenant this server holds (or, where they
+[share tables](#tenants-that-share-tables), a public one it names), and nothing it sends
 (a role, a user, the admin secret, a bad token) widens that. Commands read
 `Context.tenant`, and row policies can filter on the claim.
 
@@ -1235,7 +1236,23 @@ The server does not start on what it cannot hold to a tenant:
 | `TenantNativeQuery` | Track a view that has the tenant column |
 | `FunctionWithoutSession` | Give the function a `session_argument` and filter by its `x-hasura-tenant-id` |
 | `EventTriggerStale` | Generate the triggers with `--tenancy tenancy.json`, and migrate |
-| `AnonymousRoleNeedsTenant` | Unset `PG_GQL_UNAUTHORIZED_ROLE` |
+| `AnonymousRoleNeedsTenant` | Say which tenants are `public`, or unset `PG_GQL_UNAUTHORIZED_ROLE` |
+| `PublicTenantsUnreadable` | Correct the table or column of `public`, or grant `SELECT` on it |
+
+**Callers who are not signed in**, such as a shop's visitors, are served as
+`PG_GQL_UNAUTHORIZED_ROLE` in the tenants you call public:
+
+```json
+"public":{"table":"open_shop","column":"id"}
+```
+
+They name one in the `x-hasura-tenant-id` header, or in the headers of a
+subscription's first message. Where each tenant has a host name of its own, have
+your proxy set it. The table is asked on every request, so a view chooses who is
+public and a row removed closes that tenant at once. Any other name, or none, is
+answered 403 `tenant_denied`. Anybody may name any public tenant, so give the role
+only what everyone may see. The header chooses nothing for a caller who is signed
+in ([0048](decisions/0048-public-tenants-are-named-by-the-visitor.md)).
 
 **Events and asynchronous actions** go out under the name of their tenant, in
 `x-pggql-tenant`. An event's is read from its row by the trigger, whoever wrote
@@ -1261,6 +1278,12 @@ Yours to look after, since the server cannot see it:
   conflict tells one tenant that another's value exists, and a cascade can delete
   another's rows. Relationships that leave it out are named in a warning at start.
 - **Indexes.** Every read filters by the tenant, so start indexes with that column.
+- **One tenant far larger than the rest.** PostgreSQL soon keeps one plan for a
+  repeated statement, made for a tenant of average size. For a tenant 200 times
+  that, one read in ten measured took 16 ms where a plan of its own takes 2.4. With
+  tenants that uneven, run `ALTER ROLE <the server's> SET plan_cache_mode =
+  force_custom_plan`. It costs each statement a planning, up to 0.6 ms there
+  ([0047](decisions/0047-one-plan-for-tenants-of-all-sizes.md)).
 
 Why it is built so: [0037](decisions/0037-tenants-may-share-tables.md).
 

@@ -138,10 +138,10 @@ VACUUM ANALYZE;
         return f"p{rng.randrange(1, TENANTS * 10 + 1)}"
 
 
-def signed(key, user):
+def signed(key, user, role="member"):
     encode = lambda value: base64.urlsafe_b64encode(value).rstrip(b"=")
     text = encode(b'{"alg":"HS256"}') + b"." + encode(json.dumps({"iss": "i", "aud": "a", "sub": user, "exp": int(time.time()) + 7200, "https://hasura.io/jwt/claims": {
-        "x-hasura-default-role": "member", "x-hasura-allowed-roles": ["member"], "x-hasura-user-id": user}}).encode())
+        "x-hasura-default-role": role, "x-hasura-allowed-roles": [role], "x-hasura-user-id": user}}).encode())
     return (text + b"." + encode(hmac.new(key.encode(), text, hashlib.sha256).digest())).decode()
 
 

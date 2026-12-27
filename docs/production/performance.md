@@ -172,6 +172,34 @@ A tenant's request costs one statement more, which looks up the caller's members
 in 1.2 ms, and describes its whole schema, 20 MB of it, in 0.8 s. That answer takes
 its memory to 457 MB; limit introspection to operators on a schema so large.
 
+## A database larger than its memory, 26 December 2026
+
+12 GB of 82 million rows, 2,000 tenants in the same tables and one with a tenth of
+them, in PostgreSQL 16 held to 3 GB of memory (`test/perf/large.py`). Blocks of 8 kB
+read for one request, against SQL by hand for the same answer. "Small" has 9,000
+orders and "large" 2 million.
+
+| Operation | Small, engine | By hand | Large, engine | By hand |
+|---|---|---|---|---|
+| One order, its account and lines | 19 | 19 | 19 | 19 |
+| Newest 20, accounts and lines | 228 | 225 | 228 | 225 |
+| Newest 20 of a status | 19 | 16 | 17 | 14 |
+| Before a day | 8 | 5 | 8 | 5 |
+| An account by its address, with orders and totals | 30 | 27 | 30 | 27 |
+| Orders of an account by its address | 21 | 21 | 21 | 21 |
+| 20 accounts, a count for each | 91 | 91 | 89 | 89 |
+| Lines of a product, with their orders | 26 | 23 | 127 | 124 |
+| Count of a status | 11 | 8 | 249 | 246 |
+| Newest 20 that a rule through another table allows | 733 | 656 | 1,628 | 1,545 |
+| A status changed | 12 | 10 | 12 | 10 |
+
+The three more are the caller's membership. A page of 100 by cursor read 8 to 25
+blocks however far along it was. With the data in memory PostgreSQL took at most 4.4 ms.
+
+At a tenth of the size the last read but one took nine times the blocks by hand
+for the large tenant, on the plan PostgreSQL keeps for all tenants; see
+[decision 0047](../decisions/0047-one-plan-for-tenants-of-all-sizes.md).
+
 ## Held in CI
 
 - **Every pull request** that touches the server is built beside what it would

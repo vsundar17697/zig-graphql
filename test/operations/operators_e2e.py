@@ -204,11 +204,16 @@ def main():
 
         # Every change is on record with who made it and how it ended; a
         # refusal for want of a scope is not a change.
-        entries = json.loads(call("/audit", tokens["viewer"])[1])
+        def recorded():
+            # How a change ended is written once it has been answered.
+            replay.wait(lambda: json.loads(call("/audit", tokens["viewer"])[1])[0]["status"] is not None, "the last change's end")
+            return json.loads(call("/audit", tokens["viewer"])[1])
+
+        entries = recorded()
         assert [(e["actor"], e["path"], e["status"]) for e in reversed(entries)] == [
             ("user:u1", "/events/invoke", 200), ("user:u1", "/revision", 200), ("admin", "/revision", 200)], entries
         assert call("/events/invoke", operate, {"trigger": "absent", "payload": 1})[0] == 404
-        assert json.loads(call("/audit", tokens["viewer"])[1])[0]["status"] == 404
+        assert recorded()[0]["status"] == 404
 
         # What cannot be recorded is not done.
         holder = subprocess.Popen([*command, "app"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

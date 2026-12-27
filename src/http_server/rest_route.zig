@@ -315,7 +315,7 @@ pub fn handle(
             // Never a shared cache's to keep, and to be asked about each time.
             .{ .name = "cache-control", .value = "private, no-cache" },
             .{ .name = "etag", .value = tag },
-            .{ .name = "vary", .value = "Accept, Authorization, X-Hasura-Admin-Secret, X-Hasura-Role, X-Hasura-User-Id" },
+            .{ .name = "vary", .value = "Accept, Authorization, X-Hasura-Admin-Secret, X-Hasura-Role, X-Hasura-User-Id, X-Hasura-Tenant-Id" },
             .{ .name = "content-type", .value = "application/json" },
         };
         if (if_none_match) |list| if (engine.commands.tagListed(list, tag, true)) {
