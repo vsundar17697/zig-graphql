@@ -141,6 +141,8 @@ fn appendJoinConjuncts(
 ) Error!void {
     const source = schema_model.collections.get(source_collection) orelse return Error.UnknownCollection;
     const target = schema_model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
+    // A join on nothing would match every row.
+    if (rel.column_mapping.count() == 0) return Error.UnknownRelationship;
     var mapping_it = rel.column_mapping.iterator();
     while (mapping_it.next()) |mapping| {
         try out.append(allocator, .{ .binary = .{
@@ -199,6 +201,8 @@ pub fn translateExpr(
             return .{ .ruled = .{ .rule = &out[0], .asked = &out[1] } };
         },
         .binary_op => |b| {
+            // Nothing equals null, and a filter that is never true is a mistake.
+            if (b.value == .scalar and b.value.scalar == .null) return Error.UnsupportedComparisonValue;
             if (b.column.measured) |given| {
                 switch (b.operator) {
                     .eq, .gt, .gte, .lt, .lte => {},
@@ -212,7 +216,10 @@ pub fn translateExpr(
                 } };
             }
             // An aggregate's own condition names no column of the table.
-            const stored = columnNamed(schema_model, current_collection, b.column.name) catch schema.ObjectField{ .scalar_type = "", .nullable = true };
+            const stored: schema.ObjectField = if (std.mem.eql(u8, alias, ast.aggregate_alias))
+                .{ .scalar_type = "", .nullable = true }
+            else
+                try columnNamed(schema_model, current_collection, b.column.name);
             const read = if (b.column.cast_to.len == 0) stored else schema.castTo(stored, b.column.cast_to) orelse return Error.UnsupportedComparisonValue;
             const column: ast.ColumnRef = .{ .table_alias = alias, .column = b.column.name, .read_as = b.column.cast_to, .cast = stored.cast };
             const rhs: ast.BinaryRhs = switch (schema.operand(read, b.operator) orelse return Error.UnsupportedComparisonValue) {
@@ -687,6 +694,10 @@ test "translates a predicate, order_by, limit and offset" {
     var schema_model = schema.SchemaModel{};
     try schema_model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
 
+    var album: schema.ObjectType = .{};
+    try album.fields.put(allocator, "ArtistId", .{ .scalar_type = "Int", .nullable = false });
+    try schema_model.object_types.put(allocator, "album", album);
+
     var query = ndc_ir.Query{ .collection = "album" };
     query.predicate = .{ .binary_op = .{
         .column = .{ .name = "ArtistId" },
@@ -782,6 +793,10 @@ test "translates exists(related: ...) into a joined EXISTS subquery" {
     try schema_model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
     try schema_model.collections.put(allocator, "artist", .{ .db_schema = "public", .db_table = "artist", .object_type = "artist" });
 
+    var artist: schema.ObjectType = .{};
+    try artist.fields.put(allocator, "name", .{ .scalar_type = "String", .nullable = true });
+    try schema_model.object_types.put(allocator, "artist", artist);
+
     var rel = ndc_ir.Relationship{ .target_collection = "artist", .relationship_type = .object };
     try rel.column_mapping.put(allocator, "artist_id", "artist_id");
     var album_relationships = ndc_ir.RelationshipMap{};
@@ -817,6 +832,34 @@ test "translates exists(related: ...) into a joined EXISTS subquery" {
     const name_expr = exists_select.where.?.and_[1].binary;
     try std.testing.expectEqualStrings("name", name_expr.column.column);
     try std.testing.expectEqualStrings("AC/DC", name_expr.rhs.value.text);
+}
+
+test "a condition that could match too much or never is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var model = schema.SchemaModel{};
+    var album: schema.ObjectType = .{};
+    try album.fields.put(allocator, "id", .{ .scalar_type = "Int", .nullable = false });
+    try model.object_types.put(allocator, "album", album);
+    try model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
+    var relationships = ndc_ir.RelationshipMap{};
+    try relationships.put(allocator, "itself", .{ .target_collection = "album", .relationship_type = .object });
+    try model.relationships.put(allocator, "album", relationships);
+
+    const equals = struct {
+        fn call(column: []const u8, value: std.json.Value) ndc_ir.Expression {
+            return .{ .binary_op = .{ .column = .{ .name = column }, .operator = .eq, .value = .{ .scalar = value } } };
+        }
+    }.call;
+    const query: ndc_ir.Query = .{ .collection = "album" };
+    for ([_]struct { ndc_ir.Expression, Error }{
+        .{ equals("id", .null), Error.UnsupportedComparisonValue },
+        .{ equals("typo", .{ .integer = 1 }), Error.UnsupportedComparisonValue },
+        // It has no columns to join on.
+        .{ .{ .exists = .{ .in_collection = .{ .related = .{ .relationship = "itself" } }, .predicate = null } }, Error.UnknownRelationship },
+    }) |case| try std.testing.expectError(case[1], translateExpr(allocator, &query, &model, "album", "album", case[0]));
 }
 
 test "translates exists(unrelated: ...) with no join conjuncts" {

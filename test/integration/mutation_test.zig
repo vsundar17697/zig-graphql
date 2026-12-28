@@ -267,7 +267,7 @@ test "filtered update and delete preserve rows outside their predicates" {
         a,
         "mutation { delete_album(where:{title:{_eq:null}}) { affected_rows } }",
     );
-    try std.testing.expectError(error.InvalidWriteFilter, pg_gql.executor.runMutation(allocator, conn, &malformed, &model));
+    try std.testing.expectError(error.UnsupportedComparisonValue, pg_gql.executor.runMutation(allocator, conn, &malformed, &model));
     try std.testing.expectError(error.InvalidArgumentType, pg_gql.graphql_parser.parseToMutationIr(
         a,
         "mutation { delete_album(where:{typo:{}}) { affected_rows } }",

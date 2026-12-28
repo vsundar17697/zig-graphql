@@ -634,29 +634,12 @@ fn lowerPrimaryKeyField(
     errdefer allocator.free(clauses);
     for (collection.primary_key, clauses) |column, *clause| {
         const value = findArgument(root.arguments, column) orelse return Error.InvalidPrimaryKeyArgument;
-        const scalar = object.fields.get(column).?.scalar_type;
-        const number = schema.isNumberScalar(scalar);
-        const valid = switch (value) {
-            .int => |n| if (std.mem.eql(u8, scalar, "Int"))
-                std.math.cast(i32, n) != null
-            else
-                number,
-            .float, .decimal => number and !schema.isIntegerScalar(scalar),
-            .boolean => std.mem.eql(u8, scalar, "Boolean"),
-            // PostgreSQL parses the text of every type that is not a JSON number.
-            .string => |text| if (std.mem.eql(u8, scalar, "uuid"))
-                schema.isUuid(text)
-            else if (std.mem.eql(u8, scalar, "numeric") or std.mem.eql(u8, scalar, "money"))
-                true
-            else
-                !number and !std.mem.eql(u8, scalar, "Boolean"),
-            else => false,
-        };
-        if (!valid) return Error.InvalidPrimaryKeyArgument;
+        const key = try toJsonValue(allocator, value);
+        if (key == .null or !schema.takes(object.fields.get(column).?, key)) return Error.InvalidPrimaryKeyArgument;
         clause.* = .{ .binary_op = .{
             .column = .{ .name = column },
             .operator = .eq,
-            .value = .{ .scalar = try toJsonValue(allocator, value) },
+            .value = .{ .scalar = key },
         } };
     }
     query.predicate = .{ .and_ = clauses };
@@ -1343,7 +1326,7 @@ test "primary-key roots require all typed key components" {
     for ([_][]const u8{
         "{ entry_by_pk(code: \"x\") { code } }",
         "{ entry_by_pk(code: \"x\", group_id: null) { code } }",
-        "{ entry_by_pk(code: \"x\", group_id: \"7\") { code } }",
+        "{ entry_by_pk(code: \"x\", group_id: true) { code } }",
         "{ entry_by_pk(code: \"x\", group_id: 2147483648) { code } }",
         "{ entry_by_pk(code: \"x\", code: \"y\") { code } }",
         "{ entry_by_pk(code: \"x\", group_id: 7, limit: 1) { code } }",

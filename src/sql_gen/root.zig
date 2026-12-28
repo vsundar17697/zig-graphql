@@ -103,6 +103,9 @@ test "a list a variable gives is one parameter" {
 
     var schema_model = schema.SchemaModel{};
     try schema_model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
+    var object: schema.ObjectType = .{};
+    try object.fields.put(allocator, "Title", .{ .scalar_type = "String", .nullable = false });
+    try schema_model.object_types.put(allocator, "album", object);
 
     var query = ndc_ir.Query{ .collection = "album" };
     try query.fields.put(allocator, "Title", .{ .column = .{ .column = "Title" } });

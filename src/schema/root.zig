@@ -13,6 +13,7 @@ const operators_mod = @import("operators.zig");
 pub const operators = operators_mod.operators;
 pub const operand = operators_mod.operand;
 pub const castTo = operators_mod.castTo;
+pub const takes = operators_mod.takes;
 
 pub const SchemaModel = model.SchemaModel;
 pub const ScalarType = model.ScalarType;
