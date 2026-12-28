@@ -1700,7 +1700,7 @@ const project = {
    "kind": "Evidence",
    "finding": "Release archives had used the builder's own CPU instructions. They now use the architecture's baseline. The image runs unprivileged on a read-only disk through a database outage and a clean stop. PostgreSQL 17 and 18 pass the integration suite and ten end-to-end suites in CI.",
    "lesson": "Run the package as the host will, not as the builder does",
-   "link": "../applications.md",
+   "link": "../operations/deployment.md",
    "id": "G6.07"
   },
   {
@@ -1724,7 +1724,7 @@ const project = {
    "kind": "Review",
    "finding": "Example builds outside the repo against only the published package paths; private import and a command without a handler fail to compile; name collision fails startup (unit test). Gaps against the contract (module versions, scaffold, app fixtures, one-command dev, bundles) are listed with their gates. macOS only",
    "lesson": "Review closes the check; the listed features stay open in G2/G3.",
-   "link": "../applications.md",
+   "link": "../guides/custom-applications.md",
    "id": "G0.07"
   },
   {
@@ -1916,7 +1916,7 @@ const project = {
    "kind": "Evidence",
    "finding": "reserveSeat and seatAvailability answer REST, GraphQL and Zig with one policy and effects; REST-only app opens no GraphQL path; queries run read-only and a write inside one fails; unbound or unsafe bindings fail startup. No Idempotency-Key, OpenAPI or Location (G3); JWT over REST untested; CI not run",
    "lesson": "Let PostgreSQL enforce that a query cannot write.",
-   "link": "../applications.md",
+   "link": "../guides/custom-applications.md",
    "id": "G1.12"
   },
   {
@@ -1932,7 +1932,7 @@ const project = {
    "kind": "Evidence",
    "finding": "The stock server and `examples/reservations` build from the public `pg_gql` and `pg_gql_server` modules; reserveSeat needs no core patch or webhook. Two members racing for one seat: one wins, one gets `seat_taken`, one reservation, one event. Importing an engine file from the app fails. macOS PG16; CI not run",
    "lesson": "Publish features as data the engine validates, not as routes.",
-   "link": "../applications.md",
+   "link": "../guides/custom-applications.md",
    "id": "G1.09"
   },
   {
@@ -2164,7 +2164,7 @@ const project = {
    "kind": "Evidence",
    "finding": "Signed Todo CRUD works in pilot replays",
    "lesson": "Keep source operations as fixtures. Limit certification to transactional operations.",
-   "link": "../hasura-todo-pilot.md",
+   "link": "../archive/hasura-todo-pilot.md",
    "id": "G4.06"
   },
   {
@@ -2172,7 +2172,7 @@ const project = {
    "kind": "Evidence",
    "finding": "Explicit tracking unblocked UW Flow",
    "lesson": "A reduced query misses full-text search and tracked functions.",
-   "link": "../hasura-uwflow-pilot.md",
+   "link": "../archive/hasura-uwflow-pilot.md",
    "id": "G3.07"
   },
   {
@@ -2524,7 +2524,7 @@ const project = {
    "kind": "Finding",
    "finding": "A hook asked before the transaction cannot keep an invariant under concurrent writes, and v2 asks only the insert hook on an upsert. Both are documented, not changed",
    "lesson": "Keep invariants in constraints and checks.",
-   "link": "../applications.md",
+   "link": "../guides/permissions.md",
    "id": "G3.07"
   },
   {
@@ -2540,7 +2540,7 @@ const project = {
    "kind": "Finding",
    "finding": "A stored REST route ignored a chunked body and ran the operation without it, and a body-less POST write needed no preflight. Both are refused now",
    "lesson": "Refuse input you will not read; give writes a request a browser cannot forge.",
-   "link": "../applications.md",
+   "link": "../guides/rest.md",
    "id": "G4.05"
   },
   {
@@ -2548,7 +2548,7 @@ const project = {
    "kind": "Evidence",
    "finding": "At 8bd2916: 30 suites and `verify-clean.sh` pass with `/api/rest/` retired",
    "lesson": "Rerun the whole suite after removing a surface: tests elsewhere still call it.",
-   "link": "../applications.md",
+   "link": "../guides/rest.md",
    "id": "G4.05"
   },
   {
@@ -2556,7 +2556,7 @@ const project = {
    "kind": "Evidence",
    "finding": "Relay migration: `relay_migration_e2e.py` walks pg-gql cursor pages both ways for two owners and four sorts and they add up to v2's rows; on non-null sorts they equal v2 `/v1beta1/relay` pages. 46 refetches by global ID, over GraphQL and REST, match v2 `node` including hidden rows; IDs and cursors survive a restart; v2 IDs and cursors are refused; both Relay paths are 404; `convert` writes nothing for `node` or `_connection` documents and names them",
    "lesson": "A client changes four things: root, ID variable type, response shape, cached values.",
-   "link": "../applications.md",
+   "link": "../guides/pagination.md",
    "id": "G4.04"
   },
   {
@@ -2572,7 +2572,7 @@ const project = {
    "kind": "Evidence",
    "finding": "Scope report: a mixed query collection, a listed subscription, a second warehouse source, a remote relationship, an empty or absent client directory and subscription or Relay documents each stop the conversion and are named by path or file (`convert_test.zig`, `tenants_stable.py`, `relay_migration_e2e.py`)",
    "lesson": "A listed subscription and an empty client directory passed silently before.",
-   "link": "../applications.md",
+   "link": "../importing.md",
    "id": "G4.09"
   },
   {
@@ -2786,7 +2786,7 @@ const project = {
   {
    "date": "2026-12-14",
    "kind": "Verified",
-   "finding": "G6.09: at 1e8ff8d a command replayed on another replica has one effect, narrowed grants and their rollback reach both with one description, one caller's trace is exported by both, and a shared budget limits them ([0022](../decisions/0022-rest-over-typed-commands.md))",
+   "finding": "G6.09: at 1e8ff8d a command replayed on another replica has one effect, narrowed grants and their rollback reach both with one description, one caller's trace is exported by both, and a shared budget limits them",
    "lesson": "Quotas and lag are shown by the limits and replica tests, not in the example app",
    "link": "../../test/app/reservations_test.py",
    "id": "G6.09"

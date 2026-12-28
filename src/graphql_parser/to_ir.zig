@@ -898,7 +898,7 @@ pub fn lower(allocator: std.mem.Allocator, document: ast.Document, schema_model:
 
 /// A mutation field's selection set is its RETURNING selection -- flat,
 /// column-only in milestone 3 (relationship fields inside `returning` are
-/// deferred, see docs/roadmap.md).
+/// deferred, see docs/archive/roadmap.md).
 fn lowerMutationReturning(allocator: std.mem.Allocator, selection_set: []const ast.Field) Error!ndc_ir.FieldSelection {
     var fields: ndc_ir.FieldSelection = .{};
     for (selection_set) |sub_field| {

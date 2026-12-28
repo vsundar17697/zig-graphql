@@ -5,7 +5,7 @@ revision. A change to what a project means, or to what is refused, is a new
 revision.
 
 One contract: no compatibility switches, no legacy routes. How to build on it is
-in [applications.md](applications.md); how to move from Hasura v2, and every
+in [the guides](guides/README.md); how to move from Hasura v2, and every
 stated difference, in [importing.md](importing.md). PostgreSQL 16 is tested
 in full for each change; on 17 and 18, the integration tests and ten suites are.
 
@@ -14,7 +14,7 @@ in full for each change; on 17 and 18, the integration tests and ten suites are.
 Not built, and not planned in this revision:
 
 - data streams from logs or brokers
-  ([subscriptions](applications.md#subscriptions), `<table>_stream` among them, are served);
+  ([subscriptions](guides/subscriptions.md), `<table>_stream` among them, are served);
 - analytics and OLAP sources;
 - scheduling: cron triggers and one-off scheduled events.
 

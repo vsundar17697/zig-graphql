@@ -1,5 +1,7 @@
 # Roadmap to v1.0 — "Hasura-core parity, general-purpose"
 
+> **Archived.** This describes the project as it was. See [what replaced it](README.md).
+
 Target: pg-gql is usable for a real project the way Hasura graphql-engine is — point it at
 any reasonable Postgres database and get an authenticated, permission-filtered, observable
 GraphQL API — in two consumption modes:

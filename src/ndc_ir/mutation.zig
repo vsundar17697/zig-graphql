@@ -36,7 +36,7 @@ pub const MutationOperation = struct {
     /// RETURNING selection. Reuses the read-side FieldSelection/Field union so
     /// producers don't need a second field-selection type; only `Field.column`
     /// is meaningful in milestone 3 -- relationship fields inside `returning`
-    /// are deferred (see docs/roadmap.md). `null` means the caller requested no
+    /// are deferred (see docs/archive/roadmap.md). `null` means the caller requested no
     /// returning data at all (only `affected_rows`).
     fields: ?FieldSelection = null,
     /// Returning selections that follow relationships. Each is read back from

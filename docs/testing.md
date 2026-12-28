@@ -30,3 +30,14 @@ change* is every pull request; the rest is said. The last table is what is missi
 | 24 hours on the current build | A machine of the owner's; the longest run since subscriptions were added is an hour |
 | A database of hundreds of gigabytes | [`large.py`](../test/perf/large.py) reads and writes 12 GB of 82 million rows on 3 GB of memory by hand, and a tenth of that for each change. The engine sends one statement whatever the size, so past that this tests your indexes and disks more than it |
 | A network between server and database | Every figure is from one machine |
+
+## Run a suite
+
+`zig build test` needs nothing else. `zig build test-integration` uses the PostgreSQL of
+`docker compose up -d --wait`. The Python suites run from the root of the repository after
+`zig build`, as `python3 test/<folder>/<suite>.py`.
+
+- `test/integration/snapshot_e2e.py` needs `psql` on the path and a user that may create
+  databases. CI also runs the `graphql-http` audit through it. To do the same, install
+  `graphql-http@1.22.4` and `graphql@16.15.0` in a temporary npm prefix and name it in
+  `PGGQL_TEST_HTTP_AUDIT_PREFIX`. Audit errors fail the run; recommendations are only reported.

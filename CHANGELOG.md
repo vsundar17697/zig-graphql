@@ -36,22 +36,22 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **Tenants may share tables.** One server serves them all and holds every read and
   write to the caller's tenant, and sends events and asynchronous actions under
   its name. Visitors who are not signed in see the tenants you call public. See
-  [applications](docs/applications.md#tenants-that-share-tables). A
+  [tenancy](docs/guides/tenancy.md#tenants-that-share-tables). A
   `shared` project's `tenancy.json` has a new shape, with no list of tenants. Run
   `pg-gql setup` before the first start with event triggers.
 - **Extensions.** `extensions` in the metadata adds sorting by distance for PostGIS
   and pgvector, text search with its rank, and `pg_trgm` similarity, and lets a
   project declare its own. Nothing changes until one is listed, but for PostGIS. See
-  [applications](docs/applications.md#extensions).
+  [extensions](docs/guides/extensions.md).
 - **Location needs no setting up.** A `geometry` or `geography` column can be sorted,
   paged and filtered by distance, shown smaller, measured, and boxed for a map. This
   adds fields such as `spot_distance` to a schema that has such columns;
   `{"name": "postgis", "only": []}` in `extensions` leaves them out. See
-  [applications](docs/applications.md#location).
+  [extensions](docs/guides/extensions.md#location).
 - **Servers can share cached answers.** With `PG_GQL_REDIS_URL` and `PG_GQL_REDIS_KEY`
   set, `@cached` answers are kept, encrypted, in a Redis or Valkey too. Without it, or
   when it is lost, each server uses its own memory as before. See
-  [applications](docs/applications.md#cached-answers).
+  [graphql](docs/guides/graphql.md#cached-answers).
 - A REST endpoint takes a `geometry` or `geography` from its URL, as GeoJSON.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
   prepared, as it does reads.
@@ -108,11 +108,11 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   started before it frees what they use.
 - PostgreSQL keeps repeated reads prepared, and spends about half the CPU on small
   ones. Its log no longer names the request for those.
-- PgBouncer in transaction mode is tested and [documented](docs/applications.md#behind-pgbouncer).
-- [Metadata can be changed a part at a time](docs/applications.md#changing-a-part)
+- PgBouncer in transaction mode is tested and [documented](docs/operations/scaling.md#behind-pgbouncer).
+- [Metadata can be changed a part at a time](docs/operations/metadata.md#changing-a-part)
   by name, and checked before it is activated: `POST /revision` with `changes`,
   `/revision/check`, and `pg-gql change`, `edit` and `show`.
-- [Subscriptions](docs/applications.md#subscriptions), over WebSocket with the
+- [Subscriptions](docs/guides/subscriptions.md), over WebSocket with the
   `graphql-transport-ws` protocol. Every role that may read may also subscribe;
   `"subscription_root_fields": []` in a grant takes it away. The importer carries
   v2's setting over, and allow-listed subscriptions.

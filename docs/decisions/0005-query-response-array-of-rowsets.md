@@ -11,7 +11,7 @@ single RowSet object (`{"rows": [...]}`), decoded directly from the one JSON col
 `sql_gen`'s generated SQL produces (see
 [0003](0003-json-shaping-sql-in-generator.md)). The real NDC `QueryResponse` is a JSON
 **array** of RowSets — one per requested variable set (see
-[milestone 2's query-variables work](../roadmap.md)), with a single-element array being the
+[milestone 2's query-variables work](../archive/roadmap.md)), with a single-element array being the
 normal case when no variables are requested. `POST /query`, `pg_gql_query_graphql`'s C ABI
 result, and every consumer expecting NDC-shaped output were non-compliant with this from
 milestone 1 onward. This wasn't caught in milestone 1 because there were no external callers

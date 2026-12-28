@@ -48,7 +48,7 @@ is the only form GiST and HNSW indexes answer.
 - An HNSW index looks at a number of rows, then applies the filters and the
   caller's row rules, so it can return fewer than `limit`. That is pgvector's
   nature, and never shows a row that is not the caller's. See
-  [applications](../applications.md#extensions).
+  [extensions](../guides/extensions.md).
 - Text search uses the database's own language setting.
 - The importer declares none: v2 has nothing like it.
 

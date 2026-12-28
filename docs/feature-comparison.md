@@ -4,7 +4,7 @@ Reviewed 24 December 2026, against `0.1.0-rc1`. It replaces the comparison of
 6 December, which described a much smaller engine.
 
 **How far to trust it.** Our column is from [standard.md](standard.md),
-[applications.md](applications.md) and tests against Hasura v2. The others are
+[the guides](guides/README.md) and tests against Hasura v2. The others are
 from their own documentation, read through a search index and not run here.
 `*` is background knowledge that was not looked up again. `?` was not found.
 Check a cell before quoting it in public.
@@ -110,7 +110,7 @@ the smallest.
 2. **MCP is the most common thing we lack.** Data API builder, Directus and GraphJin have it,
    and so do the Apollo and Cosmo gateways. Ours has none.
 3. **Vector search is open to all.** v2 and DDN need SQL for it; PostGraphile a
-   third party's plugin. Ours has it since 24 December 2026, by [declaration](applications.md#extensions).
+   third party's plugin. Ours has it since 24 December 2026, by [declaration](guides/extensions.md).
 4. **We are narrow on databases.** v2, DDN, Data API builder and GraphJin serve
    several. That matters to some buyers and not to teams on PostgreSQL.
 5. **We lack scheduled jobs**, by decision. An application moving from v2 may
@@ -123,9 +123,9 @@ PostgreSQL can run in production today, not one that has every feature here.
 
 | # | Work | Why | Done when |
 |---|---|---|---|
-| 1 | **Tenants that share tables** | The most common shape of a SaaS database | [Done](applications.md#tenants-that-share-tables): no query rule reaches another tenant's rows |
-| 2 | **Extensions** | A way to add operators, types and functions that the engine does not know, starting from PostgreSQL's own extensions | [Done](applications.md#extensions): PostGIS, vector and text search are built on it, under a role's row rules and using the index |
-| 3 | **Shared cache** | Each server had its own | [Done](applications.md#cached-answers). Optional: with a Redis attached, replicas share answers; without it, or when it is lost, only speed changes |
+| 1 | **Tenants that share tables** | The most common shape of a SaaS database | [Done](guides/tenancy.md#tenants-that-share-tables): no query rule reaches another tenant's rows |
+| 2 | **Extensions** | A way to add operators, types and functions that the engine does not know, starting from PostgreSQL's own extensions | [Done](guides/extensions.md): PostGIS, vector and text search are built on it, under a role's row rules and using the index |
+| 3 | **Shared cache** | Each server had its own | [Done](guides/graphql.md#cached-answers). Optional: with a Redis attached, replicas share answers; without it, or when it is lost, only speed changes |
 
 Not taken on now:
 

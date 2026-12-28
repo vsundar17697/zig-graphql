@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generates a throwaway CA plus a server certificate for the TLS integration
-# fixture (roadmap-v1.md milestone 6). Used by CI's tls-* jobs and by
+# fixture (docs/archive/roadmap-v1.md milestone 6). Used by CI's tls-* jobs and by
 # developers running the TLS suite locally. Everything lands in the directory
 # given as $1 (default: this script's dir /generated) and is gitignored.
 #

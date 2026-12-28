@@ -70,3 +70,12 @@ App services start in dependency order. On partial startup failure, close initia
 **Trade-off.** One deployment simplifies development and transactions. A native bug can stop the host. Keep features small, bound memory and I/O, use failure injection and isolate workloads requiring independent trust or scaling.
 
 [Workflow horizon](horizon.md) · [Mandatory standard](standards.md) · [Tenant routing](tenancy.md) · [API design](api.md) · [Phase checklist](phases.md) · [Runtime rules](architecture.md)
+
+## Gaps against this contract
+
+The layout and boundary hold. These parts of the contract are not met:
+
+| Contract | Today | Gate |
+|---|---|---|
+| Fixtures live in the app | Seed data is in `dev/`; the example's database test is still in the engine's `test/app/` | Open |
+| Deploy and roll back an app with its bundle | A contract pin refuses the wrong build, the archive carries `release.json`, and going back to an earlier build is rehearsed; the archive is not versioned with an app's bundle | G3 |

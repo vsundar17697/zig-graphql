@@ -34,6 +34,6 @@ confusing failure at query time (or, worse, silently wrong SQL).
   query, so it doesn't affect the hot path.
 - This is intentionally not the final answer. Once the descriptor surface grows (more tables,
   more columns, used by more than one developer), revisit generating descriptors directly from
-  `SchemaModel` (see [roadmap.md](../roadmap.md)) so the two sources of truth collapse into
+  `SchemaModel` (see [roadmap.md](../archive/roadmap.md)) so the two sources of truth collapse into
   one. The runtime-validation code written now should be structured so it can be deleted
   outright once codegen lands, not built into something codegen has to route around.

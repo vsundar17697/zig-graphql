@@ -1,10 +1,12 @@
 """Every decision is listed with its tests, and the tests exist. So are the uses the
-README recommends (0040), whose tests must also run for each change.
+README recommends (0040), whose tests must also run for each change. No page links
+nowhere, and the reference lists every setting and command.
 
     python3 docs/decisions/check.py
 """
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -25,15 +27,15 @@ def headings(path):
 
 def broken(page):
     """Links of a page that lead nowhere."""
-    for text, target in re.findall(r"\[([^\]]*)\]\(([^)\s]+)\)", page.read_text()):
+    for text, target in re.findall(r"\[([^\]]*)\]\(([^)\s]+)\)", re.sub(r"^```.*?^```|`[^`\n]+`(?!\])", "", page.read_text(), flags=re.M | re.S)):
         if re.match(r"\w+:", target):
             continue
         name, _, anchor = target.partition("#")
         path = (page.parent / name).resolve() if name else page
         if not path.exists():
-            yield f"{page.name} links to {target}, which does not exist"
+            yield f"{page.relative_to(ROOT)} links to {target}, which does not exist"
         elif anchor and path.suffix == ".md" and anchor not in headings(path):
-            yield f"{page.name} links to {target}, and there is no such heading"
+            yield f"{page.relative_to(ROOT)} links to {target}, and there is no such heading"
 
 
 def ran():
@@ -60,8 +62,28 @@ def uses():
         yield from (f"README.md relies on {test}, which is not run for each change" for test in tests if test not in running)
 
 
+def pages():
+    """Every page of the repository, new ones too."""
+    names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "*.md"], cwd=ROOT, text=True)
+    return [path for path in map(ROOT.joinpath, sorted(set(names.splitlines()))) if path.is_file()]
+
+
+def unlisted():
+    """Settings and commands that the reference leaves out, or that are gone."""
+    server = (ROOT / "src/http_server/server.zig").read_text()
+    settings = {"PG_GQL_" + name for name in re.findall(r'\.name = "([A-Z0-9_]+)", \.help = ', server)}
+    usage = (ROOT / "src/cli/main.zig").read_text()
+    commands = {name for names in re.findall(r"^\s*\\\\(?:usage:|      ) pg-gql ([\w|-]+)", usage, re.M) for name in names.split("|")}
+    for page, real, found in (("configuration", settings, r"^\| `(PG_GQL_\w+)`"), ("cli", commands, r"^\| `([\w-]+)")):
+        said = set(re.findall(found, (ROOT / f"docs/reference/{page}.md").read_text(), re.M))
+        if not real:
+            yield f"check.py finds nothing to compare docs/reference/{page}.md with"
+        yield from (f"docs/reference/{page}.md does not list {name}" for name in sorted(real - said))
+        yield from (f"docs/reference/{page}.md lists {name}, which does not exist" for name in sorted(said - real))
+
+
 def main():
-    wrong = [*broken(ROOT / "README.md"), *broken(ROOT / "docs/testing.md"), *uses()]
+    wrong = [*(fault for page in pages() for fault in broken(page)), *uses(), *unlisted()]
     listed = {name: tests for name, tests in re.findall(r"^\| \[\d{4}\]\((\S+?)\) \|.*\| (.*?) \|$", (HERE / "README.md").read_text(), re.M)}
     records = {path.name: path.read_text() for path in HERE.glob("[0-9]*.md")}
     wrong += [f"{name} has no line in README.md" for name in sorted(records.keys() - listed.keys())]

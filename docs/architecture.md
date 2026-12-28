@@ -1,86 +1,83 @@
 # Architecture
 
-`pg-gql` is a Postgres-backed GraphQL engine written in Zig, structured the way Hasura's NDC
-(Native Data Connector) spec structures things: a translation layer that turns a query
-(GraphQL text, or a direct Zig API call) into a database-agnostic IR, and a connector core
-that executes that IR against Postgres. The two halves are deliberately independent enough
-that the connector core could serve a different frontend later, and the frontend could target
-a different connector later, without a rewrite.
+pg-gql turns a GraphQL, REST or Zig request into one parameterized SQL statement for
+each root field, and lets PostgreSQL build the JSON answer. This page is for people who
+want to change it. [Production architecture](production/architecture.md) has the
+target design and the Zig rules in full.
 
-## Module graph
+## The path of a request
 
-The engine's own modules. [Using one part on its own](modules.md) lists every module,
-the general ones among them, and what each may import.
-
-```
-                     ┌─────────────┐
-                     │   ndc_ir    │  (pure data: Query, Expression, OrderBy, Field, Relationship)
-                     └──────┬──────┘
-                            │
-              ┌─────────────┼─────────────┐
-              │             │             │
-        ┌─────▼────┐  ┌─────▼──────┐ ┌────▼─────┐
-        │  schema  │  │graphql_    │ │  query_  │
-        │          │  │parser      │ │ builder  │
-        └─────┬────┘  └─────┬──────┘ └────┬─────┘
-              │             └──────┬───────┘
-              │                    │ both produce ndc_ir.Query
-              │             ┌──────▼──────┐
-              └────────────►│   sql_gen   │  (IR + schema -> SQL text + params)
-                             └──────┬──────┘
-                                    │
-                             ┌──────▼──────┐
-                             │  pg_wire    │  (native Postgres wire protocol)
-                             └──────┬──────┘
-                                    │
-                             ┌──────▼──────┐
-                             │  executor   │  (ties sql_gen + pg_wire + schema together)
-                             └──────┬──────┘
-                        ┌───────────┼───────────┐
-                  ┌─────▼─────┐ ┌───▼────┐
-                  │  c_abi    │ │ http_  │
-                  │           │ │ server │
-                  └───────────┘ └────────┘
+```mermaid
+flowchart TD
+    G[GraphQL over HTTP or WebSocket] --> A[Verify the caller, tenant and limits]
+    R[REST endpoint] --> A
+    A --> P[Parse, and check against the role's own schema]
+    P --> I["Query as data (ndc_ir), with the role's row rules added"]
+    Z[Zig or C host] --> P
+    I --> S["SQL and parameters (sql_gen)"]
+    S --> E["Run on a pooled connection (executor, pg_wire)"]
+    E --> D[(PostgreSQL)]
+    D --> J[JSON answer]
 ```
 
-## Why this boundary
+Metadata and the database's catalog are compiled once, into a schema and policies for each
+role. Requests use the compiled revision. A request finishes under the one it started with.
 
-- **`ndc_ir` is the hub, and depends only on `json_numbers`.** It has zero I/O and zero awareness of how a `Query`
-  value was produced. That's what makes "GraphQL or a direct Zig API call, same IR" true
-  rather than aspirational: both `graphql_parser` and `query_builder` depend on `ndc_ir` and
-  `schema` but not on each other, and both must produce structurally identical `ndc_ir.Query`
-  values for equivalent queries. See [0004](decisions/0004-schema-reconciliation-runtime-validation.md)
-  for how the two stay in sync with the schema.
-- **`sql_gen` is a pure function** of `(Query, SchemaModel) -> (sql text, params)`. No
-  Postgres connection, no I/O. This is what makes SQL generation unit-testable without Docker,
-  and it's also the injection-safety boundary: values are never string-interpolated into SQL
-  text, only ever passed as `$N` parameters.
-- **`pg_wire` is IR-agnostic.** It only knows "run this parameterized SQL, hand back rows." It
-  doesn't know what an NDC query looks like. This keeps the door open to changing how queries
-  reach Postgres (pooling, prepared-statement caching) without touching `sql_gen`, and in
-  principle to supporting another wire-compatible backend later without touching `sql_gen`
-  either.
-- **`executor` is the only module allowed to depend on both `sql_gen` and `pg_wire`.** It's
-  the integration point, and correspondingly the module the Postgres integration tests exercise
-  most directly. Because `sql_gen` shapes results as JSON in SQL itself (see
-  [0003](decisions/0003-json-shaping-sql-in-generator.md)), `executor` stays close to a
-  pass-through rather than doing row-to-tree reconstruction in Zig.
-- **`c_abi` and `http_server` are consumers, not participants.** Neither adds behavior; they
-  adapt the same core to an embeddable C interface and to an HTTP+JSON interface,
-  respectively.
+## Modules
 
-## Non-obvious decisions
+`build.zig` gives each module the list of what it may import; anything else does not
+compile. An arrow means "imports". Some arrows that another path implies are left out.
 
-All are listed, with the tests that hold each, in [`docs/decisions/`](decisions/README.md). The first of them:
+```mermaid
+flowchart TD
+    server[pg_gql_server] --> all[pg_gql]
+    server --> jwt & http_transport & http_client
+    all --> importer & engine & query_builder
+    importer --> engine
+    engine --> graphql_schema & executor & events & tenancy
+    graphql_schema --> graphql_parser & graphql_types
+    graphql_parser --> graphql & schema
+    query_builder --> schema
+    executor --> sql_gen & pg_wire
+    events --> request_template & pg_wire
+    tenancy --> schema & pg_wire
+    request_template --> schema
+    sql_gen --> schema
+    schema --> ndc_ir
+    ndc_ir --> json_numbers
+    graphql --> json_numbers
+    graphql_types --> graphql
+```
 
-- [0001 — Native Postgres wire protocol instead of libpq](decisions/0001-native-postgres-wire-protocol.md)
-- [0002 — SCRAM-SHA-256 auth, not MD5](decisions/0002-scram-auth-not-md5.md)
-- [0003 — JSON-shaping SQL in the generator](decisions/0003-json-shaping-sql-in-generator.md)
-- [0004 — Schema reconciliation via runtime validation](decisions/0004-schema-reconciliation-runtime-validation.md)
-- [0005 — `executor.run` returns an array of RowSets, not a bare RowSet](decisions/0005-query-response-array-of-rowsets.md)
-- [0006 — Relationship naming: stopgap for milestone 2, hard gate for milestone 4](decisions/0006-relationship-naming-stopgap.md)
-- [0007 — `sql_gen` resolves relationships from `query.relationships` first](decisions/0007-sql-gen-honors-query-relationships.md)
-- [0008 — Aggregates render via a `RowSetQuery` sibling node, single-pass](decisions/0008-aggregate-rendering.md)
-- [0009 — Query variables: reuse existing parameterization, N sequential executions](decisions/0009-query-variables.md)
+[What each module gives](modules.md), and when a part may become one.
 
-See [roadmap.md](roadmap.md) for what's in vs. deferred for each milestone.
+## Why the boundaries are there
+
+- **`ndc_ir` is the hub, and depends only on `json_numbers`.** It has no I/O and does not
+  know what produced a `Query`. `graphql_parser` and `query_builder` do not import each
+  other, and both must produce the same `ndc_ir.Query` for the same question.
+  [Decision 0004](decisions/0004-schema-reconciliation-runtime-validation.md) says how both
+  stay in step with the schema.
+- **`sql_gen` is a pure function** from a query and a schema to SQL text and parameters.
+  It can be tested without a database. It is also the boundary against SQL injection:
+  values are only ever `$N` parameters, never part of the text.
+- **`pg_wire` knows nothing of queries.** It runs parameterized SQL through libpq and hands
+  back rows. Pooling, prepared statements and cancelling change here alone.
+- **`executor` joins the two.** PostgreSQL shapes the result as JSON
+  ([0003](decisions/0003-json-shaping-sql-in-generator.md)), so it does not rebuild
+  trees from rows.
+- **`engine` holds what a project means:** roles, commands, endpoints, actions and remote
+  schemas. Every way in uses it, so a permission is enforced in one place.
+- **The server and the C ABI are consumers.** They adapt the same core to HTTP and to C.
+
+## Memory
+
+A request allocates from an arena that is freed as a whole when the request ends. Compiled
+schemas are immutable and shared between threads. [Embedding](embedding.md) has the
+ownership rules for hosts.
+
+## Read next
+
+- [Decisions](decisions/README.md): each choice, what was rejected, and its tests
+- [What is tested](testing.md)
+- [Contributing](../CONTRIBUTING.md)

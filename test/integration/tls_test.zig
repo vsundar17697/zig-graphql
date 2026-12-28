@@ -1,4 +1,4 @@
-//! TLS exit tests (roadmap-v1.md milestone 6): prove the connection actually
+//! TLS exit tests (docs/archive/roadmap-v1.md milestone 6): prove the connection actually
 //! negotiated what the environment demanded, from the server's point of view
 //! (pg_stat_ssl), not the client's. CI runs this suite three ways:
 //!

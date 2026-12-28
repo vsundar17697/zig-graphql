@@ -105,7 +105,7 @@ fn handleRoute(allocator: std.mem.Allocator, request: *std.http.Server.Request, 
 
 /// Capabilities document reflecting the connector's current feature set --
 /// array relationships, exists, aggregates, and variables landed in
-/// milestone 2 (see docs/roadmap.md); `mutation.transactional` is non-null as
+/// milestone 2 (see docs/archive/roadmap.md); `mutation.transactional` is non-null as
 /// of milestone 3 (see docs/decisions/0011-mutation-transactions.md: every
 /// multi-operation MutationRequest runs as one all-or-nothing transaction).
 const capabilities_json =

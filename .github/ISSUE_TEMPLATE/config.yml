@@ -1,0 +1,7 @@
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/vsundar17697/zig-graphql/security/advisories/new
+    about: Privately, please. Not in an issue.
+  - name: Documentation
+    url: https://github.com/vsundar17697/zig-graphql/blob/main/docs/README.md
+    about: Guides, settings and commands.

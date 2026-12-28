@@ -514,7 +514,7 @@ fn translateBoundPredicate(
 }
 
 /// Only `Field.column` is meaningful for RETURNING in milestone 3 --
-/// relationship fields inside `returning` are deferred (see docs/roadmap.md).
+/// relationship fields inside `returning` are deferred (see docs/archive/roadmap.md).
 fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelection, object: schema.ObjectType) Error![]const ast.ColumnItem {
     const out = try allocator.alloc(ast.ColumnItem, fields.count());
     var it = fields.iterator();

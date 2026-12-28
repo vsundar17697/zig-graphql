@@ -58,7 +58,7 @@ bug, not a valid no-op request worth accepting silently.
 RETURNING selections reuse the read-side `ndc_ir.FieldSelection`/`Field` union rather than a
 dedicated mutation-returning type; only `Field.column` is meaningful in milestone 3
 (`Field.relationship` is rejected with `Error.UnsupportedReturningField`) — relationship fields
-inside `returning` are deferred, matching the milestone-3 scope in docs/roadmap.md.
+inside `returning` are deferred, matching the milestone-3 scope in docs/archive/roadmap.md.
 
 ## Consequences
 

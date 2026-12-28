@@ -43,7 +43,7 @@ package of its own.
 | `engine` | A project compiled: roles, commands, endpoints, actions, remote schemas | all of these but `query_builder` |
 | `importer` | Hasura v2 metadata as a project | `engine` and what it reads |
 | `pg_gql` | All of the above under one name ([embedding](embedding.md)) | |
-| `pg_gql_server` | The HTTP server, to start with features of your own ([applications](applications.md)) | `pg_gql`, general modules |
+| `pg_gql_server` | The HTTP server, to start with features of your own ([applications](guides/custom-applications.md)) | `pg_gql`, general modules |
 
 ## Rules
 
