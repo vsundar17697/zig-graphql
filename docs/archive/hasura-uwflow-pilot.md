@@ -1,5 +1,7 @@
 # UW Flow compatibility pilot
 
+> **Archived.** This describes the project as it was. See [what replaced it](README.md).
+
 UW Flow is a University of Waterloo course discovery and review application. This pilot used upstream commit `fa9f11d1ea3a1af49f2902e188dd76f3fbaee0ce`, PostgreSQL 16, Hasura v2.50.3, and Zig GraphQL at `31d39f6`. Data was synthetic and the database was isolated. [Pinned upstream repository](https://github.com/UWFlow/uwflow/tree/fa9f11d1ea3a1af49f2902e188dd76f3fbaee0ce)
 
 | Check | Observed result |

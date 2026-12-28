@@ -1,6 +1,6 @@
 -- Minimal Chinook-style slice: enough to exercise a scalar-only query, a
 -- where/order_by/limit combination, and exactly one object relationship
--- (album -> artist), matching milestone 1's scope exactly. See docs/roadmap.md.
+-- (album -> artist), matching milestone 1's scope exactly. See docs/archive/roadmap.md.
 
 CREATE TABLE artist (
     artist_id serial PRIMARY KEY,

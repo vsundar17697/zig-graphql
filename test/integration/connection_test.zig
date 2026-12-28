@@ -1,4 +1,4 @@
-//! Connection-lifecycle integration tests (roadmap-v1.md milestone 6):
+//! Connection-lifecycle integration tests (docs/archive/roadmap-v1.md milestone 6):
 //! statement timeouts, cross-thread cancellation, and unnamed prepared
 //! statements, all against the real fixture database.
 

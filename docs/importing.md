@@ -23,7 +23,7 @@ Convert a metadata directory or an exported `.json` file:
 zig-out/bin/pg-gql import hasura/metadata catalog.json metadata.json > report.json
 ```
 
-Then set the database up once ([Isolation](applications.md#isolation)) and
+Then set the database up once ([Isolation](guides/migrations.md#isolation)) and
 serve with `PG_GQL_METADATA_FILE=metadata.json`.
 
 | Exit | Meaning |
@@ -48,7 +48,7 @@ pg-gql convert hasura/metadata catalog.json out --project shop \
 | Output | What it is |
 |---|---|
 | `project/metadata.json` | The grants, relationships and endpoints |
-| `project/tenancy.json` | The project's [isolation](applications.md#isolation) |
+| `project/tenancy.json` | The project's [isolation](guides/migrations.md#isolation) |
 | `clients/` | Your documents, with names moved to the converted project's |
 | `report.json` | Every converted path, every rename, and the semantic hash |
 
@@ -56,7 +56,7 @@ pg-gql convert hasura/metadata catalog.json out --project shop \
 `.gql` files. For a [schema per tenant](#per-tenant-names), pass
 `--isolation schema --names names.json` and one directory per tenant.
 `--isolation shared` writes a `tenancy.json` to finish: say which column holds the
-tenant and who is in one ([tenants that share tables](applications.md#tenants-that-share-tables)).
+tenant and who is in one ([tenants that share tables](guides/tenancy.md#tenants-that-share-tables)).
 
 Nothing is written, and the exit code is 2, when anything is blocked, a client
 directory is missing, a file is not a document, or a root field or type does not
@@ -91,7 +91,7 @@ pg-gql import metadata catalog.json native.json --names names.json
 A collection is named for its table unless `collections` says otherwise. Root
 namespaces and prefixes are dropped. Each tenant is converted on its own and all
 must come out identical, against identical tables; any difference blocks. The
-result works with a [schema per tenant](applications.md#tenants). Clients move
+result works with a [schema per tenant](guides/tenancy.md). Clients move
 to the new names. REST endpoints and inherited roles must be rewritten for them.
 
 ## Comparing deployments
@@ -144,16 +144,16 @@ Where this engine is stricter than v2, or answers what v2 cannot:
   row, or the check is that filter `_and` something more.
 - Tracked functions with their exposure, session argument and mutation
   permissions; computed fields and their grants; native queries and the logical
-  models they return. See [applications.md](applications.md#functions) for where
+  models they return. See [functions](guides/schema.md#functions) for where
   these differ from v2.
 - REST endpoints and the queries they name, one binding per method. They answer
   the same data as v2; failures are `problem+json` documents, and a role that
   may not call one gets 403. A query no endpoint names is dropped.
 
 - Actions and their custom types
-  ([applications.md](applications.md#actions)).
+  ([actions](guides/actions.md)).
 - Apollo Federation tables (`apollo_federation_config`), as
-  [entities](applications.md#apollo-federation). Unlike v2, a role that cannot
+  [entities](guides/remote-schemas.md#apollo-federation). Unlike v2, a role that cannot
   read a table's whole key does not have it as one.
 - Remote schemas, their role permissions, namespaces, type names and renamed
   query and mutation fields. An export does not hold a service's schema, so
@@ -165,7 +165,7 @@ Where this engine is stricter than v2, or answers what v2 cannot:
   ```
 
   A table's remote relationship to one of them converts to
-  [a join](applications.md#a-services-field-on-a-table). Three differences from
+  [a join](guides/remote-schemas.md#a-services-field-on-a-table). Three differences from
   v2: a role whose permission presets a bound argument does not have the field;
   a failing service costs that field, not the response; and a missing row inside
   a nested path is null, not an error.
@@ -175,7 +175,7 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 
 - Event triggers, with their operations, columns, payloads, retries, headers,
   request transforms and manual flag, as
-  [database events](applications.md#database-events). Generate their triggers
+  [database events](guides/events.md). Generate their triggers
   with `pg-gql event-triggers` and migrate before starting. v2's own triggers
   stay in the database it managed: drop them when you cut over, or both record.
 
@@ -183,7 +183,7 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 
 A native grant has one row filter per role and table, and writes obey it.
 Rewrite these in the source, or move the operation into a
-[command](applications.md#commands).
+[command](guides/custom-applications.md#commands).
 
 | Source | Why |
 |---|---|
@@ -194,7 +194,7 @@ Rewrite these in the source, or move the operation into a
 | `columns: "*"` | New database columns would be granted |
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
 | `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
-| SQL migrations | `pg-gql convert-migrations <migrations/database> <out>` writes `<version>_<name>.sql` and `.down.sql`, padding versions so name order is version order. It writes nothing for a directory it cannot read whole, and warns where SQL names Hasura's own schemas. On a database v2 had migrated, [`baseline`](applications.md) the newest version `hasura migrate status` shows as applied, which may be older than the newest file. Squash before converting |
+| SQL migrations | `pg-gql convert-migrations <migrations/database> <out>` writes `<version>_<name>.sql` and `.down.sql`, padding versions so name order is version order. It writes nothing for a directory it cannot read whole, and warns where SQL names Hasura's own schemas. On a database v2 had migrated, [`baseline`](guides/README.md) the newest version `hasura migrate status` shows as applied, which may be older than the newest file. Squash before converting |
 | Allow lists, introspection settings | Converted, and enforced. v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST`: if that is off, remove `allowlist` from the metadata first, or callers are refused. The import warns of it |
 | Cron triggers | Not supported |
 | API limits: depth, node, time, batch, rate | `limits`. `depth` is v2's plus one, since the fields count as a level here; `node_limit` is `objects`; a time limit cannot exceed the server's request timeout; a batch never holds more than 10; rate counts fixed minutes, and `unique_params` is `rate_key`. With `IP` behind a proxy, set `PG_GQL_CLIENT_IP_HEADER` |
@@ -222,13 +222,13 @@ and the anonymous role (`PG_GQL_UNAUTHORIZED_ROLE`).
 `PG_GQL_JWT_ISSUER` and `PG_GQL_JWT_AUDIENCE`, and, for a converted project,
 `sub`. The Hasura claims stay as they are: a `HASURA_GRAPHQL_JWT_SECRET`
 with `claims_namespace`, `claims_namespace_path`, `claims_format` or
-`claims_map` becomes [`PG_GQL_JWT_CLAIMS`](applications.md), and
+`claims_map` becomes [`PG_GQL_JWT_CLAIMS`](guides/README.md), and
 `HASURA_GRAPHQL_JWT_SECRETS` becomes `PG_GQL_JWT_PROVIDERS`. Its `header` and
 `allowed_skew` carry over; a cookie client must send an allowed `Origin` to
 write. A token without them is refused, so
 tokens signed before the cutover stop working. An application with open sign-up
 also names its user table as the member list
-([Tenants](applications.md#tenants)).
+([Tenants](guides/tenancy.md)).
 
 Clients that relied on these need a change:
 
@@ -247,3 +247,40 @@ Clients that relied on these need a change:
 A converted project does not promise identical responses. Error bodies differ,
 `update_*_many` is absent, and [other known differences](../test/replay/expected.json)
 remain. Replay your client's operations before cutover.
+
+## Moving from Hasura REST endpoints
+
+Nothing is served under `/api/rest/`. `pg-gql import` and `convert` move each
+saved endpoint to `/api/v1/`, turn a read sent by `POST` into a `GET`, and list
+every old call beside its new one in the report's `routes`, with the key each
+client must now unwrap. An endpoint with two root fields, or a read whose
+variables a URL cannot carry, blocks the import.
+
+## Cutting over
+
+There is one switch and no mode that serves both. Rehearse it on a copy first
+(`test/cli/cutover_e2e.py` does, on a fixture):
+
+1. Give v2 a database login of its own, if it does not have one.
+2. Export metadata, `convert`, and keep the report's `semantic_hash`.
+3. Just before the switch, export and convert again. A different hash means the
+   source changed: review it and rehearse again.
+4. Move the clients' calls as the report's `routes` and patched documents say.
+5. Fence v2: `ALTER ROLE <login> NOLOGIN`, then `pg_terminate_backend` for its
+   sessions. Stopping the process alone leaves a restart able to write.
+6. `pg-gql setup` the database from `project/tenancy.json`, then start the
+   server with `project/metadata.json`.
+
+A client left behind gets 404 on the old paths and `PersistedQueryNotFound` for
+a cached hash. A source with event triggers does not convert, so there is no
+event to carry across. To go back, stop the new server before `ALTER ROLE
+<login> LOGIN`: never let both write. A dump made with
+`--exclude-schema=hdb_catalog` restores and serves with nothing of v2.
+
+## What stops a conversion
+
+`convert` writes nothing until every dependency is retired or served another way,
+and names each: by its path in the export for metadata (an unsupported feature,
+a second source, a remote relationship), and by file for client documents. A client directory with no documents is a missing client,
+unless the clients are the saved REST calls. An unused query is reported as
+`ignored`: without an allow list v2 serves no collection by itself.

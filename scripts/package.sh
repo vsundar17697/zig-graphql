@@ -18,7 +18,8 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/$name/docs" "$stage/$name/share" "$out"
 # Served where PG_GQL_CONSOLE_DIR names it.
 cp -R "$root/console/dist" "$stage/$name/share/console"
-cp "$root/docs/applications.md" "$root/docs/importing.md" "$root/docs/standard.md" "$stage/$name/docs/"
+cp -R "$root/docs/guides" "$root/docs/operations" "$root/docs/reference" "$stage/$name/docs/"
+cp "$root/docs/importing.md" "$root/docs/standard.md" "$stage/$name/docs/"
 cp "$root/LICENSE" "$stage/$name/"
 # What was built, with what, and what it links. TLS is libpq's.
 if command -v otool >/dev/null; then

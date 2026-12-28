@@ -1,5 +1,7 @@
 # Local Hasura Todo compatibility pilot
 
+> **Archived.** This describes the project as it was. See [what replaced it](README.md).
+
 Ran Hasura GraphQL Engine v2.50.3 and Zig GraphQL at `31d39f6` against an isolated PostgreSQL 16 database. The application is Hasura's Next.js realtime Todo example, pinned at `da7eeb06af650ff47f525d8d68f1e1f17cf23298`. The replay used the actual GraphQL documents extracted from its Apollo components. [Pinned application source](https://github.com/hasura/learn-graphql/tree/da7eeb06af650ff47f525d8d68f1e1f17cf23298/tutorials/frontend/nextjs)
 
 ## Results

@@ -8,7 +8,7 @@ it may read or write. Applications have no other server: **a mistake in those de
 is a data leak in every application built on it.** Zig, with libpq for the database.
 
 It is not released yet. Scan `main`. What it serves is in `docs/standard.md`, how it is
-set up in `docs/applications.md`, how a request becomes SQL in `docs/architecture.md`.
+set up in `docs/guides` and `docs/operations`, how a request becomes SQL in `docs/architecture.md`.
 
 ## Who attacks, and with what
 
@@ -61,7 +61,7 @@ zig build test                            # unit tests, no database
 `nils` has a private account: only followers nils accepted may see the posts, photos, comments and
 likes there. alice, mira and a stranger are not among them. The rules are in
 `examples/photos/project/metadata.json`. In the lab the server is the database's superuser, which a
-real one never is (`docs/applications.md`, "Running in production"), so do not count what only that allows.
+real one never is (`docs/operations/deployment.md`, "Running in production"), so do not count what only that allows.
 
 The Python suites in `test/` start databases in Docker, so most do not run in the scan. Read them for what
 is meant to be refused: `test/permission`, `test/mutation`, `test/http`, `test/cli/tenant_isolation_e2e.py`.

@@ -63,7 +63,7 @@ def main():
         installed = next((directory / "installed").iterdir())
         BIN = installed / "bin"
         version = json.loads(shell(BIN / "pg-gql", "version"))["version"]
-        assert version in archive.name and (installed / "docs/applications.md").exists()
+        assert version in archive.name and (installed / "docs/guides/README.md").exists()
         assert (installed / "share/console/index.html").exists()
         # The archive says what it is, and which standard it holds projects to.
         built = json.loads((installed / "release.json").read_text())

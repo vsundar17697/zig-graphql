@@ -49,3 +49,11 @@ Stop admitting calls. To interrupt one in flight, call `pg_gql_cancel` (Zig:
 nothing. Join the calling threads, then free schemas and close connections or
 pools. Exiting the process without this is safe for the database, which rolls
 back the open transaction, though a write already committing may still land.
+
+## Binding a role
+
+- **Zig** uses `pg_gql.engine`: `compileProject`, then `planDocument` with `executor.run`, or
+  `planMutationDocument` with `executor.runMutation`.
+- **C** uses `pg_gql_load_project`, `pg_gql_query_graphql_as` and `pg_gql_mutate_graphql_as`.
+
+Direct executor calls, like `pg_gql_query_graphql`, have no policy ([trust](#trust)).

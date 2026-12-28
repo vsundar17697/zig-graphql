@@ -5,7 +5,7 @@ pub const AggregateFunction = enum { min, max, sum, avg, stddev, stddev_pop, std
 
 /// NDC's three aggregate shapes: `star_count` needs no column, `column_count`
 /// counts non-null (or distinct) values of one column, `single_column` applies
-/// a numeric function to one column. See docs/roadmap.md for the milestone 2
+/// a numeric function to one column. See docs/archive/roadmap.md for the milestone 2
 /// aggregate scope.
 pub const Aggregate = union(enum) {
     star_count,

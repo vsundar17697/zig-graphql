@@ -3,7 +3,7 @@ const extension = @import("extension.zig");
 const ndc_ir = @import("ndc_ir");
 
 /// Milestone 1 hardcodes the same operator set for every scalar type rather
-/// than discovering per-type operators from pg_operator (see docs/roadmap.md).
+/// than discovering per-type operators from pg_operator (see docs/archive/roadmap.md).
 pub const ScalarType = struct {
     name: []const u8,
     comparison_operators: []const ndc_ir.BinaryOperator,

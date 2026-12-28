@@ -131,7 +131,7 @@ const conflict_constraints_query =
 ;
 
 /// Runs milestone 1's introspection SQL (single `public` schema, tables/views
-/// only, FK-derived relationships -- see docs/roadmap.md) against a live
+/// only, FK-derived relationships -- see docs/archive/roadmap.md) against a live
 /// connection and builds a SchemaModel via schema.buildSchemaModel's pure
 /// row-based builder. `allocator` is expected to be an arena the caller owns
 /// for the SchemaModel's whole lifetime (same convention as `buildSchemaModel`

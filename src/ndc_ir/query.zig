@@ -148,7 +148,7 @@ pub const Query = struct {
     with_ties: bool = false,
     offset: ?u32 = null,
     relationships: RelationshipMap = .{},
-    /// Reserved slot per docs/roadmap.md's milestone 1 promise: adding
+    /// Reserved slot per docs/archive/roadmap.md's milestone 1 promise: adding
     /// aggregates only required this field plus a new sql_gen node kind, no
     /// change to Expression or the field-selection machinery.
     aggregates: AggregateSelection = .{},

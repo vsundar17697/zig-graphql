@@ -34,7 +34,7 @@ or equivalent), rather than `executor` reconstructing nested JSON from flat rows
   milestone become different cases of the same SQL-generation strategy (a joined single-row
   object vs. a `json_agg` over a lateral-joined subquery) rather than requiring two different
   row-mapping strategies in `executor`. This directly reduces the risk noted in
-  [roadmap.md](../roadmap.md) around array relationships needing a rewrite rather than an
+  [roadmap.md](../archive/roadmap.md) around array relationships needing a rewrite rather than an
   incremental change.
 - Reduces the need for a broad per-scalar-type OID decoder matrix in `pg_wire`/`executor`,
   since results already arrive pre-shaped as JSON text for the majority of the response;

@@ -10,7 +10,7 @@ Accepted (2026-07-07). Supersedes [0001](0001-native-postgres-wire-protocol.md);
 ADR 0001 chose a from-scratch native wire-protocol implementation, and milestones 1–4.5
 vindicated it as a way to ship a working engine with zero dependencies: real SCRAM-SHA-256,
 a connection pool, ~200 tests against real Postgres. But the v1.0 roadmap
-([roadmap-v1.md](../roadmap-v1.md)) changes what the driver must do:
+([roadmap-v1.md](../archive/roadmap-v1.md)) changes what the driver must do:
 
 - **TLS against managed fleets.** RDS and Azure Database for PostgreSQL commonly negotiate
   TLS 1.2 only; Zig's `std.crypto.tls.Client` is TLS 1.3-only. Closing that gap ourselves
