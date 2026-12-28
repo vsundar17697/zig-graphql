@@ -189,7 +189,9 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
         scope.callback(process.wait, timeout=10)
         scope.callback(process.terminate)
         zig_url = "http://127.0.0.1:" + zig_port
-        wait(lambda: process.poll() is None and http_ok(zig_url + "/readyz"), "pg-gql startup")
+        wait(lambda: process.poll() is not None or http_ok(zig_url + "/readyz"), "pg-gql startup")
+        if process.poll() is not None:
+            raise RuntimeError(f"pg-gql did not start: it exited with {process.returncode}, for the reason above")
 
         observed = {}
         for case in cases:
