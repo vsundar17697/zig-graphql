@@ -29,7 +29,7 @@ pub fn of(arena: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *c
     const rendered = try sql_gen.generate(arena, query, schema_model);
     if (rendered.params.len == 0) return null;
     const params = try arena.alloc(?[]const u8, rendered.params.len);
-    for (rendered.params, params) |value, *param| param.* = switch (try run.toQueryParam(arena, value)) {
+    for (rendered.params, params) |value, *param| param.* = switch (try run.toQueryParam(value)) {
         .null_ => null,
         .text => |text| text,
     };

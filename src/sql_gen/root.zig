@@ -12,6 +12,7 @@ const render = @import("render.zig");
 
 pub const ast = ast_mod;
 pub const pg_array = @import("pg_array.zig");
+pub const columnValue = ir_to_sql.columnValue;
 pub const batch = @import("batch.zig");
 pub const RenderedSql = render.RenderedSql;
 pub const Error = ir_to_sql.Error;
@@ -95,7 +96,7 @@ test "generate produces a full statement end-to-end from IR + schema" {
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "\"album\".\"Title\" AS \"Title\"") != null);
 }
 
-test "generate renders _in with a variable as `= ANY($N)` bound to one array param" {
+test "a list a variable gives is one parameter" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -113,9 +114,10 @@ test "generate renders _in with a variable as `= ANY($N)` bound to one array par
 
     const rendered = try generate(allocator, &query, &schema_model);
 
-    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "\"album\".\"Title\" = ANY($1)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "\"album\".\"Title\" = ANY ($1)") != null);
     try std.testing.expectEqual(@as(usize, 1), rendered.params.len);
-    try std.testing.expectEqualStrings("titles", rendered.params[0].array_variable_ref);
+    try std.testing.expectEqualStrings("titles", rendered.params[0].variable.name);
+    try std.testing.expect(rendered.params[0].variable.type.array);
 }
 
 test "a measure is the schema's, and its value a parameter" {
@@ -155,4 +157,34 @@ test "a measure is the schema's, and its value a parameter" {
 
 test {
     std.testing.refAllDecls(@This());
+}
+
+test "a write is told apart by its key and condition, whatever their types and names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var object: schema.ObjectType = .{};
+    try object.fields.put(a, "key", .{ .scalar_type = "jsonb", .nullable = false });
+    try object.fields.put(a, "parts", .{ .scalar_type = "Int", .array = true, .nullable = false });
+    try object.fields.put(a, "place", .{ .scalar_type = "spot_scalar", .cast = "\"geo\".\"spot\"", .nullable = true });
+    var model: schema.SchemaModel = .{};
+    try model.object_types.put(a, "item", object);
+    try model.collections.put(a, "item", .{
+        .db_schema = "public",
+        .db_table = "item",
+        .object_type = "item",
+        .primary_key = &.{ "key", "parts" },
+        .columns = &.{ .{ .api = "key", .db = "key" }, .{ .api = "parts", .db = "parts" }, .{ .api = "place", .db = "db_place" } },
+    });
+
+    const arguments = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"key\": {\"a\": [1]}, \"parts\": [2, 3]}", .{});
+    var remove: ndc_ir.MutationOperation = .{ .name = "delete_item_by_pk", .arguments = arguments.object };
+    var rendered = try generateMutation(a, &remove, &model);
+    try std.testing.expectEqualStrings("{\"a\":[1]}", rendered.params[0].text);
+    try std.testing.expectEqualStrings("{\"2\",\"3\"}", rendered.params[1].text);
+
+    const filter = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"where\": {}}", .{});
+    remove = .{ .name = "delete_item", .arguments = filter.object, .predicate = .{ .binary_op = .{ .column = .{ .name = "place" }, .operator = .eq, .value = .{ .scalar = .{ .string = "(1,2)" } } } } };
+    rendered = try generateMutation(a, &remove, &model);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "\"db_place\" = $1::\"geo\".\"spot\"") != null);
 }

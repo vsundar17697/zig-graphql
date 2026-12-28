@@ -15,19 +15,7 @@ pub const Error = error{
     InvalidDistinctOrder,
     InvalidOrderPath,
     InvalidOrderColumn,
-    UnsupportedTextPattern,
 } || std.mem.Allocator.Error;
-
-fn toSqlValue(value: std.json.Value) Error!ast.Value {
-    return switch (value) {
-        .null => .null_,
-        .bool => |b| .{ .boolean = b },
-        .integer => |i| .{ .integer = i },
-        .float => |f| .{ .float = f },
-        .string, .number_string => |s| .{ .text = s },
-        .array, .object => Error.UnsupportedComparisonValue,
-    };
-}
 
 fn functionArguments(allocator: std.mem.Allocator, call: ndc_ir.FunctionCall) Error![]const ast.FunctionArgument {
     const arguments = try allocator.alloc(ast.FunctionArgument, call.arguments.len);
@@ -47,33 +35,60 @@ fn functionArguments(allocator: std.mem.Allocator, call: ndc_ir.FunctionCall) Er
 /// it is sent: JSON for `json` columns, an array literal for arrays.
 pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
     if (value == .null) return .null_;
-    const json = schema.isJsonScalar(field.scalar_type);
     if (schema.isGeoScalar(field.scalar_type)) {
         // GeoJSON, which no array of them has here.
         if (field.array or value != .object) return Error.UnsupportedComparisonValue;
-        return geoValue(allocator, field.scalar_type, .{ .text = (try jsonbValue(allocator, value)).text });
+        return geoValue(allocator, field.scalar_type, .{ .text = try valueText(allocator, "jsonb", value) });
     }
-    if (!field.array) {
-        if (json) return jsonbValue(allocator, value);
-        // A list for a type that is not built in is its text, as a `vector` is written.
-        if (value == .array and schema.isEnumScalar(field.scalar_type)) return jsonbValue(allocator, value);
-        return toSqlValue(value);
-    }
+    if (!field.array) return .{ .text = try valueText(allocator, field.scalar_type, value) };
+    // A string is an array already, in PostgreSQL's own notation, as in v2.
+    if (value == .string) return .{ .text = value.string };
     if (value != .array) return Error.UnsupportedComparisonValue;
     const elements = try allocator.alloc(?[]const u8, value.array.items.len);
-    for (value.array.items, elements) |item, *element| {
-        element.* = switch (item) {
-            .null => null,
-            else => if (json) try std.json.Stringify.valueAlloc(allocator, item, .{}) else switch (item) {
-                .string, .number_string => |text| text,
-                .bool => |flag| if (flag) "t" else "f",
-                .integer => |number| try std.fmt.allocPrint(allocator, "{d}", .{number}),
-                .float => |number| try std.fmt.allocPrint(allocator, "{d}", .{number}),
-                else => return Error.UnsupportedComparisonValue,
-            },
-        };
-    }
+    for (value.array.items, elements) |item, *element|
+        element.* = if (item == .null) null else try valueText(allocator, field.scalar_type, item);
     return .{ .text = try pg_array.encodeLiteral(allocator, elements) };
+}
+
+fn valueText(allocator: std.mem.Allocator, scalar: []const u8, value: std.json.Value) Error![]const u8 {
+    // A list for a type that is not built in is its text, as a `vector` is written.
+    if (schema.isJsonScalar(scalar) or (value == .array and schema.isEnumScalar(scalar)))
+        return std.json.Stringify.valueAlloc(allocator, value, .{});
+    return switch (value) {
+        .string, .number_string => |text| text,
+        .bool => |flag| if (flag) "t" else "f",
+        inline .integer, .float => |number| std.fmt.allocPrint(allocator, "{d}", .{number}),
+        .null, .array, .object => Error.UnsupportedComparisonValue,
+    };
+}
+
+/// What an operator compares with: a value of the query, or a variable of it.
+fn operandValue(allocator: std.mem.Allocator, field: schema.ObjectField, given: ndc_ir.ComparisonValue) Error!ast.Value {
+    const geo = schema.isGeoScalar(field.scalar_type);
+    const variable = try allocator.create(ast.Variable);
+    variable.* = switch (given) {
+        .scalar => |value| return columnValue(allocator, field, value),
+        .variable => |name| .{ .name = name, .type = if (geo) .{ .scalar_type = "jsonb", .nullable = true } else field },
+    };
+    return if (geo) geoValue(allocator, field.scalar_type, .{ .variable = variable }) else .{ .variable = variable };
+}
+
+/// `{distance, from, use_spheroid}` as `ST_DWithin` takes them.
+fn distanceArguments(allocator: std.mem.Allocator, field: schema.ObjectField, given: ndc_ir.ComparisonValue) Error![]const ast.Value {
+    // A variable would hold the whole object, which is three parameters.
+    if (given != .scalar or given.scalar != .object) return Error.UnsupportedComparisonValue;
+    const object = given.scalar.object;
+    const distance = object.get("distance") orelse return Error.UnsupportedComparisonValue;
+    if (distance != .integer and distance != .float and distance != .number_string) return Error.UnsupportedComparisonValue;
+    const spheroid: std.json.Value = object.get("use_spheroid") orelse .{ .bool = true };
+    if (spheroid != .bool) return Error.UnsupportedComparisonValue;
+    const from = try columnValue(allocator, field, object.get("from") orelse return Error.UnsupportedComparisonValue);
+    const arguments = try allocator.dupe(ast.Value, &.{
+        from,
+        .{ .text = try valueText(allocator, "Float", distance) },
+        .{ .text = try valueText(allocator, "Boolean", spheroid) },
+    });
+    return if (std.mem.eql(u8, field.scalar_type, "geography")) arguments else arguments[0..2];
 }
 
 fn columnNamed(model: *const schema.SchemaModel, collection: []const u8, name: []const u8) Error!schema.ObjectField {
@@ -101,59 +116,6 @@ fn geoValue(allocator: std.mem.Allocator, scalar_type: []const u8, inner: ast.Va
     const owned = try allocator.create(ast.Value);
     owned.* = inner;
     return .{ .geo = .{ .inner = owned, .geography = std.mem.eql(u8, scalar_type, "geography") } };
-}
-
-/// Serialize a JSONB bind parameter. PostgreSQL infers its type from the
-/// assigned or compared column. GraphQL null maps to SQL NULL.
-pub fn jsonbValue(allocator: std.mem.Allocator, value: std.json.Value) Error!ast.Value {
-    if (value == .null) return .null_;
-    return .{ .text = try std.json.Stringify.valueAlloc(allocator, value, .{}) };
-}
-
-fn toBinaryOp(op: ndc_ir.BinaryOperator) ast.BinaryOp {
-    return switch (op) {
-        .eq => .eq,
-        .neq => .neq,
-        .gt => .gt,
-        .gte => .gte,
-        .lt => .lt,
-        .lte => .lte,
-        .like => .like,
-        .nlike => .nlike,
-        .ilike => .ilike,
-        .nilike => .nilike,
-        .regex => .regex,
-        .nregex => .nregex,
-        .iregex => .iregex,
-        .niregex => .niregex,
-        .similar => .similar,
-        .nsimilar => .nsimilar,
-        .contains => .contains,
-        .contained_in => .contained_in,
-        .has_key => .has_key,
-        .has_keys_any => .has_keys_any,
-        .has_keys_all => .has_keys_all,
-        .jsonb_path_exists => .jsonb_path_exists,
-        .jsonb_path_match => .jsonb_path_match,
-        .ancestor => .ancestor,
-        .ancestor_any => .ancestor_any,
-        .descendant => .descendant,
-        .descendant_any => .descendant_any,
-        .matches => .matches,
-        .matches_any => .matches_any,
-        .matches_fulltext => .matches_fulltext,
-        .st_contains => .st_contains,
-        .st_crosses => .st_crosses,
-        .st_equals => .st_equals,
-        .st_intersects => .st_intersects,
-        .st_overlaps => .st_overlaps,
-        .st_touches => .st_touches,
-        .st_within => .st_within,
-        .st_d_within => .st_d_within,
-        .st_3d_d_within => .st_3d_d_within,
-        .st_3d_intersects => .st_3d_intersects,
-        .in, .nin => unreachable, // Lowered as membership expressions.
-    };
 }
 
 fn nestedAlias(collection: []const u8, outer_alias: []const u8) []const u8 {
@@ -245,165 +207,35 @@ pub fn translateExpr(
                 if (b.value != .scalar) return Error.UnsupportedComparisonValue;
                 return .{ .compared = .{
                     .measured = try measuredColumn(allocator, schema_model, current_collection, .{ .table_alias = alias, .column = b.column.name }, given),
-                    .op = toBinaryOp(b.operator),
+                    .op = b.operator,
                     .value = try columnValue(allocator, .{ .scalar_type = "Float", .nullable = true }, b.value.scalar),
                 } };
             }
-            var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text, .as_type = b.column.cast_to };
-            const stored: schema.ObjectField = blk: {
-                const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
-                const collection = schema_model.collections.get(current_collection) orelse break :blk unknown;
-                const object = schema_model.object_types.get(collection.object_type) orelse break :blk unknown;
-                break :blk object.fields.get(b.column.name) orelse unknown;
-            };
-            const stored_type = stored.scalar_type;
-            column.cast = stored.cast;
-            if (b.column.as_text and !std.mem.eql(u8, stored_type, "jsonb")) return Error.UnsupportedComparisonValue;
-            if (b.column.cast_to.len != 0 and (!schema.isGeoScalar(stored_type) or std.mem.eql(u8, stored_type, b.column.cast_to) or stored.array))
-                return Error.UnsupportedComparisonValue;
-            const scalar_type: []const u8 = if (b.column.as_text) "String" else if (b.column.cast_to.len != 0) b.column.cast_to else stored_type;
-            const jsonb = schema.isJsonScalar(scalar_type);
-            const jsonb_operator = std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.jsonb_operators, b.operator) != null;
-            const containment = b.operator == .contains or b.operator == .contained_in;
-            if (jsonb_operator and !jsonb and !(stored.array and containment)) return Error.UnsupportedComparisonValue;
-            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.ltree_operators, b.operator) != null) {
-                if (stored.array or !std.mem.eql(u8, scalar_type, "ltree")) return Error.UnsupportedComparisonValue;
-                const list = b.operator == .ancestor_any or b.operator == .descendant_any or b.operator == .matches_any;
-                const operand: ast.Value = switch (b.value) {
-                    .scalar => |s| try columnValue(allocator, .{ .scalar_type = "String", .nullable = false, .array = list }, s),
-                    .variable => return Error.UnsupportedComparisonValue,
-                };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = operand } } };
-            }
-            if (b.operator == .has_key or b.operator == .has_keys_any or b.operator == .has_keys_all) {
-                if (b.value == .variable) {
-                    return .{ .binary = .{
-                        .column = column,
-                        .op = toBinaryOp(b.operator),
-                        .rhs = .{ .value = .{ .typed_variable_ref = .{
-                            .name = b.value.variable,
-                            .encoding = if (b.operator == .has_key) .text else .text_array,
-                        } } },
-                    } };
-                }
-                const value = b.value.scalar;
-                const rhs: ast.BinaryRhs = if (b.operator == .has_key) blk: {
-                    if (value != .string) return Error.UnsupportedComparisonValue;
-                    break :blk .{ .value = .{ .text = value.string } };
-                } else blk: {
-                    if (value != .array) return Error.UnsupportedComparisonValue;
-                    const keys = try allocator.alloc(ast.Value, value.array.items.len);
-                    for (value.array.items, keys) |item, *key| {
-                        if (item != .string) return Error.UnsupportedComparisonValue;
-                        key.* = .{ .text = item.string };
+            // An aggregate's own condition names no column of the table.
+            const stored = columnNamed(schema_model, current_collection, b.column.name) catch schema.ObjectField{ .scalar_type = "", .nullable = true };
+            const read = if (b.column.cast_to.len == 0) stored else schema.castTo(stored, b.column.cast_to) orelse return Error.UnsupportedComparisonValue;
+            const column: ast.ColumnRef = .{ .table_alias = alias, .column = b.column.name, .read_as = b.column.cast_to, .cast = stored.cast };
+            const rhs: ast.BinaryRhs = switch (schema.operand(read, b.operator) orelse return Error.UnsupportedComparisonValue) {
+                .value => |field| .{ .value = try operandValue(allocator, field, b.value) },
+                .within => |field| .{ .arguments = try distanceArguments(allocator, field, b.value) },
+                .any_of => |field| list: {
+                    if (!field.array and !schema.isGeoScalar(field.scalar_type)) {
+                        var values = field;
+                        values.array = true;
+                        break :list .{ .value = try operandValue(allocator, values, b.value) };
                     }
-                    break :blk .{ .text_array = keys };
-                };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = rhs } };
-            }
-            if (b.operator == .jsonb_path_exists or b.operator == .jsonb_path_match) {
-                const path: ast.Value = switch (b.value) {
-                    .scalar => |s| if (s == .string) .{ .text = s.string } else return Error.UnsupportedComparisonValue,
-                    .variable => |name| .{ .typed_variable_ref = .{ .name = name, .encoding = .text } },
-                };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = path } } };
-            }
-            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.spatial_operators, b.operator) != null) {
-                if (stored.array or !schema.isGeoScalar(scalar_type)) return Error.UnsupportedComparisonValue;
-                const geography = std.mem.eql(u8, scalar_type, "geography");
-                const target: schema.ObjectField = .{ .scalar_type = scalar_type, .nullable = true };
-                const distance = b.operator == .st_d_within or b.operator == .st_3d_d_within;
-                if (geography and b.operator != .st_intersects and b.operator != .st_d_within) return Error.UnsupportedComparisonValue;
-                const operand = switch (b.value) {
-                    .scalar => |s| s,
-                    .variable => |name| {
-                        // A variable holds the whole operand, which only a plain one can use as it is.
-                        if (distance) return Error.UnsupportedComparisonValue;
-                        const arguments = try allocator.alloc(ast.Value, 1);
-                        arguments[0] = try geoValue(allocator, scalar_type, .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } });
-                        return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
-                    },
-                };
-                if (!distance) {
-                    const arguments = try allocator.alloc(ast.Value, 1);
-                    arguments[0] = try columnValue(allocator, target, operand);
-                    return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
-                }
-                if (operand != .object) return Error.UnsupportedComparisonValue;
-                const from = operand.object.get("from") orelse return Error.UnsupportedComparisonValue;
-                const far = operand.object.get("distance") orelse return Error.UnsupportedComparisonValue;
-                const meters: f64 = switch (far) {
-                    .integer => |n| @floatFromInt(n),
-                    .float => |n| n,
-                    .number_string => |text| std.fmt.parseFloat(f64, text) catch return Error.UnsupportedComparisonValue,
-                    else => return Error.UnsupportedComparisonValue,
-                };
-                const spheroid = if (operand.object.get("use_spheroid")) |flag| (if (flag == .bool) flag.bool else return Error.UnsupportedComparisonValue) else true;
-                const arguments = try allocator.alloc(ast.Value, if (geography) 3 else 2);
-                arguments[0] = try columnValue(allocator, target, from);
-                arguments[1] = .{ .float = meters };
-                if (geography) arguments[2] = .{ .boolean = spheroid };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
-            }
-            if (stored.array) {
-                const operand = switch (b.value) {
-                    .scalar => |s| s,
-                    .variable => return Error.UnsupportedComparisonValue,
-                };
-                if (b.operator == .in or b.operator == .nin) {
-                    if (operand != .array) return Error.UnsupportedComparisonValue;
-                    const values = try allocator.alloc(ast.Value, operand.array.items.len);
-                    for (operand.array.items, values) |item, *value| value.* = try columnValue(allocator, stored, item);
-                    return .{ .in_ = .{ .column = column, .values = values, .negated = b.operator == .nin } };
-                }
-                if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.text_patterns, b.operator) != null)
-                    return Error.UnsupportedTextPattern;
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = try columnValue(allocator, stored, operand) } } };
-            }
-            if (b.operator == .in or b.operator == .nin) {
-                const negated = b.operator == .nin;
-                // A literal list lowers to `IN ($1, $2, ...)`; a variable's
-                // element count isn't known at render time, so it lowers to
-                // `= ANY($N)` with the whole array bound as one parameter
-                // (the docs/decisions/0009-query-variables.md deferral,
-                // lifted once libpq landed -- see executor/pg_array.zig).
-                const scalar = switch (b.value) {
-                    .scalar => |s| s,
-                    .variable => |name| return .{ .any_ = .{
+                    // One array cannot hold arrays, or GeoJSON, so each is compared by itself.
+                    if (b.value != .scalar or b.value.scalar != .array) return Error.UnsupportedComparisonValue;
+                    const each = try allocator.alloc(ast.SqlExpr, b.value.scalar.array.items.len);
+                    for (b.value.scalar.array.items, each) |item, *out| out.* = .{ .binary = .{
                         .column = column,
-                        .param = if (jsonb)
-                            .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb_array } }
-                        else
-                            .{ .array_variable_ref = name },
-                        .negated = negated,
-                    } },
-                };
-                const array = switch (scalar) {
-                    .array => |a| a,
-                    else => return Error.UnsupportedComparisonValue,
-                };
-                const values = try allocator.alloc(ast.Value, array.items.len);
-                for (array.items, 0..) |item, i| values[i] = try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, item);
-                return .{ .in_ = .{ .column = column, .values = values, .negated = negated } };
-            }
-            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.text_patterns, b.operator) != null) {
-                if (!schema.isTextScalar(scalar_type)) return Error.UnsupportedTextPattern;
-                if (b.value == .scalar and b.value.scalar != .string) return Error.UnsupportedComparisonValue;
-            }
-            const value: ast.Value = switch (b.value) {
-                .scalar => |s| try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, s),
-                .variable => |name| if (jsonb)
-                    .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } }
-                else if (schema.isGeoScalar(scalar_type))
-                    try geoValue(allocator, scalar_type, .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } })
-                else
-                    .{ .variable_ref = name },
+                        .op = if (b.operator == .in) .eq else .neq,
+                        .rhs = .{ .value = try columnValue(allocator, field, item) },
+                    } };
+                    return if (b.operator == .in) .{ .or_ = each } else .{ .and_ = each };
+                },
             };
-            return .{ .binary = .{
-                .column = column,
-                .op = toBinaryOp(b.operator),
-                .rhs = .{ .value = value },
-            } };
+            return .{ .binary = .{ .column = column, .op = b.operator, .rhs = rhs } };
         },
         .unary_op => |u| {
             if (u.operator == .holds) {
@@ -870,7 +702,7 @@ test "translates a predicate, order_by, limit and offset" {
     const rsq = try translate(allocator, &query, &schema_model);
 
     try std.testing.expect(rsq.select.where != null);
-    try std.testing.expectEqual(ast.BinaryOp.eq, rsq.select.where.?.binary.op);
+    try std.testing.expectEqual(ndc_ir.BinaryOperator.eq, rsq.select.where.?.binary.op);
     try std.testing.expectEqual(@as(usize, 1), rsq.select.order_by.len);
     try std.testing.expectEqual(@as(?u32, 10), rsq.select.limit);
     try std.testing.expectEqual(@as(?u32, 5), rsq.select.offset);

@@ -177,5 +177,5 @@ test "PostgreSQL text patterns, negated membership, and null filters execute thr
         try std.testing.expectEqual(case.count, result.value.array.items[0].object.get("rows").?.array.items.len);
     }
     const invalid = try pg_gql.graphql_parser.parseToIr(a, "{album(where:{artist_id:{_like:\"1%\"}}){title}}", &model);
-    try std.testing.expectError(error.UnsupportedTextPattern, pg_gql.executor.run(allocator, conn, &invalid, &model));
+    try std.testing.expectError(error.UnsupportedComparisonValue, pg_gql.executor.run(allocator, conn, &invalid, &model));
 }

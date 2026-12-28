@@ -1,5 +1,6 @@
 const std = @import("std");
 const ast = @import("ast.zig");
+const ndc_ir = @import("ndc_ir");
 
 pub const RenderedSql = struct {
     sql: []const u8,
@@ -92,8 +93,7 @@ fn writeColumnRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator
         try buf.append(allocator, '.');
         try writeIdent(buf, allocator, col.column);
     }
-    if (col.as_text) try buf.appendSlice(allocator, "::pg_catalog.text");
-    if (col.as_type.len != 0) try buf.print(allocator, "::{s}", .{col.as_type});
+    if (col.read_as.len != 0) try buf.print(allocator, "::{s}", .{if (std.mem.eql(u8, col.read_as, "String")) "pg_catalog.text" else col.read_as});
 }
 
 fn pushParam(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Value) Error!usize {
@@ -111,53 +111,85 @@ fn writePlaceholder(bufs: *Buffers, allocator: std.mem.Allocator, value: ast.Val
     try bufs.sql.print(allocator, "${d}", .{n});
 }
 
-fn writeCast(bufs: *Buffers, allocator: std.mem.Allocator, cast: []const u8, suffix: []const u8) Error!void {
-    if (cast.len != 0) try bufs.sql.print(allocator, "::{s}{s}", .{ cast, suffix });
+/// How an operator is written between a column and its operand, or as a function
+/// of the two. `cast` is for an operand whose type the column does not tell.
+const Form = struct { text: []const u8, call: bool = false, cast: []const u8 = "" };
+
+fn formOf(operator: ndc_ir.BinaryOperator) Form {
+    return switch (operator) {
+        .eq => .{ .text = "=" },
+        .neq => .{ .text = "<>" },
+        .gt => .{ .text = ">" },
+        .gte => .{ .text = ">=" },
+        .lt => .{ .text = "<" },
+        .lte => .{ .text = "<=" },
+        .in => .{ .text = "= ANY" },
+        .nin => .{ .text = "<> ALL" },
+        .like => .{ .text = "LIKE" },
+        .nlike => .{ .text = "NOT LIKE" },
+        .ilike => .{ .text = "ILIKE" },
+        .nilike => .{ .text = "NOT ILIKE" },
+        .regex => .{ .text = "~" },
+        .nregex => .{ .text = "!~" },
+        .iregex => .{ .text = "~*" },
+        .niregex => .{ .text = "!~*" },
+        .similar => .{ .text = "SIMILAR TO" },
+        .nsimilar => .{ .text = "NOT SIMILAR TO" },
+        .contains => .{ .text = "@>" },
+        .contained_in => .{ .text = "<@" },
+        .has_key => .{ .text = "?" },
+        .has_keys_any => .{ .text = "?|" },
+        .has_keys_all => .{ .text = "?&" },
+        .jsonb_path_exists => .{ .text = "pg_catalog.jsonb_path_exists", .call = true, .cast = "::pg_catalog.jsonpath" },
+        .jsonb_path_match => .{ .text = "pg_catalog.jsonb_path_match", .call = true, .cast = "::pg_catalog.jsonpath" },
+        .ancestor => .{ .text = "@>" },
+        .ancestor_any => .{ .text = "@>", .cast = "::ltree[]" },
+        .descendant => .{ .text = "<@" },
+        .descendant_any => .{ .text = "<@", .cast = "::ltree[]" },
+        .matches => .{ .text = "~", .cast = "::lquery" },
+        .matches_any => .{ .text = "?", .cast = "::lquery[]" },
+        .matches_fulltext => .{ .text = "@", .cast = "::ltxtquery" },
+        .st_contains => .{ .text = "ST_Contains", .call = true },
+        .st_crosses => .{ .text = "ST_Crosses", .call = true },
+        .st_equals => .{ .text = "ST_Equals", .call = true },
+        .st_intersects => .{ .text = "ST_Intersects", .call = true },
+        .st_overlaps => .{ .text = "ST_Overlaps", .call = true },
+        .st_touches => .{ .text = "ST_Touches", .call = true },
+        .st_within => .{ .text = "ST_Within", .call = true },
+        .st_d_within => .{ .text = "ST_DWithin", .call = true },
+        .st_3d_d_within => .{ .text = "ST_3DDWithin", .call = true },
+        .st_3d_intersects => .{ .text = "ST_3DIntersects", .call = true },
+    };
 }
 
-fn binaryOpText(op: ast.BinaryOp) []const u8 {
-    return switch (op) {
-        .eq => "=",
-        .neq => "<>",
-        .gt => ">",
-        .gte => ">=",
-        .lt => "<",
-        .lte => "<=",
-        .like => "LIKE",
-        .nlike => "NOT LIKE",
-        .ilike => "ILIKE",
-        .nilike => "NOT ILIKE",
-        .regex => "~",
-        .nregex => "!~",
-        .iregex => "~*",
-        .niregex => "!~*",
-        .similar => "SIMILAR TO",
-        .nsimilar => "NOT SIMILAR TO",
-        .contains => "@>",
-        .contained_in => "<@",
-        .has_key => "?",
-        .has_keys_any => "?|",
-        .has_keys_all => "?&",
-        // Rendered as calls, not infix.
-        .jsonb_path_exists => "pg_catalog.jsonb_path_exists",
-        .jsonb_path_match => "pg_catalog.jsonb_path_match",
-        .ancestor, .ancestor_any => "@>",
-        .descendant, .descendant_any => "<@",
-        .matches => "~",
-        .matches_any => "?",
-        .matches_fulltext => "@",
-        // Rendered as calls, not infix.
-        .st_contains => "ST_Contains",
-        .st_crosses => "ST_Crosses",
-        .st_equals => "ST_Equals",
-        .st_intersects => "ST_Intersects",
-        .st_overlaps => "ST_Overlaps",
-        .st_touches => "ST_Touches",
-        .st_within => "ST_Within",
-        .st_d_within => "ST_DWithin",
-        .st_3d_d_within => "ST_3DDWithin",
-        .st_3d_intersects => "ST_3DIntersects",
-    };
+fn renderBinary(bufs: *Buffers, allocator: std.mem.Allocator, b: ast.BinaryExpr) Error!void {
+    const form = formOf(b.op);
+    const list = b.op == .in or b.op == .nin;
+    if (form.call) {
+        try bufs.sql.appendSlice(allocator, form.text);
+        try bufs.sql.append(allocator, '(');
+    }
+    try writeColumnRef(&bufs.sql, allocator, b.column);
+    if (form.call)
+        try bufs.sql.appendSlice(allocator, ", ")
+    else
+        try bufs.sql.print(allocator, " {s} ", .{form.text});
+    if (list) try bufs.sql.append(allocator, '(');
+    switch (b.rhs) {
+        .value => |value| {
+            try writePlaceholder(bufs, allocator, value);
+            if (b.column.cast.len != 0) try bufs.sql.print(allocator, "::{s}{s}", .{ b.column.cast, if (list) "[]" else "" });
+        },
+        .arguments => |values| for (values, 0..) |value, index| {
+            if (index > 0) try bufs.sql.appendSlice(allocator, ", ");
+            try writePlaceholder(bufs, allocator, value);
+            // From, distance and `use_spheroid`: a parameter has no type of its own.
+            try bufs.sql.appendSlice(allocator, ([_][]const u8{ "", "::float8", "::boolean" })[index]);
+        },
+        .column => |column| try writeColumnRef(&bufs.sql, allocator, column),
+    }
+    try bufs.sql.appendSlice(allocator, form.cast);
+    if (list or form.call) try bufs.sql.append(allocator, ')');
 }
 
 /// The condition is written on the bare column where an index can answer it.
@@ -192,7 +224,7 @@ fn writeCompared(bufs: *Buffers, allocator: std.mem.Allocator, compared: ast.Com
         try bufs.sql.appendSlice(allocator, " AND ");
     };
     try writeMeasured(bufs, allocator, measured);
-    try bufs.sql.print(allocator, " {s} ", .{binaryOpText(compared.op)});
+    try bufs.sql.print(allocator, " {s} ", .{formOf(compared.op).text});
     try writePlaceholder(bufs, allocator, value);
     // A `real` equals itself only as one.
     try bufs.sql.print(allocator, "::pg_catalog.{s}", .{if (std.mem.eql(u8, measured.call.result, "float4")) "float4" else "float8"});
@@ -236,28 +268,6 @@ fn writeMeasured(bufs: *Buffers, allocator: std.mem.Allocator, measured: ast.Mea
     try bufs.sql.append(allocator, ')');
 }
 
-fn renderBinaryRhs(bufs: *Buffers, allocator: std.mem.Allocator, rhs: ast.BinaryRhs) Error!void {
-    switch (rhs) {
-        .arguments => |values| for (values) |value| {
-            try bufs.sql.appendSlice(allocator, ", ");
-            try writePlaceholder(bufs, allocator, value);
-            // A distance is a float and `use_spheroid` a boolean, and the parameter has no type of its own.
-            if (value == .float) try bufs.sql.appendSlice(allocator, "::float8");
-            if (value == .boolean) try bufs.sql.appendSlice(allocator, "::boolean");
-        },
-        .text_array => |values| {
-            try bufs.sql.appendSlice(allocator, "ARRAY[");
-            for (values, 0..) |value, i| {
-                if (i != 0) try bufs.sql.appendSlice(allocator, ", ");
-                try writePlaceholder(bufs, allocator, value);
-            }
-            try bufs.sql.appendSlice(allocator, "]::text[]");
-        },
-        .value => |value| try writePlaceholder(bufs, allocator, value),
-        .column => |column| try writeColumnRef(&bufs.sql, allocator, column),
-    }
-}
-
 fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) Error!void {
     switch (expr) {
         .and_ => |list| try renderBoolList(bufs, allocator, list, " AND "),
@@ -276,58 +286,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
             try renderExpr(bufs, allocator, both.asked.*);
             try bufs.sql.appendSlice(allocator, " ELSE FALSE END");
         },
-        .binary => |b| {
-            if (b.op == .jsonb_path_exists or b.op == .jsonb_path_match) {
-                try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
-                try bufs.sql.append(allocator, '(');
-                try writeColumnRef(&bufs.sql, allocator, b.column);
-                try bufs.sql.appendSlice(allocator, ", ");
-                try renderBinaryRhs(bufs, allocator, b.rhs);
-                return bufs.sql.appendSlice(allocator, "::pg_catalog.jsonpath)");
-            }
-            if (b.rhs == .arguments) {
-                try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
-                try bufs.sql.append(allocator, '(');
-                try writeColumnRef(&bufs.sql, allocator, b.column);
-                try renderBinaryRhs(bufs, allocator, b.rhs);
-                return bufs.sql.append(allocator, ')');
-            }
-            try writeColumnRef(&bufs.sql, allocator, b.column);
-            try bufs.sql.appendSlice(allocator, " ");
-            try bufs.sql.appendSlice(allocator, binaryOpText(b.op));
-            try bufs.sql.appendSlice(allocator, " ");
-            try renderBinaryRhs(bufs, allocator, b.rhs);
-            if (b.rhs == .value) try writeCast(bufs, allocator, b.column.cast, "");
-            // The operand's type differs from the column's.
-            try bufs.sql.appendSlice(allocator, switch (b.op) {
-                .matches => "::lquery",
-                .matches_any => "::lquery[]",
-                .matches_fulltext => "::ltxtquery",
-                .ancestor_any, .descendant_any => "::ltree[]",
-                else => "",
-            });
-        },
-        .in_ => |in_expr| {
-            if (in_expr.values.len == 0) {
-                try bufs.sql.appendSlice(allocator, if (in_expr.negated) "TRUE" else "FALSE");
-                return;
-            }
-            try writeColumnRef(&bufs.sql, allocator, in_expr.column);
-            try bufs.sql.appendSlice(allocator, if (in_expr.negated) " NOT IN (" else " IN (");
-            for (in_expr.values, 0..) |value, i| {
-                if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
-                try writePlaceholder(bufs, allocator, value);
-                try writeCast(bufs, allocator, in_expr.column.cast, "");
-            }
-            try bufs.sql.appendSlice(allocator, ")");
-        },
-        .any_ => |any_expr| {
-            try writeColumnRef(&bufs.sql, allocator, any_expr.column);
-            try bufs.sql.appendSlice(allocator, if (any_expr.negated) " <> ALL(" else " = ANY(");
-            try writePlaceholder(bufs, allocator, any_expr.param);
-            try writeCast(bufs, allocator, any_expr.column.cast, "[]");
-            try bufs.sql.appendSlice(allocator, ")");
-        },
+        .binary => |b| try renderBinary(bufs, allocator, b),
         .is_null => |col| {
             try writeColumnRef(&bufs.sql, allocator, col);
             try bufs.sql.appendSlice(allocator, " IS NULL");
@@ -355,7 +314,7 @@ fn renderExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.SqlExpr) E
                 if (aggregate.arguments.len > 1) try bufs.sql.append(allocator, ')');
             }
             try bufs.sql.appendSlice(allocator, ") AS ");
-            try writeIdent(&bufs.sql, allocator, @import("ndc_ir").aggregate_value);
+            try writeIdent(&bufs.sql, allocator, ndc_ir.aggregate_value);
             try bufs.sql.appendSlice(allocator, " FROM ");
             try writeSource(bufs, allocator, aggregate.select.from);
             try bufs.sql.appendSlice(allocator, " AS ");
@@ -407,7 +366,7 @@ fn writeShape(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.ColumnItem
     try writeColumnValue(bufs, allocator, item);
     if (item.shape.simplify) |tolerance| {
         try bufs.sql.appendSlice(allocator, "::geometry, ");
-        try writePlaceholder(bufs, allocator, .{ .float = tolerance });
+        try writePlaceholder(bufs, allocator, .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{tolerance}) });
         try bufs.sql.appendSlice(allocator, "::float8)");
     }
     if (item.shape.centre) try bufs.sql.append(allocator, ')');
@@ -1059,7 +1018,7 @@ fn renderUpdate(bufs: *Buffers, allocator: std.mem.Allocator, upd: ast.UpdateSta
         try bufs.sql.appendSlice(allocator, " = ");
         const column: ast.ColumnRef = .{ .table_alias = upd.table.alias, .column = assignment.column };
         if (assignment.operator == ._prepend) {
-            try renderBinaryRhs(bufs, allocator, assignment.rhs);
+            try writePlaceholder(bufs, allocator, assignment.value);
             try bufs.sql.appendSlice(allocator, "::jsonb || ");
             try writeColumnRef(&bufs.sql, allocator, column);
         } else {
@@ -1073,7 +1032,7 @@ fn renderUpdate(bufs: *Buffers, allocator: std.mem.Allocator, upd: ast.UpdateSta
                     ._prepend, ._set => unreachable,
                 });
             }
-            try renderBinaryRhs(bufs, allocator, assignment.rhs);
+            try writePlaceholder(bufs, allocator, assignment.value);
             try bufs.sql.appendSlice(allocator, switch (assignment.operator) {
                 ._append => "::jsonb",
                 ._delete_key => "::text",
@@ -1231,7 +1190,7 @@ test "renders a WHERE clause with and_/not_ nesting and correct param ordering" 
         .{ .binary = .{
             .column = .{ .table_alias = "album", .column = "AlbumId" },
             .op = .gt,
-            .rhs = .{ .value = .{ .integer = 1 } },
+            .rhs = .{ .value = .{ .text = "1" } },
         } },
         .{ .not_ = &inner_not },
     };
@@ -1247,24 +1206,26 @@ test "renders a WHERE clause with and_/not_ nesting and correct param ordering" 
 
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "WHERE (\"album\".\"AlbumId\" > $1 AND NOT (\"album\".\"Title\" IS NULL))") != null);
     try std.testing.expectEqual(@as(usize, 1), rendered.params.len);
-    try std.testing.expectEqual(@as(i64, 1), rendered.params[0].integer);
+    try std.testing.expectEqualStrings("1", rendered.params[0].text);
 }
 
-test "renders IN with one placeholder per value" {
-    const allocator = std.testing.allocator;
-    const values = [_]ast.Value{ .{ .text = "Album1" }, .{ .text = "Album2" } };
-    const select = ast.Select{
-        .items = &.{},
-        .from = .{ .schema = "public", .table = "album", .alias = "album" },
-        .where = .{ .in_ = .{ .column = .{ .table_alias = "album", .column = "Title" }, .values = &values } },
-    };
-
-    const rendered = try renderRowSet(allocator, &.{ .select = &select }, &.{});
-    defer allocator.free(rendered.sql);
-    defer allocator.free(rendered.params);
-
-    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "\"album\".\"Title\" IN ($1, $2)") != null);
-    try std.testing.expectEqual(@as(usize, 2), rendered.params.len);
+test "a list is one parameter, so that lists of any length share a statement" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const list: ast.BinaryRhs = .{ .value = .{ .text = "{1,2,3}" } };
+    for ([_]struct { ast.BinaryExpr, []const u8 }{
+        .{ .{ .column = .{ .table_alias = "album", .column = "Title" }, .op = .in, .rhs = list }, "\"album\".\"Title\" = ANY ($1)" },
+        .{ .{ .column = .{ .table_alias = "album", .column = "spot", .cast = "\"geo\".\"spot\"" }, .op = .nin, .rhs = list }, "\"album\".\"spot\" <> ALL ($1::\"geo\".\"spot\"[])" },
+    }) |case| {
+        const select = ast.Select{
+            .items = &.{},
+            .from = .{ .schema = "public", .table = "album", .alias = "album" },
+            .where = .{ .binary = case[0] },
+        };
+        const rendered = try renderRowSet(arena.allocator(), &.{ .select = &select }, &.{});
+        try std.testing.expect(std.mem.indexOf(u8, rendered.sql, case[1]) != null);
+        try std.testing.expectEqual(1, rendered.params.len);
+    }
 }
 
 test "renders order_by, limit and offset" {
@@ -1350,7 +1311,7 @@ test "an exists source offers only the computed fields its condition reads" {
         const inner: ast.Select = .{
             .items = &.{},
             .from = .{ .schema = "public", .table = "post", .alias = "post", .computed = &computed },
-            .where = .{ .binary = .{ .column = .{ .table_alias = "post", .column = column }, .op = .eq, .rhs = .{ .value = .{ .integer = 1 } } } },
+            .where = .{ .binary = .{ .column = .{ .table_alias = "post", .column = column }, .op = .eq, .rhs = .{ .value = .{ .text = "1" } } } },
         };
         var bufs: Buffers = .{};
         defer bufs.sql.deinit(allocator);
@@ -1473,7 +1434,7 @@ test "renders an insert with RETURNING data as one always-one-row statement" {
         .op = .{ .insert = .{
             .table = .{ .schema = "public", .table = "album", .alias = "album" },
             .columns = &.{ "Title", "ArtistId" },
-            .rows = &.{&.{ .{ .text = "Highway to Hell" }, .{ .integer = 1 } }},
+            .rows = &.{&.{ .{ .text = "Highway to Hell" }, .{ .text = "1" } }},
         } },
         .returning = &.{
             .{ .column = .{ .table_alias = "mutated", .column = "AlbumId" }, .alias = "AlbumId" },
@@ -1490,7 +1451,7 @@ test "renders an insert with RETURNING data as one always-one-row statement" {
     );
     try std.testing.expectEqual(@as(usize, 2), rendered.params.len);
     try std.testing.expectEqualStrings("Highway to Hell", rendered.params[0].text);
-    try std.testing.expectEqual(@as(i64, 1), rendered.params[1].integer);
+    try std.testing.expectEqualStrings("1", rendered.params[1].text);
 }
 
 test "renders an update by pk with a multi-column SET and WHERE" {
@@ -1498,9 +1459,9 @@ test "renders an update by pk with a multi-column SET and WHERE" {
     const stmt = ast.MutationStatement{
         .op = .{ .update = .{
             .table = .{ .schema = "public", .table = "album", .alias = "album" },
-            .assignments = &.{.{ .column = "Title", .rhs = .{ .value = .{ .text = "Renamed" } } }},
+            .assignments = &.{.{ .column = "Title", .value = .{ .text = "Renamed" } }},
             .pk_columns = &.{"AlbumId"},
-            .pk_values = &.{.{ .integer = 1 }},
+            .pk_values = &.{.{ .text = "1" }},
         } },
     };
 
@@ -1521,7 +1482,7 @@ test "renders a delete by pk with no RETURNING key when fields were not requeste
         .op = .{ .delete = .{
             .table = .{ .schema = "public", .table = "album", .alias = "album" },
             .pk_columns = &.{"AlbumId"},
-            .pk_values = &.{.{ .integer = 1 }},
+            .pk_values = &.{.{ .text = "1" }},
         } },
     };
 
@@ -1542,7 +1503,7 @@ test "a multi-column primary key ANDs every pk equality in WHERE" {
         .op = .{ .delete = .{
             .table = .{ .schema = "public", .table = "order_item", .alias = "order_item" },
             .pk_columns = &.{ "OrderId", "LineNo" },
-            .pk_values = &.{ .{ .integer = 1 }, .{ .integer = 2 } },
+            .pk_values = &.{ .{ .text = "1" }, .{ .text = "2" } },
         } },
     };
 

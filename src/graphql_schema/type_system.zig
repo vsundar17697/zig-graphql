@@ -59,9 +59,6 @@ fn concatName(allocator: std.mem.Allocator, comptime fmt: []const u8, args: anyt
     return std.fmt.allocPrint(allocator, fmt, args);
 }
 
-/// Registers `<Scalar>_comparison_exp` for `scalar_name` if not already
-/// present -- shared across every column of that scalar type, across every
-/// collection, so it's only built once no matter how many columns use it.
 /// The type a column of this field is read and written as.
 fn columnType(allocator: std.mem.Allocator, field: schema.ObjectField) Error!TypeRef {
     const scalar = named(field.scalar_type);
@@ -69,97 +66,53 @@ fn columnType(allocator: std.mem.Allocator, field: schema.ObjectField) Error!Typ
 }
 
 fn comparisonTypeName(allocator: std.mem.Allocator, field: schema.ObjectField) Error![]const u8 {
-    return if (field.array)
-        concatName(allocator, "{s}_array_comparison_exp", .{field.scalar_type})
-    else
-        concatName(allocator, "{s}_comparison_exp", .{field.scalar_type});
+    return concatName(allocator, "{s}{s}_comparison_exp", .{ field.scalar_type, if (field.array) "_array" else "" });
 }
 
-fn ensureArrayComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, field: schema.ObjectField) Error!void {
-    const type_name = try comparisonTypeName(allocator, field);
-    if (ts.types.contains(type_name)) return;
-    const value = try columnType(allocator, field);
-    const values = try listOf(allocator, try nonNull(allocator, value));
-    const fields = try allocator.alloc(InputField, 11);
-    for ([_][]const u8{ "_eq", "_neq", "_gt", "_gte", "_lt", "_lte", "_contains", "_contained_in" }, fields[0..8]) |name, *out| {
-        out.* = .{ .name = name, .type = value, .null_elements = true };
-    }
-    fields[8] = .{ .name = "_in", .type = values, .null_elements = true };
-    fields[9] = .{ .name = "_nin", .type = values, .null_elements = true };
-    fields[10] = .{ .name = "_is_null", .type = named("Boolean") };
-    try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
-}
-
-fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, scalar_name: []const u8) Error!void {
-    const type_name = try concatName(allocator, "{s}_comparison_exp", .{scalar_name});
+/// Registers what compares a column of this field, once for all columns alike.
+fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, column: schema.ObjectField) Error!void {
+    const type_name = try comparisonTypeName(allocator, column);
     if (ts.types.contains(type_name)) return;
 
-    const scalar_ref = named(scalar_name);
-    const list_ref = try listOf(allocator, try nonNull(allocator, scalar_ref));
-    const extra_operators: []const ndc_ir.BinaryOperator = if (schema.isTextScalar(scalar_name))
-        &ndc_ir.BinaryOperator.text_patterns
-    else if (std.mem.eql(u8, scalar_name, "jsonb"))
-        &ndc_ir.BinaryOperator.jsonb_operators
-    else if (std.mem.eql(u8, scalar_name, "ltree"))
-        &ndc_ir.BinaryOperator.ltree_operators
-    else if (std.mem.eql(u8, scalar_name, "geometry"))
-        &ndc_ir.BinaryOperator.geometry_operators
-    else if (std.mem.eql(u8, scalar_name, "geography"))
-        &ndc_ir.BinaryOperator.geography_operators
-    else
-        &.{};
     // Enum values have no order that a client may rely on.
-    if (ts.get(scalar_name)) |definition| if (definition == .enum_) {
-        const equality = try allocator.dupe(InputField, &.{
-            .{ .name = "_eq", .type = scalar_ref },
-            .{ .name = "_neq", .type = scalar_ref },
-            .{ .name = "_in", .type = list_ref },
-            .{ .name = "_nin", .type = list_ref },
-            .{ .name = "_is_null", .type = named("Boolean") },
-        });
-        return ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = equality } });
-    };
-    const casts = std.mem.eql(u8, scalar_name, "jsonb") or schema.isGeoScalar(scalar_name);
-    const fields = try allocator.alloc(InputField, 9 + extra_operators.len + @intFromBool(casts));
-    fields[0] = .{ .name = "_eq", .type = scalar_ref };
-    fields[1] = .{ .name = "_neq", .type = scalar_ref };
-    fields[2] = .{ .name = "_gt", .type = scalar_ref };
-    fields[3] = .{ .name = "_gte", .type = scalar_ref };
-    fields[4] = .{ .name = "_lt", .type = scalar_ref };
-    fields[5] = .{ .name = "_lte", .type = scalar_ref };
-    fields[6] = .{ .name = "_in", .type = list_ref };
-    fields[7] = .{ .name = "_nin", .type = list_ref };
-    fields[8] = .{ .name = "_is_null", .type = named("Boolean") };
-    for (extra_operators, fields[9..][0..extra_operators.len]) |op, *field| {
-        const operand = switch (op) {
-            .has_key, .jsonb_path_exists, .jsonb_path_match => named("String"),
-            .has_keys_any, .has_keys_all, .matches_any => try listOf(allocator, try nonNull(allocator, named("String"))),
-            .ancestor_any, .descendant_any => list_ref,
-            .matches => try operandScalar(allocator, ts, "lquery"),
-            .matches_fulltext => try operandScalar(allocator, ts, "ltxtquery"),
-            .st_d_within, .st_3d_d_within => try distanceInput(allocator, ts, scalar_name),
-            else => scalar_ref,
+    const unordered = !column.array and if (ts.get(column.scalar_type)) |definition| definition == .enum_ else false;
+    var fields: std.ArrayListUnmanaged(InputField) = .empty;
+    try fields.append(allocator, .{ .name = "_is_null", .type = named("Boolean") });
+    for (schema.operators(column)) |operator| {
+        if (unordered) switch (operator) {
+            .eq, .neq, .in, .nin => {},
+            else => continue,
         };
-        field.* = .{ .name = try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), .type = operand };
+        try fields.append(allocator, .{
+            .name = try concatName(allocator, "_{t}", .{operator}),
+            .type = switch (schema.operand(column, operator).?) {
+                .value => |field| try operandType(allocator, ts, field),
+                .any_of => |field| try listOf(allocator, try nonNull(allocator, try operandType(allocator, ts, field))),
+                .within => |field| try distanceInput(allocator, ts, field.scalar_type),
+            },
+            .null_elements = column.array,
+        });
     }
-    if (casts and schema.isGeoScalar(scalar_name)) {
-        // One into the other, as v2's `_cast` on a spatial column.
-        const other: []const u8 = if (std.mem.eql(u8, scalar_name, "geometry")) "geography" else "geometry";
-        const cast_name = try concatName(allocator, "{s}_cast_exp", .{scalar_name});
-        fields[fields.len - 1] = .{ .name = "_cast", .type = named(cast_name) };
-        try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
-        _ = try operandScalar(allocator, ts, other);
-        const other_exp = try concatName(allocator, "{s}_comparison_exp", .{other});
-        if (!ts.types.contains(other_exp)) try ensureComparisonExpType(allocator, ts, other);
-        try ts.register(allocator, cast_name, .{ .input_object = .{ .name = cast_name, .fields = try allocator.dupe(InputField, &.{.{ .name = other, .type = named(other_exp) }}) } });
-        return;
+    const cast_name = try concatName(allocator, "{s}_cast_exp", .{column.scalar_type});
+    var casts: std.ArrayListUnmanaged(InputField) = .empty;
+    for ([_][]const u8{ "String", "geography", "geometry" }) |scalar| {
+        const read_as = schema.castTo(column, scalar) orelse continue;
+        try casts.append(allocator, .{ .name = scalar, .type = named(try comparisonTypeName(allocator, read_as)) });
     }
-    if (casts) {
-        try ensureComparisonExpType(allocator, ts, "String");
-        try ts.register(allocator, "jsonb_cast_exp", .{ .input_object = .{ .name = "jsonb_cast_exp", .fields = try allocator.dupe(InputField, &.{.{ .name = "String", .type = named("String_comparison_exp") }}) } });
-        fields[fields.len - 1] = .{ .name = "_cast", .type = named("jsonb_cast_exp") };
+    if (casts.items.len != 0) try fields.append(allocator, .{ .name = "_cast", .type = named(cast_name) });
+    // Before what it can be cast to, which can be cast back.
+    try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields.items } });
+    if (casts.items.len == 0) return;
+    try ts.register(allocator, cast_name, .{ .input_object = .{ .name = cast_name, .fields = casts.items } });
+    for (casts.items) |cast| {
+        _ = try operandScalar(allocator, ts, cast.name);
+        try ensureComparisonExpType(allocator, ts, schema.castTo(column, cast.name).?);
     }
-    try ts.register(allocator, type_name, .{ .input_object = .{ .name = type_name, .fields = fields } });
+}
+
+fn operandType(allocator: std.mem.Allocator, ts: *TypeSystem, field: schema.ObjectField) Error!TypeRef {
+    _ = try operandScalar(allocator, ts, field.scalar_type);
+    return columnType(allocator, field);
 }
 
 /// The arguments of a measure, as a field takes them and, with a direction, as
@@ -292,7 +245,7 @@ fn buildAggregateBoolExp(allocator: std.mem.Allocator, ts: *TypeSystem, collecti
     for ([_][]const u8{ "bool_and", "bool_or", "count" }) |function| {
         const counts = std.mem.eql(u8, function, "count");
         if (!counts and booleans.items.len == 0) continue;
-        try ensureComparisonExpType(allocator, ts, if (counts) "Int" else "Boolean");
+        try ensureComparisonExpType(allocator, ts, .{ .scalar_type = if (counts) "Int" else "Boolean", .nullable = false });
         const operation = try concatName(allocator, "{s}_{s}", .{ type_name, function });
         const arguments = if (counts) try listOf(allocator, try nonNull(allocator, columns)) else argument: {
             const chosen = try concatName(allocator, "{s}_select_column_{s}_arguments_columns", .{ collection_name, operation });
@@ -1064,9 +1017,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object = schema_model.object_types.get(collection.object_type) orelse continue;
-        for (object.fields.values()) |field| {
-            if (field.array) try ensureArrayComparisonExpType(allocator, &ts, field) else try ensureComparisonExpType(allocator, &ts, field.scalar_type);
-        }
+        for (object.fields.values()) |field| try ensureComparisonExpType(allocator, &ts, field);
     }
 
     for (collection_names) |collection_name| {

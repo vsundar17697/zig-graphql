@@ -84,9 +84,8 @@ test "binaryOperatorFromName maps known names and rejects unknown ones" {
 /// `path` is always empty in milestone 1 (no cross-relationship comparisons yet).
 pub const ComparisonTarget = struct {
     name: []const u8,
-    /// Compare a `jsonb` column as its text, as v2's `_cast`.
-    as_text: bool = false,
-    /// Compare a `geometry` as a `geography`, or the reverse, as v2's `_cast`.
+    /// The scalar to compare it as in place of its own, as v2's `_cast`: a
+    /// `jsonb` as a `String`, a `geometry` as a `geography`, or the reverse.
     cast_to: []const u8 = "",
     /// Not the column itself but this of it.
     measured: ?Measured = null,

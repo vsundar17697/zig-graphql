@@ -161,13 +161,8 @@ fn lowerWhereObject(allocator: std.mem.Allocator, query: *ndc_ir.Query, schema_m
                     continue;
                 }
                 for (try expectObject(op_field.value)) |cast| {
-                    const spatial = std.mem.eql(u8, cast.name, "geometry") or std.mem.eql(u8, cast.name, "geography");
-                    if (!spatial and !std.mem.eql(u8, cast.name, "String")) return Error.UnknownOperator;
                     for (try expectObject(cast.value)) |inner|
-                        try clauses.append(allocator, try lowerComparison(allocator, if (spatial)
-                            .{ .name = field.name, .cast_to = cast.name }
-                        else
-                            .{ .name = field.name, .as_text = true }, inner));
+                        try clauses.append(allocator, try lowerComparison(allocator, .{ .name = field.name, .cast_to = cast.name }, inner));
                 }
             }
         }

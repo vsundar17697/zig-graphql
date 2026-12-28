@@ -93,22 +93,10 @@ fn transactionOn(comptime Pointer: type, connection: Pointer) Transaction {
     };
 }
 
-/// Mutation operations never produce a `variable_ref`/`array_variable_ref`
-/// param -- `mutation_to_sql.zig`'s argument translation only ever emits
-/// concrete scalar values (see docs/decisions/0010-mutation-procedure-naming.md)
-/// -- so unlike `run.zig`'s `toQueryParam`, those cases are truly unreachable
-/// here rather than errors.
-fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg_wire.QueryParam {
-    return switch (value) {
-        .null_ => .null_,
-        .boolean => |b| .{ .text = if (b) "t" else "f" },
-        .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
-        .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
-        .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref, .typed_variable_ref, .geo => unreachable,
-        // Bound by `readWritten` once the write has run.
-        .written_rows => .null_,
-    };
+/// A write has no variables: its values are in its arguments.
+fn toQueryParam(value: sql_gen.ast.Value) pg_wire.QueryParam {
+    // Bound by `readWritten` once the write has run.
+    return if (value == .written_rows) .null_ else @import("run.zig").toQueryParam(value) catch unreachable;
 }
 
 const Statement = union(enum) {
@@ -151,7 +139,7 @@ fn prepareWrite(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation
     const rendered = try sql_gen.generateMutationIn(attempt.order, a, operation, schema_model);
     attempt.ruled = attempt.ruled or rendered.ruled;
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
-    for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
+    for (rendered.params, 0..) |value, i| params[i] = toQueryParam(value);
 
     const reads = try prepareReads(a, operation, schema_model, max_answer_bytes, attempt);
     return .{ .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .reads = reads, .kept = attempt.kept };
@@ -166,7 +154,7 @@ fn prepareReads(a: std.mem.Allocator, operation: *const ndc_ir.MutationOperation
         var rows: std.ArrayListUnmanaged(usize) = .empty;
         for (query.params, 0..) |value, i| {
             if (value == .written_rows) try rows.append(a, i);
-            bound[i] = try toQueryParam(a, value);
+            bound[i] = toQueryParam(value);
         }
         read.* = .{ .key = returning.key, .sql = try sql_gen.bounded(a, query, max_answer_bytes), .params = bound, .rows = rows.items, .kept = attempt.kept };
     }
@@ -185,7 +173,7 @@ pub fn runOverRows(
     const rendered = try sql_gen.generate(a, query, schema_model);
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
     for (rendered.params, params) |value, *param|
-        param.* = if (value == .written_rows) .{ .text = rows } else try toQueryParam(a, value);
+        param.* = if (value == .written_rows) .{ .text = rows } else toQueryParam(value);
     var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_answer_bytes), params);
     defer result.deinit();
     return ndc_ir.numbers.parseStored(a, try resultText(&result));
@@ -202,7 +190,7 @@ fn prepareStatements(a: std.mem.Allocator, request: *const ndc_ir.MutationReques
             const rendered = try sql_gen.generateIn(attempt.order, a, query, schema_model);
             attempt.ruled = attempt.ruled or rendered.ruled;
             const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
-            for (rendered.params, params) |value, *param| param.* = try toQueryParam(a, value);
+            for (rendered.params, params) |value, *param| param.* = toQueryParam(value);
             statement.* = .{ .call = .{ .key = operation.name, .sql = try sql_gen.bounded(a, rendered, max_answer_bytes), .params = params, .rows = &.{}, .kept = attempt.kept } };
         } else if (operation.nested != null) {
             statement.* = .{ .nested = try prepareReads(a, operation, schema_model, max_answer_bytes, attempt) };
@@ -299,7 +287,7 @@ const Written = struct {
         const rendered = try sql_gen.generateMutationIn(self.attempt.order, a, &operation, self.model);
         self.attempt.ruled = self.attempt.ruled or rendered.ruled;
         const params = try a.alloc(pg_wire.QueryParam, rendered.params.len);
-        for (rendered.params, 0..) |value, i| params[i] = try toQueryParam(a, value);
+        for (rendered.params, 0..) |value, i| params[i] = toQueryParam(value);
         const write: Write = .{ .sql = try sql_gen.bounded(a, rendered, self.max_answer_bytes), .params = params, .kept = self.attempt.kept };
         const result = try runWrite(a, connection, &operation, write);
         try countWritten(&self.affected, result, self.max_rows);
