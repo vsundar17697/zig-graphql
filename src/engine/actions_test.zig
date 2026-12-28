@@ -43,7 +43,7 @@ fn compile(arena: std.mem.Allocator, types: []const Type, declarations: []const 
     );
     metadata.action_types = types;
     metadata.actions = declarations;
-    return engine.compileProject(arena, rows, null, metadata);
+    return engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null);
 }
 
 test "a role sees only the actions it may call, and their types" {
@@ -69,13 +69,13 @@ test "a role may hold nothing but an action" {
     var metadata = try schema.metadata.parse(arena,
         \\{"version":1,"tables":["todo"],"roles":[{"name":"guest","select":[]}]}
     );
-    try std.testing.expectError(error.EmptyRole, engine.compileProject(arena, rows, null, metadata));
+    try std.testing.expectError(error.EmptyRole, engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null));
     metadata.action_types = custom;
     var call = sound;
     call.operation = .query;
     call.roles = &.{"guest"};
     metadata.actions = &.{call};
-    const project = try engine.compileProject(arena, rows, null, metadata);
+    const project = try engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null);
     const guest = project.roles.get("guest").?.type_system;
     const fields = guest.get(guest.query_type_name).?.object.fields;
     try std.testing.expectEqual(@as(usize, 1), fields.len);
@@ -92,7 +92,7 @@ test "an endpoint can call an action whose input requires fields" {
     metadata.action_types = custom;
     metadata.actions = &.{sound};
     metadata.endpoints = &.{.{ .name = "act", .method = "POST", .path = "/api/v1/act", .query = "mutation($in: In!) { act(in: $in) { id } }" }};
-    const project = try engine.compileProject(arena, rows, null, metadata);
+    const project = try engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null);
     try std.testing.expectEqualStrings("writer", project.endpoints[0].roles[0]);
     const described = try engine.openapi.text(arena, &project, "writer");
     for ([_][]const u8{ "\"/api/v1/act\"", "\"a\"", "\"id\"" }) |part|

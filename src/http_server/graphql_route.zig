@@ -662,7 +662,7 @@ fn takes(route: pg_gql.schema.metadata.Metadata.Route, session: ?Session) bool {
         return false;
     }
     for (route.session.map.keys(), route.session.map.values()) |name, wanted| {
-        const held = (session orelse return false).claims.rawValue(name) catch return false;
+        const held = (session orelse return false).claims.get(name) catch return false;
         if (held != .string or !std.mem.eql(u8, held.string, wanted)) return false;
     }
     return true;

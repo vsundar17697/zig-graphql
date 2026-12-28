@@ -3,6 +3,9 @@ const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
 const introspect = @import("introspect.zig");
 
+/// The longest declaration that anything here reads or writes.
+pub const max_bytes = @import("snapshot.zig").max_bytes;
+
 pub const FixedRowFilter = std.json.ArrayHashMap(std.json.Value);
 
 /// `type` names the table's objects in every ID; keep it through renames and

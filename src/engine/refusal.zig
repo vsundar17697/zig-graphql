@@ -10,6 +10,32 @@ const commands = @import("commands.zig");
 
 pub const Refusal = graphql_parser.Refusal;
 
+/// Of a project that cannot be served, as JSON: the error's name, and what is wrong
+/// and where in the metadata, where that is known.
+pub const Rejected = struct {
+    err: anyerror,
+    why: Refusal = .{},
+
+    pub fn jsonStringify(self: Rejected, json: anytype) !void {
+        try json.beginObject();
+        try json.objectField("error");
+        try json.write(@errorName(self.err));
+        if (self.why.message.len != 0) {
+            try json.objectField("message");
+            try json.write(self.why.message);
+            try json.objectField("path");
+            try json.write(self.why.path);
+        }
+        try json.endObject();
+    }
+
+    /// In one line.
+    pub fn format(self: Rejected, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.print("{t}", .{self.err});
+        if (self.why.message.len != 0) try writer.print(": {f}", .{self.why});
+    }
+};
+
 pub fn of(arena: std.mem.Allocator, err: anyerror, session: ?commands.Session) std.mem.Allocator.Error!Refusal {
     const code: []const u8, const message: []const u8 = switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -35,7 +61,8 @@ pub fn of(arena: std.mem.Allocator, err: anyerror, session: ?commands.Session) s
 
         // What a role may not.
         error.MissingSessionClaim => return ofClaims(arena, session, "missing session variable"),
-        error.InvalidSessionClaim => return ofClaims(arena, session, "a session variable is not what its column holds"),
+        // Every other value was checked before: a rule's when it was loaded, a request's by the schema.
+        error.InvalidSessionClaim, error.UnsupportedComparisonValue => return ofClaims(arena, session, "a session variable is not what its column holds"),
         error.SelectDenied, error.ColumnDenied, error.AggregateDenied => .{ "access-denied", "the role may not read this" },
         error.InsertDenied, error.InsertColumnDenied, error.UpdateDenied, error.UpdateColumnDenied, error.DeleteDenied => .{ "access-denied", "the role may not write this" },
         error.WriteCheckFailed => .{ "permission-error", "check constraint of an insert/update permission has failed" },
@@ -57,8 +84,7 @@ fn ofClaims(arena: std.mem.Allocator, session: ?commands.Session, words: []const
     if (session) |bound| {
         var used = bound.role.claim_names.keyIterator();
         while (used.next()) |name| {
-            const held = bound.claims.rawValue(name.*) catch .null;
-            if (held == .null or (held == .string and held.string.len == 0)) try names.append(arena, name.*);
+            if (bound.claims.get(name.*)) |_| {} else |_| try names.append(arena, name.*);
         }
     }
     std.mem.sort([]const u8, names.items, {}, struct {

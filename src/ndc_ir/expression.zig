@@ -80,8 +80,7 @@ test "binaryOperatorFromName maps known names and rejects unknown ones" {
     try std.testing.expectEqual(@as(?BinaryOperator, null), binaryOperatorFromName("_bogus"));
 }
 
-/// A column reference, optionally reached by traversing relationships.
-/// `path` is always empty in milestone 1 (no cross-relationship comparisons yet).
+/// A column, or the related row's that `path` leads to where an order names one.
 pub const ComparisonTarget = struct {
     name: []const u8,
     /// The scalar to compare it as in place of its own, as v2's `_cast`: a
@@ -100,9 +99,32 @@ pub const ScalarValue = std.json.Value;
 
 pub const ComparisonValue = union(enum) {
     scalar: ScalarValue,
-    /// Reserved for NDC query `variables` batching — unused until a later milestone.
+    /// Of a permission rule. No SQL is made of it: what the caller's session
+    /// holds is put in first, which leaves a `scalar`.
+    session: SessionValue,
+    /// One of the `variables` of an NDC query, which runs once for each set of them.
     variable: []const u8,
+    /// Of a permission rule: another column.
+    column: OtherColumn,
 };
+
+/// A column of the same row, or of the row that is being looked at in the table
+/// `out` levels further out, where each `exists` is one.
+pub const OtherColumn = struct { name: []const u8, out: usize = 0 };
+
+/// A value with session variables in it.
+pub const SessionValue = union(enum) {
+    variable: SessionVariable,
+    /// A part that is every caller's alike.
+    fixed: ScalarValue,
+    list: []const SessionValue,
+    object: []const Member,
+
+    pub const Member = struct { name: []const u8, value: SessionValue };
+};
+
+/// What the caller's session holds under `name`: a value of this type, or a `list` of them.
+pub const SessionVariable = struct { name: []const u8, scalar: []const u8, list: bool = false };
 
 pub const BinaryComparison = struct {
     column: ComparisonTarget,
@@ -149,6 +171,12 @@ pub const aggregate_value = "pg_gql_value";
 /// Both, and which is which: `asked` may fail on a value, and must then not have
 /// been tried on a row that `rule` hides.
 pub const Ruled = struct { rule: *Expression, asked: *Expression };
+
+/// The rows that `rule` admits and `asked` keeps, where null is all of them.
+pub fn ruled(arena: std.mem.Allocator, rule: ?Expression, asked: ?Expression) std.mem.Allocator.Error!?Expression {
+    const both = try arena.dupe(Expression, &.{ rule orelse return asked, asked orelse return rule });
+    return .{ .ruled = .{ .rule = &both[0], .asked = &both[1] } };
+}
 
 /// Recursive boolean expression tree (predicate / filter). `and_`/`or_`/`not_`
 /// own their child expressions (and the `and_`/`or_` slice itself); `exists`

@@ -121,18 +121,6 @@ pub const IntrospectionRows = struct {
 
 pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource, InvalidLogicalModel, InvalidNativeQuery, NativeQueryColumnMismatch } || std.mem.Allocator.Error;
 
-const ALL_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
-
-/// The operators of each scalar, as v2 publishes them.
-fn operatorsFor(scalar: []const u8) []const ndc_ir.BinaryOperator {
-    if (model.isTextScalar(scalar)) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.text_patterns);
-    if (std.mem.eql(u8, scalar, "jsonb")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.jsonb_operators);
-    if (std.mem.eql(u8, scalar, "ltree")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.ltree_operators);
-    if (std.mem.eql(u8, scalar, "geometry")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.geometry_operators);
-    if (std.mem.eql(u8, scalar, "geography")) return &(ALL_OPERATORS ++ ndc_ir.BinaryOperator.geography_operators);
-    return &ALL_OPERATORS;
-}
-
 /// The scalar an enum column takes: its type's name, when that can be one.
 fn enumScalarName(pg_type: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, pg_type, "enum:")) return null;
@@ -178,7 +166,7 @@ const geographic = std.StaticStringMap(void).initComptime(.{.{ "raster", {} }});
 /// written as its text.
 fn opaqueScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, name: []const u8) Error!?[]const u8 {
     if (!isName(name) or geographic.has(name)) return null;
-    try schema.scalar_types.put(allocator, name, .{ .name = name, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
+    try schema.scalar_types.put(allocator, name, .{ .name = name, .text_enum = true });
     return name;
 }
 
@@ -248,8 +236,6 @@ pub fn findCollection(schema: *const model.SchemaModel, namespace: []const u8, t
     const tables = schema.catalog_collections.getPtr(namespace) orelse return null;
     return tables.get(table);
 }
-
-const ENUM_OPERATORS = [_]ndc_ir.BinaryOperator{ .eq, .neq, .in, .nin };
 
 fn isName(value: []const u8) bool {
     if (value.len == 0 or std.mem.startsWith(u8, value, "__")) return false;
@@ -324,7 +310,7 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
 
     const scalar = try std.fmt.allocPrint(allocator, "{s}_enum", .{name});
     if (schema.scalar_types.contains(scalar)) return Error.DuplicateCollectionName;
-    try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ENUM_OPERATORS });
+    try schema.scalar_types.put(allocator, scalar, .{ .name = scalar });
     try schema.enum_types.put(allocator, scalar, values.items);
 
     for (rows.foreign_keys) |reference| {
@@ -349,7 +335,7 @@ fn applyEnumTable(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows
 /// encodes it. An array argument keeps PostgreSQL's name, as v2 types it.
 fn functionScalar(allocator: std.mem.Allocator, schema: *model.SchemaModel, pg_type: []const u8) Error!?[]const u8 {
     const enumeration = enumScalarName(pg_type);
-    if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
+    if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .text_enum = true });
     return enumeration orelse pgTypeToScalarName(pg_type);
 }
 
@@ -599,7 +585,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     var schema = model.SchemaModel{};
 
     for (model.builtin_scalars) |name| {
-        try schema.scalar_types.put(allocator, name, .{ .name = name, .comparison_operators = operatorsFor(name) });
+        try schema.scalar_types.put(allocator, name, .{ .name = name });
     }
 
     if (tracking.tables) |names| {
@@ -643,7 +629,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         const array = std.mem.endsWith(u8, col.pg_type, "[]");
         const element = if (array) col.pg_type[0 .. col.pg_type.len - 2] else col.pg_type;
         const enumeration = enumScalarName(element);
-        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .comparison_operators = &ALL_OPERATORS, .text_enum = true });
+        if (enumeration) |scalar| try schema.scalar_types.put(allocator, scalar, .{ .name = scalar, .text_enum = true });
         const row = try rowType(allocator, element);
         const scalar_name = enumeration orelse pgTypeToScalarName(element) orelse
             try opaqueScalar(allocator, &schema, if (row) |found| found.name else element) orelse {

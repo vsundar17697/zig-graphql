@@ -1,11 +1,11 @@
 //! Tenants that share tables. The metadata has lost the tenant column from
-//! what roles may write (`tenancy.share`); here each compiled table is told
-//! which column says whose a row is, and the policies then hold every read and
-//! write to the caller's tenant. What cannot be held so stops the server.
+//! what roles may write (`tenancy.share`); here each table is told which column
+//! says whose a row is, and every rule compiled after that holds its reads and
+//! writes to the caller's tenant. What cannot be held so is no project.
 
 const std = @import("std");
 const schema = @import("schema");
-const executor = @import("executor");
+const graphql_parser = @import("graphql_parser");
 const tenancy = @import("tenancy");
 const events = @import("events");
 const Project = @import("root.zig").Project;
@@ -19,11 +19,10 @@ pub const Error = std.mem.Allocator.Error || error{
     UnsupportedTenantColumn,
     /// Its SQL writes, and it is not told for whom.
     FunctionWithoutSession,
-} || events.Error;
+};
 
-/// Call once, after `compileProject` and before anything is planned.
-pub fn apply(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) Error!void {
-    const model = &project.model;
+pub fn apply(arena: std.mem.Allocator, model: *schema.SchemaModel, rows: tenancy.Rows, reasons: graphql_parser.Reasons) Error!void {
+    const at: graphql_parser.Place = .{};
     model.requires_tenant = true;
 
     var named: std.StringHashMapUnmanaged(void) = .empty;
@@ -36,33 +35,27 @@ pub fn apply(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) Er
         try named.put(arena, table, {});
         if (rows.isGlobal(table)) continue;
         const column = collection.apiColumn(rows.columns.map.get(table) orelse rows.column);
-        const field = model.object_types.get(collection.object_type).?.fields.get(column) orelse {
-            log.err("table {s} has no column {s}: name the one that says whose a row is in shared.columns, or list the table in shared.global", .{ table, column });
-            return error.TableWithoutTenant;
-        };
-        if (field.array or field.computed or field.is_generated or !executor.select_policy.supportsSessionScalar(field.scalar_type)) {
-            log.err("{s}.{s} cannot be compared with a tenant", .{ table, column });
-            return error.UnsupportedTenantColumn;
-        }
+        const field = model.object_types.get(collection.object_type).?.fields.get(column) orelse
+            return reasons.refuse(error.TableWithoutTenant, &at, "table {s} has no column {s}: name the one that says whose a row is in shared.columns, or list the table in shared.global", .{ table, column });
+        if (field.array or field.computed or field.is_generated or schema.isJsonScalar(field.scalar_type) or schema.isGeoScalar(field.scalar_type))
+            return reasons.refuse(error.UnsupportedTenantColumn, &at, "{s}.{s} cannot say whose a row is", .{ table, column });
         collection.tenant = column;
     }
     // A misspelt name would leave a table to the default, or say it is everyone's in vain.
     for ([_][]const []const u8{ rows.global, rows.columns.map.keys() }) |tables| for (tables) |table| {
         if (named.contains(table)) continue;
-        log.err("shared names {s}, which is not a tracked table", .{table});
-        return error.UnknownTenantTable;
+        return reasons.refuse(error.UnknownTenantTable, &at, "shared names {s}, which is not a tracked table", .{table});
     };
     for (model.functions.keys(), model.functions.values()) |name, function| {
         if (!function.mutation or function.session_argument != null) continue;
-        log.err("function {s} writes, and needs a session argument to be told the tenant", .{name});
-        return error.FunctionWithoutSession;
+        return reasons.refuse(error.FunctionWithoutSession, &at, "function {s} writes, and needs a session argument to be told the tenant", .{name});
     }
     try warnOfLooseKeys(arena, model);
-    try nameEvents(arena, project, rows);
 }
 
-/// Has what is captured say whose each row is. Asks nothing of the rest, so
-/// that metadata since replaced can still be undone.
+/// Has what is captured say whose each row is, and asks nothing of the rest: for
+/// a project compiled without its tenants, as metadata since replaced is so that
+/// it can still be undone.
 pub fn nameEvents(arena: std.mem.Allocator, project: *Project, rows: tenancy.Rows) events.Error!void {
     const model = &project.model;
     const declared = try arena.alloc(schema.metadata.EventTrigger, project.subscriptions.len);

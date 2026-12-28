@@ -14,7 +14,7 @@ const tenancy = @import("tenancy");
 const roles_mod = @import("roles.zig");
 
 const Role = roles_mod.Role;
-pub const Claims = executor.select_policy.SessionClaims;
+pub const Claims = executor.Claims;
 
 pub const Scalar = enum { Int, String, Boolean };
 pub const Field = struct { name: []const u8, type: Scalar };
@@ -183,11 +183,7 @@ pub const Context = struct {
     /// A verified session claim as an integer.
     pub fn claimInt(self: *const Context, name: []const u8) !i64 {
         const claims = self.claims orelse return error.MissingSessionClaim;
-        const value = try claims.scalarValue("Int", name);
-        return switch (value) {
-            .integer => |integer| integer,
-            else => error.InvalidSessionClaim,
-        };
+        return std.fmt.parseInt(i64, try claims.text(self.arena, name), 10) catch error.InvalidSessionClaim;
     }
 
     pub fn set(self: *Context, name: []const u8, value: std.json.Value) !void {
@@ -473,7 +469,6 @@ pub const Session = struct {
 pub fn pin(arena: std.mem.Allocator, serving: *const tenancy.Tenancy, identity: tenancy.Identity, session: Session) tenancy.PinError!Session {
     const bound = try tenancy.pin(arena, serving, identity, session.role.name, switch (session.claims) {
         .signed => |signed| signed,
-        .values => |values| values.*,
         // Headers are not a verified identity.
         .headers => return error.InvalidIdentity,
     });
@@ -575,8 +570,8 @@ pub const Idempotency = struct {
 fn receiptScope(arena: std.mem.Allocator, session: ?Session) ![]const u8 {
     const scoped = session orelse return std.json.Stringify.valueAlloc(arena, .{ null, null }, .{});
     const tenant: ?[]const u8 = if (scoped.tenant) |pinned| pinned.id else null;
-    const principal = scoped.claims.scalarValue("String", "x-hasura-user-id") catch
-        try scoped.claims.document(arena, scoped.role.name);
+    const user = scoped.claims.get("x-hasura-user-id") catch .null;
+    const principal = if (user == .string) user else try scoped.claims.document(arena, scoped.role.name);
     return std.json.Stringify.valueAlloc(arena, .{ tenant, principal }, .{});
 }
 

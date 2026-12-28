@@ -70,7 +70,7 @@ def post(url, body, headers):
     request = urllib.request.Request(
         url, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:
             status, media, raw = response.status, response.headers.get_content_type(), response.read()
     except urllib.error.HTTPError as error:
         with error:

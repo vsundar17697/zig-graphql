@@ -26,6 +26,15 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `unexpected`. The last error of the C library is `<code>: <words>`. Code that matches
   the old texts must change. See
   [decision 0049](docs/decisions/0049-refusals-say-what-and-where.md).
+- **A role's rules take every filter that a query takes,** on columns of every type, and
+  may compare one column with another. They were limited to nine operators on
+  integers, text, `uuid`, booleans and enums, and an import from v2 stopped at the rest.
+  See [rules](docs/guides/permissions.md#rules).
+- **Metadata that cannot be loaded says why,** with the role, the table and the place, in
+  the log, in `pg-gql` and in the answer to `POST /revision`. It was `InvalidGrant`.
+- **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
+  new one. The old one missed a relationship that a rule follows inside `_exists`: changing
+  it changed no digest.
 - **One request can no longer exhaust memory or hold a worker.** A variable is
   counted wherever it is used, up to 262,140 values, `_entities` counts its rows
   times their fields, and comparing fields of one name is bounded. Over that a
@@ -78,6 +87,10 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   token whose times have fractions.
 - Refused, and accepted before: a directive's argument given twice, and null in an
   extension's filter, which matched nothing.
+- An imported role states the rows of each write, where they are not those it reads, so
+  importing again gives other metadata that means the same.
+- Metadata and catalog files may be 16 MiB. Over 1 MiB a server stopped with
+  `StreamTooLong`.
 - A server that stops says so to every WebSocket client. One it was answering at that
   moment was cut off without a word.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them

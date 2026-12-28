@@ -13,10 +13,10 @@ pub const Compiled = struct {
     metadata: Value,
 };
 
-pub fn compile(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows) !*Compiled {
+pub fn compile(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows, shared: ?engine.tenancy.Rows, why: *engine.Refusal) !*Compiled {
     const out = try arena.create(Compiled);
     const config = try pg_gql.schema.metadata.parse(arena, metadata);
-    out.project = try engine.compileProject(arena, rows, null, config);
+    out.project = try engine.compileProject(arena, .{ .rows = rows, .metadata = config, .shared = shared }, why);
     out.manifest = try engine.bundle.manifest(arena, &out.project, rows);
     out.metadata = try std.json.parseFromSliceLeaky(Value, arena, metadata, .{ .allocate = .alloc_always });
     return out;
@@ -220,7 +220,7 @@ pub fn check(arena: Allocator, compiled: *Compiled, cases: []const Case) ![]cons
         var detail: []const u8 = "UnknownRole";
         var allowed = false;
         if (role) |found| {
-            const session: engine.Session = .{ .role = found, .claims = .{ .values = &case.session.map } };
+            const session: engine.Session = .{ .role = found, .claims = .{ .signed = case.session.map } };
             const mutation = std.mem.startsWith(u8, std.mem.trimStart(u8, case.query, " \r\n\t"), "mutation");
             var why: engine.Refusal = .{};
             const result: anyerror!void = if (mutation) blk: {
@@ -248,7 +248,7 @@ pub const TenantReport = struct {
     contract: ?[]const u8,
     tenants: []const Placed,
 
-    pub const Placed = struct { id: []const u8, schema: []const u8, contract: ?[]const u8 = null, problem: ?[]const u8 = null };
+    pub const Placed = struct { id: []const u8, schema: []const u8, contract: ?[]const u8 = null, problem: ?[]const u8 = null, reason: ?[]const u8 = null };
 };
 
 /// Every tenant's schema against the one logical project.
@@ -259,9 +259,11 @@ pub fn tenants(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.Intro
     var compatible = manifest.tenants.len != 0;
     for (manifest.tenants, out) |tenant, *result| {
         result.* = .{ .id = tenant.id, .schema = tenant.schema };
-        const found = contractOf(arena, logical, rows, tenant.schema) catch |err| {
+        var why: engine.Refusal = .{};
+        const found = contractOf(arena, logical, rows, tenant.schema, &why) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             result.problem = @errorName(err);
+            if (why.message.len != 0) result.reason = try std.fmt.allocPrint(arena, "{f}", .{why});
             compatible = false;
             continue;
         };
@@ -276,9 +278,9 @@ pub fn tenants(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.Intro
     return .{ .compatible = compatible, .contract = if (compatible) expected else null, .tenants = out };
 }
 
-fn contractOf(arena: Allocator, logical: pg_gql.schema.metadata.Metadata, rows: pg_gql.schema.IntrospectionRows, tenant_schema: []const u8) ![]const u8 {
+fn contractOf(arena: Allocator, logical: pg_gql.schema.metadata.Metadata, rows: pg_gql.schema.IntrospectionRows, tenant_schema: []const u8, why: *engine.Refusal) ![]const u8 {
     const placed = try engine.tenancy.place(arena, logical, tenant_schema);
-    const project = try engine.compileProject(arena, rows, null, placed);
+    const project = try engine.compileProject(arena, .{ .rows = rows, .metadata = placed }, why);
     const manifest = try engine.bundle.manifest(arena, &project, rows);
     return arena.dupe(u8, &manifest.contract);
 }

@@ -128,6 +128,9 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 - A variable declared `[T!]` refuses a null element; v2 lets it through.
 - `_in` on `jsonb` and array columns, and `jsonb[]` filters and writes, work
   here; v2 fails with a database error.
+- A row that a check finds neither true nor false, because a column it compares is
+  null, is refused; v2 writes it, as a `CHECK` constraint does. The report names each such
+  check and its columns. To allow them, add `{"score": {"_is_null": true}}` by `_or`.
 
 ## Converted
 
@@ -135,13 +138,12 @@ Where this engine is stricter than v2, or answers what v2 cannot:
   custom column names and custom root fields.
 - Object and array relationships, from foreign keys or manual mappings.
 - Select permissions: listed columns, row filters, limits, aggregations.
-- Filters: `_and`, `_or`, `_not`, `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`,
-  `_in`, `_nin`, `_is_null`, relationships and `X-Hasura-*` variables. A string
-  literal on a boolean or integer column is read as that type, as v2 reads it
-  (Hasura's Todo tutorial filters `is_public` with `"true"`); the report says so.
-- Insert, update and delete permissions with column presets. An insert or
-  update check becomes a written-row check when the select filter admits every
-  row, or the check is that filter `_and` something more.
+- Filters and checks: every operator v2 has for the column's type, with a value, an
+  `X-Hasura-*` variable or, by `_ceq` and the like, another column; `_and`, `_or`, `_not`,
+  relationships and `_exists`. [Each of them](../test/permission/rule_compare.py) is
+  compared with v2, for 40 column types.
+- Insert, update and delete permissions, each with its own rows, checks and column
+  presets, also for a role that cannot read the table.
 - Tracked functions with their exposure, session argument and mutation
   permissions; computed fields and their grants; native queries and the logical
   models they return. See [functions](guides/schema.md#functions) for where
@@ -181,19 +183,18 @@ Where this engine is stricter than v2, or answers what v2 cannot:
 
 ## Blocked
 
-A native grant has one row filter per role and table, and writes obey it.
 Rewrite these in the source, or move the operation into a
 [command](guides/custom-applications.md#commands).
 
 | Source | Why |
 |---|---|
-| Update or delete filter that differs from the select filter | One row filter |
-| Insert check that could admit a row outside the select filter | Same |
-| Update that v2 lets move a row outside the filter | The engine refuses it |
-| Writes without a select permission for the role | No row filter |
+| A rule that v2 itself calls inconsistent, or that no request of it could satisfy, such as `"seven"` for an integer | It is named, with the reason, here and not at the first request |
+| A rule that compares with `null` beneath a `_not`, in a check, or on a column that is never null | v2 decides nothing by it, though it reads as if it did. Say `_is_null` |
+| A session variable as the whole list of `_in` or `_nin`, on an array, `geometry` or `geography` column | It cannot hold such a list. Name one variable for each |
+| A rule that reads `X-Hasura-Role` | A role's rules are its own already |
+| An insert or update whose every column is preset | GraphQL has no input object without a field |
 | `columns: "*"` | New database columns would be granted |
 | Row limit with aggregations, or of zero | v2 counts every row; the engine counts limited rows |
-| `_in` or `_nin` with a session variable | v2 sends `{1,2}`; native claims are JSON arrays |
 | SQL migrations | `pg-gql convert-migrations <migrations/database> <out>` writes `<version>_<name>.sql` and `.down.sql`, padding versions so name order is version order. It writes nothing for a directory it cannot read whole, and warns where SQL names Hasura's own schemas. On a database v2 had migrated, [`baseline`](guides/README.md) the newest version `hasura migrate status` shows as applied, which may be older than the newest file. Squash before converting |
 | Allow lists, introspection settings | Converted, and enforced. v2 enforces an allow list only with `HASURA_GRAPHQL_ENABLE_ALLOWLIST`: if that is off, remove `allowlist` from the metadata first, or callers are refused. The import warns of it |
 | Cron triggers | Not supported |
@@ -204,7 +205,7 @@ Rewrite these in the source, or move the operation into a
 | A remote schema's `url_from_env` or templated URL | State the URL |
 | A remote relationship from a table to a table of the same source (`to_source`) | A relationship by column mapping, which also filters, orders and nests inserts. To many over a nullable column is blocked: v2 answers `null` where it is null, a relationship `[]` |
 | Remote relationships from a remote type, or to another database | Not supported |
-| Logical model permissions, native query relationships, function or computed-field `custom_name` | Not supported |
+| A logical model's row limit, native query relationships, function or computed-field `custom_name` | Not supported |
 | Unknown keys and unreferenced files | Never guessed |
 
 ## Filter values

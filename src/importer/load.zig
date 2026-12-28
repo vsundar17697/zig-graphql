@@ -6,8 +6,8 @@ const std = @import("std");
 const yaml = @import("yaml.zig");
 const Value = std.json.Value;
 
-const max_file = 4 * 1024 * 1024;
-const max_total = 32 * 1024 * 1024;
+const max_file = @import("schema").metadata.max_bytes;
+const max_total = 2 * max_file;
 const max_include_depth = 16;
 
 pub const Failure = struct { file: []const u8 = "", line: usize = 0, reason: []const u8 = "" };

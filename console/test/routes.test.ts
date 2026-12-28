@@ -23,7 +23,9 @@ test("the document lists its operations", () => {
   assert.deepEqual(operationsOf(document), [{ id: "a", method: "GET", path: "/api/v1/a", sunset: "2027-01-01" }])
 })
 
-test("a refusal names what would break", () => {
+test("a refusal names what is wrong or would break", () => {
   assert.equal(refusal('{"error":"BreakingChange","breaking":["GET /api/v1/a"]}'), "BreakingChange: GET /api/v1/a")
+  assert.equal(refusal('{"error":"InvalidGrant","message":"\'todo\' has no column \'a\'","path":"$.roles.user.todo.columns.a"}'),
+    "InvalidGrant: 'todo' has no column 'a' at $.roles.user.todo.columns.a")
   assert.equal(refusal("not json"), "not json")
 })

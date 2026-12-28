@@ -38,6 +38,9 @@ CREATE FUNCTION shop.close_day() RETURNS SETOF shop.sale_aggregate LANGUAGE sql 
 CREATE FUNCTION item_label(i item) RETURNS text LANGUAGE sql STABLE AS $$ SELECT i.name || ':' || i.id $$;
 """
 LOGGED_IN = {"x-hasura-role": "user", "x-hasura-user": "u1"}
+# Roles whose rule is on the computed field, which they cannot read themselves.
+LABELLED = {"x-hasura-role": "labelled"}
+OWN_LABEL = {"x-hasura-role": "own_label", "x-hasura-labels": '{"apple:1","cherry:3"}'}
 CASES = [dict(name=name, query=query, **({"headers": headers} if headers else {})) for name, query, headers in [
     ("function", '{ search_item(args: {q: "an"}) { id label } }', None),
     ("function as user", '{ search_item(args: {q: "a"}) { id label } }', LOGGED_IN),
@@ -47,6 +50,9 @@ CASES = [dict(name=name, query=query, **({"headers": headers} if headers else {}
     ("native filtered by role", '{ cheap(args: {below: 99}, where: {title: {_neq: "cherry"}}) { id title } }', LOGGED_IN),
     ("native unfiltered role", "{ cheap(args: {below: 99}) { owner } }", {"x-hasura-role": "auditor"}),
     ("computed filter", '{ item(where: {label: {_like: "a%"}}) { id label } }', LOGGED_IN),
+    ("rule on a computed field", "{ item(order_by: {id: asc}) { id name } }", LABELLED),
+    ("rule on a computed field, of the session", "{ item(order_by: {id: asc}) { id name } }", OWN_LABEL),
+    ("rule on a computed field, of a function's rows", '{ search_item(args: {q: "e"}) { id name } }', LABELLED),
     ("write", 'mutation { add_item(args: {n: "fig"}) { id label } }', LOGGED_IN),
     ("named root", '{ find(args: {q: "an"}) { id } find_totals(args: {q: "a"}) { aggregate { count } } }', None),
     ("extension type argument", '{ under(args: {path: "apple"}) { id name } }', None),
@@ -56,7 +62,8 @@ CASES = [dict(name=name, query=query, **({"headers": headers} if headers else {}
     ("stored", "{ item(order_by: {id: asc}) { name label } }", None),
 ]]
 # Both must refuse these; their wording differs.
-REFUSED = [dict(name="native hidden column", query="{ cheap(args: {below: 99}) { owner } }", headers=LOGGED_IN),
+REFUSED = [dict(name="computed field hidden", query="{ item { label } }", headers=LABELLED),
+           dict(name="native hidden column", query="{ cheap(args: {below: 99}) { owner } }", headers=LOGGED_IN),
            dict(name="native unknown role", query="{ cheap(args: {below: 99}) { id } }", headers={"x-hasura-role": "nobody"})]
 
 
@@ -90,6 +97,9 @@ def configure(_, admin):
     call("pg_create_select_permission", table="item", role="user", permission={
         "columns": ["id", "name"], "computed_fields": ["label"], "filter": {}})
     call("pg_create_function_permission", function="add_item", role="user")
+    for role, rule in ((LABELLED, {"_like": "%an%"}), (OWN_LABEL, {"_in": "X-Hasura-Labels"})):
+        call("pg_create_select_permission", table="item", role=role["x-hasura-role"], permission={
+            "columns": ["id", "name"], "filter": {"label": rule}})
 
 
 def prepare(admin, environment):

@@ -352,10 +352,10 @@ BUYERS = [
     ("mutation { delete_customer(where: {}) { affected_rows } }",),
     ("mutation { __typename }",),
 ]
-# Callers without what the rule asks for, and what each is told here.
+# Callers without what the rule asks for, and what each is told where it is not v2's words.
 CALLERS = [
     ({"x-hasura-role": "buyer"}, ('missing session variable: "x-hasura-user"', "$", "access-denied")),
-    ({"x-hasura-role": "buyer", "x-hasura-user": "zz"}, ("a session variable is not what its column holds", "$", "access-denied")),
+    ({"x-hasura-role": "buyer", "x-hasura-user": "zz"}, None),
     ({"x-hasura-role": "buyer", "x-hasura-user": ""}, ('a session variable is not what its column holds: "x-hasura-user"', "$", "access-denied")),
     ({"x-hasura-role": "nobody"}, ("requested role is unavailable", "$", "access-denied")),
 ]

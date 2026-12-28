@@ -30,6 +30,7 @@ pub const parse = parser.parse;
 pub const read = parser.read;
 pub const Refusal = @import("graphql").Refusal;
 pub const Reasons = @import("graphql").Reasons;
+pub const Place = @import("graphql").Place;
 pub const toJson = to_ir.toJsonValue;
 pub const fromJson = @import("graphql").fromJson;
 pub const lower = to_ir.lower;

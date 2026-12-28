@@ -1,5 +1,4 @@
 const std = @import("std");
-const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 
 fn emptyObject() std.json.Value {
@@ -20,12 +19,12 @@ pub fn toJson(allocator: std.mem.Allocator, schema_model: *const schema.SchemaMo
     var st_it = schema_model.scalar_types.iterator();
     while (st_it.next()) |entry| {
         var comparison_operators: std.json.ObjectMap = .empty;
-        for (entry.value_ptr.comparison_operators) |op| {
-            try comparison_operators.put(allocator, try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), emptyObject());
-        }
-        if (entry.value_ptr.supports_is_null) {
-            try comparison_operators.put(allocator, "is_null", emptyObject());
-        }
+        const operators = if (schema_model.enum_types.contains(entry.key_ptr.*))
+            &schema.unordered_operators
+        else
+            schema.operators(.{ .scalar_type = entry.key_ptr.*, .nullable = false });
+        for (operators) |op| try comparison_operators.put(allocator, try std.fmt.allocPrint(allocator, "_{t}", .{op}), emptyObject());
+        try comparison_operators.put(allocator, "is_null", emptyObject());
 
         var scalar_obj: std.json.ObjectMap = .empty;
         try scalar_obj.put(allocator, "representation", .{ .string = entry.value_ptr.name });
@@ -72,7 +71,7 @@ test "toJson renders collections, object types and scalar types" {
     const allocator = arena.allocator();
 
     var model = schema.SchemaModel{};
-    try model.scalar_types.put(allocator, "Int", .{ .name = "Int", .comparison_operators = &.{.eq} });
+    try model.scalar_types.put(allocator, "Int", .{ .name = "Int" });
 
     var album_object_type = schema.ObjectType{};
     try album_object_type.fields.put(allocator, "album_id", .{ .scalar_type = "Int", .nullable = false });

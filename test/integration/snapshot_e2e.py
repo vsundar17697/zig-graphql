@@ -937,7 +937,7 @@ def verify_member(graphql):
             }
         }
     """
-    for actor, words in ((None, 'missing session variable: "x-hasura-actor-id"'), ("invalid", "a session variable is not what its column holds")):
+    for actor, words in ((None, 'missing session variable: "x-hasura-actor-id"'), ("invalid", 'invalid input syntax for type bigint: "invalid"')):
         result = graphql(insert, {**member_headers(1, actor=actor), "x-hasura-actor-id": "123"})
         assert result["errors"][0]["message"] == words, result
     accepted = graphql(insert, {**headers, "x-hasura-actor-id": "123"})
@@ -951,7 +951,7 @@ def verify_claim_lists(graphql):
         result = graphql(query, {**headers, "x-hasura-project-ids": "[1]"})
         assert result == {"data": {"project": [{"id": value} for value in ids]}}, result
 
-    for projects, words in ((None, 'missing session variable: "x-hasura-project-ids"'), (["2", "invalid"], "a session variable is not what its column holds")):
+    for projects, words in ((None, 'missing session variable: "x-hasura-project-ids"'), (["2", "invalid"], 'invalid input syntax for type bigint: "invalid"'), ([2, True], "a session variable is not what its column holds")):
         headers = member_headers(99, role="list_reader", projects=projects)
         result = graphql(query, {**headers, "x-hasura-project-ids": "[1]"})
         assert result["errors"][0]["message"] == words, result

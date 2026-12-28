@@ -6,6 +6,7 @@
 const std = @import("std");
 const graphql_parser = @import("graphql_parser");
 const schema = @import("schema");
+const ndc_ir = @import("ndc_ir");
 const engine = @import("engine");
 const load = @import("load.zig");
 
@@ -95,7 +96,7 @@ const Permissions = struct { select: ?Permission = null, insert: ?Permission = n
 const Relationship = struct {
     /// The target table's index.
     target: usize,
-    kind: @import("ndc_ir").RelationshipType,
+    kind: ndc_ir.RelationshipType,
     columns: []const schema.metadata.Metadata.ColumnPair,
 };
 
@@ -118,25 +119,25 @@ const Table = struct {
     relationships: std.StringArrayHashMapUnmanaged(Relationship) = .empty,
     roles: std.StringArrayHashMapUnmanaged(Permissions) = .empty,
     computed: std.ArrayListUnmanaged(schema.TrackedComputedField) = .empty,
+    /// The catalog's rows for its columns.
+    rows: []const schema.ColumnRow = &.{},
+
+    fn has(self: Table, column: []const u8) bool {
+        return for (self.rows) |row| {
+            if (std.mem.eql(u8, row.column_name, column)) break true;
+        } else false;
+    }
 };
 
-/// What a row filter reads from the row being written.
-const Reads = struct {
-    /// The filtered table's index.
-    root: usize,
-    columns: std.StringHashMapUnmanaged(void) = .empty,
-    itself: bool = false,
+/// What has the columns that a rule names.
+const Subject = union(enum) {
+    /// The table's index.
+    table: usize,
+    model: schema.LogicalModel,
 };
 
-/// Every row `check` admits is inside `scope`, so checking it as well changes
-/// nothing about which writes v2 would accept.
-fn narrows(check: Value, scope: Value) bool {
-    if (scope == .object and scope.object.count() == 0) return true;
-    const terms = if (check == .object and check.object.count() == 1) check.object.get("_and") else null;
-    if (terms == null or terms.? != .array) return false;
-    for (terms.?.array.items) |term| if (equal(term, scope)) return true;
-    return false;
-}
+/// A permission's rule as converted, or what it presets a `column` to.
+const Rule = struct { path: []const u8, of: Subject, column: ?[]const u8 = null, value: Value };
 
 const ActionKind = @FieldType(schema.metadata.ActionType, "kind");
 
@@ -192,6 +193,8 @@ const Converter = struct {
     logical_models: std.ArrayListUnmanaged(schema.LogicalModel) = .empty,
     /// Grants on logical models, which native queries return.
     model_grants: std.ArrayListUnmanaged(struct { role: []const u8, grant: Grant }) = .empty,
+    /// The engine judges each alone, so that a refusal says which it is.
+    rules: std.ArrayListUnmanaged(Rule) = .empty,
 
     fn mark(self: *Converter, path: []const u8, class: Class, note: []const u8) Allocator.Error!void {
         self.blocked += @intFromBool(class == .blocked);
@@ -325,7 +328,7 @@ const Converter = struct {
         /// In `action_types`.
         type_index: usize,
         name: []const u8,
-        kind: @import("ndc_ir").RelationshipType,
+        kind: ndc_ir.RelationshipType,
         schema_name: []const u8,
         table: []const u8,
         mapping: std.json.ObjectMap,
@@ -348,7 +351,7 @@ const Converter = struct {
                 @as(@TypeOf(tableName(remote)), .{ .schema = "public", .name = remote.string })
             else
                 tableName(remote);
-            const read = if (kind == .string) std.meta.stringToEnum(@import("ndc_ir").RelationshipType, kind.string) else null;
+            const read = if (kind == .string) std.meta.stringToEnum(ndc_ir.RelationshipType, kind.string) else null;
             if (name != .string or read == null or named == null or mapping != .object or mapping.object.count() == 0) {
                 try self.mark(path, .blocked, "expected a name, a type, a table and a field mapping");
                 continue;
@@ -385,7 +388,7 @@ const Converter = struct {
             }
             var pairs: std.ArrayListUnmanaged(schema.metadata.Metadata.ColumnPair) = .empty;
             const sound = for (link.mapping.keys(), link.mapping.values()) |from, to| {
-                if (to != .string or !self.hasColumn(&self.tables.items[index], to.string)) break false;
+                if (to != .string or !self.tables.items[index].has(to.string)) break false;
                 for (declared.fields) |field| {
                     if (std.mem.eql(u8, field.name, from)) break;
                 } else break false;
@@ -1216,8 +1219,12 @@ const Converter = struct {
         if (!known) return self.mark(path, .blocked, "the table is not in the catalog");
         if (self.find(named.schema, named.name) != null) return self.mark(path, .blocked, "the table is tracked twice");
         try self.mark(try object.at("table"), .converted, "");
+        var rows: std.ArrayListUnmanaged(schema.ColumnRow) = .empty;
+        for (self.catalog.columns) |row|
+            if (std.mem.eql(u8, row.schema_name, named.schema) and std.mem.eql(u8, row.table_name, named.name)) try rows.append(self.arena, row);
 
         var table: Table = .{
+            .rows = rows.items,
             .path = path,
             .fields = object,
             .schema_name = named.schema,
@@ -1408,12 +1415,13 @@ const Converter = struct {
             try object.finish();
             if (!usable) continue;
             try self.mark(try object.at("name"), .converted, "");
-            try self.logical_models.append(self.arena, .{ .name = name.?, .fields = columns.items });
-            try self.modelPermissions(name.?, columns.items, granted, try object.at("select_permissions"));
+            const model: schema.LogicalModel = .{ .name = name.?, .fields = columns.items };
+            try self.logical_models.append(self.arena, model);
+            try self.modelPermissions(model, granted, try object.at("select_permissions"));
         }
     }
 
-    fn modelPermissions(self: *Converter, model: []const u8, columns: []const schema.LogicalModel.Field, value: ?Value, list_path: []const u8) Allocator.Error!void {
+    fn modelPermissions(self: *Converter, model: schema.LogicalModel, value: ?Value, list_path: []const u8) Allocator.Error!void {
         for (try self.items(value, list_path), 0..) |entry, position| {
             const path = try self.print("{s}[{d}]", .{ list_path, position });
             var object = try self.fields(entry, path) orelse continue;
@@ -1426,7 +1434,7 @@ const Converter = struct {
                 continue;
             }
             const twice = for (self.model_grants.items) |known| {
-                if (std.mem.eql(u8, known.role, role.string) and std.mem.eql(u8, known.grant.collection, model)) break true;
+                if (std.mem.eql(u8, known.role, role.string) and std.mem.eql(u8, known.grant.collection, model.name)) break true;
             } else false;
             if (twice) {
                 try self.mark(path, .blocked, "the role has this permission twice");
@@ -1437,57 +1445,14 @@ const Converter = struct {
             const columns_path = try permission.at("columns");
             const list = try self.names(try permission.take("columns") orelse .null);
             const known = list != null and for (list.?) |name| {
-                if (!hasField(columns, name)) break false;
+                if (self.columnOf(.{ .model = model }, name) == null) break false;
             } else true;
             try self.mark(columns_path, if (known) .converted else .blocked, if (known) "" else "list the fields of the logical model");
-            const filter_path = try permission.at("filter");
-            const condition = try permission.take("filter");
-            const predicate = if (condition) |found| try self.modelFilter(found, columns, filter_path, 0) else null;
-            try self.mark(filter_path, if (predicate != null) .converted else .blocked, if (predicate != null) "" else "a select permission needs a filter");
+            const predicate = try self.rowsOf(&permission, .{ .model = model });
             try permission.finish();
             if (!known or predicate == null) continue;
-            try self.model_grants.append(self.arena, .{ .role = role.string, .grant = .{ .collection = model, .columns = list.?, .predicate = predicate } });
+            try self.model_grants.append(self.arena, .{ .role = role.string, .grant = .{ .collection = model.name, .columns = list.?, .predicate = predicate } });
         }
-    }
-
-    fn hasField(columns: []const schema.LogicalModel.Field, name: []const u8) bool {
-        return for (columns) |column| {
-            if (std.mem.eql(u8, column.name, name)) break true;
-        } else false;
-    }
-
-    /// `filter` over a logical model, which has no relationships.
-    fn modelFilter(self: *Converter, value: Value, columns: []const schema.LogicalModel.Field, path: []const u8, depth: usize) Allocator.Error!?Value {
-        if (value != .object or depth >= 30) {
-            try self.mark(path, .blocked, "expected a filter object");
-            return null;
-        }
-        var out: ObjectMap = .empty;
-        var ok = true;
-        for (value.object.keys(), value.object.values()) |key, operand| {
-            const at = try self.print("{s}.{s}", .{ path, key });
-            if (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or")) {
-                if (operand != .array or operand.array.items.len == 0) {
-                    try self.mark(at, .blocked, "expected a non-empty list");
-                    ok = false;
-                    continue;
-                }
-                var terms = std.json.Array.init(self.arena);
-                for (operand.array.items, 0..) |term, position| {
-                    const child = try self.modelFilter(term, columns, try self.print("{s}[{d}]", .{ at, position }), depth + 1);
-                    if (child) |converted| try terms.append(converted) else ok = false;
-                }
-                try out.put(self.arena, key, .{ .array = terms });
-            } else if (std.mem.eql(u8, key, "_not")) {
-                if (try self.modelFilter(operand, columns, at, depth + 1)) |child| try out.put(self.arena, key, child) else ok = false;
-            } else if (hasField(columns, key)) {
-                if (try self.comparisons(operand, at, null)) |converted| try out.put(self.arena, key, converted) else ok = false;
-            } else {
-                try self.mark(at, .blocked, "not a field or supported operator");
-                ok = false;
-            }
-        }
-        return if (ok) .{ .object = out } else null;
     }
 
     fn nativeQueries(self: *Converter) Allocator.Error!void {
@@ -1541,7 +1506,7 @@ const Converter = struct {
                     if (unknown) break false;
                     name = entry.object.get("custom_name") orelse continue;
                 }
-                if (name != .string or name.string.len == 0 or !self.hasColumn(table, column)) break false;
+                if (name != .string or name.string.len == 0 or !table.has(column)) break false;
                 const found = try table.columns.map.getOrPut(self.arena, column);
                 if (found.found_existing and !std.mem.eql(u8, found.value_ptr.*, name.string)) break false;
                 found.value_ptr.* = name.string;
@@ -1584,66 +1549,11 @@ const Converter = struct {
         return out;
     }
 
-    fn apiKeys(self: *Converter, comptime T: type, index: usize, values: std.json.ArrayHashMap(T)) Allocator.Error!std.json.ArrayHashMap(T) {
-        var out: std.json.ArrayHashMap(T) = .{};
-        for (values.map.keys(), values.map.values()) |column, value| try out.map.put(self.arena, self.apiColumn(index, column), value);
-        return out;
-    }
-
-    /// A converted predicate of the table at `index`, in API column names.
-    fn apiFilter(self: *Converter, index: usize, value: Value) Allocator.Error!Value {
-        if (value != .object) return value;
-        var out: ObjectMap = .empty;
-        for (value.object.keys(), value.object.values()) |key, operand| {
-            if (operand == .array and (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or"))) {
-                var terms = std.json.Array.init(self.arena);
-                for (operand.array.items) |term| try terms.append(try self.apiFilter(index, term));
-                try out.put(self.arena, key, .{ .array = terms });
-            } else if (std.mem.eql(u8, key, "_not")) {
-                try out.put(self.arena, key, try self.apiFilter(index, operand));
-            } else if (self.tables.items[index].relationships.get(key)) |relationship| {
-                try out.put(self.arena, key, try self.apiFilter(relationship.target, operand));
-            } else try out.put(self.arena, self.apiColumn(index, key), operand);
-        }
-        return .{ .object = out };
-    }
-
-    fn apiGrant(self: *Converter, grant: Grant) Allocator.Error!Grant {
-        const index = for (self.tables.items, 0..) |table, index| {
-            if (std.mem.eql(u8, table.collection, grant.collection)) break index;
-        } else return grant;
-        var out = grant;
-        out.columns = try self.apiColumns(index, grant.columns);
-        if (grant.insert_columns) |columns| out.insert_columns = try self.apiColumns(index, columns);
-        if (grant.update_columns) |columns| out.update_columns = try self.apiColumns(index, columns);
-        if (grant.predicate) |predicate| out.predicate = try self.apiFilter(index, predicate);
-        if (grant.insert_predicate) |predicate| out.insert_predicate = try self.apiFilter(index, predicate);
-        if (grant.update_predicate) |predicate| out.update_predicate = try self.apiFilter(index, predicate);
-        if (grant.insert_scope) |predicate| out.insert_scope = try self.apiFilter(index, predicate);
-        if (grant.update_filter) |predicate| out.update_filter = try self.apiFilter(index, predicate);
-        if (grant.delete_filter) |predicate| out.delete_filter = try self.apiFilter(index, predicate);
-        out.insert_check = try self.apiKeys(Value, index, grant.insert_check);
-        out.update_check = try self.apiKeys(Value, index, grant.update_check);
-        out.insert_presets = try self.apiKeys(Value, index, grant.insert_presets);
-        out.update_presets = try self.apiKeys(Value, index, grant.update_presets);
-        out.insert_session_presets = try self.apiKeys([]const u8, index, grant.insert_session_presets);
-        out.update_session_presets = try self.apiKeys([]const u8, index, grant.update_session_presets);
-        return out;
-    }
-
     fn find(self: *Converter, schema_name: []const u8, name: []const u8) ?usize {
         for (self.tables.items, 0..) |table, index| {
             if (std.mem.eql(u8, table.schema_name, schema_name) and std.mem.eql(u8, table.name, name)) return index;
         }
         return null;
-    }
-
-    fn hasColumn(self: *Converter, table: *const Table, column: []const u8) bool {
-        for (self.catalog.columns) |row| {
-            if (std.mem.eql(u8, row.schema_name, table.schema_name) and std.mem.eql(u8, row.table_name, table.name) and
-                std.mem.eql(u8, row.column_name, column)) return true;
-        }
-        return false;
     }
 
     /// The foreign key of `from` on exactly these columns.
@@ -1670,7 +1580,7 @@ const Converter = struct {
 
     fn relationships(self: *Converter, index: usize) Allocator.Error!void {
         const table = &self.tables.items[index];
-        for ([_]struct { []const u8, @import("ndc_ir").RelationshipType }{
+        for ([_]struct { []const u8, ndc_ir.RelationshipType }{
             .{ "object_relationships", .object }, .{ "array_relationships", .array },
         }) |group| {
             const list = try self.items(try table.fields.take(group[0]), try table.fields.at(group[0]));
@@ -1735,7 +1645,7 @@ const Converter = struct {
         try self.mark(path, .converted, "as a relationship by column mapping");
     }
 
-    fn join(self: *Converter, index: usize, kind: @import("ndc_ir").RelationshipType, using: Value) Allocator.Error!?Relationship {
+    fn join(self: *Converter, index: usize, kind: ndc_ir.RelationshipType, using: Value) Allocator.Error!?Relationship {
         const table = &self.tables.items[index];
         if (using != .object or using.object.count() != 1) return null;
         if (using.object.get("manual_configuration")) |manual| {
@@ -1750,7 +1660,7 @@ const Converter = struct {
             if (mapping != .object or mapping.object.count() == 0) return null;
             var pairs: std.ArrayListUnmanaged(schema.metadata.Metadata.ColumnPair) = .empty;
             for (mapping.object.keys(), mapping.object.values()) |from, to| {
-                if (to != .string or !self.hasColumn(table, from) or !self.hasColumn(&self.tables.items[target], to.string)) return null;
+                if (to != .string or !table.has(from) or !self.tables.items[target].has(to.string)) return null;
                 try pairs.append(self.arena, .{ .source = from, .target = to.string });
             }
             return .{ .target = target, .kind = kind, .columns = pairs.items };
@@ -1817,57 +1727,108 @@ const Converter = struct {
         }
     }
 
+    /// Where in a filter something stands.
+    const Within = struct {
+        of: Subject,
+        /// The filter's own table, where `of` is another that it looks into.
+        own: ?Subject = null,
+        depth: usize = 0,
+        /// Whether v2 finds rows by comparing with null here. It does so by a condition that
+        /// is true for them and null for all others, which a `_not` or a check takes otherwise.
+        nulls: bool = true,
+
+        fn inside(self: Within, table: usize) Within {
+            return .{ .of = .{ .table = table }, .own = self.own orelse self.of, .depth = self.depth + 1 };
+        }
+    };
+
+    /// A permission's filter or check, whole, or null once blocked.
+    fn rule(self: *Converter, value: Value, within: Within, path: []const u8) Allocator.Error!?Value {
+        const converted = try self.filter(value, path, within) orelse return null;
+        try self.rules.append(self.arena, .{ .path = path, .of = within.of, .value = converted });
+        return converted;
+    }
+
+    /// The filter that a permission must have.
+    fn rowsOf(self: *Converter, permission: *Fields, of: Subject) Allocator.Error!?Value {
+        const path = try permission.at("filter");
+        const given = try permission.take("filter") orelse {
+            try self.mark(path, .blocked, "the permission needs a filter");
+            return null;
+        };
+        try self.mark(path, .converted, "");
+        return self.rule(given, .{ .of = of }, path);
+    }
+
     /// A v2 boolean expression as a native predicate, or null once blocked.
-    fn filter(self: *Converter, value: Value, index: usize, path: []const u8, depth: usize, reads: ?*Reads) Allocator.Error!?Value {
-        const table = &self.tables.items[index];
-        if (value != .object or depth >= 30) {
+    fn filter(self: *Converter, value: Value, path: []const u8, within: Within) Allocator.Error!?Value {
+        if (value != .object) {
             try self.mark(path, .blocked, "expected a filter object");
+            return null;
+        }
+        if (within.depth == 30) {
+            try self.mark(path, .blocked, "the filter is more than 30 levels deep");
             return null;
         }
         var out: ObjectMap = .empty;
         var ok = true;
         for (value.object.keys(), value.object.values()) |key, operand| {
             const at = try self.print("{s}.{s}", .{ path, key });
-            if (std.mem.eql(u8, key, "_and") or std.mem.eql(u8, key, "_or")) {
-                if (operand != .array or operand.array.items.len == 0) {
-                    try self.mark(at, .blocked, "expected a non-empty list");
-                    ok = false;
-                    continue;
-                }
-                var terms = std.json.Array.init(self.arena);
-                for (operand.array.items, 0..) |term, position| {
-                    const child = try self.filter(term, index, try self.print("{s}[{d}]", .{ at, position }), depth + 1, reads);
-                    if (child) |converted| try terms.append(converted) else ok = false;
-                }
-                try out.put(self.arena, key, .{ .array = terms });
-            } else if (std.mem.eql(u8, key, "_not")) {
-                if (try self.filter(operand, index, at, depth + 1, reads)) |child| try out.put(self.arena, key, child) else ok = false;
-            } else if (std.mem.eql(u8, key, "_exists")) {
-                if (try self.existsFilter(operand, at, depth, reads)) |child| try out.put(self.arena, key, child) else ok = false;
-            } else if (self.hasColumn(table, key)) {
-                if (reads) |found| {
-                    if (index == found.root) try found.columns.put(self.arena, key, {});
-                }
-                if (try self.comparisons(operand, at, self.columnType(table, key))) |converted| try out.put(self.arena, key, converted) else ok = false;
-            } else if (table.relationships.get(key)) |relationship| {
-                if (reads) |found| {
-                    if (index == found.root) {
-                        for (relationship.columns) |pair| try found.columns.put(self.arena, pair.source, {});
-                    }
-                    // Another row of this table is read, possibly the one updated.
-                    found.itself = found.itself or relationship.target == found.root;
-                }
-                if (try self.filter(operand, relationship.target, at, depth + 1, reads)) |child| try out.put(self.arena, key, child) else ok = false;
-            } else {
-                try self.mark(at, .blocked, "not a column, relationship or supported operator");
+            const name = try self.spelled(key);
+            const column = self.columnOf(within.of, name);
+            const term = (if (column) |found|
+                try self.comparisons(operand, at, within, within.nulls and found.nullable)
+            else
+                try self.conditionOf(name, operand, at, within)) orelse {
                 ok = false;
-            }
+                continue;
+            };
+            // No operators on a column are no condition to v2.
+            if (column != null and term.object.count() == 0) continue;
+            if (!try self.once(&out, if (column) |found| found.name else name, term, at)) ok = false;
         }
         return if (ok) .{ .object = out } else null;
     }
 
+    fn conditionOf(self: *Converter, name: []const u8, operand: Value, path: []const u8, within: Within) Allocator.Error!?Value {
+        var beneath = within;
+        beneath.depth += 1;
+        if (oneOf(name, &.{ "_and", "_or" })) {
+            if (operand != .array) {
+                try self.mark(path, .blocked, "expected a list");
+                return null;
+            }
+            var terms = std.json.Array.init(self.arena);
+            for (operand.array.items, 0..) |term, position|
+                try terms.append(try self.filter(term, try self.print("{s}[{d}]", .{ path, position }), beneath) orelse continue);
+            return if (terms.items.len == operand.array.items.len) .{ .array = terms } else null;
+        }
+        if (std.mem.eql(u8, name, "_not")) {
+            beneath.nulls = false;
+            return self.filter(operand, path, beneath);
+        }
+        if (std.mem.eql(u8, name, "_exists")) return self.existsFilter(operand, path, within);
+        if (within.of == .table) {
+            const table = &self.tables.items[within.of.table];
+            if (table.relationships.get(name)) |relationship| return self.filter(operand, path, within.inside(relationship.target));
+            for (table.computed.items) |field| if (std.mem.eql(u8, field.name, name)) return self.comparisons(operand, path, within, false);
+        }
+        try self.mark(path, .blocked, "not a column, relationship or supported operator");
+        return null;
+    }
+
+    /// A column's name here, and whether it may be null.
+    fn columnOf(self: *Converter, of: Subject, name: []const u8) ?struct { name: []const u8, nullable: bool } {
+        switch (of) {
+            .table => |index| for (self.tables.items[index].rows) |row|
+                if (std.mem.eql(u8, row.column_name, name)) return .{ .name = self.apiColumn(index, name), .nullable = row.nullable },
+            .model => |model| for (model.fields) |field| if (std.mem.eql(u8, field.name, name)) return .{ .name = name, .nullable = field.nullable },
+        }
+        return null;
+    }
+
     /// `_exists` names a tracked table, which the role need not read.
-    fn existsFilter(self: *Converter, value: Value, path: []const u8, depth: usize, reads: ?*Reads) Allocator.Error!?Value {
+    fn existsFilter(self: *Converter, value: Value, path: []const u8, within: Within) Allocator.Error!?Value {
         const target = found: {
             if (value != .object or value.object.count() != 2 or value.object.get("_where") == null) break :found null;
             const named = tableName(value.object.get("_table") orelse break :found null) orelse break :found null;
@@ -1876,92 +1837,147 @@ const Converter = struct {
             try self.mark(path, .blocked, "expected a tracked _table and a _where filter");
             return null;
         };
-        if (reads) |found| found.itself = found.itself or target == found.root;
         var out: ObjectMap = .empty;
         try out.put(self.arena, "_table", .{ .string = self.tables.items[target].collection });
-        const where = try self.filter(value.object.get("_where").?, target, try self.print("{s}._where", .{path}), depth + 1, reads) orelse return null;
+        const where = try self.filter(value.object.get("_where").?, try self.print("{s}._where", .{path}), within.inside(target)) orelse return null;
         try out.put(self.arena, "_where", where);
         return .{ .object = out };
     }
 
-    fn comparisons(self: *Converter, value: Value, path: []const u8, pg_type: ?[]const u8) Allocator.Error!?Value {
-        if (value != .object or value.object.count() == 0) {
-            try self.mark(path, .blocked, "expected operators");
-            return null;
-        }
+    /// v2's operators on one column. Whether the column has them, and what they
+    /// take, is the engine's to say: see `judge`. For `nulls` see `Within`.
+    fn comparisons(self: *Converter, given: Value, path: []const u8, within: Within, nulls: bool) Allocator.Error!?Value {
         var out: ObjectMap = .empty;
+        // v2 takes a value by itself as the one to be equal to.
+        if (given != .object) {
+            const name, const value = try self.comparison("_eq", given, path, within, nulls) orelse return null;
+            try out.put(self.arena, name, value);
+            return .{ .object = out };
+        }
         var ok = true;
-        for (value.object.keys(), value.object.values()) |operator, operand| {
-            const at = try self.print("{s}.{s}", .{ path, operator });
-            const converted: ?Value = if (std.mem.eql(u8, operator, "_is_null"))
-                if (operand == .bool) operand else null
-            else if (oneOf(operator, &.{ "_eq", "_neq", "_gt", "_gte", "_lt", "_lte" }))
-                try self.operandOf(operand, pg_type, at)
-            else if (oneOf(operator, &.{ "_in", "_nin" })) blk: {
-                // v2 session lists are Postgres array literals; native claims are JSON.
-                if (operand != .array) break :blk null;
-                var list = std.json.Array.init(self.arena);
-                for (operand.array.items) |item| {
-                    const element = try self.operandOf(item, pg_type, at) orelse break :blk null;
-                    if (element == .object) break :blk null;
-                    try list.append(element);
-                }
-                break :blk .{ .array = list };
-            } else null;
-            if (converted) |found| {
-                try out.put(self.arena, operator, found);
-            } else {
-                try self.mark(at, .blocked, "unsupported operator or value");
+        for (given.object.keys(), given.object.values()) |key, operand| {
+            const at = try self.print("{s}.{s}", .{ path, key });
+            const name, const value = try self.comparison(try self.spelled(key), operand, at, within, nulls) orelse {
                 ok = false;
-            }
+                continue;
+            };
+            if (!try self.once(&out, name, value, at)) ok = false;
         }
         return if (ok) .{ .object = out } else null;
     }
 
-    /// A literal, or `{"session": name}` for a session variable.
-    fn operandOf(self: *Converter, value: Value, pg_type: ?[]const u8, path: []const u8) Allocator.Error!?Value {
-        switch (value) {
-            .integer, .float, .bool => return value,
-            .string => |text| {
-                if (!isSession(text)) return try self.typedLiteral(value, pg_type, path);
-                const claim = try std.ascii.allocLowerString(self.arena, text);
-                if (!schema.metadata.validSessionClaimName(claim)) return null;
-                var bound: ObjectMap = .empty;
-                try bound.put(self.arena, "session", .{ .string = claim });
-                return .{ .object = bound };
-            },
-            else => return null,
+    /// One operator, by its name here, and what it compares with.
+    fn comparison(self: *Converter, name: []const u8, operand: Value, path: []const u8, within: Within, nulls: bool) Allocator.Error!?struct { []const u8, Value } {
+        if (operand == .null and oneOf(name, &.{ "_eq", "_neq" })) {
+            if (nulls) return .{ "_is_null", .{ .bool = std.mem.eql(u8, name, "_eq") } };
+            try self.mark(path, .blocked, "in v2, comparing with null decides nothing here; use _is_null");
+            return null;
         }
+        if (std.mem.eql(u8, name, "_cast") and operand == .object) {
+            var types: ObjectMap = .empty;
+            for (operand.object.keys(), operand.object.values()) |scalar, compared| {
+                // PostgreSQL's name in v2, and the schema's here.
+                const read = if (std.mem.eql(u8, scalar, "text")) "String" else scalar;
+                try types.put(self.arena, read, try self.comparisons(compared, try self.print("{s}.{s}", .{ path, scalar }), within, nulls) orelse return null);
+            }
+            return .{ name, .{ .object = types } };
+        }
+        if (oneOf(name, &.{ "_st_d_within", "_st_3d_d_within" }) and operand == .object) {
+            var parts: ObjectMap = .empty;
+            for (operand.object.keys(), operand.object.values()) |part, value|
+                try parts.put(self.arena, part, try self.operandOf(value, try self.print("{s}.{s}", .{ path, part })) orelse return null);
+            return .{ name, .{ .object = parts } };
+        }
+        if (engine.rules.columnOperator(name) != null) return .{ name, try self.otherColumn(operand, path, within) orelse return null };
+        return .{ name, try self.operandOf(operand, path) orelse return null };
     }
 
-    /// v2 reads a string literal as its column's type, so `"true"` filters a
-    /// boolean and `"7"` an integer; native filters take typed values.
-    fn typedLiteral(self: *Converter, value: Value, pg_type: ?[]const u8, path: []const u8) Allocator.Error!Value {
-        const kind = pg_type orelse return value;
-        const text = value.string;
-        if (std.mem.eql(u8, kind, "boolean")) {
-            const truth = std.mem.eql(u8, text, "true");
-            if (!truth and !std.mem.eql(u8, text, "false")) return value;
-            try self.mark(path, .converted, "a string literal on a boolean column is read as a boolean");
-            return .{ .bool = truth };
+    /// The column that one is compared with, by its name here: of the same table, or
+    /// after a `$` of the filter's own.
+    fn otherColumn(self: *Converter, value: Value, path: []const u8, within: Within) Allocator.Error!?Value {
+        const single = [_]Value{value};
+        const parts = try self.arena.dupe(Value, if (value == .array) value.array.items else &single);
+        // What is no name the engine refuses, and says why.
+        if (parts.len == 0 or parts[parts.len - 1] != .string) return value;
+        const last = &parts[parts.len - 1].string;
+        const of = if (parts.len == 1) within.of else within.own orelse within.of;
+        last.* = (self.columnOf(of, last.*) orelse {
+            try self.mark(path, .blocked, "it compares with a column that is not in the catalog");
+            return null;
+        }).name;
+        return if (value == .array) .{ .array = .fromOwnedSlice(self.arena, parts) } else parts[0];
+    }
+
+    /// `{"session": name}` for a session variable, which in v2 is the whole of a
+    /// value and never part of one, or the value as it is.
+    fn operandOf(self: *Converter, value: Value, path: []const u8) Allocator.Error!?Value {
+        if (value == .string) {
+            // The second is how v1 wrote it, and v2 still reads it so.
+            const claim = if (isSession(value.string))
+                try std.ascii.allocLowerString(self.arena, value.string)
+            else if (std.ascii.eqlIgnoreCase(value.string, "REQ_USER_ID"))
+                "x-hasura-user-id"
+            else
+                return value;
+            if (!schema.metadata.validSessionClaimName(claim)) {
+                try self.mark(path, .blocked, "a rule cannot read this session variable");
+                return null;
+            }
+            return try engine.rules.variable(self.arena, claim);
         }
-        if (std.mem.eql(u8, kind, "smallint") or std.mem.eql(u8, kind, "integer") or std.mem.eql(u8, kind, "bigint")) {
-            const number = std.fmt.parseInt(i64, text, 10) catch return value;
-            try self.mark(path, .converted, "a string literal on an integer column is read as a number");
-            return .{ .integer = number };
+        if (looksBound(value)) {
+            try self.mark(path, .blocked, "the engine would read some of this value as a session variable");
+            return null;
         }
         return value;
     }
 
-    fn columnType(self: *Converter, table: *const Table, column: []const u8) ?[]const u8 {
-        for (self.catalog.columns) |row| {
-            if (std.mem.eql(u8, row.schema_name, table.schema_name) and std.mem.eql(u8, row.table_name, table.name) and
-                std.mem.eql(u8, row.column_name, column)) return row.pg_type;
-        }
-        return null;
+    /// v2 takes `$eq` for `_eq` too, and `_ne` for `_neq`.
+    fn spelled(self: *Converter, key: []const u8) Allocator.Error![]const u8 {
+        const name = if (key.len != 0 and key[0] == '$') try self.print("_{s}", .{key[1..]}) else key;
+        if (std.mem.eql(u8, name, "_cne")) return "_cneq";
+        return if (std.mem.eql(u8, name, "_ne")) "_neq" else name;
     }
 
-    /// Explicit, existing columns. v2's `*` would grant columns added later.
+    /// Puts what two spellings may both have named, which no object can hold.
+    fn once(self: *Converter, out: *ObjectMap, name: []const u8, value: Value, path: []const u8) Allocator.Error!bool {
+        const entry = try out.getOrPut(self.arena, name);
+        if (entry.found_existing) try self.mark(path, .blocked, "the same condition is written twice, under two names") else entry.value_ptr.* = value;
+        return !entry.found_existing;
+    }
+
+    /// Marks each rule and preset that the engine would refuse, where it stood in
+    /// the source.
+    fn judge(self: *Converter, model: *const schema.SchemaModel) Allocator.Error!void {
+        var claims: std.StringHashMapUnmanaged(void) = .empty;
+        for (self.rules.items) |given| {
+            var why: engine.Refusal = .{};
+            const compiler: engine.rules.Compiler = .{ .arena = self.arena, .model = model, .reasons = .{ .arena = self.arena, .into = &why }, .claims = &claims };
+            self.compile(compiler, given) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidGrant => try self.mark(try self.print("{s}{s}", .{ given.path, why.path[1..] }), .blocked, why.message),
+            };
+        }
+    }
+
+    fn compile(self: *Converter, compiler: engine.rules.Compiler, given: Rule) engine.rules.Error!void {
+        const collection, const value = switch (given.of) {
+            .model => |logical| .{ logical.name, given.value },
+            .table => |index| of: {
+                const name = self.tables.items[index].collection;
+                const column = given.column orelse break :of .{ name, given.value };
+                const object = compiler.model.object_types.get(compiler.model.collections.get(name).?.object_type).?;
+                // One of a type unknown here is refused with the grant that writes it.
+                const field = object.fields.get(column) orelse return;
+                _ = try compiler.compared(.{ .value = field }, given.value, &.{});
+                return;
+            },
+        };
+        _ = try compiler.rule(collection, value, &.{});
+    }
+
+    /// Explicit, existing columns, by their names here. v2's `*` would grant columns
+    /// added later.
     fn columnList(self: *Converter, object: *Fields, index: usize) Allocator.Error!?[]const []const u8 {
         const value = try object.take("columns") orelse .null;
         const path = try object.at("columns");
@@ -1973,19 +1989,25 @@ const Converter = struct {
             try self.mark(path, .blocked, "expected a non-empty column list");
             return null;
         };
-        for (list) |column| if (!self.hasColumn(&self.tables.items[index], column)) {
+        for (list) |column| if (!self.tables.items[index].has(column)) {
             try self.mark(path, .blocked, "a column is not in the catalog");
             return null;
         };
         try self.mark(path, .converted, "");
-        return list;
+        return try self.apiColumns(index, list);
     }
 
+    /// What a write sets columns to, by their names here.
     const Presets = struct {
         fixed: std.json.ArrayHashMap(Value) = .{},
         session: std.json.ArrayHashMap([]const u8) = .{},
-        /// Column to converted operand.
-        all: ObjectMap = .empty,
+
+        /// The columns that are left to the caller.
+        fn without(self: Presets, arena: Allocator, columns: []const []const u8) Allocator.Error![]const []const u8 {
+            var out: std.ArrayListUnmanaged([]const u8) = .empty;
+            for (columns) |column| if (!self.fixed.map.contains(column) and !self.session.map.contains(column)) try out.append(arena, column);
+            return out.items;
+        }
     };
 
     fn presets(self: *Converter, object: *Fields, index: usize) Allocator.Error!?Presets {
@@ -2000,28 +2022,22 @@ const Converter = struct {
             try self.mark(path, .blocked, "expected column presets");
             return null;
         }
-        for (value.object.keys(), value.object.values()) |column, preset| {
-            const operand = try self.operandOf(preset, self.columnType(&self.tables.items[index], column), path) orelse {
-                try self.mark(path, .blocked, "unsupported preset value");
-                return null;
-            };
-            if (!self.hasColumn(&self.tables.items[index], column)) {
+        for (value.object.keys(), value.object.values()) |key, preset| {
+            const at = try self.print("{s}.{s}", .{ path, key });
+            const operand = try self.operandOf(preset, at) orelse return null;
+            if (!self.tables.items[index].has(key)) {
                 try self.mark(path, .blocked, "a preset column is not in the catalog");
                 return null;
             }
-            try out.all.put(self.arena, column, operand);
-            if (operand == .object) {
-                try out.session.map.put(self.arena, column, operand.object.get("session").?.string);
-            } else try out.fixed.map.put(self.arena, column, operand);
+            const column = self.apiColumn(index, key);
+            if (preset != .null) try self.rules.append(self.arena, .{ .path = at, .of = .{ .table = index }, .column = column, .value = operand });
+            if (engine.rules.named(operand)) |claim|
+                try out.session.map.put(self.arena, column, claim)
+            else
+                try out.fixed.map.put(self.arena, column, operand);
         }
         try self.mark(path, .converted, "");
         return out;
-    }
-
-    fn without(self: *Converter, columns: []const []const u8, preset: ObjectMap) Allocator.Error![]const []const u8 {
-        var out: std.ArrayListUnmanaged([]const u8) = .empty;
-        for (columns) |column| if (!preset.contains(column)) try out.append(self.arena, column);
-        return out.items;
     }
 
     /// Whether the permission is for a trusted backend alone.
@@ -2112,17 +2128,11 @@ const Converter = struct {
         return null;
     }
 
-    fn selectGrant(self: *Converter, index: usize, role: []const u8, permission: Permission, reads: *Reads) Allocator.Error!?struct { grant: Grant, filter: Value } {
+    fn selectGrant(self: *Converter, index: usize, role: []const u8, permission: Permission) Allocator.Error!?struct { grant: Grant, filter: Value } {
         const table = &self.tables.items[index];
         var object = try self.fields(permission.body, permission.path) orelse return null;
         const columns = try self.columnList(&object, index);
-        const condition = if (try object.take("filter")) |value|
-            try self.filter(value, index, try object.at("filter"), 0, reads)
-        else blk: {
-            try self.mark(permission.path, .blocked, "a select permission needs a filter");
-            break :blk null;
-        };
-        try object.mark("filter", .converted, "");
+        const condition = try self.rowsOf(&object, .{ .table = index });
         var grant: Grant = .{ .collection = table.collection, .columns = columns orelse &.{} };
         if (try object.take("limit")) |limit| {
             if (limit == .integer and limit.integer >= 0 and limit.integer <= std.math.maxInt(u32)) {
@@ -2163,57 +2173,41 @@ const Converter = struct {
         return .{ .grant = grant, .filter = condition orelse return null };
     }
 
-    /// One role's grant on one table. The native format has one row scope, so
-    /// every v2 filter and check must reduce to the select filter.
+    /// One role's grant on one table. A write states its own rows where they are not
+    /// those that the role reads. In a role that others are composed of it always does:
+    /// their writes are compared as they are written.
     fn grantFor(self: *Converter, index: usize, role: []const u8, granted: Permissions) Allocator.Error!?Grant {
-        var reads: Reads = .{ .root = index };
+        const subject: Subject = .{ .table = index };
+        const checked: Within = .{ .of = subject, .nulls = false };
         var grant: Grant = .{ .collection = self.tables.items[index].collection, .columns = &.{} };
-        var scope = Value{ .object = .empty };
+        // What a write need not say again.
+        var read: ?Value = null;
         if (granted.select) |select| {
-            const selected = try self.selectGrant(index, role, select, &reads) orelse return null;
+            const selected = try self.selectGrant(index, role, select) orelse return null;
             grant = selected.grant;
-            scope = selected.filter;
-        } else {
-            // A role that only writes takes its row scope from what it may
-            // change, else from what it may add.
-            const changing = granted.update orelse granted.delete;
-            const basis = changing orelse granted.insert orelse return null;
-            const key = if (changing != null) "filter" else "check";
-            const stated = if (basis.body == .object) basis.body.object.get(key) else null;
-            if (stated) |value| if (value != .null) {
-                scope = try self.filter(value, index, try self.print("{s}.{s}", .{ basis.path, key }), 0, &reads) orelse return null;
-            };
+            const writes = granted.insert != null or granted.update != null or granted.delete != null;
+            // Writes need a stated scope, even the one that admits every row.
+            if (writes or selected.filter.object.count() != 0) grant.predicate = selected.filter;
+            if (!self.parents.contains(role)) read = selected.filter;
         }
-        const writes = granted.insert != null or granted.update != null or granted.delete != null;
-        // Writes need a stated scope, even the one that admits every row.
-        if (writes or scope.object.count() != 0) grant.predicate = scope;
 
-        // What v2 states for each write, once it is granted.
         var inserted: ?Value = null;
-        var updating: ?Value = null;
-        var updated: ?Value = null;
-        var deleting: ?Value = null;
         if (granted.insert) |permission| {
             var object = try self.fields(permission.body, permission.path) orelse return null;
             const columns = try self.columnList(&object, index);
             const set = try self.presets(&object, index);
-            const check_value = try object.take("check") orelse .null;
-            const check = if (check_value == .null) Value{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
-            const insert_backend = try self.backend(&object);
+            const given = try object.take("check") orelse .null;
+            const check: ?Value = if (given == .null) .{ .object = .empty } else try self.rule(given, checked, try object.at("check"));
+            grant.insert_backend_only = try self.backend(&object);
             grant.insert_validation = try self.inputValidation(&object);
+            try object.mark("check", .converted, try self.leniency(index, check));
             try object.finish();
             if (columns != null and set != null and check != null) {
-                grant.insert_backend_only = insert_backend;
-                grant.insert_columns = try self.without(columns.?, set.?.all);
+                grant.insert_columns = try set.?.without(self.arena, columns.?);
                 grant.insert_presets = set.?.fixed;
                 grant.insert_session_presets = set.?.session;
-                if (equal(check.?, scope)) {} else if (try self.literals(check.?)) |fixed| {
-                    if (guaranteed(scope, set.?.all, fixed)) grant.insert_check = fixed else grant.insert_scope = check.?;
-                } else if (narrows(check.?, scope)) {
-                    grant.insert_predicate = check.?;
-                } else grant.insert_scope = check.?;
-                try object.mark("check", .converted, "");
-                inserted = check.?;
+                if (read == null or !equal(read.?, check.?)) grant.insert_scope = check;
+                inserted = check;
                 if (grant.insert_columns.?.len == 0) try self.mark(permission.path, .blocked, "every insert column is preset");
             }
         }
@@ -2222,86 +2216,53 @@ const Converter = struct {
             var object = try self.fields(permission.body, permission.path) orelse return null;
             const columns = try self.columnList(&object, index);
             const set = try self.presets(&object, index);
-            const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
-            const check_value = try object.take("check") orelse .null;
-            const check: ?Value = if (check_value == .null) .{ .object = .empty } else try self.filter(check_value, index, try object.at("check"), 0, null);
-            const update_backend = try self.backend(&object);
+            const rows = try self.rowsOf(&object, subject);
+            const given = try object.take("check") orelse .null;
+            const check = if (given == .null) null else try self.rule(given, checked, try object.at("check"));
+            grant.update_backend_only = try self.backend(&object);
             grant.update_validation = try self.inputValidation(&object);
+            try object.mark("check", .converted, try self.leniency(index, check));
             try object.finish();
-            updating = condition;
-            updated = if (check_value == .null) null else check;
-            if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the update needs a filter");
-            if (condition != null and columns != null and set != null and check != null) {
-                grant.update_backend_only = update_backend;
-                grant.update_columns = try self.without(columns.?, set.?.all);
+            if (columns != null and set != null and rows != null) {
+                grant.update_columns = try set.?.without(self.arena, columns.?);
                 grant.update_presets = set.?.fixed;
                 grant.update_session_presets = set.?.session;
-                // Sharing the read scope also keeps updated rows inside it. Where
-                // v2 allows more, the update gets a filter of its own.
-                var apart = !equal(condition.?, scope);
-                if (apart or (equal(check.?, scope) and scope.object.count() != 0)) {} else if (try self.literals(check.?)) |fixed| {
-                    if (keeps(scope, reads, grant.update_columns.?, set.?.all)) grant.update_check = fixed else apart = true;
-                } else if (narrows(check.?, scope)) {
-                    grant.update_predicate = check.?;
-                } else apart = true;
-                if (apart) {
-                    grant.update_filter = condition.?;
-                    if (check.?.object.count() != 0) grant.update_predicate = check.?;
+                // With no filter of its own, an update also keeps a row among those that are read.
+                const shared = read != null and equal(read.?, rows.?) and (read.?.object.count() == 0 or (check != null and equal(read.?, check.?)));
+                if (!shared) grant.update_filter = rows.?;
+                // An upsert holds a row it updates to the insert's check, unless the update has one, be
+                // it one that admits every row.
+                if (check) |stated| {
+                    if (!shared or !equal(read.?, stated) or (inserted != null and !equal(inserted.?, stated))) grant.update_predicate = stated;
                 }
-                // An upsert holds an updated row to the insert check unless
-                // the update states one of its own, even one admitting all.
-                if (check_value != .null and grant.update_predicate == null and grant.update_check.map.count() == 0) {
-                    if (inserted) |other| if (!equal(other, check.?)) {
-                        grant.update_predicate = check.?;
-                    };
-                }
-                try object.mark("check", .converted, "");
                 if (grant.update_columns.?.len == 0) try self.mark(permission.path, .blocked, "every update column is preset");
             }
         }
 
         if (granted.delete) |permission| {
             var object = try self.fields(permission.body, permission.path) orelse return null;
-            const condition = if (try object.take("filter")) |value| try self.filter(value, index, try object.at("filter"), 0, null) else null;
-            const delete_backend = try self.backend(&object);
+            const rows = try self.rowsOf(&object, subject);
+            grant.allow_delete = true;
+            grant.delete_backend_only = try self.backend(&object);
             grant.delete_validation = try self.inputValidation(&object);
             try object.finish();
-            if (condition != null) try object.mark("filter", .converted, "") else try self.mark(try object.at("filter"), .blocked, "the delete needs a filter");
-            if (condition) |rows| {
-                grant.allow_delete = true;
-                grant.delete_backend_only = delete_backend;
-                deleting = rows;
-                if (!equal(rows, scope)) grant.delete_filter = rows;
-            }
-        }
-        // Inherited roles compare their parents' writes, so a parent states
-        // each in full, not by way of its own read filter.
-        if (self.parents.contains(role)) {
-            if (grant.insert_columns != null) {
-                grant.insert_scope = inserted;
-                grant.insert_check = .{};
-                grant.insert_predicate = null;
-            }
-            if (grant.update_columns != null) {
-                grant.update_filter = updating;
-                grant.update_check = .{};
-                grant.update_predicate = updated;
-            }
-            if (grant.allow_delete) grant.delete_filter = deleting;
+            if (rows != null and (read == null or !equal(read.?, rows.?))) grant.delete_filter = rows;
         }
         return grant;
     }
 
-    /// `{column: {_eq: literal}, ...}` as fixed values, else null.
-    fn literals(self: *Converter, condition: Value) Allocator.Error!?std.json.ArrayHashMap(Value) {
-        var out: std.json.ArrayHashMap(Value) = .{};
-        for (condition.object.keys(), condition.object.values()) |column, comparison| {
-            if (comparison != .object or comparison.object.count() != 1) return null;
-            const value = comparison.object.get("_eq") orelse return null;
-            if (value == .object) return null;
-            try out.map.put(self.arena, column, value);
+    /// What to say of a check that a null column makes neither true nor false. v2 lets
+    /// such a row be written, as a CHECK constraint does. This engine does not, as
+    /// PostgreSQL's row security does not.
+    fn leniency(self: *Converter, index: usize, given: ?Value) Allocator.Error![]const u8 {
+        const check = given orelse return "";
+        var named: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (self.tables.items[index].rows) |row| {
+            const column = self.apiColumn(index, row.column_name);
+            if (row.nullable and Outcomes.of(check, column).neither) try named.append(self.arena, column);
         }
-        return out;
+        if (named.items.len == 0) return "";
+        return self.print("v2 also writes a row where one of these is null, and here the check refuses it: {s}", .{try std.mem.join(self.arena, ", ", named.items)});
     }
 
     fn among(self: *Converter, defined: std.StringHashMapUnmanaged(void), wanted: []const []const u8) Allocator.Error![]const []const u8 {
@@ -2368,7 +2329,6 @@ const Converter = struct {
         };
         try self.inheritRemotes();
         try self.numericStrings(roles);
-        if (self.blocked != 0) return null;
         return self.assemble(roles);
     }
 
@@ -2376,27 +2336,27 @@ const Converter = struct {
     /// JSON numbers and this engine as strings, which a client can mistake
     /// without an error, such as by sorting them as text.
     fn numericStrings(self: *Converter, roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant))) Allocator.Error!void {
-        for (self.tables.items) |*table| {
-            var named: std.StringArrayHashMapUnmanaged(void) = .empty;
-            for (roles.values()) |grants| {
-                for (grants.items) |grant| {
-                    if (!std.mem.eql(u8, grant.collection, table.collection)) continue;
-                    for (grant.columns) |column| {
-                        const pg_type = self.columnType(table, column) orelse continue;
-                        if (!std.mem.startsWith(u8, pg_type, "numeric")) continue;
-                        try named.put(self.arena, table.columns.map.get(column) orelse column, {});
-                    }
-                }
+        for (self.tables.items, 0..) |*table, index| {
+            var named: std.ArrayListUnmanaged([]const u8) = .empty;
+            for (table.rows) |row| {
+                if (!std.mem.startsWith(u8, row.pg_type, "numeric")) continue;
+                const column = self.apiColumn(index, row.column_name);
+                const read = found: for (roles.values()) |grants| {
+                    for (grants.items) |grant| if (std.mem.eql(u8, grant.collection, table.collection) and contains(grant.columns, column)) break :found true;
+                } else false;
+                if (read) try named.append(self.arena, column);
             }
-            if (named.count() == 0) continue;
+            if (named.items.len == 0) continue;
             // Not a path of the input, so it classifies nothing else.
             try self.mark(try self.print("{s}#numeric", .{table.path}), .converted, try self.print(
                 "numeric columns answer as strings, where v2 answers numbers; a client that compares or sorts them must convert them: {s}",
-                .{try std.mem.join(self.arena, ", ", named.keys())},
+                .{try std.mem.join(self.arena, ", ", named.items)},
             ));
         }
     }
 
+    /// The native metadata, or null where something is blocked. The engine judges the
+    /// rules even then, so that one report has all there is to say of them.
     fn assemble(self: *Converter, roles: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant))) Allocator.Error!?[]const u8 {
         var metadata: schema.metadata.Metadata = .{ .version = 1, .tables = &.{} };
         const tracked = try self.arena.alloc([]const u8, self.tables.items.len);
@@ -2415,7 +2375,7 @@ const Converter = struct {
         metadata.entities = entities.items;
         metadata.event_triggers = self.event_triggers.items;
         if (tracked.len == 0) {
-            try self.mark("sources", .blocked, "no tracked tables");
+            if (self.blocked == 0) try self.mark("sources", .blocked, "no tracked tables");
             return null;
         }
 
@@ -2426,7 +2386,7 @@ const Converter = struct {
             .enum_tables = metadata.enum_tables,
             .column_names = metadata.column_names,
         }) catch |err| {
-            try self.mark("sources[0].tables", .blocked, try self.print("the catalog cannot be compiled: {t}", .{err}));
+            if (self.blocked == 0) try self.mark("sources[0].tables", .blocked, try self.print("the catalog cannot be compiled: {t}", .{err}));
             return null;
         };
         var declared: std.ArrayListUnmanaged(schema.metadata.Metadata.Relationship) = .empty;
@@ -2461,7 +2421,6 @@ const Converter = struct {
         metadata.logical_models = self.logical_models.items;
         const list = try self.arena.alloc(schema.metadata.Role, roles.count());
         for (roles.keys(), roles.values(), list) |name, grants, *out| {
-            for (grants.items) |*grant| grant.* = try self.apiGrant(grant.*);
             const functions = if (self.function_grants.get(name)) |list_of| list_of.items else &.{};
             out.* = .{ .name = name, .select = grants.items, .functions = functions };
         }
@@ -2494,7 +2453,6 @@ const Converter = struct {
                 try metadata.limits.roles.map.put(self.arena, own.key_ptr.*, own.value_ptr.*);
             } else try self.mark("api_limits", .ignored, try self.print("role {s} has no permission here", .{own.key_ptr.*}));
         }
-        if (self.blocked != 0) return null;
         var columns: std.ArrayListUnmanaged(schema.NativeColumnRow) = .empty;
         for (metadata.native_queries) |query| for (metadata.logical_models) |logical| {
             if (!std.mem.eql(u8, logical.name, query.returns)) continue;
@@ -2502,8 +2460,13 @@ const Converter = struct {
         };
         var catalog = self.catalog;
         if (columns.items.len != 0) catalog.native_columns = columns.items;
+        var why: engine.Refusal = .{};
+        const model = engine.compileModel(self.arena, .{ .rows = catalog, .metadata = metadata }, &why) catch |err|
+            return if (self.blocked == 0) self.rejected(err, why) else null;
+        try self.judge(&model);
+        if (self.blocked != 0) return null;
         // Each endpoint is judged alone first, so a refusal names it.
-        const project = engine.compileProject(self.arena, catalog, null, metadata) catch |err| return self.rejected(err);
+        const project = engine.compileProject(self.arena, .{ .rows = catalog, .metadata = metadata }, &why) catch |err| return self.rejected(err, why);
         const declarations = try self.arena.alloc(schema.metadata.Endpoint, self.endpoints.items.len);
         for (self.endpoints.items, declarations) |endpoint, *out| {
             const path, out.* = endpoint;
@@ -2519,14 +2482,14 @@ const Converter = struct {
 
         const json = try std.json.Stringify.valueAlloc(self.arena, metadata, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
         // The engine has the last word, so nothing is written that would not start.
-        const parsed = schema.metadata.parse(self.arena, json) catch |err| return self.rejected(err);
-        _ = engine.compileProject(self.arena, catalog, null, parsed) catch |err| return self.rejected(err);
+        const parsed = schema.metadata.parse(self.arena, json) catch |err| return self.rejected(err, .{});
+        _ = engine.compileProject(self.arena, .{ .rows = catalog, .metadata = parsed }, &why) catch |err| return self.rejected(err, why);
         return json;
     }
 
-    fn rejected(self: *Converter, err: anyerror) Allocator.Error!?[]const u8 {
+    fn rejected(self: *Converter, err: anyerror, why: engine.Refusal) Allocator.Error!?[]const u8 {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        try self.mark("sources[0]", .blocked, try self.print("the engine rejects the converted project: {t}", .{err}));
+        try self.mark("sources[0]", .blocked, try self.print("the engine rejects the converted project: {f}", .{engine.Rejected{ .err = err, .why = why }}));
         return null;
     }
 };
@@ -2561,6 +2524,21 @@ fn isSession(text: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(text, "x-hasura-");
 }
 
+/// Whether `value`, or something in it, is written as rules here write a session
+/// variable. In v2 that is JSON like any other.
+fn looksBound(value: Value) bool {
+    if (engine.rules.named(value) != null) return true;
+    return switch (value) {
+        .array => |list| for (list.items) |item| {
+            if (looksBound(item)) break true;
+        } else false,
+        .object => |object| for (object.values()) |item| {
+            if (looksBound(item)) break true;
+        } else false,
+        else => false,
+    };
+}
+
 fn oneOf(value: []const u8, allowed: []const []const u8) bool {
     return contains(allowed, value);
 }
@@ -2588,31 +2566,61 @@ fn equal(a: Value, b: Value) bool {
     };
 }
 
-/// Whether presets and fixed checks alone place a new row inside `scope`.
-fn guaranteed(scope: Value, preset: ObjectMap, fixed: std.json.ArrayHashMap(Value)) bool {
-    for (scope.object.keys(), scope.object.values()) |column, comparison| {
-        if (comparison != .object or comparison.object.count() != 1) return false;
-        const wanted = comparison.object.get("_eq") orelse return false;
-        const supplied = preset.get(column) orelse fixed.map.get(column) orelse return false;
-        if (!equal(wanted, supplied)) return false;
-    }
-    return true;
-}
+/// What a rule can come to for a row.
+const Outcomes = struct {
+    yes: bool = false,
+    no: bool = false,
+    neither: bool = false,
 
-/// Whether an update of these columns cannot move a row out of `scope`.
-fn keeps(scope: Value, reads: Reads, writable: []const []const u8, preset: ObjectMap) bool {
-    if (reads.itself) return false;
-    var columns = reads.columns.keyIterator();
-    while (columns.next()) |column| {
-        if (contains(writable, column.*)) return false;
-        if (preset.get(column.*)) |supplied| {
-            const comparison = scope.object.get(column.*) orelse return false;
-            const wanted = if (comparison == .object) comparison.object.get("_eq") else null;
-            if (wanted == null or !equal(wanted.?, supplied)) return false;
-        }
+    fn both(a: Outcomes, b: Outcomes) Outcomes {
+        return .{
+            .yes = a.yes and b.yes,
+            .no = a.no or b.no,
+            .neither = (a.neither and (b.yes or b.neither)) or (b.neither and a.yes),
+        };
     }
-    return true;
-}
+
+    fn not(self: Outcomes) Outcomes {
+        return .{ .yes = self.no, .no = self.yes, .neither = self.neither };
+    }
+
+    /// Of a converted rule, where `column` is null and nothing else is known.
+    fn of(rule: Value, column: []const u8) Outcomes {
+        var out: Outcomes = .{ .yes = true };
+        for (rule.object.keys(), rule.object.values()) |name, operand| out = out.both(condition(name, operand, column));
+        return out;
+    }
+
+    fn condition(name: []const u8, operand: Value, column: []const u8) Outcomes {
+        if (std.mem.eql(u8, name, "_not")) return of(operand, column).not();
+        const any = std.mem.eql(u8, name, "_or");
+        if (any or std.mem.eql(u8, name, "_and")) {
+            // One of them holds where not all of them fail.
+            var out: Outcomes = .{ .yes = true };
+            for (operand.array.items) |term| out = out.both(if (any) of(term, column).not() else of(term, column));
+            return if (any) out.not() else out;
+        }
+        const itself = std.mem.eql(u8, name, column);
+        // Of a relationship or `_exists` too, which are true or false.
+        const unknown: Outcomes = .{ .yes = true, .no = true };
+        var out: Outcomes = if (itself) .{ .yes = true } else unknown;
+        for (operand.object.keys(), operand.object.values()) |operator, value| {
+            const alone: Outcomes = if (itself and std.mem.eql(u8, operator, "_is_null"))
+                if (isTrue(value)) .{ .yes = true } else .{ .no = true }
+            else if (itself or comparesWith(operator, value, column)) .{ .neither = true } else unknown;
+            out = out.both(alone);
+        }
+        return out;
+    }
+
+    /// Whether it is `column` that another is compared with. A check speaks of its own
+    /// table until it looks into another.
+    fn comparesWith(operator: []const u8, value: Value, column: []const u8) bool {
+        if (engine.rules.columnOperator(operator) == null) return false;
+        const last = if (value == .array) value.array.getLastOrNull() orelse return false else value;
+        return last == .string and std.mem.eql(u8, last.string, column);
+    }
+};
 
 /// `bundle` and `catalog` must outlive the report, which lives in `arena`.
 pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.IntrospectionRows) Allocator.Error!Report {

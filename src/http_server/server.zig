@@ -19,6 +19,7 @@ const logs = @import("logs.zig");
 /// An application exports its logs by naming this in its `std_options`.
 pub const logFn = logs.logFn;
 
+const Reasons = pg_gql.engine.Reasons;
 const Dispatcher = http_transport.Dispatcher;
 const ConnectionQueue = Dispatcher.Queue;
 /// How often a blocked listener or idle connection looks for a stop request.
@@ -227,10 +228,15 @@ fn trackedTables(allocator: std.mem.Allocator, raw: []const u8) !?[]const []cons
     return try result.toOwnedSlice(allocator);
 }
 
-fn loadMetadata(allocator: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, path: []const u8) !pg_gql.schema.metadata.Metadata {
-    const json = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1024 * 1024));
-    defer allocator.free(json);
-    return pg_gql.schema.metadata.parse(arena, json);
+/// The file at `path`, which `setting` names.
+fn readNamed(arena: std.mem.Allocator, io: std.Io, setting: []const u8, path: []const u8, limit: usize) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(limit)) catch |err| {
+        switch (err) {
+            error.StreamTooLong => std.log.err("{s} names a file of over {d} bytes", .{ setting, limit }),
+            else => std.log.err("{s} names a file that cannot be read", .{setting}),
+        }
+        return err;
+    };
 }
 
 /// The identity provider operators sign in with, if one is named.
@@ -554,7 +560,7 @@ pub const Server = struct {
         self.snapshot_path = snapshot_path;
         if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
         const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
-            const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1024 * 1024));
+            const json = try readNamed(a, io, "PG_GQL_TENANCY_PATH", path, 1024 * 1024);
             break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);
         } else null;
         if (tenancy) |value| {
@@ -564,7 +570,7 @@ pub const Server = struct {
         }
         // Embedded hosts compile with the same calls.
         var metadata: ?[]const u8 = if (metadata_path.len != 0)
-            try std.Io.Dir.cwd().readFileAlloc(io, metadata_path, a, .limited(1024 * 1024))
+            try readNamed(a, io, "PG_GQL_METADATA_FILE", metadata_path, pg_gql.schema.metadata.max_bytes)
         else
             null;
         // Before the catalog or any tenant's table is read. A snapshot lets the
@@ -612,7 +618,7 @@ pub const Server = struct {
             }
             if (app.get("PG_GQL_CONNECTIONS_PATH")) |path| {
                 const Named = struct { host: []const u8, port: ?u16 = null, pool_size: ?u16 = null, max_lag_ms: u32 = 5_000 };
-                const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 * 1024));
+                const text = try readNamed(a, io, "PG_GQL_CONNECTIONS_PATH", path, 64 * 1024);
                 const file = std.json.parseFromSliceLeaky(struct { connections: std.json.ArrayHashMap(Named) }, a, text, .{ .allocate = .alloc_always }) catch
                     return error.InvalidConnections;
                 for (file.connections.map.keys(), file.connections.map.values()) |name, one| {
@@ -621,7 +627,11 @@ pub const Server = struct {
                 }
             }
         }
-        const generation = try self.compile(io, metadata);
+        var why: pg_gql.engine.Refusal = .{};
+        const generation = self.compile(io, metadata, .{ .arena = a, .into = &why }) catch |err| {
+            if (why.message.len != 0) std.log.err("{f}", .{why});
+            return err;
+        };
         var published = false;
         defer if (!published) generation.destroy();
         if (self.followed != 0) try self.keep(io, generation, metadata.?);
@@ -793,7 +803,7 @@ pub const Server = struct {
 
     pub fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, config: ?pg_gql.schema.metadata.Metadata) !pg_gql.schema.IntrospectionRows {
         if (self.snapshot_path.len != 0) {
-            const json = try std.Io.Dir.cwd().readFileAlloc(io, self.snapshot_path, arena, .limited(pg_gql.schema.snapshot.max_bytes));
+            const json = try readNamed(arena, io, "PG_GQL_SCHEMA_FILE", self.snapshot_path, pg_gql.schema.snapshot.max_bytes);
             var rows = try pg_gql.schema.snapshot.parse(arena, json);
             // It may hold every schema. Without a list only `public` is served, as from the database.
             if (!tracked) {
@@ -934,20 +944,17 @@ pub const Server = struct {
     /// The stored metadata stays logical; this tenant's tables are bound here.
     pub fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8) !?pg_gql.schema.metadata.Metadata {
         const config = if (metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
-        if (!self.has_tenancy) return config;
-        if (self.tenancy.rows) |rows|
-            return try pg_gql.engine.tenancy.share(arena, config orelse return error.SharedRowsRequireMetadata, rows);
-        if (self.tenancy.schema.len == 0) return config;
+        if (!self.has_tenancy or self.tenancy.schema.len == 0) return config;
         return try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
     }
 
     /// The caller owns the result until it publishes it.
-    pub fn compile(self: *Server, io: std.Io, metadata: ?[]const u8) !*pg_gql.engine.revision.Generation {
-        return self.compiled(io, metadata, true);
+    pub fn compile(self: *Server, io: std.Io, metadata: ?[]const u8, reasons: Reasons) !*pg_gql.engine.revision.Generation {
+        return self.compiled(io, metadata, true, reasons);
     }
 
     /// `exact` as `engine.events.verify` takes it.
-    pub fn compiled(self: *Server, io: std.Io, metadata: ?[]const u8, exact: bool) !*pg_gql.engine.revision.Generation {
+    pub fn compiled(self: *Server, io: std.Io, metadata: ?[]const u8, exact: bool, reasons: Reasons) !*pg_gql.engine.revision.Generation {
         const generation = try pg_gql.engine.revision.Generation.create(self.allocator);
         errdefer generation.destroy();
         const arena = generation.arena.allocator();
@@ -955,14 +962,23 @@ pub const Server = struct {
         generation.results.max_bytes = self.cache_bytes;
         const config = try self.configured(arena, generation.metadata);
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null or self.exports_catalog, config);
-        generation.project = try pg_gql.engine.compileProject(arena, rows, self.tracked_tables, config);
+        var why: pg_gql.engine.Refusal = .{};
+        generation.project = pg_gql.engine.compileProject(arena, .{
+            .rows = rows,
+            .metadata = config,
+            .tables = self.tracked_tables,
+            .shared = if (self.has_tenancy) self.tenancy.rows else null,
+        }, &why) catch |err| {
+            // What it says ends with the generation.
+            if (reasons.into) |into| into.* = try why.dupe(reasons.arena);
+            return err;
+        };
         if (exact) for (rows.unindexed) |row| {
             if (pg_gql.schema.findCollection(&generation.project.model, row.schema_name, row.table_name) == null) continue;
             std.log.warn("{s}.{s}.{s} has no index for location: what is near reads the whole table. CREATE INDEX ON {s}.{s} USING gist ({s})", .{
                 row.schema_name, row.table_name, row.column_name, row.schema_name, row.table_name, row.column_name,
             });
         };
-        if (self.has_tenancy) if (self.tenancy.rows) |shared| try pg_gql.engine.shared_rows.apply(arena, &generation.project, shared);
         try generation.project.publishCommands(arena, self.config.modules);
         // A route to a database this server was not given would read another.
         for (generation.project.routing) |route| {
@@ -1016,27 +1032,12 @@ pub const Server = struct {
         };
         // A hook that would be asked without its secret is not served.
         var roles = generation.project.roles.valueIterator();
-        while (roles.next()) |role| {
-            var grants = role.grants.valueIterator();
-            while (grants.next()) |grant| for ([_]?pg_gql.schema.metadata.Validation{ grant.insert_validation, grant.update_validation, grant.delete_validation }) |declared| {
-                for ((declared orelse continue).headers) |header| {
-                    const name = header.value_from_env orelse continue;
-                    if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
-                }
-            };
-        }
-        for (generation.project.actions.items) |action| for (action.declared.headers) |header| {
-            const name = header.value_from_env orelse continue;
-            if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
+        while (roles.next()) |role| for (role.declared) |grant| for ([_]?pg_gql.schema.metadata.Validation{ grant.insert_validation, grant.update_validation, grant.delete_validation }) |hook| {
+            if (hook) |declared| try self.requireSecrets(arena, declared.headers, reasons);
         };
-        for (generation.project.subscriptions) |subscription| for (subscription.declared.headers) |header| {
-            const name = header.value_from_env orelse continue;
-            if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
-        };
-        for (generation.project.remotes.items) |remote| for (remote.declared.headers) |header| {
-            const name = header.value_from_env orelse continue;
-            if (self.config.get(try arena.dupeSentinel(u8, name, 0)) == null) return error.MissingHookSecret;
-        };
+        for (generation.project.actions.items) |action| try self.requireSecrets(arena, action.declared.headers, reasons);
+        for (generation.project.subscriptions) |subscription| try self.requireSecrets(arena, subscription.declared.headers, reasons);
+        for (generation.project.remotes.items) |remote| try self.requireSecrets(arena, remote.declared.headers, reasons);
         if (self.config.get("PG_GQL_UNAUTHORIZED_ROLE")) |name| {
             const role = generation.project.roles.getPtr(name) orelse return error.UnknownAnonymousRole;
             if (role.claim_names.count() != 0 or role.takes_session) return error.AnonymousRoleRequiresSessionClaims;
@@ -1047,6 +1048,14 @@ pub const Server = struct {
         return generation;
     }
 
+    fn requireSecrets(self: *Server, arena: std.mem.Allocator, headers: []const pg_gql.schema.metadata.Validation.Header, reasons: Reasons) !void {
+        for (headers) |header| {
+            const name = header.value_from_env orelse continue;
+            if (self.config.get(try arena.dupeSentinel(u8, name, 0)) != null) continue;
+            return reasons.refuse(error.MissingHookSecret, &.{}, "the header {s} takes its value from {s}, which the environment does not have", .{ header.name, name });
+        }
+    }
+
     /// Replaces the active revision, or leaves it untouched. `expected` is the
     /// revision the caller reviewed. The metadata file is rewritten first, so a
     /// restart serves what was activated.
@@ -1054,21 +1063,23 @@ pub const Server = struct {
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         var broken: []const []const u8 = &.{};
-        return self.activateReviewed(io, expected, metadata, false, arena.allocator(), &broken);
+        return self.activateReviewed(io, expected, metadata, false, .{ .arena = arena.allocator() }, &broken);
     }
 
     /// `activate`, naming in `broken` the `/api/v1/` operations the candidate
     /// would stop serving to existing clients. Unless `allow_breaking`, as for
-    /// a revert, any refuses it.
+    /// a revert, any refuses it. What `reasons` and `broken` are given is in
+    /// the arena of `reasons`.
     pub fn activateReviewed(
         self: *Server,
         io: std.Io,
         expected: []const u8,
         metadata: []const u8,
         allow_breaking: bool,
-        report: std.mem.Allocator,
+        reasons: Reasons,
         broken: *[]const []const u8,
     ) !pg_gql.engine.bundle.Digest {
+        const report = reasons.arena;
         if (self.metadata_path.len == 0) return error.NotFileBacked;
         self.publishing.lockUncancelable(io);
         defer self.publishing.unlock(io);
@@ -1076,7 +1087,7 @@ pub const Server = struct {
         const stale = !std.mem.eql(u8, &status.revision, expected);
         if (!stale and status.draining) return error.RevisionDraining;
 
-        const candidate = try self.compile(io, metadata);
+        const candidate = try self.compile(io, metadata, reasons);
         var published = false;
         defer if (!published) candidate.destroy();
         const revision = candidate.manifest.bundle;
@@ -1160,7 +1171,11 @@ pub const Server = struct {
         if (status.draining) return;
         // Until it is served, this replica serves what was taken back.
         errdefer self.behind.store(true, .release);
-        const candidate = try self.compile(io, found.metadata);
+        var why: pg_gql.engine.Refusal = .{};
+        const candidate = self.compile(io, found.metadata, .{ .arena = arena.allocator(), .into = &why }) catch |err| {
+            if (why.message.len != 0) std.log.warn("{f}", .{why});
+            return err;
+        };
         var published = false;
         defer if (!published) candidate.destroy();
         try self.keep(io, candidate, found.metadata);

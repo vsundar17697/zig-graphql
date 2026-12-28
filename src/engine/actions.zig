@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const schema = @import("schema");
+const executor = @import("executor");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
 const roles_mod = @import("roles.zig");
@@ -106,7 +107,7 @@ const Publication = struct {
     admin: *const Types,
     declared: []const TypeDeclaration,
     /// What the schema being added to may read; null for the operator's.
-    grants: ?*const std.StringHashMapUnmanaged(schema.metadata.SelectGrant) = null,
+    grants: ?*const executor.Grants = null,
 
     fn declaration(self: Publication, name: []const u8) ?*const TypeDeclaration {
         for (self.declared) |*found| if (std.mem.eql(u8, found.name, name)) return found;
@@ -157,8 +158,8 @@ const Publication = struct {
     fn join(self: Publication, types: *const Types, fields: *std.ArrayListUnmanaged(graphql_schema.ObjectField), relationship: TypeDeclaration.Relationship) Error!void {
         const arena = self.arena;
         if (self.grants) |grants| {
-            const grant = grants.get(relationship.target) orelse return;
-            if (grant.columns.len == 0 and grant.reads == null) return;
+            const grant = grants.getPtr(relationship.target) orelse return;
+            if (grant.read.columns.len == 0) return;
         }
         const target = types.get(relationship.target) orelse return;
         if (target != .object) return;

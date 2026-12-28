@@ -6,8 +6,6 @@ const ndc_ir = @import("ndc_ir");
 /// than discovering per-type operators from pg_operator (see docs/archive/roadmap.md).
 pub const ScalarType = struct {
     name: []const u8,
-    comparison_operators: []const ndc_ir.BinaryOperator,
-    supports_is_null: bool = true,
     /// A database enum: its values travel as text.
     text_enum: bool = false,
     /// A client may write it as a list. See `extension`.

@@ -197,14 +197,6 @@ pub fn share(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, rows:
             const column = if (metadata.column_names.map.get(table) orelse metadata.column_names.map.get(try std.fmt.allocPrint(arena, "public.{s}", .{table}))) |renamed| renamed.map.get(stored) orelse stored else stored;
             grant.insert_columns = try without(arena, grant.insert_columns, column);
             grant.update_columns = try without(arena, grant.update_columns, column);
-            // With nothing left to set there is nothing to update.
-            if (grant.update_columns) |left| if (left.len == 0) {
-                grant.update_columns = null;
-                grant.update_filter = null;
-                grant.update_check = .{};
-                grant.update_predicate = null;
-                grant.update_validation = null;
-            };
             for ([_]*std.json.ArrayHashMap([]const u8){ &grant.insert_session_presets, &grant.update_session_presets }) |presets| {
                 const claim = presets.map.get(column) orelse continue;
                 if (!std.ascii.eqlIgnoreCase(claim, claim_name)) return error.TenantPreset;
@@ -212,6 +204,16 @@ pub fn share(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, rows:
                 _ = presets.map.orderedRemove(column);
             }
             if (grant.insert_presets.map.contains(column) or grant.update_presets.map.contains(column)) return error.TenantPreset;
+            // With nothing left to set there is nothing to update.
+            if (grant.update_columns) |left| if (left.len == 0) {
+                grant.update_columns = null;
+                grant.update_filter = null;
+                grant.update_check = .{};
+                grant.update_predicate = null;
+                grant.update_presets = .{};
+                grant.update_session_presets = .{};
+                grant.update_validation = null;
+            };
         }
         role.select = grants;
     }

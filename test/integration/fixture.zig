@@ -86,6 +86,12 @@ pub fn connect(allocator: std.mem.Allocator) !*pg_gql.pg_wire.Connection {
     };
 }
 
+/// What a role that was granted `declared` may do, as a project works it out.
+pub fn grants(a: std.mem.Allocator, model: *const pg_gql.schema.SchemaModel, declared: []const pg_gql.schema.metadata.SelectGrant) !pg_gql.executor.Grants {
+    const roles = try pg_gql.engine.compileRoles(a, model, &.{.{ .name = "tested", .select = declared }}, .none);
+    return roles.get("tested").?.grants;
+}
+
 /// Sets the fixture database up as one project's, once. A server serves no
 /// database that is not.
 pub fn bind(allocator: std.mem.Allocator) !void {

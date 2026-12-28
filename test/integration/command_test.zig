@@ -121,7 +121,7 @@ test "commands: grants apply to their CRUD, and no failure leaves a write" {
     defer conn.close();
     const metadata = try pg_gql.schema.metadata.parse(a, metadata_json);
     const rows = try pg_gql.executor.introspectRowsWithScope(a, conn, true);
-    var project = try engine.compileProject(a, rows, null, metadata);
+    var project = try engine.compileProject(a, .{ .rows = rows, .metadata = metadata }, null);
     try project.publishCommands(a, &.{module});
 
     const ok = try call(a, conn, &project, "mutation{mine: scoped{count: seen}}");

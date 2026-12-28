@@ -78,15 +78,10 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, column
     const type_name = try comparisonTypeName(allocator, column);
     if (ts.types.contains(type_name)) return;
 
-    // Enum values have no order that a client may rely on.
     const unordered = !column.array and if (ts.get(column.scalar_type)) |definition| definition == .enum_ else false;
     var fields: std.ArrayListUnmanaged(InputField) = .empty;
     try fields.append(allocator, .{ .name = "_is_null", .type = named("Boolean") });
-    for (schema.operators(column)) |operator| {
-        if (unordered) switch (operator) {
-            .eq, .neq, .in, .nin => {},
-            else => continue,
-        };
+    for (if (unordered) &schema.unordered_operators else schema.operators(column)) |operator| {
         try fields.append(allocator, .{
             .name = try concatName(allocator, "_{t}", .{operator}),
             .type = switch (schema.operand(column, operator).?) {

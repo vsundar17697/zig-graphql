@@ -26,7 +26,7 @@ const Engine = struct {
         var lease = try self.pool.acquire(io);
         defer lease.release(io);
         const rows = try pg_gql.executor.introspectRowsWithScope(a, lease.conn, true);
-        self.project = try engine.compileProject(a, rows, null, metadata);
+        self.project = try engine.compileProject(a, .{ .rows = rows, .metadata = metadata }, null);
     }
 
     fn deinit(self: *Engine) void {

@@ -378,16 +378,18 @@ test "ownership grants scope writes and roll back failed post-write checks" {
         var result = try conn.query(sql, &.{});
         result.deinit();
     }
-    const grant: pg_gql.schema.metadata.SelectGrant = .{
+    const grants = try fixture.grants(a, &model, &.{.{
         .collection = "owned_note",
         .columns = &.{"title"},
         .insert_columns = &.{"title"},
         .update_columns = &.{"title"},
         .allow_delete = true,
         .owner = .{ .column = "owner", .claim = "x-hasura-user-id" },
-    };
+    }});
     var claims: std.json.ObjectMap = .{};
     try claims.put(a, "x-hasura-user-id", .{ .string = "alice" });
+    const alice: pg_gql.executor.Claims = .{ .signed = claims };
+    const write_policy = pg_gql.executor.write_policy;
     const original = try pg_gql.graphql_parser.parseToMutationIr(a,
         \\mutation {
         \\  good: insert_owned_note(objects:{title:"kept"}) { returning { title } }
@@ -397,7 +399,7 @@ test "ownership grants scope writes and roll back failed post-write checks" {
     );
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, original.operations.len);
     for (operations, original.operations) |*out, operation| {
-        out.* = try pg_gql.executor.insert_policy.apply(a, operation, &model, grant, &claims);
+        out.* = try write_policy.apply(a, operation, &model, grants, alice);
     }
     var inserted = try pg_gql.executor.runMutation(allocator, conn, &.{ .operations = operations[0..1] }, &model);
     defer inserted.deinit();
@@ -417,7 +419,7 @@ test "ownership grants scope writes and roll back failed post-write checks" {
     const denied = try pg_gql.graphql_parser.parseToMutationIr(a,
         \\mutation { insert_owned_note(objects:{title:"invalid",owner:"other"}) { affected_rows } }
     );
-    try std.testing.expectError(error.InsertColumnDenied, pg_gql.executor.insert_policy.apply(a, denied.operations[0], &model, grant, &claims));
+    try std.testing.expectError(error.InsertColumnDenied, write_policy.apply(a, denied.operations[0], &model, grants, alice));
 
     var other = try conn.query("INSERT INTO owned_note VALUES ('control','bob')", &.{});
     other.deinit();
@@ -432,7 +434,7 @@ test "ownership grants scope writes and roll back failed post-write checks" {
     );
     const scoped = try a.alloc(pg_gql.ndc_ir.MutationOperation, writes.operations.len);
     for (scoped, writes.operations) |*out, operation| {
-        out.* = try pg_gql.executor.write_policy.applyFiltered(a, operation, &model, grant, &claims);
+        out.* = try write_policy.apply(a, operation, &model, grants, alice);
     }
     var updated = try pg_gql.executor.runMutation(allocator, conn, &.{ .operations = scoped[0..3] }, &model);
     defer updated.deinit();
@@ -458,7 +460,7 @@ test "ownership grants scope writes and roll back failed post-write checks" {
         \\  }) { affected_rows returning { title } }
         \\}
     );
-    conflicting.operations[0] = try pg_gql.executor.write_policy.apply(a, conflicting.operations[0], &model, grant, &claims);
+    conflicting.operations[0] = try write_policy.apply(a, conflicting.operations[0], &model, grants, alice);
     var conflict_result = try pg_gql.executor.runMutation(allocator, conn, &conflicting, &model);
     defer conflict_result.deinit();
     const outcome = conflict_result.value.object.get("operation_results").?.array.items[0].object;
@@ -472,7 +474,7 @@ test "ownership grants scope writes and roll back failed post-write checks" {
         \\  }) { affected_rows }
         \\}
     );
-    try std.testing.expectError(error.UpdateColumnDenied, pg_gql.executor.write_policy.apply(a, denied_conflict.operations[0], &model, grant, &claims));
+    try std.testing.expectError(error.UpdateColumnDenied, write_policy.apply(a, denied_conflict.operations[0], &model, grants, alice));
 }
 
 test "atomic increments support filtered and primary-key updates with scoped permissions" {
@@ -507,8 +509,11 @@ test "atomic increments support filtered and primary-key updates with scoped per
         .update_columns = &.{ "total", "score", "label" },
         .owner = .{ .column = "owner", .claim = "x-hasura-user-id" },
     };
+    const grants = try fixture.grants(a, &model, &.{grant});
     var claims: std.json.ObjectMap = .empty;
     try claims.put(a, "x-hasura-user-id", .{ .integer = 10 });
+    const ten: pg_gql.executor.Claims = .{ .signed = claims };
+    const write_policy = pg_gql.executor.write_policy;
     const mutation = try pg_gql.graphql_parser.parseToMutationIr(a,
         \\mutation {
         \\  update_counters(where:{}, _inc:{total:3, score:0.5}, _set:{label:"after"}) {
@@ -517,7 +522,7 @@ test "atomic increments support filtered and primary-key updates with scoped per
         \\  update_counters_by_pk(pk_columns:{id:2}, _inc:{total:-1, score:2}) { total score }
         \\}
     );
-    mutation.operations[0] = try pg_gql.executor.write_policy.applyFiltered(a, mutation.operations[0], &model, grant, &claims);
+    mutation.operations[0] = try write_policy.apply(a, mutation.operations[0], &model, grants, ten);
     var updated = try pg_gql.executor.runMutation(allocator, conn, &mutation, &model);
     defer updated.deinit();
     const results = updated.value.object.get("operation_results").?.array.items;
@@ -538,7 +543,7 @@ test "atomic increments support filtered and primary-key updates with scoped per
     try std.testing.expect((try pg_gql.graphql_schema.projectMutationRow(a, fields[0], missing, "counters")) == .null);
 
     const denied = try pg_gql.graphql_parser.parseToMutationIr(a, "mutation { update_counters(where:{},_inc:{owner:1}) {affected_rows} }");
-    try std.testing.expectError(error.UpdateColumnDenied, pg_gql.executor.write_policy.applyFiltered(a, denied.operations[0], &model, grant, &claims));
+    try std.testing.expectError(error.UpdateColumnDenied, write_policy.apply(a, denied.operations[0], &model, grants, ten));
     const duplicate = try pg_gql.graphql_parser.parseToMutationIr(a, "mutation { update_counters(where:{},_inc:{total:1},_set:{total:0}) {affected_rows} }");
     try std.testing.expectError(error.DuplicateUpdateColumn, pg_gql.executor.runMutation(allocator, conn, &duplicate, &model));
     const nonnumeric = try pg_gql.graphql_parser.parseToMutationIr(a, "mutation { update_counters(where:{},_inc:{label:1}) {affected_rows} }");
@@ -556,11 +561,12 @@ test "atomic increments support filtered and primary-key updates with scoped per
     try std.testing.expectEqualStrings("7", stored.rows[0].columns[0].?);
 
     const denied_key = try pg_gql.graphql_parser.parseToMutationIr(a, "mutation {update_counters_by_pk(pk_columns:{id:1},_inc:{total:1}){total}}");
-    try std.testing.expectError(error.ColumnDenied, pg_gql.executor.write_policy.applyFiltered(a, denied_key.operations[0], &model, grant, &claims));
+    try std.testing.expectError(error.ColumnDenied, write_policy.apply(a, denied_key.operations[0], &model, grants, ten));
 
     var keyed_grant = grant;
     keyed_grant.columns = &.{ "id", "total", "score", "label" };
     keyed_grant.allow_delete = true;
+    const keyed_grants = try fixture.grants(a, &model, &.{keyed_grant});
     for ([_][]const u8{
         "CREATE FUNCTION pg_temp.reassign_counter() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.label = 'reassign' THEN NEW.owner := 20; END IF; RETURN NEW; END $$",
         "CREATE TRIGGER reassign_counter BEFORE UPDATE ON counters FOR EACH ROW EXECUTE FUNCTION pg_temp.reassign_counter()",
@@ -575,7 +581,7 @@ test "atomic increments support filtered and primary-key updates with scoped per
         \\}
     );
     for (check_failure.operations) |*operation| {
-        operation.* = try pg_gql.executor.write_policy.applyFiltered(a, operation.*, &model, keyed_grant, &claims);
+        operation.* = try write_policy.apply(a, operation.*, &model, keyed_grants, ten);
     }
     try std.testing.expectError(error.WriteCheckFailed, pg_gql.executor.runMutation(allocator, conn, &check_failure, &model));
 
@@ -588,7 +594,7 @@ test "atomic increments support filtered and primary-key updates with scoped per
         \\}
     );
     for (keyed.operations) |*operation| {
-        operation.* = try pg_gql.executor.write_policy.applyFiltered(a, operation.*, &model, keyed_grant, &claims);
+        operation.* = try write_policy.apply(a, operation.*, &model, keyed_grants, ten);
     }
     var scoped = try pg_gql.executor.runMutation(allocator, conn, &keyed, &model);
     defer scoped.deinit();
@@ -706,24 +712,25 @@ test "relationship filters on updates and deletes enforce the related collection
         \\]}
     );
     try pg_gql.schema.metadata.compileRelationships(a, &model, metadata);
-    var grants: pg_gql.executor.select_policy.GrantMap = .{};
-    try grants.put(a, "parent", .{
+    const parent: pg_gql.schema.metadata.SelectGrant = .{
         .collection = "parent",
         .columns = &.{ "id", "label" },
         .relationships = &.{"children"},
         .insert_columns = &.{ "id", "label" },
         .update_columns = &.{"label"},
         .allow_delete = true,
-        .owner = .{ .column = "owner", .claim = "owner" },
-    });
-    try grants.put(a, "child", .{
+        .owner = .{ .column = "owner", .claim = "x-hasura-owner" },
+    };
+    var child: pg_gql.schema.metadata.SelectGrant = .{
         .collection = "child",
-        .columns = &.{"marker"},
-        .owner = .{ .column = "owner", .claim = "child-owner" },
-    });
+        .columns = &.{"parent_id"},
+        .owner = .{ .column = "owner", .claim = "x-hasura-child-owner" },
+    };
+    const hidden = try fixture.grants(a, &model, &.{ parent, child });
+    child.columns = &.{"marker"};
+    const grants = try fixture.grants(a, &model, &.{ parent, child });
     var claims: std.json.ObjectMap = .empty;
-    try claims.put(a, "owner", .{ .integer = 10 });
-    const session: pg_gql.executor.select_policy.SessionClaims = .{ .values = &claims };
+    try claims.put(a, "x-hasura-owner", .{ .integer = 10 });
 
     const document = try pg_gql.graphql_parser.parse(a,
         \\mutation Match($marker:String!) {
@@ -736,11 +743,10 @@ test "relationship filters on updates and deletes enforce the related collection
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, fields.len);
     const write_policy = pg_gql.executor.write_policy;
     const first = try pg_gql.graphql_parser.lowerMutationField(a, fields[0], &model);
-    try std.testing.expectError(error.MissingSessionClaim, write_policy.applyForRole(a, first, &model, grants, session));
-    try claims.put(a, "child-owner", .{ .integer = 10 });
-    grants.getPtr("child").?.columns = &.{"parent_id"};
-    try std.testing.expectError(error.ColumnDenied, write_policy.applyForRole(a, first, &model, grants, session));
-    grants.getPtr("child").?.columns = &.{"marker"};
+    try std.testing.expectError(error.MissingSessionClaim, write_policy.apply(a, first, &model, grants, .{ .signed = claims }));
+    try claims.put(a, "x-hasura-child-owner", .{ .integer = 10 });
+    const session: pg_gql.executor.Claims = .{ .signed = claims };
+    try std.testing.expectError(error.ColumnDenied, write_policy.apply(a, first, &model, hidden, session));
     const upsert_document = try pg_gql.graphql_parser.parse(a,
         \\mutation {
         \\  insert_parent(objects:[{id:1,label:"upserted"},{id:2,label:"upserted"}],
@@ -750,7 +756,7 @@ test "relationship filters on updates and deletes enforce the related collection
         \\}
     );
     const upsert = try pg_gql.graphql_parser.lowerMutation(a, upsert_document, null, &model);
-    upsert.operations[0] = try write_policy.applyForRole(a, upsert.operations[0], &model, grants, session);
+    upsert.operations[0] = try write_policy.apply(a, upsert.operations[0], &model, grants, session);
     var upserted = try pg_gql.executor.runMutation(allocator, conn, &upsert, &model);
     defer upserted.deinit();
     const upsert_outcome = upserted.value.object.get("operation_results").?.array.items[0].object;
@@ -759,7 +765,7 @@ test "relationship filters on updates and deletes enforce the related collection
 
     for (fields, operations) |field, *operation| {
         const lowered = try pg_gql.graphql_parser.lowerMutationField(a, field, &model);
-        operation.* = try write_policy.applyForRole(a, lowered, &model, grants, session);
+        operation.* = try write_policy.apply(a, lowered, &model, grants, session);
     }
 
     var result = try pg_gql.executor.runMutation(allocator, conn, &.{ .operations = operations }, &model);
@@ -804,29 +810,31 @@ test "UUID primary keys and ownership claims bind through real PostgreSQL" {
     const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\":\"bbbbbbbb-0000-4000-8000-000000000001\"}", .{});
     const resolved = try pg_gql.graphql_schema.prepare(a, &document, null, vars, &types, null);
     const operation = try pg_gql.graphql_parser.lowerMutationField(a, resolved.root_fields[0], &model);
-    const grant: pg_gql.schema.metadata.SelectGrant = .{
+    const grants = try fixture.grants(a, &model, &.{.{
         .collection = "uuid_note",
         .columns = &.{ "id", "title" },
         .insert_columns = &.{ "id", "title" },
         .update_columns = &.{"title"},
         .owner = .{ .column = "owner", .claim = "x-hasura-user-id" },
         .allow_explicit_owner = true,
-    };
+    }});
     var claims: std.json.ObjectMap = .empty;
     try claims.put(a, "x-hasura-user-id", .{ .string = "aaaaaaaa-0000-4000-8000-000000000001" });
-    const insert = try pg_gql.executor.write_policy.apply(a, operation, &model, grant, &claims);
+    const insert = try pg_gql.executor.write_policy.apply(a, operation, &model, grants, .{ .signed = claims });
     var operations = [_]pg_gql.ndc_ir.MutationOperation{insert};
     var inserted = try pg_gql.executor.runMutation(allocator, conn, &.{ .operations = &operations }, &model);
     defer inserted.deinit();
 
     const query = try pg_gql.graphql_parser.parseToIr(a, "{uuid_note_by_pk(id:\"bbbbbbbb-0000-4000-8000-000000000001\"){title}}", &model);
-    var owned = try pg_gql.executor.select_policy.run(allocator, conn, &query, &model, grant, &claims);
+    const own = try pg_gql.executor.select_policy.apply(a, &query, &model, grants, .{ .signed = claims });
+    var owned = try pg_gql.executor.run(allocator, conn, &own, &model);
     defer owned.deinit();
     const rows = owned.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqualStrings("kept", rows[0].object.get("title").?.string);
 
     try claims.put(a, "x-hasura-user-id", .{ .string = "aaaaaaaa-0000-4000-8000-000000000002" });
-    var denied = try pg_gql.executor.select_policy.run(allocator, conn, &query, &model, grant, &claims);
+    const anothers = try pg_gql.executor.select_policy.apply(a, &query, &model, grants, .{ .signed = claims });
+    var denied = try pg_gql.executor.run(allocator, conn, &anothers, &model);
     defer denied.deinit();
     try std.testing.expectEqual(@as(usize, 0), denied.value.array.items[0].object.get("rows").?.array.items.len);
 }
@@ -887,16 +895,16 @@ test "JSONB writes preserve structured and string values and filters work on sto
         \\  remove:update_json_note(where:{},_delete_at_path:{payload:["nested","remove"]}) {returning{payload}}
         \\}
     );
-    const grant: pg_gql.schema.metadata.SelectGrant = .{
+    const grants = try fixture.grants(a, &model, &.{.{
         .collection = "json_note",
         .columns = &.{"payload"},
         .update_columns = &.{"payload"},
-        .owner = .{ .column = "id", .claim = "owner" },
-    };
+        .owner = .{ .column = "id", .claim = "x-hasura-owner" },
+    }});
     var claims: std.json.ObjectMap = .empty;
-    try claims.put(a, "owner", .{ .integer = 1 });
+    try claims.put(a, "x-hasura-owner", .{ .integer = 1 });
     for (changes.operations) |*op| {
-        op.* = try pg_gql.executor.write_policy.applyFiltered(a, op.*, &model, grant, &claims);
+        op.* = try pg_gql.executor.write_policy.apply(a, op.*, &model, grants, .{ .signed = claims });
     }
     var changed = try pg_gql.executor.runMutation(allocator, conn, &changes, &model);
     defer changed.deinit();

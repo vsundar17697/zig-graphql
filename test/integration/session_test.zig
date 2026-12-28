@@ -65,7 +65,7 @@ test "session: HTTP, Zig and C agree on rows and denials for one role" {
     defer conn.close();
     const model = try pg_gql.executor.introspectLive(a, conn);
     const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
-    const registry = try pg_gql.engine.compileRoles(a, &model, metadata.roles);
+    const registry = try pg_gql.engine.compileRoles(a, &model, metadata.roles, .none);
     const role = registry.getPtr("artist").?;
 
     for (allowed) |case| {
@@ -134,7 +134,7 @@ test "session: Zig and C bound writes change the same rows and refuse the same d
 
     const metadata = try pg_gql.schema.metadata.parse(a, writer_metadata);
     const rows = try pg_gql.executor.introspectRowsWithScope(a, conn, true);
-    const project = try pg_gql.engine.compileProject(a, rows, null, metadata);
+    const project = try pg_gql.engine.compileProject(a, .{ .rows = rows, .metadata = metadata }, null);
     const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
     const session: pg_gql.engine.Session = .{ .role = project.roles.getPtr("writer").?, .claims = .{ .signed = claims.object } };
 
@@ -185,7 +185,7 @@ test "session: joins supplied by a caller are replaced by the server's" {
     const conn = try fixture.connect(allocator);
     defer conn.close();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const role = (try pg_gql.engine.compileRoles(a, &model, metadata.roles)).get("artist").?;
+    const role = (try pg_gql.engine.compileRoles(a, &model, metadata.roles, .none)).get("artist").?;
     const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
 
     var query = try pg_gql.graphql_parser.parseToIr(a, allowed[1].query, &model);
@@ -195,7 +195,7 @@ test "session: joins supplied by a caller are replaced by the server's" {
     try forged.column_mapping.put(a, "album_id", "artist_id");
     try query.relationships.put(a, "artist", forged);
 
-    const authorized = try pg_gql.executor.select_policy.applyRole(a, &query, &model, role.grants, .{ .signed = claims.object });
+    const authorized = try pg_gql.executor.select_policy.apply(a, &query, &model, role.grants, .{ .signed = claims.object });
     var result = try pg_gql.executor.run(allocator, conn, &authorized, &model);
     defer result.deinit();
     const expected = try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("replay_expected.json"), .{});

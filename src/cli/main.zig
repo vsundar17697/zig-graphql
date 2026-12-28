@@ -132,6 +132,8 @@ const Cli = struct {
     io: std.Io,
     out: *std.Io.Writer,
     environment: *const std.process.Environ.Map,
+    /// What is wrong with metadata that cannot be compiled.
+    why: *pg_gql.engine.Refusal,
 
     fn read(self: Cli, path: []const u8) ![]u8 {
         return std.Io.Dir.cwd().readFileAlloc(self.io, path, self.arena, .limited(pg_gql.schema.snapshot.max_bytes));
@@ -147,7 +149,7 @@ const Cli = struct {
     }
 
     fn compile(self: Cli, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows) !*project.Compiled {
-        return project.compile(self.arena, try self.read(metadata), rows);
+        return project.compile(self.arena, try self.read(metadata), rows, null, self.why);
     }
 
     fn remote(self: Cli, url: []const u8) !Remote {
@@ -259,8 +261,7 @@ const Cli = struct {
             const rows = try self.catalog(args[1]);
             // Where tenants share tables, what is captured says whose it is.
             const shared = if (options.get("tenancy")) |path| (try pg_gql.engine.tenancy.Manifest.decode(self.arena, try self.read(path))).rows() else null;
-            const compiled = try self.compile(args[0], rows);
-            if (shared) |tenants| try pg_gql.engine.shared_rows.apply(self.arena, &compiled.project, tenants);
+            const compiled = try project.compile(self.arena, try self.read(args[0]), rows, shared, self.why);
             const wanted = compiled.project.events;
             const before = if (options.get("previous")) |path| before: {
                 const replaced = try self.compile(path, rows);
@@ -652,10 +653,11 @@ pub fn main(init: std.process.Init) !u8 {
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     defer stdout.interface.flush() catch {};
-    const cli: Cli = .{ .arena = a, .io = init.io, .out = &stdout.interface, .environment = init.environ_map };
+    var why: pg_gql.engine.Refusal = .{};
+    const cli: Cli = .{ .arena = a, .io = init.io, .out = &stdout.interface, .environment = init.environ_map, .why = &why };
     return cli.run(if (arguments.len > 1) arguments[1] else "", positional.items, options) catch |err| {
         // A diagnostic a program can read, not a trace.
-        try cli.print(.{ .@"error" = @errorName(err) });
+        try cli.print(pg_gql.engine.Rejected{ .err = err, .why = why });
         return switch (err) {
             error.StalePageToken,
             error.UnknownRole,

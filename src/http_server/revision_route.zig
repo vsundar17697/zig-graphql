@@ -16,7 +16,7 @@ const edit = pg_gql.schema.edit;
 const Generation = pg_gql.engine.revision.Generation;
 const Digest = pg_gql.engine.bundle.Digest;
 
-pub const max_body = 1024 * 1024 + 4096;
+pub const max_body = pg_gql.schema.metadata.max_bytes + 4096;
 
 /// How the database compares with what the active revision was compiled from.
 /// `additive` changes the catalog but no role's view, rules or operation.
@@ -36,7 +36,7 @@ fn sameContracts(a: pg_gql.engine.bundle.Manifest, b: pg_gql.engine.bundle.Manif
 
 /// Recompiles the active metadata against the database as it is now.
 fn drift(server: *Server, io: std.Io, active: *Generation) Drift {
-    const candidate = server.compiled(io, active.metadata, false) catch return .breaking;
+    const candidate = server.compiled(io, active.metadata, false, .none) catch return .breaking;
     defer candidate.destroy();
     if (std.mem.eql(u8, &candidate.manifest.catalog, &active.manifest.catalog)) return .none;
     return if (sameContracts(candidate.manifest, active.manifest)) .additive else .breaking;
@@ -53,7 +53,8 @@ fn inconsistencies(server: *Server, io: std.Io, request: *std.http.Server.Reques
     var arena = std.heap.ArenaAllocator.init(server.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const found: ?anyerror = if (server.compiled(io, active.metadata, false)) |candidate| none: {
+    var why: pg_gql.engine.Refusal = .{};
+    const found: ?anyerror = if (server.compiled(io, active.metadata, false, .{ .arena = a, .into = &why })) |candidate| none: {
         candidate.destroy();
         break :none null;
     } else |err| err;
@@ -85,12 +86,14 @@ fn inconsistencies(server: *Server, io: std.Io, request: *std.http.Server.Reques
     return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, .{
         .consistent = found == null and missing.items.len == 0,
         .@"error" = if (found) |err| @as(?[]const u8, @errorName(err)) else null,
+        .message = if (why.message.len != 0) why.message else null,
+        .path = if (why.message.len != 0) why.path else null,
         .missing = missing.items,
     }, .{}), .ok);
 }
 
 fn reply(request: *std.http.Server.Request, status: std.http.Status, value: anytype) !void {
-    var buffer: [512]u8 = undefined;
+    var buffer: [2048]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
     try std.json.Stringify.value(value, .{}, &out);
     return routes.respondJson(request, out.buffered(), status);
@@ -252,8 +255,9 @@ fn check(server: *Server, io: std.Io, arena: std.mem.Allocator, request: *std.ht
     defer server.revisions.unpin(io, active);
     if (!std.mem.eql(u8, &active.manifest.bundle, expected))
         return reply(request, .conflict, .{ .@"error" = "RevisionConflict", .revision = active.manifest.bundle });
-    const candidate = server.compile(io, metadata) catch |err|
-        return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err) });
+    var why: pg_gql.engine.Refusal = .{};
+    const candidate = server.compile(io, metadata, .{ .arena = arena, .into = &why }) catch |err|
+        return routes.respondJson(request, try rejected(arena, err, why), .unprocessable_entity);
     defer candidate.destroy();
     const openapi_of = pg_gql.engine.openapi;
     return routes.respondJson(request, try std.json.Stringify.valueAlloc(arena, .{
@@ -267,6 +271,10 @@ fn check(server: *Server, io: std.Io, arena: std.mem.Allocator, request: *std.ht
             try openapi_of.date(arena, std.Io.Clock.real.now(io).toSeconds()),
         ),
     }, .{}), .ok);
+}
+
+fn rejected(arena: std.mem.Allocator, err: anyerror, why: pg_gql.engine.Refusal) std.mem.Allocator.Error![]const u8 {
+    return std.json.Stringify.valueAlloc(arena, pg_gql.engine.Rejected{ .err = err, .why = why }, .{});
 }
 
 fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
@@ -338,7 +346,8 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
 
     if (checks) return check(server, io, arena.allocator(), request, parsed.expected, metadata);
     var broken: []const []const u8 = &.{};
-    const revision = server.activateReviewed(io, parsed.expected, metadata, parsed.allow_breaking, arena.allocator(), &broken) catch |err| switch (err) {
+    var why: pg_gql.engine.Refusal = .{};
+    const revision = server.activateReviewed(io, parsed.expected, metadata, parsed.allow_breaking, .{ .arena = arena.allocator(), .into = &why }, &broken) catch |err| switch (err) {
         error.BreakingChange => return routes.respondJson(request, try std.json.Stringify.valueAlloc(arena.allocator(), .{
             .@"error" = @errorName(err),
             .breaking = broken,
@@ -349,8 +358,8 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
         }),
         // The candidate is at fault; what was active still is.
         else => {
-            std.log.warn("rejected a candidate revision: {t}", .{err});
-            return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err) });
+            std.log.warn("rejected a candidate revision: {f}", .{pg_gql.engine.Rejected{ .err = err, .why = why }});
+            return routes.respondJson(request, try rejected(arena.allocator(), err, why), .unprocessable_entity);
         },
     };
     return reply(request, .ok, .{

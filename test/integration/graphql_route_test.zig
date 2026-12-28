@@ -228,6 +228,19 @@ test "GraphQL by-primary-key returns one nested object or null" {
     try std.testing.expect(data.get("miss").? == .null);
 }
 
+/// `query` as a role with `grants` runs it.
+fn runAs(
+    a: std.mem.Allocator,
+    conn: *pg_gql.pg_wire.Connection,
+    query: *const pg_gql.ndc_ir.Query,
+    model: *const pg_gql.schema.SchemaModel,
+    grants: pg_gql.executor.Grants,
+    claims: std.json.ObjectMap,
+) !std.json.Parsed(std.json.Value) {
+    const authorized = try pg_gql.executor.select_policy.apply(a, query, model, grants, .{ .signed = claims });
+    return pg_gql.executor.run(std.testing.allocator, conn, &authorized, model);
+}
+
 test "scoped executor confines equivalent GraphQL and Zig queries to the verified owner" {
     const allocator = std.testing.allocator;
     const conn = try connect(allocator);
@@ -236,13 +249,13 @@ test "scoped executor confines equivalent GraphQL and Zig queries to the verifie
     defer arena.deinit();
     const a = arena.allocator();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const policy = pg_gql.executor.select_policy;
-    const grant: policy.Grant = .{
+    const grant: pg_gql.schema.metadata.SelectGrant = .{
         .collection = "album",
         .columns = &.{"title"},
         .owner = .{ .column = "artist_id", .claim = "x-hasura-user-id" },
         .limit = 1,
     };
+    const grants = try fixture.grants(a, &model, &.{grant});
     const graph = try pg_gql.graphql_parser.parseToIr(a, "{ album(order_by:{title:asc},limit:9) { title } }", &model);
     var builder = pg_gql.query_builder.Builder.init(a, "album");
     try builder.select("title");
@@ -250,44 +263,45 @@ test "scoped executor confines equivalent GraphQL and Zig queries to the verifie
     const zig = builder.build();
     var claims: std.json.ObjectMap = .empty;
 
-    try std.testing.expectError(error.MissingSessionClaim, policy.run(allocator, conn, &graph, &model, grant, &claims));
+    try std.testing.expectError(error.MissingSessionClaim, runAs(a, conn, &graph, &model, grants, claims));
     try claims.put(a, "x-hasura-user-id", .{ .integer = 1 });
-    var first = try policy.run(allocator, conn, &graph, &model, grant, &claims);
+    var first = try runAs(a, conn, &graph, &model, grants, claims);
     defer first.deinit();
     const first_rows = first.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqual(@as(usize, 1), first_rows.len);
     try std.testing.expectEqualStrings("For Those About To Rock We Salute You", first_rows[0].object.get("title").?.string);
 
     try claims.put(a, "x-hasura-user-id", .{ .integer = 2 });
-    var second = try policy.run(allocator, conn, &zig, &model, grant, &claims);
+    var second = try runAs(a, conn, &zig, &model, grants, claims);
     defer second.deinit();
     const second_rows = second.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqual(@as(usize, 1), second_rows.len);
     try std.testing.expectEqualStrings("Balls to the Wall", second_rows[0].object.get("title").?.string);
 
     const hidden = try pg_gql.graphql_parser.parseToIr(a, "{ album(where:{artist_id:{_eq:1}}) { title } }", &model);
-    try std.testing.expectError(error.ColumnDenied, policy.run(allocator, conn, &hidden, &model, grant, &claims));
+    try std.testing.expectError(error.ColumnDenied, runAs(a, conn, &hidden, &model, grants, claims));
     const hidden_group = try pg_gql.graphql_parser.parseToIr(a, "{album(distinct_on:artist_id){title}}", &model);
-    try std.testing.expectError(error.ColumnDenied, policy.run(allocator, conn, &hidden_group, &model, grant, &claims));
+    try std.testing.expectError(error.ColumnDenied, runAs(a, conn, &hidden_group, &model, grants, claims));
     const relation = try pg_gql.graphql_parser.parseToIr(a, "{ album { title artist { name } } }", &model);
-    try std.testing.expectError(error.UnsupportedPolicyQuery, policy.run(allocator, conn, &relation, &model, grant, &claims));
+    try std.testing.expectError(error.UnsupportedPolicyQuery, runAs(a, conn, &relation, &model, grants, claims));
     const aggregate = try pg_gql.graphql_parser.parseToIr(a, "{ album_aggregate { aggregate { count } } }", &model);
-    try std.testing.expectError(error.AggregateDenied, policy.run(allocator, conn, &aggregate, &model, grant, &claims));
+    try std.testing.expectError(error.AggregateDenied, runAs(a, conn, &aggregate, &model, grants, claims));
     const nodes_only = try pg_gql.graphql_parser.parseToIr(a, "{ album_aggregate { nodes { __typename } } }", &model);
-    try std.testing.expectError(error.AggregateDenied, policy.run(allocator, conn, &nodes_only, &model, grant, &claims));
+    try std.testing.expectError(error.AggregateDenied, runAs(a, conn, &nodes_only, &model, grants, claims));
 
     var aggregate_grant = grant;
     aggregate_grant.allow_aggregates = true;
     aggregate_grant.limit = null;
+    const aggregating = try fixture.grants(a, &model, &.{aggregate_grant});
     const hidden_count = try pg_gql.graphql_parser.parseToIr(a, "{ album_aggregate { aggregate { count(columns: [title, artist_id]) } } }", &model);
-    try std.testing.expectError(error.ColumnDenied, policy.run(allocator, conn, &hidden_count, &model, aggregate_grant, &claims));
-    var counted = try policy.run(allocator, conn, &aggregate, &model, aggregate_grant, &claims);
+    try std.testing.expectError(error.ColumnDenied, runAs(a, conn, &hidden_count, &model, aggregating, claims));
+    var counted = try runAs(a, conn, &aggregate, &model, aggregating, claims);
     defer counted.deinit();
     const aggregates = counted.value.array.items[0].object.get("aggregates").?.object;
     try std.testing.expectEqual(@as(i64, 1), aggregates.get("aggregate.count").?.integer);
 
     const other_owner = try pg_gql.graphql_parser.parseToIr(a, "{ album(where:{title:{_eq:\"Let There Be Rock\"}}) { title } }", &model);
-    var filtered = try policy.run(allocator, conn, &other_owner, &model, grant, &claims);
+    var filtered = try runAs(a, conn, &other_owner, &model, grants, claims);
     defer filtered.deinit();
     try std.testing.expectEqual(@as(usize, 0), filtered.value.array.items[0].object.get("rows").?.array.items.len);
 }
@@ -300,29 +314,24 @@ test "authorization scopes each nested projection and EXISTS scan" {
     defer arena.deinit();
     const a = arena.allocator();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const policy = pg_gql.executor.select_policy;
-
-    var grants: policy.GrantMap = .{};
-    try grants.put(a, "artist", .{
+    var declared = [_]pg_gql.schema.metadata.SelectGrant{ .{
         .collection = "artist",
         .columns = &.{"name"},
         .relationships = &.{"album_by_artist_id"},
-    });
-    try grants.put(a, "album", .{
+    }, .{
         .collection = "album",
         .columns = &.{"title"},
         .owner = .{ .column = "artist_id", .claim = "x-hasura-user-id" },
-    });
+    } };
+    const grants = try fixture.grants(a, &model, &declared);
     var claims: std.json.ObjectMap = .{};
     try claims.put(a, "x-hasura-user-id", .{ .integer = 1 });
-    const session: policy.SessionClaims = .{ .values = &claims };
     const projection = try pg_gql.graphql_parser.parseToIr(
         a,
         "{ artist(order_by:{name:asc}) { name album_by_artist_id { title } } }",
         &model,
     );
-    const scoped = try policy.applyRole(a, &projection, &model, grants, session);
-    var projected = try pg_gql.executor.run(allocator, conn, &scoped, &model);
+    var projected = try runAs(a, conn, &projection, &model, grants, claims);
     defer projected.deinit();
     const artists = projected.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqual(@as(usize, 2), artists.len);
@@ -337,16 +346,14 @@ test "authorization scopes each nested projection and EXISTS scan" {
         "{ artist(where:{album_by_artist_id:{}}) { name } }",
         &model,
     );
-    const filter_scoped = try policy.applyRole(a, &filter, &model, grants, session);
-    var filtered = try pg_gql.executor.run(allocator, conn, &filter_scoped, &model);
+    var filtered = try runAs(a, conn, &filter, &model, grants, claims);
     defer filtered.deinit();
     const rows = filtered.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqual(@as(usize, 1), rows.len);
     try std.testing.expectEqualStrings("AC/DC", rows[0].object.get("name").?.string);
 
-    grants.getPtr("album").?.limit = 0;
-    const zero_limit = try policy.applyRole(a, &filter, &model, grants, session);
-    var excluded = try pg_gql.executor.run(allocator, conn, &zero_limit, &model);
+    declared[1].limit = 0;
+    var excluded = try runAs(a, conn, &filter, &model, try fixture.grants(a, &model, &declared), claims);
     defer excluded.deinit();
     try std.testing.expectEqual(@as(usize, 0), excluded.value.array.items[0].object.get("rows").?.array.items.len);
 }
@@ -371,16 +378,12 @@ test "same-table relationships correlate against the outer row" {
         "{ album(where:{album_id:{_eq:1}}) { title siblings { title } } }",
         &model,
     );
-    const policy = pg_gql.executor.select_policy;
-    var grants: policy.GrantMap = .{};
-    try grants.put(a, "album", .{
+    const grants = try fixture.grants(a, &model, &.{.{
         .collection = "album",
         .columns = &.{ "title", "album_id" },
         .relationships = &.{"siblings"},
-    });
-    const claims: std.json.ObjectMap = .{};
-    const authorized = try policy.applyRole(a, &document, &model, grants, .{ .values = &claims });
-    var result = try pg_gql.executor.run(allocator, conn, &authorized, &model);
+    }});
+    var result = try runAs(a, conn, &document, &model, grants, .empty);
     defer result.deinit();
     const rows = result.value.array.items[0].object.get("rows").?.array.items;
     const siblings = rows[0].object.get("siblings").?.object.get("rows").?.array.items;
@@ -457,23 +460,21 @@ test "ordering by a related object hides denied targets from the sort key" {
     const ranked = nested.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqualStrings("Balls to the Wall", ranked[0].object.get("title").?.string);
 
-    const policy = pg_gql.executor.select_policy;
-    var grants: policy.GrantMap = .{};
-    try grants.put(a, "album", .{ .collection = "album", .columns = &.{ "title", "album_id" }, .relationships = &.{"artist"} });
+    var declared = [_]pg_gql.schema.metadata.SelectGrant{
+        .{ .collection = "album", .columns = &.{ "title", "album_id" }, .relationships = &.{"artist"} },
+        .{ .collection = "artist", .columns = &.{"name"}, .owner = .{ .column = "artist_id", .claim = "x-hasura-owner" } },
+    };
     var claims: std.json.ObjectMap = .empty;
-    try claims.put(a, "owner", .{ .integer = 1 });
-    const session: policy.SessionClaims = .{ .values = &claims };
-    try std.testing.expectError(error.SelectDenied, policy.applyRole(a, &query, &model, grants, session));
-    try grants.put(a, "artist", .{
-        .collection = "artist",
-        .columns = &.{"name"},
-        .owner = .{ .column = "artist_id", .claim = "owner" },
-    });
-    try std.testing.expectError(error.ColumnDenied, policy.applyRole(a, &query, &model, grants, session));
+    try claims.put(a, "x-hasura-owner", .{ .integer = 1 });
+    var grants = try fixture.grants(a, &model, &declared);
+    try std.testing.expectError(error.ColumnDenied, runAs(a, conn, &query, &model, grants, claims));
+    // No project grants the relationship without the table it leads to. Should one, it leads nowhere.
+    try std.testing.expectError(error.InvalidGrant, fixture.grants(a, &model, declared[0..1]));
+    try std.testing.expect(grants.remove("artist"));
+    try std.testing.expectError(error.SelectDenied, runAs(a, conn, &query, &model, grants, claims));
 
-    grants.getPtr("artist").?.columns = &.{"artist_id"};
-    const scoped = try policy.applyRole(a, &query, &model, grants, session);
-    var ordered = try pg_gql.executor.run(allocator, conn, &scoped, &model);
+    declared[1].columns = &.{"artist_id"};
+    var ordered = try runAs(a, conn, &query, &model, try fixture.grants(a, &model, &declared), claims);
     defer ordered.deinit();
     const scoped_rows = ordered.value.array.items[0].object.get("rows").?.array.items;
     try std.testing.expectEqual(@as(usize, 3), scoped_rows.len);
@@ -489,43 +490,39 @@ test "ordering by array aggregates uses related grants and their row caps" {
     defer arena.deinit();
     const a = arena.allocator();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const policy = pg_gql.executor.select_policy;
-    var grants: policy.GrantMap = .{};
-    try grants.put(a, "artist", .{ .collection = "artist", .columns = &.{ "artist_id", "name" }, .relationships = &.{"album_by_artist_id"} });
-    try grants.put(a, "album", .{ .collection = "album", .columns = &.{"title"} });
+    var declared = [_]pg_gql.schema.metadata.SelectGrant{
+        .{ .collection = "artist", .columns = &.{ "artist_id", "name" }, .relationships = &.{"album_by_artist_id"} },
+        .{ .collection = "album", .columns = &.{"title"} },
+    };
+    const albums = &declared[1];
     var claims: std.json.ObjectMap = .empty;
-    try claims.put(a, "artist", .{ .integer = 2 });
-    const session: policy.SessionClaims = .{ .values = &claims };
+    try claims.put(a, "x-hasura-artist", .{ .integer = 2 });
     const query = try pg_gql.graphql_parser.parseToIr(
         a,
         "{artist(order_by:[{album_by_artist_id_aggregate:{count:desc}},{artist_id:desc}],limit:1){name}}",
         &model,
     );
-    try std.testing.expectError(error.AggregateDenied, policy.applyRole(a, &query, &model, grants, session));
+    try std.testing.expectError(error.AggregateDenied, runAs(a, conn, &query, &model, try fixture.grants(a, &model, &declared), claims));
 
-    const albums = grants.getPtr("album").?;
     albums.allow_aggregates = true;
     for ([_]?u32{ null, 1 }, [_][]const u8{ "AC/DC", "Accept" }) |cap, expected| {
         albums.limit = cap;
-        const scoped = try policy.applyRole(a, &query, &model, grants, session);
-        var rows = try pg_gql.executor.run(allocator, conn, &scoped, &model);
+        var rows = try runAs(a, conn, &query, &model, try fixture.grants(a, &model, &declared), claims);
         defer rows.deinit();
         const first = rows.value.array.items[0].object.get("rows").?.array.items[0].object;
         try std.testing.expectEqualStrings(expected, first.get("name").?.string);
     }
     albums.limit = null;
-    albums.owner = .{ .column = "artist_id", .claim = "artist" };
-    const filtered = try policy.applyRole(a, &query, &model, grants, session);
-    var filtered_rows = try pg_gql.executor.run(allocator, conn, &filtered, &model);
+    albums.owner = .{ .column = "artist_id", .claim = "x-hasura-artist" };
+    var filtered_rows = try runAs(a, conn, &query, &model, try fixture.grants(a, &model, &declared), claims);
     defer filtered_rows.deinit();
     try std.testing.expectEqualStrings("Accept", filtered_rows.value.array.items[0].object.get("rows").?.array.items[0].object.get("name").?.string);
 
     const max = try pg_gql.graphql_parser.parseToIr(a, "{artist(order_by:{album_by_artist_id_aggregate:{max:{album_id:desc}}},limit:1){name}}", &model);
-    try std.testing.expectError(error.ColumnDenied, policy.applyRole(a, &max, &model, grants, session));
+    try std.testing.expectError(error.ColumnDenied, runAs(a, conn, &max, &model, try fixture.grants(a, &model, &declared), claims));
     albums.columns = &.{"album_id"};
     albums.limit = 1;
-    const scoped_max = try policy.applyRole(a, &max, &model, grants, session);
-    var max_rows = try pg_gql.executor.run(allocator, conn, &scoped_max, &model);
+    var max_rows = try runAs(a, conn, &max, &model, try fixture.grants(a, &model, &declared), claims);
     defer max_rows.deinit();
     // PostgreSQL sorts the empty maximum first for DESC with default nulls.
     try std.testing.expectEqualStrings("AC/DC", max_rows.value.array.items[0].object.get("rows").?.array.items[0].object.get("name").?.string);
@@ -536,10 +533,9 @@ test "ordering by array aggregates uses related grants and their row caps" {
         .value = .{ .scalar = .{ .string = "Balls to the Wall" } },
     } };
     query.order_by[0].path_predicates = &.{path_filter};
-    try std.testing.expectError(error.ColumnDenied, policy.applyRole(a, &query, &model, grants, session));
+    try std.testing.expectError(error.ColumnDenied, runAs(a, conn, &query, &model, try fixture.grants(a, &model, &declared), claims));
     albums.columns = &.{"title"};
-    const with_filter = try policy.applyRole(a, &query, &model, grants, session);
-    var with_filter_rows = try pg_gql.executor.run(allocator, conn, &with_filter, &model);
+    var with_filter_rows = try runAs(a, conn, &query, &model, try fixture.grants(a, &model, &declared), claims);
     defer with_filter_rows.deinit();
     try std.testing.expectEqualStrings("Accept", with_filter_rows.value.array.items[0].object.get("rows").?.array.items[0].object.get("name").?.string);
 

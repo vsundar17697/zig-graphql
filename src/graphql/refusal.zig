@@ -13,6 +13,11 @@ pub const Refusal = struct {
         try writer.writeAll(self.message);
         if (self.path.len > 1) try writer.print(" at {s}", .{self.path});
     }
+
+    /// For whoever outlives the arena it was written in.
+    pub fn dupe(self: Refusal, arena: std.mem.Allocator) std.mem.Allocator.Error!Refusal {
+        return .{ .message = try arena.dupe(u8, self.message), .path = try arena.dupe(u8, self.path), .code = self.code };
+    }
 };
 
 /// A step into a request, on the stack of the walk that took it: only a
@@ -46,6 +51,9 @@ pub const Reasons = struct {
     arena: std.mem.Allocator,
     into: ?*Refusal = null,
 
+    /// For whoever does not ask.
+    pub const none: Reasons = .{ .arena = std.mem.Allocator.failing };
+
     /// `err`, with why and where.
     pub fn refuse(self: Reasons, err: anytype, at: *const Place, comptime format: []const u8, args: anytype) (@TypeOf(err) || std.mem.Allocator.Error) {
         const refusal = self.into orelse return err;
@@ -72,5 +80,5 @@ test "a place is written as the steps to it" {
     try std.testing.expectEqualStrings("not 'up'", refusal.message);
     try std.testing.expectFmt("not 'up' at $.args.order_by[0].name", "{f}", .{refusal});
     try std.testing.expectFmt("no such thing", "{f}", .{Refusal{ .message = "no such thing" }});
-    try std.testing.expectEqual(error.Wrong, (Reasons{ .arena = arena.allocator() }).refuse(error.Wrong, &root, "", .{}));
+    try std.testing.expectEqual(error.Wrong, Reasons.none.refuse(error.Wrong, &root, "", .{}));
 }

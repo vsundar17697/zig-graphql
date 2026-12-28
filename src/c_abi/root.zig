@@ -153,30 +153,32 @@ pub export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
 /// Loads a schema from the same metadata JSON the server takes, including
 /// its roles. Free with `pg_gql_free_schema`.
 pub export fn pg_gql_load_project(handle: *PgGqlConnection, metadata_json: [*:0]const u8) ?*PgGqlSchema {
-    return loadProject(handle, std.mem.span(metadata_json)) catch |err| {
-        setLastError("loading project failed: {t}", .{err});
+    const schema_handle = handle_allocator.create(PgGqlSchema) catch {
+        setLastError("out of memory allocating schema handle", .{});
         return null;
     };
+    schema_handle.* = .{ .arena = .init(handle_allocator), .model = .{} };
+    var why: engine.Refusal = .{};
+    loadProject(schema_handle, handle, std.mem.span(metadata_json), &why) catch |err| {
+        setLastError("loading project failed: {f}", .{engine.Rejected{ .err = err, .why = why }});
+        pg_gql_free_schema(schema_handle);
+        return null;
+    };
+    return schema_handle;
 }
 
-fn loadProject(handle: *PgGqlConnection, json: []const u8) !*PgGqlSchema {
-    const schema_handle = try handle_allocator.create(PgGqlSchema);
-    errdefer handle_allocator.destroy(schema_handle);
-    schema_handle.* = .{ .arena = std.heap.ArenaAllocator.init(handle_allocator), .model = .{} };
-    errdefer schema_handle.arena.deinit();
+fn loadProject(schema_handle: *PgGqlSchema, handle: *PgGqlConnection, json: []const u8, why: *engine.Refusal) !void {
     const a = schema_handle.arena.allocator();
-
     const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
     const config = try schema.metadata.parse(a, json);
     const rows = try executor.introspectRowsWithScope(a, handle.conn, true);
-    const project = try engine.compileProject(a, rows, null, config);
+    const project = try engine.compileProject(a, .{ .rows = rows, .metadata = config }, why);
     schema_handle.model = project.model;
     // Where one database holds several tenants, nothing runs unpinned.
     schema_handle.model.requires_tenant = record.model != .database;
     schema_handle.record = record;
     schema_handle.roles = project.roles;
     schema_handle.types = project.types;
-    return schema_handle;
 }
 
 /// From here on every call for this schema must be `_as`, with claims that

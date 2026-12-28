@@ -17,7 +17,7 @@ const rows: schema.IntrospectionRows = .{
 };
 
 fn compiled(arena: std.mem.Allocator, metadata: Metadata) !engine.Project {
-    return engine.compileProject(arena, rows, null, metadata);
+    return engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null);
 }
 
 const base: Metadata = .{

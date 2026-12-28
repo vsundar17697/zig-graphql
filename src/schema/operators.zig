@@ -20,6 +20,9 @@ pub const Operand = union(enum) {
 
 const comparisons = [_]Operator{ .eq, .neq, .gt, .gte, .lt, .lte, .in, .nin };
 
+/// Those of the values of an enum table, which have no order to rely on.
+pub const unordered = [_]Operator{ .eq, .neq, .in, .nin };
+
 /// The operators of a column, as v2 publishes them.
 pub fn operators(column: ObjectField) []const Operator {
     const scalar = column.scalar_type;

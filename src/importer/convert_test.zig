@@ -17,6 +17,7 @@ const catalog: schema.IntrospectionRows = .{
         .{ .table_name = "todo", .column_name = "title", .pg_type = "text", .nullable = false },
         .{ .table_name = "todo", .column_name = "done", .pg_type = "boolean", .nullable = false, .has_default = true },
         .{ .table_name = "todo", .column_name = "score", .pg_type = "numeric", .nullable = true },
+        .{ .table_name = "todo", .column_name = "best", .pg_type = "numeric", .nullable = false, .has_default = true },
     },
     .primary_keys = &.{ .{ .table_name = "account", .column_name = "id" }, .{ .table_name = "todo", .column_name = "id" } },
     .foreign_keys = &.{.{ .constraint_name = "todo_user_fk", .table_name = "todo", .column_name = "user_id", .foreign_table_name = "account", .foreign_column_name = "id" }},
@@ -85,6 +86,14 @@ fn expectNoted(report: conversion.Report, note: []const u8) !void {
     return error.NotBlocked;
 }
 
+fn expectReason(report: conversion.Report, path: []const u8, reason: []const u8) !void {
+    for (report.entries) |entry| if (entry.class == .blocked and std.mem.eql(u8, entry.path, path))
+        return std.testing.expectEqualStrings(reason, entry.note);
+    for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+    std.debug.print("not blocked: {s}\n", .{path});
+    return error.NotBlocked;
+}
+
 fn expectBlocked(report: conversion.Report, path_end: []const u8) !void {
     try std.testing.expect(report.metadata == null);
     for (report.entries) |entry| if (entry.class == .blocked and std.mem.endsWith(u8, entry.path, path_end)) return;
@@ -117,20 +126,75 @@ test "an owner-scoped project converts, with every path accounted for" {
     try std.testing.expectEqualStrings("x-hasura-user-id", todo.predicate.?.object.get("user_id").?.object.get("_eq").?.object.get("session").?.string);
 }
 
-test "a string literal is read as its column's type, as v2 reads it" {
+test "every way v2 writes a rule converts to the one here" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const select = "{\"_or\":[{\"done\":{\"_eq\":\"true\"}},{\"user_id\":{\"_in\":[\"7\",\"8\"]}}]}";
-    const report = try convertText(arena, try (Parts{ .select = select }).text(arena));
-    try std.testing.expectEqual(@as(usize, 0), report.blocked());
-    const metadata = try schema.metadata.parse(arena, report.metadata.?);
-    const terms = metadata.roles[0].select[1].predicate.?.object.get("_or").?.array.items;
-    try std.testing.expectEqual(true, terms[0].object.get("done").?.object.get("_eq").?.bool);
-    try std.testing.expectEqual(@as(i64, 7), terms[1].object.get("user_id").?.object.get("_in").?.array.items[0].integer);
-    // Text that is not the column's type stays text, and the engine refuses it.
-    const other = try convertText(arena, try (Parts{ .select = "{\"done\":{\"_eq\":\"maybe\"}}" }).text(arena));
-    try std.testing.expect(other.blocked() == 1);
+    for ([_][2][]const u8{
+        // An operator's other names, and none.
+        .{ "{\"title\":{\"$like\":\"a%\",\"_ne\":\"b\"}}", "{\"title\":{\"_like\":\"a%\",\"_neq\":\"b\"}}" },
+        .{ "{\"$or\":[{\"title\":\"a\"},{\"$not\":{\"user_id\":\"REQ_USER_ID\"}}]}", "{\"_or\":[{\"title\":{\"_eq\":\"a\"}},{\"_not\":{\"user_id\":{\"_eq\":{\"session\":\"x-hasura-user-id\"}}}}]}" },
+        // Text is any type's, and PostgreSQL's to read.
+        .{ "{\"done\":{\"_eq\":\"t\"},\"user_id\":{\"_in\":[\"7\",8]}}", "{\"done\":{\"_eq\":\"t\"},\"user_id\":{\"_in\":[\"7\",8]}}" },
+        // A session variable is a whole operand, also a list, and not a part of one.
+        .{ "{\"user_id\":{\"_nin\":\"X-Hasura-Blocked\"}}", "{\"user_id\":{\"_nin\":{\"session\":\"x-hasura-blocked\"}}}" },
+        .{ "{\"title\":{\"_in\":[\"X-Hasura-Name\"]}}", "{\"title\":{\"_in\":[\"X-Hasura-Name\"]}}" },
+        // Another column, of the same table or of the filter's own.
+        .{ "{\"id\":{\"$ceq\":\"user_id\",\"_cne\":[\"id\"]}}", "{\"id\":{\"_ceq\":\"user_id\",\"_cneq\":[\"id\"]}}" },
+        .{ "{\"user\":{\"name\":{\"_clt\":[\"$\",\"title\"]}}}", "{\"user\":{\"name\":{\"_clt\":[\"$\",\"title\"]}}}" },
+        // Null is compared with as v2 compares, and nothing asked is no condition.
+        .{ "{\"score\":null}", "{\"score\":{\"_is_null\":true}}" },
+        .{ "{\"score\":{\"_neq\":null}}", "{\"score\":{\"_is_null\":false}}" },
+        .{ "{\"user\":{\"name\":{\"_eq\":\"\"}},\"score\":{}}", "{\"user\":{\"name\":{\"_eq\":\"\"}}}" },
+        .{ "{\"_or\":[]}", "{\"_or\":[]}" },
+    }) |case| {
+        errdefer std.debug.print("case {s}\n", .{case[0]});
+        const report = try convertText(arena, try (Parts{ .select = case[0] }).text(arena));
+        for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
+        const metadata = try schema.metadata.parse(arena, report.metadata orelse return error.Blocked);
+        try std.testing.expectEqualStrings(case[1], try std.json.Stringify.valueAlloc(arena, metadata.roles[0].select[1].predicate.?, .{}));
+    }
+}
+
+test "each rule that cannot be kept is named where it stands, with the reason, all at once" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const report = try convertText(arena, try (Parts{
+        .select = "{\"_or\":[{},{\"done\":{\"_like\":\"a%\"}}]}",
+        .delete = "{\"filter\":{\"_exists\":{\"_table\":{\"schema\":\"public\",\"name\":\"account\"},\"_where\":{\"todos\":{\"user_id\":\"seven\"}}}}}",
+        .insert = "{\"columns\":[\"title\"],\"check\":{\"score\":{\"_gt\":null}},\"set\":{\"user_id\":true}}",
+        // Beneath a `_not`, and for a column that is never null, v2 finds nothing by comparing with
+        // null. In a check it refuses nothing.
+        .update =
+        \\{"columns":["title"],"check":{"score":null,"title":{"_regex":[]}},"set":{"done":"maybe"},
+        \\ "filter":{"title":{"_ceq":"gone","_neq":null},"_not":{"score":{"_eq":null}},"user_id":"X-Hasura-Role"}}
+        ,
+    }).text(arena));
+    try std.testing.expect(report.metadata == null);
+    const nothing = "in v2, comparing with null decides nothing here; use _is_null";
+    for ([_][2][]const u8{
+        .{ "select_permissions[0].permission.filter._or[1].done._like", "'_like' does not compare Boolean" },
+        .{ "delete_permissions[0].permission.filter._exists._where.todos.user_id._eq", "this text is no Int" },
+        .{ "insert_permissions[0].permission.check.score._gt", "nothing compares with null, use '_is_null'" },
+        .{ "insert_permissions[0].permission.set.user_id", "expected Int, but found a boolean" },
+        .{ "update_permissions[0].permission.filter.title._ceq", "it compares with a column that is not in the catalog" },
+        .{ "update_permissions[0].permission.filter.title._neq", nothing },
+        .{ "update_permissions[0].permission.filter._not.score._eq", nothing },
+        .{ "update_permissions[0].permission.filter.user_id", "a rule cannot read this session variable" },
+        .{ "update_permissions[0].permission.check.score", nothing },
+        .{ "update_permissions[0].permission.set.done", "this text is no Boolean" },
+    }) |case| try expectReason(report, try std.mem.concat(arena, u8, &.{ "sources[0].tables[1].", case[0] }), case[1]);
+
+    const judged = try convertText(arena, try (Parts{
+        .delete = "{\"filter\":{\"id\":{\"_cgt\":[]}}}",
+        .update = "{\"columns\":[\"title\"],\"filter\":{\"title\":{\"_ceq\":\"done\"}},\"check\":{\"title\":{\"_regex\":[]}}}",
+    }).text(arena));
+    for ([_][2][]const u8{
+        .{ "update_permissions[0].permission.filter.title._ceq", "'done' is Boolean, and only String is compared with String" },
+        .{ "update_permissions[0].permission.check.title._regex", "expected String, but found a list" },
+        .{ "delete_permissions[0].permission.filter.id._cgt", "expected the name of a column, or [\"$\", name] for one of the rule's own table" },
+    }) |case| try expectReason(judged, try std.mem.concat(arena, u8, &.{ "sources[0].tables[1].", case[0] }), case[1]);
 }
 
 test "a numeric column a role can read is named in the report: clients get strings" {
@@ -188,10 +252,10 @@ test "anything the native grant cannot express exactly blocks the whole import" 
         .{ .{ .insert = "{\"columns\":\"*\",\"check\":{}}" }, "insert_permissions[0].permission.columns" },
         .{ .{ .update = "{\"columns\":[\"title\"],\"check\":null}" }, "update_permissions[0].permission.filter" },
         .{ .{ .delete = "{}" }, "delete_permissions[0].permission.filter" },
-        .{ .{ .select = "{\"title\":{\"_like\":\"a%\"}}" }, "filter.title._like" },
+        .{ .{ .select = "{\"title\":{\"_and\":[]}}" }, "filter.title._and" },
         .{ .{ .select = "{\"_exists\":{\"_table\":\"untracked\",\"_where\":{}}}" }, "filter._exists" },
-        .{ .{ .select = "{\"_or\":[]}" }, "filter._or" },
-        .{ .{ .select = "{\"user_id\":{\"_in\":\"X-Hasura-Allowed-Ids\"}}" }, "filter.user_id._in" },
+        .{ .{ .select = "{\"_or\":{}}" }, "filter._or" },
+        .{ .{ .select = "{\"user_id\":{\"_eq\":1,\"$eq\":2}}" }, "filter.user_id.$eq" },
         .{ .{ .select = "{\"user_id\":{\"_eq\":\"X-Hasura-Role\"}}" }, "filter.user_id._eq" },
         .{ .{ .select = "{\"missing\":{\"_eq\":1}}" }, "filter.missing" },
     };
@@ -204,38 +268,92 @@ test "anything the native grant cannot express exactly blocks the whole import" 
     }
 }
 
-test "a write that reaches other rows than the reads gets a scope of its own" {
+test "each write states its own rows, unless they are those that the role reads" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const owner = "\"filter\":{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}";
+    const own = "{\"user_id\":{\"_eq\":\"X-Hasura-User-Id\"}}";
+    const done = "{\"done\":{\"_eq\":true}}";
     const Stated = struct { insert_scope: bool = false, update_filter: bool = false, update_predicate: bool = false, delete_filter: bool = false };
-    const cases = [_]struct { Parts, Stated }{
-        // Without the preset, a new row may belong to anyone.
-        .{ .{ .insert = "{\"columns\":[\"title\",\"user_id\"],\"check\":{}}" }, .{ .insert_scope = true } },
-        .{ .{ .insert = "{\"columns\":[\"title\"],\"check\":{\"done\":{\"_eq\":false}},\"set\":{\"user_id\":\"X-Hasura-Org\"}}" }, .{ .insert_scope = true } },
-        // v2 lets this update give a row away.
-        .{ .{ .update = "{\"columns\":[\"user_id\"]," ++ owner ++ ",\"check\":null}" }, .{ .update_filter = true } },
-        .{ .{ .update = "{\"columns\":[\"title\"],\"filter\":{},\"check\":null}" }, .{ .update_filter = true } },
-        .{ .{ .update = "{\"columns\":[\"title\"]," ++ owner ++ ",\"check\":{\"title\":{\"_neq\":\"\"}}}" }, .{ .update_filter = true, .update_predicate = true } },
-        .{ .{ .delete = "{\"filter\":{}}" }, .{ .delete_filter = true } },
-        // The filter reaches this table again, so a title change may leave it.
-        .{ .{
-            .select = "{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}}",
-            .update = "{\"columns\":[\"title\"],\"filter\":{\"user\":{\"todos\":{\"title\":{\"_eq\":\"x\"}}}},\"check\":null}",
-        }, .{ .insert_scope = true, .update_filter = true, .delete_filter = true } },
+    const cases = [_]struct { select: []const u8 = own, insert: []const u8 = own, filter: []const u8 = own, check: []const u8 = own, delete: []const u8 = own, stated: Stated }{
+        .{ .stated = .{} },
+        .{ .select = "{}", .insert = "{}", .filter = "{}", .check = "null", .delete = "{}", .stated = .{} },
+        .{ .insert = "{}", .delete = "{}", .stated = .{ .insert_scope = true, .update_predicate = true, .delete_filter = true } },
+        // v2 lets this update give a row away, which one that shares the read filter may not.
+        .{ .check = "null", .stated = .{ .update_filter = true } },
+        .{ .filter = "{}", .stated = .{ .update_filter = true, .update_predicate = true } },
+        // An upsert would hold a row it updates to the insert's check.
+        .{ .select = "{}", .insert = done, .filter = "{}", .check = "{}", .delete = "{}", .stated = .{ .insert_scope = true, .update_predicate = true } },
+        .{ .select = "{}", .insert = done, .filter = "{}", .check = done, .delete = "{}", .stated = .{ .insert_scope = true, .update_predicate = true } },
     };
     for (cases, 0..) |case, index| {
         errdefer std.debug.print("case {d}\n", .{index});
-        const report = try convertText(arena, try case[0].text(arena));
+        const columns = "{\"columns\":[\"title\",\"user_id\"],";
+        const report = try convertText(arena, try (Parts{
+            .select = case.select,
+            .insert = try std.mem.concat(arena, u8, &.{ columns, "\"check\":", case.insert, "}" }),
+            .update = try std.mem.concat(arena, u8, &.{ columns, "\"filter\":", case.filter, ",\"check\":", case.check, "}" }),
+            .delete = try std.mem.concat(arena, u8, &.{ "{\"filter\":", case.delete, "}" }),
+        }).text(arena));
         const metadata = try schema.metadata.parse(arena, report.metadata.?);
         const todo = metadata.roles[0].select[1];
-        try std.testing.expectEqualDeep(case[1], Stated{
+        try std.testing.expect(todo.predicate != null);
+        try std.testing.expectEqualDeep(case.stated, Stated{
             .insert_scope = todo.insert_scope != null,
             .update_filter = todo.update_filter != null,
             .update_predicate = todo.update_predicate != null,
             .delete_filter = todo.delete_filter != null,
         });
+    }
+
+    // One that only writes has nothing to share, and one that others are composed of
+    // says it all, since theirs are compared.
+    const text = try (Parts{}).text(arena);
+    const reads = try std.mem.replaceOwned(u8, arena, text, "\"select_permissions\":[{\"role\":\"user\",\"permission\":{\"columns\":[\"id\",\"user_id\"", "\"select_permissions\":[{\"role\":\"other\",\"permission\":{\"columns\":[\"id\",\"user_id\"");
+    const composed = try std.mem.replaceOwned(u8, arena, text, "\"cron_triggers\":[]", "\"inherited_roles\":[{\"role_name\":\"both\",\"role_set\":[\"user\"]}]");
+    for ([_][]const u8{ reads, composed }, [_]bool{ false, true }) |given, predicate| {
+        const metadata = try schema.metadata.parse(arena, (try convertText(arena, given)).metadata.?);
+        for (metadata.roles[0].select) |todo| if (std.mem.eql(u8, todo.collection, "todo")) {
+            try std.testing.expectEqual(predicate, todo.predicate != null);
+            try std.testing.expect(todo.insert_scope != null and todo.update_filter != null and todo.delete_filter != null);
+        };
+    }
+}
+
+test "a check that a null column leaves undecided is noted: v2 writes such a row" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]struct { []const u8, bool }{
+        .{ "{\"score\":{\"_gt\":0}}", true },
+        .{ "{\"_not\":{\"score\":{\"_gt\":0}}}", true },
+        .{ "{\"_or\":[{\"score\":{\"_gt\":0}},{\"done\":true}]}", true },
+        .{ "{\"_not\":{\"_and\":[{\"score\":{\"_is_null\":false}},{\"title\":\"a\"},{\"score\":1}]}}", false },
+        // On either side of a comparison.
+        .{ "{\"score\":{\"_cgt\":\"best\"}}", true },
+        .{ "{\"_not\":{\"best\":{\"_clte\":[\"$\",\"score\"]}}}", true },
+        .{ "{\"best\":{\"_gt\":0,\"_cgte\":[\"score\"]}}", true },
+        .{ "{\"_or\":[{\"score\":{\"_is_null\":true}},{\"best\":{\"_cgte\":\"score\"}}]}", false },
+        .{ "{\"best\":{\"_ceq\":\"best\"}}", false },
+        .{ "{\"user\":{\"todos\":{\"best\":{\"_ceq\":[\"$\",\"score\"]}}}}", false },
+        // Whether it is null has an answer, and so has whether a row is there.
+        .{ "{\"_or\":[{\"score\":{\"_is_null\":true}},{\"score\":{\"_gt\":0}}]}", false },
+        .{ "{\"score\":{\"_is_null\":false,\"_gt\":0}}", false },
+        .{ "{\"user\":{\"todos\":{\"score\":1}},\"title\":\"a\"}", false },
+        .{ "{}", false },
+    }) |case| {
+        errdefer std.debug.print("case {s}\n", .{case[0]});
+        const report = try convertText(arena, try (Parts{
+            .insert = try std.mem.concat(arena, u8, &.{ "{\"columns\":[\"title\"],\"set\":{\"user_id\":1},\"check\":", case[0], "}" }),
+            .update = try std.mem.concat(arena, u8, &.{ "{\"columns\":[\"title\"],\"filter\":{},\"check\":", case[0], "}" }),
+        }).text(arena));
+        try std.testing.expect(report.metadata != null);
+        var noted: usize = 0;
+        for (report.entries) |entry| if (std.mem.endsWith(u8, entry.path, "permission.check") and entry.note.len != 0) {
+            try std.testing.expectEqualStrings("v2 also writes a row where one of these is null, and here the check refuses it: score", entry.note);
+            noted += 1;
+        };
+        try std.testing.expectEqual(@as(usize, if (case[1]) 2 else 0), noted);
     }
 }
 
@@ -372,7 +490,9 @@ test "custom column and root field names convert, and grants follow the columns"
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var text = try (Parts{}).text(arena);
+    var text = try (Parts{ .select =
+        \\{"user_id":{"_eq":"X-Hasura-User-Id"},"_exists":{"_table":{"schema":"public","name":"todo"},"_where":{"user":{"todos":{"title":"a","user_id":{"_ceq":["$","user_id"]}}}}}}
+    }).text(arena);
     text = try std.mem.replaceOwned(u8, arena, text,
         \\"name":"todo"},
         \\   "object_relationships"
@@ -392,7 +512,9 @@ test "custom column and root field names convert, and grants follow the columns"
     const todo = metadata.roles[0].select[1];
     try std.testing.expectEqualStrings("userId", todo.columns[1]);
     try std.testing.expectEqualStrings("text", todo.insert_columns.?[0]);
-    try std.testing.expect(todo.predicate.?.object.get("userId") != null);
+    try std.testing.expectEqualStrings(
+        \\{"userId":{"_eq":{"session":"x-hasura-user-id"}},"_exists":{"_table":"todo","_where":{"user":{"todos":{"text":{"_eq":"a"},"userId":{"_ceq":["$","userId"]}}}}}}
+    , try std.json.Stringify.valueAlloc(arena, todo.predicate.?, .{}));
     try std.testing.expectEqualStrings("x-hasura-user-id", todo.insert_session_presets.map.get("userId").?);
 }
 
@@ -405,6 +527,7 @@ test "a logical model permission converts, or blocks what a grant cannot say" {
         .{ .permissions =
         \\{"role":"user","permission":{"columns":["id"],"filter":{"_or":[{"owner":{"_eq":"X-Hasura-User-Id"}},{"_not":{"id":{"_gt":3}}}]}}}
         , .blocked = null },
+        .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"],\"filter\":{\"_and\":[{\"id\":{\"_like\":\"a\"}}]}}}", .blocked = "filter._and[0].id._like" },
         .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":\"*\",\"filter\":{}}}", .blocked = "permission.columns" },
         .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"nope\"],\"filter\":{}}}", .blocked = "permission.columns" },
         .{ .permissions = "{\"role\":\"user\",\"permission\":{\"columns\":[\"id\"]}}", .blocked = "permission.filter" },

@@ -20,7 +20,7 @@ pub const standard = 1;
 
 /// Bump when the same inputs would produce a different digest.
 pub const format = 1;
-pub const compiler = "0.3.0";
+pub const compiler = "0.4.0";
 
 pub const Digest = [64]u8;
 
@@ -222,6 +222,8 @@ fn predicateJoins(
             for (value.array.items) |term| try predicateJoins(arena, model, out, collection, term);
         } else if (std.mem.eql(u8, key, "_not")) {
             try predicateJoins(arena, model, out, collection, value);
+        } else if (std.mem.eql(u8, key, "_exists")) {
+            try predicateJoins(arena, model, out, value.object.get("_table").?.string, value.object.get("_where").?);
         } else if (try joins(arena, model, out, collection, key)) |target| {
             try predicateJoins(arena, model, out, target, value);
         }
@@ -252,9 +254,8 @@ fn grantText(arena: Allocator, grant: Grant) ![]const u8 {
 fn policyDigest(arena: Allocator, model: *const schema.SchemaModel, role: *const engine.Role) !Digest {
     var grants: std.ArrayListUnmanaged([]const u8) = .empty;
     var used: std.StringArrayHashMapUnmanaged(void) = .empty;
-    var iterator = role.grants.valueIterator();
-    while (iterator.next()) |value| {
-        var grant: Grant = value.*;
+    for (role.declared) |declared| {
+        var grant = declared;
         grant.columns = try sorted(arena, grant.columns);
         grant.relationships = try sorted(arena, grant.relationships);
         if (grant.insert_columns) |columns| grant.insert_columns = try sorted(arena, columns);

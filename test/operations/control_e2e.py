@@ -120,10 +120,10 @@ def main():
         assert cli("explain", url, str(request_file))["statements"]
 
         # Inconsistencies: what the database lost, by name.
-        assert call("/inconsistencies") == (200, {"consistent": True, "error": None, "missing": []})
+        assert call("/inconsistencies") == (200, {"consistent": True, "error": None, "message": None, "path": None, "missing": []})
         psql("ALTER TABLE todo DROP COLUMN title; DROP TABLE note")
         found = cli("inconsistencies", url)
-        assert not found["consistent"] and found["error"], found
+        assert not found["consistent"] and found["error"] == "UnknownTrackedTable", found
         assert sorted((m["type"], m["name"]) for m in found["missing"]) == [
             ("column", "public.todo.title"), ("table", "public.note")], found
         # Reloading what no longer compiles is refused and keeps what is served.

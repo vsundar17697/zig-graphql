@@ -19,11 +19,11 @@ const pets: []const u8 =
 ;
 
 fn compiled(arena: std.mem.Allocator, declared: []const Declaration) !engine.Project {
-    return engine.compileProject(arena, .{
+    return engine.compileProject(arena, .{ .rows = .{
         .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
         .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
         .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
-    }, null, .{ .version = 1, .tables = &.{"todo"}, .remote_schemas = declared });
+    }, .metadata = .{ .version = 1, .tables = &.{"todo"}, .remote_schemas = declared } }, null);
 }
 
 const prefixed: Declaration = .{ .name = "pets", .url = "https://pets.internal/graphql", .sdl = pets, .root_fields = .{ .prefix = "pets_" }, .type_names = .{ .prefix = "Pets" } };
@@ -70,15 +70,15 @@ test "a stored operation may name what a service answers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const project = try engine.compileProject(a, .{
+    const project = try engine.compileProject(a, .{ .rows = .{
         .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
         .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
         .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
-    }, null, .{ .version = 1, .tables = &.{"todo"}, .pages = &.{"todo"}, .remote_schemas = &.{prefixed}, .endpoints = &.{
+    }, .metadata = .{ .version = 1, .tables = &.{"todo"}, .pages = &.{"todo"}, .remote_schemas = &.{prefixed}, .endpoints = &.{
         .{ .name = "pet", .method = "GET", .path = "/api/v1/pets/{id}", .query = "query($id: ID!) { pets_pet(id: $id) { kind: __typename ... on PetsDog { name friend { ... on PetsCat { lives } } } ... on PetsCat { lives } } }" },
         .{ .name = "feed", .method = "POST", .path = "/api/v1/pets", .query = "mutation($id: ID!) { pets_feed(id: $id) { ... on PetsNamed { name } id } }" },
         .{ .name = "page", .method = "GET", .path = "/api/v1/todos", .query = "{ todo_page(first: 5) { items { id } } }" },
-    } });
+    } } }, null);
     try std.testing.expectEqual(@as(usize, 3), project.endpoints.len);
     const paths = (try engine.openapi.document(a, &project, null)).object.get("paths").?.object;
     const answer = struct {
@@ -178,16 +178,16 @@ const notes: []const u8 =
 ;
 
 fn scoped(arena: std.mem.Allocator, sdl: []const u8) !engine.Project {
-    return engine.compileProject(arena, .{
+    return engine.compileProject(arena, .{ .rows = .{
         .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
         .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
         .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
-    }, null, .{
+    }, .metadata = .{
         .version = 1,
         .tables = &.{"todo"},
         .remote_schemas = &.{.{ .name = "notes", .url = "https://notes.internal/", .sdl = notes, .type_names = .{ .prefix = "N" }, .roles = &.{.{ .role = "user", .sdl = sdl }} }},
         .roles = &.{.{ .name = "user", .select = &.{} }},
-    });
+    } }, null);
 }
 
 test "role schema, presets and the document they make" {

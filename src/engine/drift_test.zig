@@ -31,7 +31,7 @@ const project =
 ;
 
 fn sdl(arena: std.mem.Allocator, rows: schema.IntrospectionRows, metadata: []const u8) ![]const u8 {
-    const compiled = try engine.compileProject(arena, rows, null, try schema.metadata.parse(arena, metadata));
+    const compiled = try engine.compileProject(arena, .{ .rows = rows, .metadata = try schema.metadata.parse(arena, metadata) }, null);
     return graphql_schema.renderSdl(arena, &compiled.roles.get("user").?.type_system);
 }
 
@@ -102,10 +102,10 @@ test "names that would shadow each other are refused" {
         \\ {"collection":"todo","columns":["id","user_id"],"update_columns":["user_id"],"predicate":{}},
         \\ {"collection":"todo_by_pk","columns":["id"],"update_columns":["id"],"predicate":{}}]}]}
     );
-    try std.testing.expectError(error.DuplicateGraphQLFieldName, engine.compileProject(arena, rows, null, writes));
+    try std.testing.expectError(error.DuplicateGraphQLFieldName, engine.compileProject(arena, .{ .rows = rows, .metadata = writes }, null));
 
     const alias = try schema.metadata.parse(arena, "{\"version\":1,\"tables\":[\"todo\",\"account\"],\"collection_names\":{\"todo\":\"account\"}}");
-    try std.testing.expectError(error.DuplicateCollectionName, engine.compileProject(arena, base, null, alias));
+    try std.testing.expectError(error.DuplicateCollectionName, engine.compileProject(arena, .{ .rows = base, .metadata = alias }, null));
 }
 
 test "a declared relationship must join comparable columns" {
@@ -122,10 +122,10 @@ test "a declared relationship must join comparable columns" {
         \\ {"source":"todo","name":"trail","target":"audit","kind":"array","columns":[{"source":"id","target":"COLUMN"}]}]}
     ;
     const text = try schema.metadata.parse(arena, try std.mem.replaceOwned(u8, arena, template, "COLUMN", "label"));
-    try std.testing.expectError(error.IncompatibleRelationshipColumns, engine.compileProject(arena, rows, null, text));
+    try std.testing.expectError(error.IncompatibleRelationshipColumns, engine.compileProject(arena, .{ .rows = rows, .metadata = text }, null));
     // Integer widths join.
     const wide = try schema.metadata.parse(arena, try std.mem.replaceOwned(u8, arena, template, "COLUMN", "big"));
-    _ = try engine.compileProject(arena, rows, null, wide);
+    _ = try engine.compileProject(arena, .{ .rows = rows, .metadata = wide }, null);
 }
 
 test "a catalog that no longer matches the project stops the start" {

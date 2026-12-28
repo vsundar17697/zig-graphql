@@ -1,7 +1,7 @@
 """Every operator v2 has for every type, wherever a filter can stand, on rows
 with duplicates and nulls. The operators are read from v2's own schema, so none
-is left out. Then ordering, distinct, aggregates and joins by every type, and a
-session variable compared with each.
+is left out. Then ordering, distinct, aggregates and joins by every type. The same
+operators in a role's rules are compared by test/permission/rule_compare.py.
 
     zig build && python3 test/query/type_compare.py [--report]
 """
@@ -81,16 +81,11 @@ OPERANDS = {
     "_matches": ["top.*", "*.science.*{1}"], "_matches_any": [["x", "*.sport"], []],
     "_matches_fulltext": ["science & !space", "sport"],
 }
-# PostgreSQL has no text operators on `name` for v2 to ask of; and these have none to join by.
-SESSION = "i2 i4 i8 tx vc ch ci b u mo".split()  # TEMPORARY: what rules take today
 KEYS = [("thing", ["twin_id"], "thing", ["id"], "twin", "thing_by_twin_id")]
 METADATA = {
     "version": 1, "tables": ["thing"],
     "relationships": [{"source": "thing", "name": "same_" + column, "target": "thing", "kind": "array",
                        "columns": [{"source": column, "target": column}]} for column in TYPES],
-    "roles": [{"name": "by_" + column, "select": [{"collection": "thing", "columns": ["id", column],
-               "predicate": {column: {"_eq": {"session": "x-hasura-value"}}}}]}
-              for column in SESSION],
 }
 
 
@@ -123,9 +118,6 @@ SEED = (EXTENSIONS + "CREATE TABLE thing (id int PRIMARY KEY, twin_id int REFERE
         + "".join(f"INSERT INTO thing VALUES ({row}, {'NULL' if row % 4 == 1 else (row + 1) // 2}, "
                   + ", ".join(stored(column, row) for column in TYPES) + ");" for row in range(1, ROWS + 1)))
 ORDERED = "order_by: {id: asc}"
-# An empty session variable is refused, where v2 compares with an empty text.
-STRICTER = {f"{column} session 0": {"errors": [{"message": "a session variable is not what its column holds: \"x-hasura-value\"",
-                                               "extensions": {"path": "$", "code": "access-denied"}}]} for column in ("tx", "vc", "ci")}
 
 
 def where(name, condition, value, kind=None, v2=None):
@@ -218,12 +210,6 @@ def cases(engines):
         yield {"name": f"{column} join", "query": "{ thing(%s) { id same_%s(%s) { id } same_%s_aggregate { aggregate { count } } } "
                "matched: thing(where: {same_%s: {id: {_gt: 6}}}, %s) { id } }"
                % (ORDERED, column, ORDERED, column, column, ORDERED)}
-        kind, values = TYPES[column]
-        for index, value in enumerate(values if column in SESSION else []):
-            header = json_text(value) if kind == "jsonb" else text(value)
-            if "\n" not in header:
-                yield {"name": f"{column} session {index}", "query": "{ thing(%s) { id %s } }" % (ORDERED, column),
-                       "headers": {"x-hasura-role": "by_" + column, "x-hasura-value": header.encode().decode("latin-1")}}
     for function in v2["aggregates"]["fields"]:
         for field in function["type"].get("fields") or []:
             name, column = function["name"], field["name"]
@@ -238,7 +224,7 @@ def cases(engines):
 
 def main():
     def observe(engines):
-        differ = engines.compare(list(cases(engines)), STRICTER)
+        differ = engines.compare(list(cases(engines)))
         assert not differ or "--report" in sys.argv, [case["name"] for case, _, _ in differ]
 
     run(METADATA, KEYS, SEED, observe)

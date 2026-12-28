@@ -124,7 +124,6 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
         .is_null => |ref| return .{ .is_null = databaseRef(ref, alias, collection) },
         .aggregate_exists => |aggregate| {
             const where = aggregate.select.where orelse return expr;
-            if (std.mem.eql(u8, aggregate.select.from.alias, alias)) return expr;
             const select = try allocator.create(ast.Select);
             select.* = aggregate.select.*;
             select.where = try databaseExpr(allocator, where, alias, collection);
@@ -134,9 +133,7 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             return .{ .aggregate_exists = out };
         },
         .exists => |select| {
-            // A subquery under the same alias hides the written table.
             const where = select.where orelse return expr;
-            if (std.mem.eql(u8, select.from.alias, alias)) return expr;
             const out = try allocator.create(ast.Select);
             out.* = select.*;
             out.where = try databaseExpr(allocator, where, alias, collection);
@@ -400,7 +397,7 @@ fn translateBoundPredicate(
     schema_model: *const schema.SchemaModel,
 ) Error!ast.SqlExpr {
     const query: ndc_ir.Query = .{ .collection = name };
-    return ir_to_sql.translateExpr(allocator, &query, schema_model, name, alias, expr);
+    return ir_to_sql.translateExpr(allocator, &query, schema_model, &.{ .collection = name, .alias = alias }, expr);
 }
 
 /// Only `Field.column` is meaningful for RETURNING in milestone 3 --

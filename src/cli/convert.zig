@@ -115,7 +115,7 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
     // Read back as any project is: the importer's output gets no favours.
     var metadata = try pg_gql.schema.metadata.parse(arena, metadata_json);
     if (request.names) |names| metadata = try engine.tenancy.place(arena, metadata, names.tenants[0].schema);
-    const project = try engine.compileProject(arena, request.catalog, null, metadata);
+    const project = try engine.compileProject(arena, .{ .rows = request.catalog, .metadata = metadata }, null);
     const manifest = try engine.bundle.manifest(arena, &project, request.catalog);
     // Tables live elsewhere in each tenant; the client contract is what they share.
     const semantic = try arena.dupe(u8, if (request.names != null) &manifest.contract else &manifest.bundle);

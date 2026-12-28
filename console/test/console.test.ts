@@ -27,6 +27,8 @@ test("an overview names what is wrong and where it is put right", () => {
   assert.deepEqual(problemsOf(well, fits, '{"counts":[{"trigger_name":"a","status":"delivered","events":3}],"events":[]}'), [])
   const failed = problemsOf(well, fits, '{"counts":[{"trigger_name":"mail","status":"error","events":1}],"events":[]}')
   assert.deepEqual(failed, [{ text: "1 event of mail could not be delivered.", fix: "events" }])
+  const [unfit] = problemsOf(well, '{"error":"InvalidGrant","message":"no b","path":"$.roles.u","missing":[]}', '{"counts":[]}')
+  assert.match(unfit.text, /as it is now: InvalidGrant: no b at \$\.roles\.u\.$/)
   const [lost] = problemsOf({ ...well, drift: "breaking" }, '{"error":null,"missing":[{"type":"column","name":"public.a.b"}]}', '{"counts":[]}')
   assert.match(lost.text, /column public\.a\.b/)
   assert.equal(problemsOf({ ...well, drift: "additive" }, fits, '{"counts":[]}')[0].fix, "reload")
