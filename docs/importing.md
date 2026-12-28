@@ -225,7 +225,7 @@ with `claims_namespace`, `claims_namespace_path`, `claims_format` or
 `claims_map` becomes [`PG_GQL_JWT_CLAIMS`](guides/README.md), and
 `HASURA_GRAPHQL_JWT_SECRETS` becomes `PG_GQL_JWT_PROVIDERS`. Its `header` and
 `allowed_skew` carry over; a cookie client must send an allowed `Origin` to
-write. A token without them is refused, so
+write. A token without them, or without an `exp`, is refused, so
 tokens signed before the cutover stop working. An application with open sign-up
 also names its user table as the member list
 ([Tenants](guides/tenancy.md)).
@@ -240,13 +240,16 @@ Clients that relied on these need a change:
 | A fragment on another type | Ignored | Refused |
 | A variable the operation does not declare | Refused | Ignored |
 | Object relationship type | Non-null when the key is | Nullable, since a row filter can hide the target |
-| Errors | `extensions.path` and `code` | Same common codes, no `extensions.path`, other messages |
-| `@cached` | Offered | Absent |
+| A failed sign-in | 200 with an error | The same error and code, with a 401, 403 or 503 |
+| A database error that is not about a constraint or a value of the request | PostgreSQL's words | Its SQLSTATE: the words can quote [a row the caller may not see](decisions/0049-refusals-say-what-and-where.md) |
+| `@cached` | Any `ttl` | A `ttl` of 1 to 300 seconds |
 | The older `graphql-ws` WebSocket subprotocol | Accepted | Refused: use `graphql-transport-ws` |
 
-A converted project does not promise identical responses. Error bodies differ,
-`update_*_many` is absent, and [other known differences](../test/replay/expected.json)
-remain. Replay your client's operations before cutover.
+A converted project does not promise identical responses. Errors have v2's message, path
+and code, but [some requests are refused by one and not the
+other](../test/query/error_compare.py), and [other known
+differences](../test/replay/expected.json) remain. Replay your client's operations before
+cutover.
 
 ## Moving from Hasura REST endpoints
 

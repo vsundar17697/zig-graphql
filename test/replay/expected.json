@@ -1955,15 +1955,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_aggregate.selectionSet.count"
        },
-       "message": "invalid GraphQL selection: UnknownOutputField"
+       "message": "field 'count' not found in type: 'album_aggregate'"
       }
      ]
     },
@@ -1987,15 +1988,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
        },
-       "message": "failed to resolve operation: ConflictingFields"
+       "message": "selection of both 'title' and 'album_id' specify the same response name, 'x'"
       }
      ]
     },
@@ -2081,15 +2083,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$"
        },
-       "message": "failed to resolve operation: AmbiguousOperation"
+       "message": "exactly one operation has to be present in the document when operationName is not specified"
       }
      ]
     },
@@ -2165,9 +2168,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$"
        },
-       "message": "failed to resolve operation: DuplicateFragment"
+       "message": "multiple definitions for fragment \"A\""
       }
      ]
     },
@@ -2191,15 +2195,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "constraint-violation"
+        "code": "constraint-violation",
+        "path": "$.selectionSet.insert_artist_one.args.object"
        },
-       "message": "mutation failed: ServerError"
+       "message": "Uniqueness violation. duplicate key value violates unique constraint \"artist_pkey\""
       }
      ]
     },
@@ -2223,15 +2228,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "constraint-violation"
+        "code": "constraint-violation",
+        "path": "$.selectionSet.insert_artist_one.args.object"
        },
-       "message": "mutation failed: ServerError"
+       "message": "Uniqueness violation. duplicate key value violates unique constraint \"artist_pkey\""
       }
      ]
     },
@@ -2261,9 +2267,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$"
        },
-       "message": "failed to resolve operation: DuplicateOperation"
+       "message": "multiple definitions for operation \"A\""
       }
      ]
     },
@@ -2293,9 +2300,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "parse-failed"
+        "code": "validation-failed",
+        "path": "$.query"
        },
-       "message": "invalid GraphQL syntax: UnexpectedToken"
+       "message": "not a valid graphql query: unexpected '}' at line 1, column 3"
       }
      ]
     },
@@ -2348,15 +2356,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet.A.selectionSet.B.selectionSet"
        },
-       "message": "failed to resolve operation: FragmentCycle"
+       "message": "the fragment definition(s) A and B form a cycle"
       }
      ]
     },
@@ -2382,9 +2391,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
        },
-       "message": "invalid GraphQL selection: InvalidFragmentType"
+       "message": "a fragment on 'artist' never applies to 'album'"
       }
      ]
     },
@@ -2482,15 +2492,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album.selectionSet.missing"
        },
-       "message": "invalid GraphQL selection: UnknownOutputField"
+       "message": "field 'missing' not found in type: 'album'"
       }
      ]
     },
@@ -2514,15 +2525,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet.title"
        },
-       "message": "invalid GraphQL selection: UnknownOutputField"
+       "message": "unexpected subselection set for non-object field"
       }
      ]
     },
@@ -2546,15 +2558,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.args.album_id"
        },
-       "message": "invalid GraphQL selection: InvalidFieldArgument"
+       "message": "missing required field 'album_id'"
       }
      ]
     },
@@ -2578,15 +2591,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$"
        },
-       "message": "failed to resolve operation: InvalidVariableValue"
+       "message": "expecting a value for non-nullable variable: \"id\""
       }
      ]
     },
@@ -2610,15 +2624,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album.args.limit"
        },
-       "message": "request rejected: InvalidArgumentType"
+       "message": "expected a non-negative 32-bit integer for type 'Int', but found an integer"
       }
      ]
     },
@@ -2683,15 +2698,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$"
        },
-       "message": "failed to resolve operation: InvalidVariableValue"
+       "message": "null value found for non-nullable type: \"Int!\""
       }
      ]
     },
@@ -2715,15 +2731,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet.artist.selectionSet"
        },
-       "message": "invalid GraphQL selection: MissingSelection"
+       "message": "missing selection set for 'artist'"
       }
      ]
     },
@@ -2747,15 +2764,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album.args.where.title._eq"
        },
-       "message": "invalid GraphQL selection: UnsetFilterVariable"
+       "message": "unexpected null value for type 'String'"
       }
      ]
     },
@@ -2890,15 +2908,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
        },
-       "message": "invalid GraphQL syntax: DuplicateDirective"
+       "message": "the following directives are used more than once: ['skip']"
       }
      ]
     },
@@ -2970,15 +2989,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_aggregate"
        },
-       "message": "invalid GraphQL selection: UnknownOutputField"
+       "message": "field 'album_aggregate' not found in type: 'query_root'"
       }
      ]
     },
@@ -3008,9 +3028,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "access-denied"
+        "code": "access-denied",
+        "path": "$"
        },
-       "message": "request rejected: MissingSessionClaim"
+       "message": "missing session variable: \"x-hasura-artist-id\""
       }
      ]
     },
@@ -3819,15 +3840,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet"
        },
-       "message": "failed to resolve operation: ConflictingFields"
+       "message": "inconsistent arguments between multiple selections of field 'album_by_pk'"
       }
      ]
     },
@@ -3959,9 +3981,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "parse-failed"
+        "code": "validation-failed",
+        "path": "$.query"
        },
-       "message": "invalid GraphQL syntax: UnexpectedToken"
+       "message": "not a valid graphql query: unexpected end at line 1, column 8"
       }
      ]
     },
@@ -4054,15 +4077,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$"
        },
-       "message": "failed to resolve operation: UndefinedVariable"
+       "message": "unbound variable \"id\""
       }
      ]
     },
@@ -4086,15 +4110,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk"
        },
-       "message": "invalid GraphQL selection: InvalidFieldArgument"
+       "message": "'album_by_pk' has no argument named 'z'"
       }
      ]
     },
@@ -4118,15 +4143,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
        },
-       "message": "invalid GraphQL syntax: UnknownDirective"
+       "message": "directive 'nope' is not defined in the schema"
       }
      ]
     },
@@ -4150,15 +4176,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.selectionSet"
        },
-       "message": "failed to resolve operation: UnknownFragment"
+       "message": "reference to undefined fragment \"Z\""
       }
      ]
     },
@@ -4187,6 +4214,10 @@
     "body": {
      "errors": [
       {
+       "extensions": {
+        "code": "access-denied",
+        "path": "$"
+       },
        "message": "requested role is unavailable"
       }
      ]
@@ -4343,9 +4374,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.args.album_id"
        },
-       "message": "failed to resolve operation: InvalidVariableValue"
+       "message": "expected a 32-bit integer for type 'Int', but found a string"
       }
      ]
     },
@@ -4375,9 +4407,10 @@
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.args.album_id"
        },
-       "message": "failed to resolve operation: InvalidVariableValue"
+       "message": "expected a 32-bit integer for type 'Int', but found a string"
       }
      ]
     },
@@ -4426,15 +4459,16 @@
     "media": "application/json",
     "status": 200
    },
-   "match": false,
+   "match": true,
    "zig": {
     "body": {
      "errors": [
       {
        "extensions": {
-        "code": "validation-failed"
+        "code": "validation-failed",
+        "path": "$.selectionSet.album_by_pk.args.album_id"
        },
-       "message": "invalid GraphQL selection: InvalidVariablePosition"
+       "message": "variable 'id' is declared as 'String!', but used where 'Int!' is expected"
       }
      ]
     },

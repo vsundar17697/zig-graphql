@@ -360,7 +360,7 @@ fn addField(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, command
         out.* = .{ .name = result.name, .type = try typeRef(arena, result.type) };
     for (std.enums.values(Scalar)) |scalar|
         if (!types.types.contains(@tagName(scalar)))
-            try types.types.put(arena, @tagName(scalar), .{ .scalar = @tagName(scalar) });
+            try types.types.put(arena, @tagName(scalar), graphql_schema.scalarOf(@tagName(scalar)));
     try types.types.put(arena, result_name, .{ .object = .{ .name = result_name, .fields = results } });
 
     const root = switch (command.kind) {
@@ -502,7 +502,7 @@ fn checkArguments(command: *const Command, arguments: *const ndc_ir.ArgumentMap)
 /// Authorizes one GraphQL call and lowers it to what `executor` runs.
 pub fn plan(arena: std.mem.Allocator, published: *const Published, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
     try authorize(published, session);
-    const operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, null);
+    const operation = try graphql_parser.lowerMutationField(arena, field, null);
     if (operation.fields == null) return error.InvalidArgumentType;
     try checkArguments(published.command, &operation.arguments);
     return operation;

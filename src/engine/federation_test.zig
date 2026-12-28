@@ -57,8 +57,7 @@ test "`_service` is introspection, and each representation counts as a field" {
     const operation = struct {
         fn fields(gpa: std.mem.Allocator, types: *const graphql_schema.TypeSystem, text: []const u8) ![]const graphql_parser.Field {
             const parsed = try graphql_parser.parse(gpa, text);
-            const resolved = try graphql_schema.resolveOperation(gpa, &parsed, null, null, types);
-            return (try graphql_schema.validateArguments(gpa, resolved, types)).root_fields;
+            return (try graphql_schema.prepare(gpa, &parsed, null, null, types, null)).root_fields;
         }
     }.fields;
     try std.testing.expect(role.controls.check(try operation(a, &role.type_system, "{ _service { sdl } }")).? == .introspection);

@@ -129,7 +129,7 @@ class Side:
             self.client.request(1)
             return True
         except RuntimeError as error:
-            if "UnknownOutputField" in str(error) or "InvalidFieldArgument" in str(error):
+            if any(words in str(error) for words in ("not found in type", "has no argument", "UnknownOutputField", "InvalidFieldArgument")):
                 return False  # it does not have the field yet
             raise
 

@@ -90,7 +90,7 @@ curl http://127.0.0.1:8080/v1/graphql -H 'Content-Type: application/json' \
 ```
 
 ```json
-{"errors":[{"message":"invalid GraphQL selection: UnknownOutputField","extensions":{"code":"validation-failed"}}]}
+{"errors":[{"message":"field 'album_id' not found in type: 'album'","extensions":{"path":"$.selectionSet.album.selectionSet.album_id","code":"validation-failed"}}]}
 ```
 
 The administrator still sees everything:

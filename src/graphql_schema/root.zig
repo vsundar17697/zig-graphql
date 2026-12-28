@@ -29,10 +29,10 @@ pub const buildScopedTypeSystem = type_system.buildScoped;
 pub const ScopedWrites = type_system.ScopedWrites;
 pub const Error = type_system.Error;
 
+pub const scalarOf = type_system.scalarOf;
 pub const prepare = graphql_types.prepare;
-pub const resolveOperation = graphql_types.resolveOperation;
+pub const PrepareError = graphql_types.PrepareError;
 pub const coerceValue = graphql_types.coerceValue;
-pub const validateArguments = graphql_types.validateArguments;
 
 pub const renderSdl = graphql_types.renderSdl;
 pub const renderFederatedSdl = graphql_types.renderFederatedSdl;

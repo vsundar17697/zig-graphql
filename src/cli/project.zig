@@ -222,17 +222,18 @@ pub fn check(arena: Allocator, compiled: *Compiled, cases: []const Case) ![]cons
         if (role) |found| {
             const session: engine.Session = .{ .role = found, .claims = .{ .values = &case.session.map } };
             const mutation = std.mem.startsWith(u8, std.mem.trimStart(u8, case.query, " \r\n\t"), "mutation");
+            var why: engine.Refusal = .{};
             const result: anyerror!void = if (mutation) blk: {
-                _ = engine.planMutationDocument(arena, &compiled.project.model, &compiled.project.types, case.query, session) catch |err| break :blk err;
+                _ = engine.planMutationDocument(arena, &compiled.project.model, &compiled.project.types, case.query, session, &why) catch |err| break :blk err;
             } else blk: {
-                _ = engine.planDocument(arena, &compiled.project.model, &compiled.project.types, case.query, session) catch |err| break :blk err;
+                _ = engine.planDocument(arena, &compiled.project.model, &compiled.project.types, case.query, session, &why) catch |err| break :blk err;
             };
             if (result) |_| {
                 allowed = true;
                 detail = "";
             } else |err| {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                detail = @errorName(err);
+                if (why.message.len == 0) why = try engine.refusalOf(arena, err, session);
+                detail = try std.fmt.allocPrint(arena, "{f}", .{why});
             }
         }
         // A missing role is a broken case, not a refusal.

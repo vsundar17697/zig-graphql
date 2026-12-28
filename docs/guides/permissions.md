@@ -236,8 +236,8 @@ caps the entries of one request, within the overall 10. `requests_per_minute`
 counts operations per role, in fixed minutes of the database's clock, and also
 covers typed commands. Replicas share the count, and each tenant has its own.
 `timeout_seconds` ends a role's request sooner than the server's own time limit,
-and never later: the database statement is cancelled and the answer says
-`DeadlineExceeded`. A role's value replaces the global one, key by key.
+and never later: the database statement is cancelled and the answer has the code
+`deadline-exceeded`. A role's value replaces the global one, key by key.
 
 `rate_key`, beside `requests_per_minute`, gives each value of the session
 variables it lists a budget of its own, as v2's `unique_params` does:

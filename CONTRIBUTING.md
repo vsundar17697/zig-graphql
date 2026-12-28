@@ -14,8 +14,8 @@ vulnerability, do not open an issue: see [SECURITY.md](SECURITY.md).
 
 ## Set up
 
-You need Zig 0.17.1 (see `.zig-version`), libpq, Docker and Python 3, and Node.js 22 for
-the console. [Getting started](docs/getting-started.md) has the installation.
+You need Zig 0.17.1 (see `.zig-version`), libpq, Docker, Python 3.10 or later, and Node.js 22
+for the console. [Getting started](docs/getting-started.md) has the installation.
 
 ```sh
 zig build              # the server, the command-line tool and the C library

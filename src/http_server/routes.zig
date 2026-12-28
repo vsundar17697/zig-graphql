@@ -9,6 +9,7 @@ const telemetry = @import("telemetry.zig");
 const admin_auth = @import("admin_auth.zig");
 const auth_hook = @import("auth_hook.zig");
 const jwt = @import("jwt_session.zig");
+const refused = @import("refused.zig");
 const startup_policy = @import("startup_policy.zig");
 
 pub const ServerContext = graphql_route.ServerContext;
@@ -265,7 +266,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     var allowed_buffer: [64]u8 = undefined;
     if (bound == null) if (other_method) |allowed| return methodNotAllowed(request, "{\"error\":\"method not allowed\"}", nativeMethods(ctx, path, &allowed_buffer) orelse @tagName(allowed));
     if (!rest and graphql and method != .GET and method != .POST)
-        return methodNotAllowed(request, "{\"errors\":[{\"message\":\"unsupported GraphQL HTTP method\"}]}", "GET, POST, OPTIONS");
+        return methodNotAllowed(request, graphql_route.unanswerable("unsupported GraphQL HTTP method", "method-not-allowed"), "GET, POST, OPTIONS");
     // With a hook, whoever shows no admin secret is whoever the hook says.
     if (ctx.auth_hook) |hook| if (api and credentials.secret == null and !credentials.duplicate)
         return handleHook(allocator, io, request, ctx, hook, named_target);
@@ -288,7 +289,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     const by_token = credentials.authorization != null or
         (api and carried.token != null and (carried.source != .cookie or credentials.secret == null));
     if (by_token) {
-        if (!api) return respondJson(request, "{\"errors\":[{\"message\":\"token access is limited to application APIs\"}]}", .forbidden);
+        if (!api) return refused.answer(request, false, refused.token_elsewhere);
         return handleBearer(allocator, io, request, ctx, credentials, carried, named_target);
     }
     // With tenants, an admin secret names no member, and a caller with no identity is served only
@@ -300,14 +301,13 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
                 var arena = std.heap.ArenaAllocator.init(allocator);
                 defer arena.deinit();
                 const open = pg_gql.engine.tenancy.publicAccess(arena.allocator(), ctx.tenancy.?, role.name, namedTenant(request)) catch |err|
-                    return refuseTenant(request, rest, err);
+                    return refused.answer(request, rest, try tenantRefused(err));
                 var held: pg_gql.engine.Tenancy = undefined;
                 const own = @import("server.zig").forTenant(ctx, &held, open.pinned);
                 return serve(allocator, io, request, &own, named_target, .{ .role = role, .signed_claims = open.claims, .tenant = open.pinned });
             }
         }
-        if (rest) return rest_route.problem(request, .unauthorized, "identity_required");
-        return respondJson(request, "{\"errors\":[{\"message\":\"a signed identity is required\"}]}", .unauthorized);
+        return refused.answer(request, rest, refused.identity_missing);
     }
     if (!credentials.authenticate(ctx.admin_secret)) {
         if (api and credentials.secret == null and credentials.role == null and !credentials.duplicate) {
@@ -315,8 +315,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
                 return serve(allocator, io, request, ctx, named_target, .{ .role = role, .signed_claims = .{} });
             }
         }
-        if (rest) return rest_route.problem(request, .unauthorized, "unauthenticated");
-        return respondJson(request, "{\"errors\":[{\"message\":\"admin authentication required\"}]}", .unauthorized);
+        if (credentials.secret != null) return refused.answer(request, rest, refused.secret_wrong);
+        return refused.answer(request, rest, if (api and ctx.jwt.len != 0) refused.token_missing else refused.secret_missing);
     }
     if (credentials.role) |name| {
         if (!std.mem.eql(u8, name, "admin")) {
@@ -326,8 +326,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
                     return serve(allocator, io, request, ctx, named_target, .{ .role = role });
                 }
             }
-            if (rest) return rest_route.problem(request, .forbidden, "forbidden");
-            return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
+            return refused.answer(request, rest, refused.role_unknown);
         }
     }
 
@@ -485,6 +484,11 @@ const Target = struct {
     endpoint: ?*const engine.endpoints.Endpoint,
     page: ?[]const u8 = null,
     object: ?[]const u8 = null,
+
+    /// REST callers get problem documents, not GraphQL errors.
+    fn rest(self: Target) bool {
+        return self.command != null or self.endpoint != null or self.page != null or self.object != null;
+    }
 };
 
 fn storedRead(ctx: *const ServerContext, path: []const u8) ?*const engine.endpoints.Endpoint {
@@ -571,13 +575,12 @@ fn handleHook(
     var headers = request.iterateHeaders();
     while (headers.next()) |header| try sent.append(a, .{ .name = try a.dupe(u8, header.name), .value = try a.dupe(u8, header.value) });
     const session = auth_hook.authenticate(io, a, hook, sent.items, ctx.hook_cache, pg_gql.pg_wire.monotonicMs()) catch |err| switch (err) {
-        error.Unauthorized => return respondJson(request, "{\"errors\":[{\"message\":\"authentication refused\"}]}", .unauthorized),
-        error.Unavailable => return respondJson(request, "{\"errors\":[{\"message\":\"authentication unavailable\"}]}", .service_unavailable),
+        error.Unauthorized => return refused.answer(request, named.rest(), refused.hook_refused),
+        error.Unavailable => return refused.answer(request, named.rest(), refused.hook_failed),
         error.OutOfMemory => return err,
     };
     if (session.kept) _ = ctx.metrics.auth_cache_hits.fetchAdd(1, .monotonic);
-    const role = ctx.roles.getPtr(session.role) orelse
-        return respondJson(request, "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}", .forbidden);
+    const role = ctx.roles.getPtr(session.role) orelse return refused.answer(request, named.rest(), refused.role_unknown);
     return serve(allocator, io, request, ctx, named, .{ .role = role, .signed_claims = session.claims });
 }
 
@@ -590,33 +593,28 @@ fn handleBearer(
     carried: jwt.Carried,
     named: Target,
 ) !void {
-    const rest = named.command != null or named.endpoint != null;
-    const unauthorized = "{\"errors\":[{\"message\":\"invalid bearer credentials\"}]}";
-    const forbidden = "{\"errors\":[{\"message\":\"requested role is unavailable\"}]}";
-    const token = carried.token orelse return respondJson(request, unauthorized, .unauthorized);
+    const rest = named.rest();
     // One credential: an `Authorization` header no provider read is a second.
     if (credentials.duplicate or credentials.secret != null or carried.conflict or
-        (credentials.authorization != null and carried.source != .authorization))
-        return respondJson(request, unauthorized, .unauthorized);
+        (carried.token != null and credentials.authorization != null and carried.source != .authorization))
+        return refused.answer(request, rest, refused.credentials_conflict);
+    const token = carried.token orelse return refused.answer(request, rest, refused.token_malformed);
     // Another site can make a browser send a cookie, but not with an origin allowed here.
-    if (carried.source == .cookie and request.head.method != .GET and request.head.method != .HEAD and cors_origin == null) {
-        if (rest) return rest_route.problem(request, .forbidden, "origin_required");
-        return respondJson(request, "{\"errors\":[{\"message\":\"a cookie token writes and posts only with an allowed Origin\"}]}", .forbidden);
-    }
+    if (carried.source == .cookie and request.head.method != .GET and request.head.method != .HEAD and cors_origin == null)
+        return refused.answer(request, rest, refused.origin_missing);
 
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const now = std.Io.Clock.real.now(io).toSeconds();
     const config = jwt.provider(arena.allocator(), ctx.jwt, carried.source, token) catch |err| switch (err) {
-        error.InvalidToken, error.InvalidRole => return respondJson(request, unauthorized, .unauthorized),
         error.OutOfMemory => return err,
+        else => |reason| return refused.answer(request, rest, refused.token(reason)),
     };
     const session = jwt.verify(arena.allocator(), config.*, token, credentials.role, now) catch |err| switch (err) {
-        error.InvalidToken => return respondJson(request, unauthorized, .unauthorized),
-        error.InvalidRole => return respondJson(request, forbidden, .forbidden),
         error.OutOfMemory => return err,
+        else => |reason| return refused.answer(request, rest, refused.token(reason)),
     };
-    const role = ctx.roles.getPtr(session.role) orelse return respondJson(request, forbidden, .forbidden);
+    const role = ctx.roles.getPtr(session.role) orelse return refused.answer(request, rest, refused.role_unknown);
     var access: graphql_route.Access = .{ .role = role, .signed_claims = session.claims, .expires = session.expires };
     if (ctx.tenancy) |tenancy| {
         // Pinned before the request is read or a connection is taken.
@@ -625,7 +623,7 @@ fn handleBearer(
             .subject = session.subject orelse "",
         }, .{ .role = role, .claims = .{ .signed = session.claims } }) catch |err| {
             std.log.warn("tenant resolution failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
-            return refuseTenant(request, rest, err);
+            return refused.answer(request, rest, try tenantRefused(err));
         };
         access.signed_claims = pinned.claims.signed;
         access.tenant = pinned.tenant;
@@ -636,17 +634,13 @@ fn handleBearer(
     return serve(allocator, io, request, ctx, named, access);
 }
 
-fn refuseTenant(request: *std.http.Server.Request, rest: bool, err: pg_gql.engine.tenancy.PinError) !void {
-    const status: std.http.Status, const code: []const u8 = switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidIdentity => .{ .unauthorized, "identity_required" },
-        error.Unavailable, error.StalePlacement => .{ .service_unavailable, "tenant_unavailable" },
-        error.Denied, error.Ambiguous, error.AmbiguousTenant, error.WrongPlacement => .{ .forbidden, "tenant_denied" },
+fn tenantRefused(err: pg_gql.engine.tenancy.PinError) error{OutOfMemory}!refused.Refused {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidIdentity => refused.identity_missing,
+        error.Unavailable, error.StalePlacement => .{ .status = .service_unavailable, .code = "tenant-unavailable", .message = "tenant_unavailable", .problem = "tenant_unavailable" },
+        error.Denied, error.Ambiguous, error.AmbiguousTenant, error.WrongPlacement => .{ .status = .forbidden, .message = "tenant_denied", .problem = "tenant_denied" },
     };
-    if (rest) return rest_route.problem(request, status, code);
-    var buffer: [128]u8 = undefined;
-    const body = try std.fmt.bufPrint(&buffer, "{{\"errors\":[{{\"message\":\"{s}\"}}]}}", .{code});
-    return respondJson(request, body, status);
 }
 
 /// The tenant a caller with no identity asks for, if they name just one.
@@ -668,23 +662,32 @@ fn namedTenant(request: *const std.http.Server.Request) ?[]const u8 {
 /// error response) on any failure, matching this file's existing
 /// early-return-on-error style. `pub` since `graphql_route.zig` reuses it.
 pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) !?std.json.Parsed(std.json.Value) {
-    return parseJsonBody(arena, request, limit) catch |err| {
-        const status: std.http.Status, const message: []const u8 = switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.LengthRequired => .{ .length_required, "{\"error\":\"Content-Length required\"}" },
-            error.TooLarge => .{ .payload_too_large, "{\"error\":\"request body too large\"}" },
-            error.TooManyValues => .{ .payload_too_large, "{\"error\":\"request body holds over 65535 values, or nests over 500 deep\"}" },
-            error.ReadTimedOut => .{ .request_timeout, "{\"error\":\"request body read deadline exceeded\"}" },
-            error.ReadFailed => .{ .bad_request, "{\"error\":\"failed to read request body\"}" },
-            error.InvalidJson => .{ .bad_request, "{\"error\":\"invalid JSON\"}" },
-        };
-        try respondJson(request, message, status);
-        return null;
+    return parseJsonBody(arena, request, limit) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => |fault| {
+            const why = unread(fault);
+            try respondJson(request, try std.json.Stringify.valueAlloc(arena, .{ .@"error" = why.message }, .{}), why.status);
+            return null;
+        },
     };
 }
 
-/// `readJsonBody` for a caller that words its own errors.
-pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) error{ OutOfMemory, LengthRequired, TooLarge, TooManyValues, ReadTimedOut, ReadFailed, InvalidJson }!std.json.Parsed(std.json.Value) {
+pub const Unread = error{ LengthRequired, TooLarge, TooManyValues, ReadTimedOut, ReadFailed, InvalidJson };
+
+/// What a caller is told of a body that could not be read.
+pub fn unread(err: Unread) struct { status: std.http.Status, message: []const u8, code: []const u8 } {
+    return switch (err) {
+        error.LengthRequired => .{ .status = .length_required, .message = "Content-Length required", .code = "length-required" },
+        error.TooLarge => .{ .status = .payload_too_large, .message = "request body too large", .code = "body-too-large" },
+        error.TooManyValues => .{ .status = .payload_too_large, .message = std.fmt.comptimePrint("request body holds over {d} values, or nests over {d} deep", .{ max_values, max_nesting }), .code = "body-too-large" },
+        error.ReadTimedOut => .{ .status = .request_timeout, .message = "request body read deadline exceeded", .code = "read-timeout" },
+        error.ReadFailed => .{ .status = .bad_request, .message = "failed to read request body", .code = "invalid-json" },
+        error.InvalidJson => .{ .status = .bad_request, .message = "invalid JSON", .code = "invalid-json" },
+    };
+}
+
+/// `readJsonBody` for a caller that answers in its own form.
+pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) (Unread || std.mem.Allocator.Error)!std.json.Parsed(std.json.Value) {
     const content_length = request.head.content_length orelse return error.LengthRequired;
     if (content_length > limit) return error.TooLarge;
     const body_text = try arena.alloc(u8, @intCast(content_length));
@@ -845,8 +848,6 @@ threadlocal var cors_buffer: [startup_policy.max_origin]u8 = undefined;
 
 threadlocal var request_id: [32]u8 = undefined;
 
-/// Resets per-request response state. A valid incoming `traceparent` keeps the
-/// caller's trace id; otherwise one is generated.
 /// What telemetry may say about the request this thread is serving.
 pub const Observed = struct {
     route: telemetry.Route = .other,
@@ -893,6 +894,8 @@ pub threadlocal var client_head: []const u8 = "";
 threadlocal var head_buffer: [16 * 1024]u8 = undefined;
 threadlocal var key_buffer: [255]u8 = undefined;
 
+/// Resets per-request response state. A valid incoming `traceparent` keeps the
+/// caller's trace id; otherwise one is generated.
 pub fn beginRequest(io: std.Io, head: []const u8) void {
     cors_origin = null;
     cors_credentials = false;

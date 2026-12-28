@@ -1,107 +1,212 @@
+//! Answers `__schema` and `__type` from a schema held as data. What may be
+//! asked is in `meta_types.zig`, and a test holds the two against each other.
+
 const std = @import("std");
-const graphql_parser = @import("graphql");
-const type_system = @import("types.zig");
+const graphql = @import("graphql");
 const meta_types = @import("meta_types.zig");
+const schema = @import("types.zig");
 
-const ast = graphql_parser;
-const TypeSystem = type_system.TypeSystem;
-const TypeRef = type_system.TypeRef;
+const Allocator = std.mem.Allocator;
+const Field = graphql.Field;
+const TypeRef = schema.TypeRef;
+const TypeSystem = schema.TypeSystem;
+const Value = std.json.Value;
 
-pub const Error = std.mem.Allocator.Error || error{UnknownRootField};
+pub const Error = Allocator.Error || error{UnknownRootField};
 
-/// Executes the resolved (fragment/directive/variable-free -- see
-/// `graphql_parser/request.zig`) root fields of an introspection query
-/// (`__schema`, `__type(name: ...)`) against `ts`, producing the `data`
-/// object's contents directly (caller wraps in `{"data": ...}`). This is a
-/// small interpreter over the requested selection set, not a generic GraphQL
-/// executor -- it only ever answers the fixed, well-known introspection
-/// field names (`__Schema`/`__Type`/`__Field`/`__InputValue`/`__EnumValue`/
-/// `__Directive`), which is all `__schema`/`__type` ever ask for.
-pub fn execute(allocator: std.mem.Allocator, types: *const TypeSystem, root_fields: []const ast.Field) Error!std.json.Value {
+/// The answer to `fields`, the validated root fields of a query, which are all
+/// about the schema.
+pub fn execute(allocator: Allocator, types: *const TypeSystem, fields: []const Field) Error!Value {
     const described = try meta_types.added(allocator, types);
-    const ts = &described;
+    const introspection: Introspection = .{ .arena = allocator, .types = &described };
     var data: std.json.ObjectMap = .empty;
-    for (root_fields) |field| {
-        if (std.mem.eql(u8, field.name, "__schema")) {
-            try data.put(allocator, field.responseKey(), try resolveSchema(allocator, ts, field.selection_set));
-        } else if (std.mem.eql(u8, field.name, "__type")) {
-            const type_name = findStringArg(field.arguments, "name") orelse return Error.UnknownRootField;
-            const value = if (ts.get(type_name) != null)
-                try resolveTypeRef(allocator, ts, .{ .named = type_name }, field.selection_set)
-            else
-                std.json.Value.null;
-            try data.put(allocator, field.responseKey(), value);
-        } else if (std.mem.eql(u8, field.name, "__typename")) {
-            try data.put(allocator, field.responseKey(), .{ .string = if (root_fields.len == 1) "query_root" else "query_root" });
-        } else {
-            return Error.UnknownRootField;
-        }
+    for (fields) |field| {
+        const Root = enum { __schema, __type, __typename };
+        const value: Value = switch (std.meta.stringToEnum(Root, field.name) orelse return Error.UnknownRootField) {
+            .__schema => try introspection.answer(.schema, field.selection_set),
+            .__type => found: {
+                if (field.arguments.len != 1 or field.arguments[0].value != .string) return Error.UnknownRootField;
+                const name = described.types.getKey(field.arguments[0].value.string) orelse break :found .null;
+                break :found try introspection.answer(.{ .type = .{ .named = name } }, field.selection_set);
+            },
+            .__typename => .{ .string = types.query_type_name },
+        };
+        try data.put(allocator, field.responseKey(), value);
     }
     return .{ .object = data };
 }
 
-fn findStringArg(arguments: []const ast.Argument, name: []const u8) ?[]const u8 {
-    for (arguments) |arg| {
-        if (std.mem.eql(u8, arg.name, name)) {
-            return switch (arg.value) {
-                .string => |s| s,
-                else => null,
-            };
+const Input = struct {
+    name: []const u8,
+    type: TypeRef,
+    default_value: ?[]const u8 = null,
+};
+
+const Directive = struct {
+    name: []const u8,
+    locations: []const []const u8,
+    argument: Input,
+};
+
+const selections: []const []const u8 = &.{ "FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT" };
+const condition: Input = .{ .name = "if", .type = .{ .non_null = &.{ .named = "Boolean" } } };
+
+const directives = [_]Directive{
+    .{ .name = "skip", .locations = selections, .argument = condition },
+    .{ .name = "include", .locations = selections, .argument = condition },
+    .{
+        .name = "deprecated",
+        .locations = &.{ "FIELD_DEFINITION", "ARGUMENT_DEFINITION", "INPUT_FIELD_DEFINITION", "ENUM_VALUE" },
+        .argument = .{ .name = "reason", .type = .{ .named = "String" }, .default_value = "\"No longer supported\"" },
+    },
+    .{ .name = "specifiedBy", .locations = &.{"SCALAR"}, .argument = .{ .name = "url", .type = .{ .non_null = &.{ .named = "String" } } } },
+};
+
+/// A value of an introspection type.
+const Node = union(enum) {
+    schema,
+    type: TypeRef,
+    field: schema.ObjectField,
+    input: Input,
+    enum_value: []const u8,
+    directive: Directive,
+
+    fn typename(self: Node) []const u8 {
+        return switch (self) {
+            .schema => "__Schema",
+            .type => "__Type",
+            .field => "__Field",
+            .input => "__InputValue",
+            .enum_value => "__EnumValue",
+            .directive => "__Directive",
+        };
+    }
+};
+
+const Introspection = struct {
+    arena: Allocator,
+    types: *const TypeSystem,
+
+    fn answer(self: Introspection, node: Node, asked: []const Field) Error!Value {
+        var out: std.json.ObjectMap = .empty;
+        try out.ensureTotalCapacity(self.arena, asked.len);
+        for (asked) |field| out.putAssumeCapacity(field.responseKey(), try self.value(node, field));
+        return .{ .object = out };
+    }
+
+    fn value(self: Introspection, node: Node, field: Field) Error!Value {
+        const Shared = enum { __typename, description, isDeprecated, deprecationReason };
+        if (std.meta.stringToEnum(Shared, field.name)) |shared| return switch (shared) {
+            .__typename => .{ .string = node.typename() },
+            .isDeprecated => .{ .bool = false },
+            .description, .deprecationReason => .null,
+        };
+        const asked = field.selection_set;
+        switch (node) {
+            .schema => {
+                const Name = enum { types, queryType, mutationType, subscriptionType, directives };
+                return switch (std.meta.stringToEnum(Name, field.name) orelse return Error.UnknownRootField) {
+                    .types => self.named(try self.sorted(null), asked),
+                    .queryType => self.answer(.{ .type = .{ .named = self.types.query_type_name } }, asked),
+                    .mutationType => self.maybe(self.types.mutation_type_name, asked),
+                    .subscriptionType => self.maybe(self.types.subscription_type_name, asked),
+                    .directives => self.each(.directive, &directives, asked),
+                };
+            },
+            .type => |ref| {
+                const Name = enum { kind, name, specifiedByURL, fields, interfaces, possibleTypes, enumValues, inputFields, ofType, isOneOf };
+                const definition: ?schema.TypeDef = if (ref == .named) self.types.get(ref.named).? else null;
+                return switch (std.meta.stringToEnum(Name, field.name) orelse return Error.UnknownRootField) {
+                    .kind => .{ .string = kind(ref, definition) },
+                    .name => if (ref == .named) .{ .string = ref.named } else .null,
+                    .specifiedByURL => .null,
+                    .isOneOf => if (definition != null and definition.? == .input_object) .{ .bool = false } else .null,
+                    .ofType => switch (ref) {
+                        .list, .non_null => |inner| self.answer(.{ .type = inner.* }, asked),
+                        .named => .null,
+                    },
+                    .fields => self.each(.field, (definition orelse return .null).selectable() orelse return .null, asked),
+                    .interfaces => switch (definition orelse return .null) {
+                        .object, .interface => |object| self.named(object.interfaces, asked),
+                        else => .null,
+                    },
+                    .possibleTypes => switch (definition orelse return .null) {
+                        .union_ => |union_| self.named(union_.members, asked),
+                        .interface => self.named(try self.sorted(ref.named), asked),
+                        else => .null,
+                    },
+                    .enumValues => if ((definition orelse return .null) == .enum_) self.each(.enum_value, definition.?.enum_.values, asked) else .null,
+                    .inputFields => if ((definition orelse return .null) == .input_object) self.inputs(definition.?.input_object.fields, asked) else .null,
+                };
+            },
+            .field => |of| return switch (std.meta.stringToEnum(enum { name, args, type }, field.name) orelse return Error.UnknownRootField) {
+                .name => .{ .string = of.name },
+                .args => self.inputs(of.arguments, asked),
+                .type => self.answer(.{ .type = of.type }, asked),
+            },
+            .input => |input| return switch (std.meta.stringToEnum(enum { name, type, defaultValue }, field.name) orelse return Error.UnknownRootField) {
+                .name => .{ .string = input.name },
+                .type => self.answer(.{ .type = input.type }, asked),
+                .defaultValue => if (input.default_value) |default| .{ .string = default } else .null,
+            },
+            .enum_value => |name| return if (std.mem.eql(u8, field.name, "name")) .{ .string = name } else Error.UnknownRootField,
+            .directive => |directive| switch (std.meta.stringToEnum(enum { name, args, locations, isRepeatable }, field.name) orelse return Error.UnknownRootField) {
+                .name => return .{ .string = directive.name },
+                .args => return self.each(.input, &.{directive.argument}, asked),
+                .isRepeatable => return .{ .bool = false },
+                .locations => {
+                    var out: std.json.Array = .init(self.arena);
+                    for (directive.locations) |location| try out.append(.{ .string = location });
+                    return .{ .array = out };
+                },
+            },
         }
     }
-    return null;
-}
 
-fn sortedTypeNames(allocator: std.mem.Allocator, ts: *const TypeSystem) Error![]const []const u8 {
-    var names: std.ArrayListUnmanaged([]const u8) = .empty;
-    for (ts.types.keys()) |name| try names.append(allocator, name);
-    std.mem.sort([]const u8, names.items, {}, struct {
-        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-            return std.mem.lessThan(u8, a, b);
+    fn each(self: Introspection, comptime tag: std.meta.Tag(Node), of: []const @FieldType(Node, @tagName(tag)), asked: []const Field) Error!Value {
+        var out: std.json.Array = try .initCapacity(self.arena, of.len);
+        for (of) |one| out.appendAssumeCapacity(try self.answer(@unionInit(Node, @tagName(tag), one), asked));
+        return .{ .array = out };
+    }
+
+    /// Of arguments or of an input object's fields.
+    fn inputs(self: Introspection, of: anytype, asked: []const Field) Error!Value {
+        const out = try self.arena.alloc(Input, of.len);
+        for (of, out) |one, *input| input.* = .{ .name = one.name, .type = one.type, .default_value = one.default_value };
+        return self.each(.input, out, asked);
+    }
+
+    fn named(self: Introspection, names: []const []const u8, asked: []const Field) Error!Value {
+        const out = try self.arena.alloc(TypeRef, names.len);
+        for (names, out) |name, *ref| ref.* = .{ .named = name };
+        return self.each(.type, out, asked);
+    }
+
+    fn maybe(self: Introspection, name: ?[]const u8, asked: []const Field) Error!Value {
+        return if (name) |given| self.answer(.{ .type = .{ .named = given } }, asked) else .null;
+    }
+
+    /// The names of all types, or of the objects that implement an interface.
+    fn sorted(self: Introspection, interface: ?[]const u8) Error![]const []const u8 {
+        var out: std.ArrayListUnmanaged([]const u8) = .empty;
+        for (self.types.types.keys(), self.types.types.values()) |name, definition| {
+            if (interface) |wanted| if (definition != .object or !self.types.includes(wanted, name)) continue;
+            try out.append(self.arena, name);
         }
-    }.lessThan);
-    return names.toOwnedSlice(allocator);
-}
-
-fn resolveSchema(allocator: std.mem.Allocator, ts: *const TypeSystem, selection_set: []const ast.Field) Error!std.json.Value {
-    var obj: std.json.ObjectMap = .empty;
-    for (selection_set) |f| {
-        if (std.mem.eql(u8, f.name, "queryType")) {
-            try obj.put(allocator, f.responseKey(), try resolveTypeRef(allocator, ts, .{ .named = ts.query_type_name }, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "mutationType")) {
-            const value = if (ts.mutation_type_name) |name|
-                try resolveTypeRef(allocator, ts, .{ .named = name }, f.selection_set)
-            else
-                std.json.Value.null;
-            try obj.put(allocator, f.responseKey(), value);
-        } else if (std.mem.eql(u8, f.name, "subscriptionType")) {
-            const value = if (ts.subscription_type_name) |name|
-                try resolveTypeRef(allocator, ts, .{ .named = name }, f.selection_set)
-            else
-                std.json.Value.null;
-            try obj.put(allocator, f.responseKey(), value);
-        } else if (std.mem.eql(u8, f.name, "types")) {
-            var arr = std.json.Array.init(allocator);
-            for (try sortedTypeNames(allocator, ts)) |name| {
-                try arr.append(try resolveTypeRef(allocator, ts, .{ .named = name }, f.selection_set));
+        std.mem.sort([]const u8, out.items, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
             }
-            try obj.put(allocator, f.responseKey(), .{ .array = arr });
-        } else if (std.mem.eql(u8, f.name, "directives")) {
-            try obj.put(allocator, f.responseKey(), try resolveDirectives(allocator, ts, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "description")) {
-            try obj.put(allocator, f.responseKey(), .null);
-        } else if (std.mem.eql(u8, f.name, "__typename")) {
-            try obj.put(allocator, f.responseKey(), .{ .string = "__Schema" });
-        }
+        }.less);
+        return out.items;
     }
-    return .{ .object = obj };
-}
+};
 
-fn kindOf(ts: *const TypeSystem, ref: TypeRef) []const u8 {
+fn kind(ref: TypeRef, definition: ?schema.TypeDef) []const u8 {
     return switch (ref) {
         .non_null => "NON_NULL",
         .list => "LIST",
-        .named => |name| switch (ts.get(name).?) {
+        .named => switch (definition.?) {
             .scalar => "SCALAR",
             .object => "OBJECT",
             .input_object => "INPUT_OBJECT",
@@ -112,207 +217,26 @@ fn kindOf(ts: *const TypeSystem, ref: TypeRef) []const u8 {
     };
 }
 
-/// Answers a `__Type` selection set -- the one function that has to handle
-/// both named types (SCALAR/OBJECT/INPUT_OBJECT/ENUM) and the NON_NULL/LIST
-/// wrappers uniformly, since GraphQL's own introspection query walks
-/// arbitrarily deep through `ofType` for wrapped types (see
-/// docs/decisions/0013-graphql-type-system.md on why this is the highest
-/// mutual-recursion risk in the milestone -- `Error` is explicit throughout
-/// this file for exactly that reason).
-fn resolveTypeRef(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: TypeRef, selection_set: []const ast.Field) Error!std.json.Value {
-    var obj: std.json.ObjectMap = .empty;
-    for (selection_set) |f| {
-        if (std.mem.eql(u8, f.name, "kind")) {
-            try obj.put(allocator, f.responseKey(), .{ .string = kindOf(ts, ref) });
-        } else if (std.mem.eql(u8, f.name, "name")) {
-            try obj.put(allocator, f.responseKey(), switch (ref) {
-                .named => |n| std.json.Value{ .string = n },
-                else => .null,
-            });
-        } else if (std.mem.eql(u8, f.name, "description")) {
-            try obj.put(allocator, f.responseKey(), .null);
-        } else if (std.mem.eql(u8, f.name, "specifiedByURL")) {
-            try obj.put(allocator, f.responseKey(), .null);
-        } else if (std.mem.eql(u8, f.name, "fields")) {
-            try obj.put(allocator, f.responseKey(), try resolveFieldsList(allocator, ts, ref, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "inputFields")) {
-            try obj.put(allocator, f.responseKey(), try resolveInputFieldsList(allocator, ts, ref, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "interfaces")) {
-            const named_type = if (ref == .named) ts.get(ref.named) else null;
-            const listed: ?[]const []const u8 = if (named_type) |definition| switch (definition) {
-                .object, .interface => |object| object.interfaces,
-                else => null,
-            } else null;
-            try obj.put(allocator, f.responseKey(), try resolveNamedList(allocator, ts, listed, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "enumValues")) {
-            try obj.put(allocator, f.responseKey(), try resolveEnumValuesList(allocator, ts, ref, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "possibleTypes")) {
-            const named_type = if (ref == .named) ts.get(ref.named) else null;
-            const listed: ?[]const []const u8 = if (named_type) |definition| switch (definition) {
-                .union_ => |union_| union_.members,
-                .interface => try implementers(allocator, ts, ref.named),
-                else => null,
-            } else null;
-            try obj.put(allocator, f.responseKey(), try resolveNamedList(allocator, ts, listed, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "ofType")) {
-            const inner: ?TypeRef = switch (ref) {
-                .list => |i| i.*,
-                .non_null => |i| i.*,
-                .named => null,
-            };
-            try obj.put(allocator, f.responseKey(), if (inner) |r| try resolveTypeRef(allocator, ts, r, f.selection_set) else .null);
-        } else if (std.mem.eql(u8, f.name, "__typename")) {
-            try obj.put(allocator, f.responseKey(), .{ .string = "__Type" });
-        }
+test "every field the introspection types publish is answered" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var types: TypeSystem = .{};
+    try types.register(a, "query_root", .{ .object = .{ .name = "query_root", .fields = &.{.{ .name = "one", .type = .{ .named = "Int" } }} } });
+    try types.register(a, "Int", .{ .scalar = .int });
+    const described = try meta_types.added(a, &types);
+    const introspection: Introspection = .{ .arena = a, .types = &described };
+    for ([_]Node{
+        .schema,
+        .{ .type = .{ .named = "query_root" } },
+        .{ .type = .{ .list = &.{ .named = "Int" } } },
+        .{ .field = described.get("query_root").?.object.fields[0] },
+        .{ .input = condition },
+        .{ .enum_value = "SCALAR" },
+        .{ .directive = directives[0] },
+    }) |node| {
+        const published = meta_types.get(node.typename()).?.object.fields;
+        for (published) |field| _ = try introspection.value(node, .{ .name = field.name });
+        try std.testing.expectError(Error.UnknownRootField, introspection.value(node, .{ .name = "other" }));
     }
-    return .{ .object = obj };
-}
-
-fn resolveNamedList(allocator: std.mem.Allocator, ts: *const TypeSystem, names: ?[]const []const u8, selection_set: []const ast.Field) Error!std.json.Value {
-    const listed = names orelse return .null;
-    var arr = std.json.Array.init(allocator);
-    for (listed) |name| try arr.append(try resolveTypeRef(allocator, ts, .{ .named = name }, selection_set));
-    return .{ .array = arr };
-}
-
-/// The object types that implement an interface, in name order.
-fn implementers(allocator: std.mem.Allocator, ts: *const TypeSystem, interface: []const u8) Error![]const []const u8 {
-    var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    for (try sortedTypeNames(allocator, ts)) |name| {
-        if (ts.get(name).? == .object and ts.includes(interface, name)) try out.append(allocator, name);
-    }
-    return out.toOwnedSlice(allocator);
-}
-
-fn resolveFieldsList(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: TypeRef, selection_set: []const ast.Field) Error!std.json.Value {
-    const name = switch (ref) {
-        .named => |n| n,
-        else => return .null,
-    };
-    const fields = ts.get(name).?.selectable() orelse return .null;
-    var arr = std.json.Array.init(allocator);
-    for (fields) |field| try arr.append(try resolveFieldIntrospection(allocator, ts, field, selection_set));
-    return .{ .array = arr };
-}
-
-fn resolveFieldIntrospection(allocator: std.mem.Allocator, ts: *const TypeSystem, field: type_system.ObjectField, selection_set: []const ast.Field) Error!std.json.Value {
-    var obj: std.json.ObjectMap = .empty;
-    for (selection_set) |f| {
-        if (std.mem.eql(u8, f.name, "name")) {
-            try obj.put(allocator, f.responseKey(), .{ .string = field.name });
-        } else if (std.mem.eql(u8, f.name, "description")) {
-            try obj.put(allocator, f.responseKey(), .null);
-        } else if (std.mem.eql(u8, f.name, "args")) {
-            var args_arr = std.json.Array.init(allocator);
-            for (field.arguments) |arg| try args_arr.append(try resolveInputValue(allocator, ts, arg.name, arg.type, arg.default_value, f.selection_set));
-            try obj.put(allocator, f.responseKey(), .{ .array = args_arr });
-        } else if (std.mem.eql(u8, f.name, "type")) {
-            try obj.put(allocator, f.responseKey(), try resolveTypeRef(allocator, ts, field.type, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "isDeprecated")) {
-            try obj.put(allocator, f.responseKey(), .{ .bool = false });
-        } else if (std.mem.eql(u8, f.name, "deprecationReason")) {
-            try obj.put(allocator, f.responseKey(), .null);
-        }
-    }
-    return .{ .object = obj };
-}
-
-fn resolveInputValue(allocator: std.mem.Allocator, ts: *const TypeSystem, name: []const u8, type_ref: TypeRef, default_value: ?[]const u8, selection_set: []const ast.Field) Error!std.json.Value {
-    var obj: std.json.ObjectMap = .empty;
-    for (selection_set) |f| {
-        if (std.mem.eql(u8, f.name, "name")) {
-            try obj.put(allocator, f.responseKey(), .{ .string = name });
-        } else if (std.mem.eql(u8, f.name, "description")) {
-            try obj.put(allocator, f.responseKey(), .null);
-        } else if (std.mem.eql(u8, f.name, "type")) {
-            try obj.put(allocator, f.responseKey(), try resolveTypeRef(allocator, ts, type_ref, f.selection_set));
-        } else if (std.mem.eql(u8, f.name, "defaultValue")) {
-            try obj.put(allocator, f.responseKey(), if (default_value) |value| .{ .string = value } else .null);
-        }
-    }
-    return .{ .object = obj };
-}
-
-fn resolveInputFieldsList(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: TypeRef, selection_set: []const ast.Field) Error!std.json.Value {
-    const name = switch (ref) {
-        .named => |n| n,
-        else => return .null,
-    };
-    const input_def = switch (ts.get(name).?) {
-        .input_object => |o| o,
-        else => return .null,
-    };
-    var arr = std.json.Array.init(allocator);
-    for (input_def.fields) |field| try arr.append(try resolveInputValue(allocator, ts, field.name, field.type, field.default_value, selection_set));
-    return .{ .array = arr };
-}
-
-fn resolveEnumValuesList(allocator: std.mem.Allocator, ts: *const TypeSystem, ref: TypeRef, selection_set: []const ast.Field) Error!std.json.Value {
-    const name = switch (ref) {
-        .named => |n| n,
-        else => return .null,
-    };
-    const enum_def = switch (ts.get(name).?) {
-        .enum_ => |e| e,
-        else => return .null,
-    };
-    var arr = std.json.Array.init(allocator);
-    for (enum_def.values) |value_name| {
-        var obj: std.json.ObjectMap = .empty;
-        for (selection_set) |f| {
-            if (std.mem.eql(u8, f.name, "name")) {
-                try obj.put(allocator, f.responseKey(), .{ .string = value_name });
-            } else if (std.mem.eql(u8, f.name, "description")) {
-                try obj.put(allocator, f.responseKey(), .null);
-            } else if (std.mem.eql(u8, f.name, "isDeprecated")) {
-                try obj.put(allocator, f.responseKey(), .{ .bool = false });
-            } else if (std.mem.eql(u8, f.name, "deprecationReason")) {
-                try obj.put(allocator, f.responseKey(), .null);
-            }
-        }
-        try arr.append(.{ .object = obj });
-    }
-    return .{ .array = arr };
-}
-
-fn resolveDirectives(allocator: std.mem.Allocator, ts: *const TypeSystem, selection_set: []const ast.Field) Error!std.json.Value {
-    const boolean_type: TypeRef = .{ .named = "Boolean" };
-    const string_type: TypeRef = .{ .named = "String" };
-    const selection_locations = &.{ "FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT" };
-    const Directive = struct {
-        name: []const u8,
-        locations: []const []const u8,
-        argument: []const u8,
-        argument_type: TypeRef,
-        default_value: ?[]const u8 = null,
-    };
-    const directives = [_]Directive{
-        .{ .name = "skip", .locations = selection_locations, .argument = "if", .argument_type = .{ .non_null = &boolean_type } },
-        .{ .name = "include", .locations = selection_locations, .argument = "if", .argument_type = .{ .non_null = &boolean_type } },
-        .{ .name = "deprecated", .locations = &.{ "FIELD_DEFINITION", "ARGUMENT_DEFINITION", "INPUT_FIELD_DEFINITION", "ENUM_VALUE" }, .argument = "reason", .argument_type = string_type, .default_value = "\"No longer supported\"" },
-        .{ .name = "specifiedBy", .locations = &.{"SCALAR"}, .argument = "url", .argument_type = .{ .non_null = &string_type } },
-    };
-    var arr = std.json.Array.init(allocator);
-    for (directives) |directive| {
-        var obj: std.json.ObjectMap = .empty;
-        for (selection_set) |f| {
-            if (std.mem.eql(u8, f.name, "name")) {
-                try obj.put(allocator, f.responseKey(), .{ .string = directive.name });
-            } else if (std.mem.eql(u8, f.name, "description")) {
-                try obj.put(allocator, f.responseKey(), .null);
-            } else if (std.mem.eql(u8, f.name, "locations")) {
-                var locations = std.json.Array.init(allocator);
-                for (directive.locations) |location| try locations.append(.{ .string = location });
-                try obj.put(allocator, f.responseKey(), .{ .array = locations });
-            } else if (std.mem.eql(u8, f.name, "args")) {
-                var arguments = std.json.Array.init(allocator);
-                try arguments.append(try resolveInputValue(allocator, ts, directive.argument, directive.argument_type, directive.default_value, f.selection_set));
-                try obj.put(allocator, f.responseKey(), .{ .array = arguments });
-            } else if (std.mem.eql(u8, f.name, "isRepeatable")) {
-                try obj.put(allocator, f.responseKey(), .{ .bool = false });
-            }
-        }
-        try arr.append(.{ .object = obj });
-    }
-    return .{ .array = arr };
 }

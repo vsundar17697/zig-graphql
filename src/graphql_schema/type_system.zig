@@ -65,6 +65,10 @@ fn columnType(allocator: std.mem.Allocator, field: schema.ObjectField) Error!Typ
     return if (field.array) listOf(allocator, try nonNull(allocator, scalar)) else scalar;
 }
 
+fn ruleOf(field: schema.ObjectField) graphql_types.Rule {
+    return if (field.array) .array else .none;
+}
+
 fn comparisonTypeName(allocator: std.mem.Allocator, field: schema.ObjectField) Error![]const u8 {
     return concatName(allocator, "{s}{s}_comparison_exp", .{ field.scalar_type, if (field.array) "_array" else "" });
 }
@@ -90,7 +94,7 @@ fn ensureComparisonExpType(allocator: std.mem.Allocator, ts: *TypeSystem, column
                 .any_of => |field| try listOf(allocator, try nonNull(allocator, try operandType(allocator, ts, field))),
                 .within => |field| try distanceInput(allocator, ts, field.scalar_type),
             },
-            .null_elements = column.array,
+            .rule = ruleOf(column),
         });
     }
     const cast_name = try concatName(allocator, "{s}_cast_exp", .{column.scalar_type});
@@ -175,8 +179,30 @@ fn distanceInput(allocator: std.mem.Allocator, ts: *TypeSystem, scalar_name: []c
     return named(name);
 }
 
+/// A scalar of PostgreSQL's or GraphQL's, by its name.
+pub fn scalarOf(name: []const u8) graphql_types.TypeDef {
+    const own: graphql_types.Takes = .of(name);
+    return .{
+        .scalar = if (own != .text)
+            own
+        else if (schema.isJsonScalar(name))
+            .any
+        else if (schema.isGeoScalar(name))
+            .object
+        else if (schema.isIntegerScalar(name))
+            .integer
+        else if (schema.isNumberScalar(name))
+            .number
+        else if (std.mem.startsWith(u8, name, "_"))
+            // An array, which only a function's argument names so.
+            .list
+        else
+            .text,
+    };
+}
+
 fn operandScalar(allocator: std.mem.Allocator, ts: *TypeSystem, name: []const u8) Error!TypeRef {
-    if (!ts.types.contains(name)) try ts.register(allocator, name, .{ .scalar = name });
+    if (!ts.types.contains(name)) try ts.register(allocator, name, scalarOf(name));
     return named(name);
 }
 
@@ -337,8 +363,9 @@ fn buildMutationInputs(allocator: std.mem.Allocator, ts: *TypeSystem, collection
 
         const scalar_ref = try columnType(allocator, field);
         // As in v2, every column is optional: PostgreSQL enforces NOT NULL.
-        try insert_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref, .null_elements = field.array });
-        try set_fields.append(allocator, .{ .name = entry.key_ptr.*, .type = scalar_ref, .null_elements = field.array });
+        const input: InputField = .{ .name = entry.key_ptr.*, .type = scalar_ref, .rule = ruleOf(field) };
+        try insert_fields.append(allocator, input);
+        try set_fields.append(allocator, input);
     }
 
     const insert_name = try concatName(allocator, "{s}_insert_input", .{collection_name});
@@ -446,12 +473,10 @@ fn buildConflictInput(
 /// required (see docs/decisions/0010: `pk_columns` must supply every PK
 /// column, no more and no fewer). Only built for collections that have one.
 fn buildPkColumnsInput(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8, collection: schema.Collection, object_type: schema.ObjectType) Error!void {
-    if (collection.primary_key.len == 0) return;
-
     const fields = try allocator.alloc(InputField, collection.primary_key.len);
     for (collection.primary_key, fields) |pk_col, *dst| {
-        const key_type = if (object_type.fields.get(pk_col)) |f| try columnType(allocator, f) else named("String");
-        dst.* = .{ .name = pk_col, .type = try nonNull(allocator, key_type) };
+        const field = object_type.fields.get(pk_col).?;
+        dst.* = .{ .name = pk_col, .type = try nonNull(allocator, try columnType(allocator, field)), .rule = ruleOf(field) };
     }
 
     const type_name = try concatName(allocator, "{s}_pk_columns_input", .{collection_name});
@@ -532,7 +557,7 @@ fn streamArguments(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
     var entries = columns.fields.iterator();
     while (entries.next()) |entry| {
         if (!isGraphQLSafeName(entry.key_ptr.*)) continue;
-        try values.append(allocator, .{ .name = entry.key_ptr.*, .type = try columnType(allocator, entry.value_ptr.*) });
+        try values.append(allocator, .{ .name = entry.key_ptr.*, .type = try columnType(allocator, entry.value_ptr.*), .rule = ruleOf(entry.value_ptr.*) });
     }
     const value = try concatName(allocator, "{s}_stream_cursor_value_input", .{collection_name});
     const cursor = try concatName(allocator, "{s}_stream_cursor_input", .{collection_name});
@@ -544,7 +569,7 @@ fn streamArguments(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: 
     if (!ts.types.contains("cursor_ordering"))
         try ts.register(allocator, "cursor_ordering", .{ .enum_ = .{ .name = "cursor_ordering", .values = &.{ "ASC", "DESC" } } });
     return allocator.dupe(FieldArgument, &.{
-        .{ .name = "batch_size", .type = try nonNull(allocator, named("Int")) },
+        .{ .name = "batch_size", .type = try nonNull(allocator, named("Int")), .rule = .count },
         .{ .name = "cursor", .type = try nonNull(allocator, try listOf(allocator, named(cursor))) },
         .{ .name = "where", .type = named(try concatName(allocator, "{s}_bool_exp", .{collection_name})) },
     });
@@ -556,8 +581,8 @@ pub fn collectionArguments(allocator: std.mem.Allocator, ts: *const TypeSystem, 
     const args = try allocator.alloc(FieldArgument, if (distinct_on != null) 5 else 4);
     args[0] = .{ .name = "where", .type = named(try concatName(allocator, "{s}_bool_exp", .{collection_name})) };
     args[1] = .{ .name = "order_by", .type = try listOf(allocator, try nonNull(allocator, named(try concatName(allocator, "{s}_order_by", .{collection_name})))) };
-    args[2] = .{ .name = "limit", .type = named("Int") };
-    args[3] = .{ .name = "offset", .type = named("Int") };
+    args[2] = .{ .name = "limit", .type = named("Int"), .rule = .count };
+    args[3] = .{ .name = "offset", .type = named("Int"), .rule = .count };
     if (distinct_on) |columns| args[4] = .{ .name = "distinct_on", .type = columns };
     return args;
 }
@@ -694,7 +719,7 @@ fn buildProcedureField(allocator: std.mem.Allocator, ts: *const TypeSystem, proc
             const pk_type_name = try concatName(allocator, "{s}_pk_columns_input", .{procedure.collection});
             var args: std.ArrayListUnmanaged(FieldArgument) = .empty;
             for (ts.get(pk_type_name).?.input_object.fields) |key| {
-                if (isGraphQLSafeName(key.name)) try args.append(allocator, .{ .name = key.name, .type = key.type });
+                if (isGraphQLSafeName(key.name)) try args.append(allocator, .{ .name = key.name, .type = key.type, .rule = key.rule });
             }
             break :blk .{ .name = procedure_name, .type = return_type, .arguments = try args.toOwnedSlice(allocator) };
         },
@@ -754,14 +779,8 @@ fn buildWritableInput(
     object: schema.ObjectType,
 ) Error!void {
     const fields = try allocator.alloc(InputField, object.fields.count());
-    for (object.fields.keys(), object.fields.values(), fields) |column, field, *out| {
-        const scalar = try columnType(allocator, field);
-        out.* = .{
-            .name = column,
-            .type = scalar,
-            .null_elements = field.array,
-        };
-    }
+    for (object.fields.keys(), object.fields.values(), fields) |column, field, *out|
+        out.* = .{ .name = column, .type = try columnType(allocator, field), .rule = ruleOf(field) };
     try ts.register(allocator, name, .{ .input_object = .{ .name = name, .fields = fields } });
 }
 
@@ -1001,15 +1020,16 @@ fn aggregatesAllowed(scoped: ?[]const []const u8, collection: []const u8) bool {
 fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, scoped: ?[]const []const u8, writes: ScopedWrites) Error!TypeSystem {
     var ts = TypeSystem{};
 
-    var scalar_it = schema_model.scalar_types.keyIterator();
-    while (scalar_it.next()) |name| {
-        try ts.register(allocator, name.*, if (schema_model.enum_types.get(name.*)) |values|
-            .{ .enum_ = .{ .name = name.*, .values = values } }
+    var scalars = schema_model.scalar_types.iterator();
+    while (scalars.next()) |entry| {
+        const name = entry.key_ptr.*;
+        try ts.register(allocator, name, if (schema_model.enum_types.get(name)) |values|
+            .{ .enum_ = .{ .name = name, .values = values } }
+        else if (entry.value_ptr.lists)
+            .{ .scalar = .list }
         else
-            .{ .scalar = name.* });
+            scalarOf(name));
     }
-    var listed = schema_model.scalar_types.iterator();
-    while (listed.next()) |entry| if (entry.value_ptr.lists) try ts.open_scalars.put(allocator, entry.key_ptr.*, {});
     try ts.register(allocator, "order_by", .{ .enum_ = .{ .name = "order_by", .values = std.meta.fieldNames(ndc_ir.OrderDirection) } });
 
     const collection_names = try sortedKeys(allocator, @TypeOf(schema_model.collections), schema_model.collections);
@@ -1038,7 +1058,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
             try buildMutationInputs(allocator, &ts, collection_name, object_type);
             try buildConflictInput(allocator, &ts, collection_name, collection, object_type);
             try buildMutationResponse(allocator, &ts, collection_name, true);
-            try buildPkColumnsInput(allocator, &ts, collection_name, collection, object_type);
+            if (collection.hasVisiblePrimaryKey(object_type)) try buildPkColumnsInput(allocator, &ts, collection_name, collection, object_type);
         }
         if (aggregatesAllowed(scoped, collection_name)) {
             if (!schema_model.collections.get(collection_name).?.logical) {
@@ -1075,10 +1095,8 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
             const object = schema_model.object_types.get(collection.object_type).?;
             const args = try allocator.alloc(FieldArgument, collection.primary_key.len);
             for (collection.primary_key, args) |column, *arg| {
-                arg.* = .{
-                    .name = column,
-                    .type = try nonNull(allocator, try columnType(allocator, object.fields.get(column).?)),
-                };
+                const field = object.fields.get(column).?;
+                arg.* = .{ .name = column, .type = try nonNull(allocator, try columnType(allocator, field)), .rule = ruleOf(field) };
             }
             const row: ObjectField = .{ .name = by_pk, .type = named(collection_name), .arguments = args };
             if (collection.roots.by_pk) try query_fields.append(allocator, row);

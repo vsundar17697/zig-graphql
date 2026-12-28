@@ -17,6 +17,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 for directory in ("test", "test/replay"):
@@ -96,6 +98,10 @@ def main():
         def write(declared):
             file.write_text(json.dumps({
                 "version": 1, "tables": ["todo"], "remote_schemas": declared,
+                "endpoints": [
+                    {"name": "feed", "method": "POST", "path": "/api/v1/feed", "query": "mutation { pets_feed(id: 1) { id } }"},
+                    {"name": "pet", "method": "GET", "path": "/api/v1/pets/{id}", "query": "query($id: ID!) { pets_pet(id: $id) { ... on PetsDog { name } } }"},
+                ] if declared == remotes else [],
                 "roles": [{"name": r, "select": [{"collection": "todo", "columns": ["id"], "predicate": {}}]}
                           for r in ("user", "guest")]}))
 
@@ -117,7 +123,8 @@ def main():
             return process, "http://127.0.0.1:" + chosen
 
         process, url = start()
-        replay.wait(lambda: process.poll() is None and replay.http_ok(url + "/readyz"), "pg-gql startup")
+        replay.wait(lambda: process.poll() is not None or replay.http_ok(url + "/readyz"), "pg-gql startup")
+        assert process.poll() is None, (log.seek(0), log.read()[-2000:])
 
         def ask(query, variables=None, role=None, answers=None, **extra):
             ANSWERS.clear()
@@ -188,6 +195,32 @@ def main():
             answer, calls = ask('{ pets_broken todo { id } }', answers={"broken": scripted})
             assert answer == {"data": {"pets_broken": None, "todo": [{"id": 1}]}, "errors": [failed]}, (label, answer)
             assert [c["path"] for c in calls] == ["/pets"], (label, calls)
+
+        # A stored operation may be a service's too, to read or to write.
+        def rest(path, body=None, role=None, **extra):
+            headers = {"x-hasura-admin-secret": key, **({"x-hasura-role": role} if role else {}), **extra}
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url + path, body, {"content-type": "application/json", **headers}), timeout=15) as response:
+                    return response.status, json.loads(response.read())
+            except urllib.error.HTTPError as error:
+                with error:
+                    return error.code, json.loads(error.read())
+
+        ANSWERS.clear()
+        ANSWERS.update(feed=(200, {"data": {"pets_feed": {"id": "1"}}}, {}), pet=(200, {"data": {"pets_pet": {"name": "Rex", "secret": 1}}}, {}))
+        fed, seen, permitted = rest("/api/v1/feed", b"{}"), rest("/api/v1/pets/7"), rest("/api/v1/pets/7", role="user", **{"x-hasura-user-id": "u1"})
+        assert fed == (200, {"id": "1"}) and seen == permitted == (200, {"name": "Rex"}), (fed, seen, permitted)
+        assert [c["variables"] for c in CALLS[-2:]] == [{"v0": "7"}, {"v0": "7", "v1": "u1"}], CALLS[-2:]
+        assert rest("/api/v1/feed", b"{}", role="user")[0] == rest("/api/v1/pets/7", role="guest")[0] == 403
+
+        # Whatever its error says of itself, a REST caller gets a problem document.
+        for extensions, status, code in ((None, 503, "unavailable"), ({"foo": 1}, 503, "unavailable"), ({"code": 7}, 500, "unexpected"),
+                                         ("text", 503, "unavailable"), ({"code": "validation-failed"}, 400, "validation_failed")):
+            told = {"message": "no", "path": ["pets_feed"], **({"extensions": extensions} if extensions else {})}
+            ANSWERS.clear()
+            ANSWERS["feed"] = (200, {"data": {"pets_feed": None}, "errors": [told]}, {})
+            found, problem = rest("/api/v1/feed", b"{}")
+            assert (found, problem["code"], problem["detail"]) == (status, code, "no"), (extensions, problem)
 
         started = time.monotonic()
         answer, _ = ask('{ pets_slow todo { id } seen }', answers={"slow": ("slow", {"data": {"pets_slow": 1}}, {}),

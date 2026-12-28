@@ -88,7 +88,7 @@ fn call(a: std.mem.Allocator, conn: *Connection, project: *const engine.Project,
     var claims: std.json.ObjectMap = .empty;
     try claims.put(a, "x-hasura-user-id", .{ .string = "7" });
     const session: engine.Session = .{ .role = project.roles.getPtr("writer").?, .claims = .{ .signed = claims } };
-    const request = try engine.planProjectMutation(a, project, document, session);
+    const request = try engine.planProjectMutation(a, project, document, session, null);
     var invocation: engine.Invocation = .{};
     const procedures = try invocation.bind(a, &project.commands, request.operations, session, engine.surface(&project.model, &project.types));
     const result = try pg_gql.executor.runMutationWith(a, conn, &request, &project.model, procedures);

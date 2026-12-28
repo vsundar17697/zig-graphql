@@ -64,6 +64,11 @@ pub const action_store = @import("action_store.zig");
 pub const endpoints = @import("endpoints.zig");
 pub const openapi = @import("openapi.zig");
 
+/// Why a request cannot be answered, and where in it.
+pub const Refusal = graphql_parser.Refusal;
+/// What a caller is told of an error that comes after a document fits its schema.
+pub const refusalOf = @import("refusal.zig").of;
+
 /// Under `/api/v1/` every route has one owner, one OpenAPI path and one id.
 fn distinct(arena: std.mem.Allocator, published: []const commands.Published, bound: []const endpoints.Endpoint) !void {
     for (published, 0..) |entry, index| {
@@ -306,7 +311,7 @@ pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, fie
 
     const read_back = try readBack(arena, model, field);
     const written = read_back.written;
-    var operation = try graphql_parser.lowerMutationFieldWithSchema(arena, written, model);
+    var operation = try graphql_parser.lowerMutationField(arena, written, model);
     if (session) |bound|
         operation = try executor.write_policy.applyForRole(arena, operation, model, bound.role.grants, bound.claims);
     if (read_back.selections.len != 0) {
@@ -452,7 +457,7 @@ const NestedPlan = struct {
 
     /// `linked` are columns a relationship will set, so the caller may not.
     fn rows(self: *NestedPlan, collection: []const u8, values: []const graphql_parser.Value, on_conflict: ?graphql_parser.Value, returning: []const graphql_parser.Field, linked: []const ndc_ir.InsertLink.Key, depth: usize) anyerror![]const ndc_ir.InsertRow {
-        if (depth >= 64 or values.len > self.remaining) return error.UnsupportedArgumentValue;
+        if (depth >= 64 or values.len > self.remaining) return error.TooManyNestedRows;
         self.remaining -= values.len;
         const visible = if (self.session) |bound| &bound.role.schema_model else self.model;
         // Rows below the first that end their branch go in together, as under v2.
@@ -590,26 +595,27 @@ fn planUpdateMany(arena: std.mem.Allocator, model: *const schema.SchemaModel, fi
     return .{ .name = field.name, .batch = batch };
 }
 
-fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !graphql_parser.ResolvedOperation {
+fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session, refusal: ?*Refusal) !graphql_parser.ResolvedOperation {
     const types = if (session) |bound| &bound.role.type_system else admin_types;
-    const document = try graphql_parser.parse(arena, text);
-    return graphql_schema.prepare(arena, &document, null, null, types);
+    const document = try graphql_parser.read(.{ .arena = arena, .into = refusal }, text);
+    return graphql_schema.prepare(arena, &document, null, null, types, refusal);
 }
 
 /// Parses a single-root query document against the caller's published schema
 /// and plans it. For embedded hosts; HTTP resolves multi-root documents itself.
-pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.Query {
-    const resolved = try resolveDocument(arena, admin_types, text, session);
+/// What the schema does not allow is in `refusal`, if one is given.
+pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session, refusal: ?*Refusal) !ndc_ir.Query {
+    const resolved = try resolveDocument(arena, admin_types, text, session, refusal);
     if (resolved.operation_type != .query or resolved.root_fields.len != 1) return error.ExpectedOneQueryRoot;
     return planRead(arena, model, .query, resolved.root_fields[0], session);
 }
 
 fn surfaceRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.Query {
-    return planDocument(arena, model, types, text, session);
+    return planDocument(arena, model, types, text, session, null);
 }
 
 fn surfaceWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.MutationRequest {
-    const request = try planMutationDocument(arena, model, types, text, session);
+    const request = try planMutationDocument(arena, model, types, text, session, null);
     // A command runs inside its transaction, where no hook is asked.
     if (session) |bound| for (request.operations) |operation| {
         if (validation.guards(model, &bound.role.grants, operation.name)) return error.ValidatedWriteInCommand;
@@ -624,14 +630,14 @@ pub fn surface(model: *const schema.SchemaModel, types: *const graphql_schema.Ty
 
 /// Plans every root of a mutation document as one transaction. Any rejected
 /// root rejects the request.
-pub fn planMutationDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
-    return planMutation(arena, model, admin_types, &.{}, text, session);
+pub fn planMutationDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session, refusal: ?*Refusal) !ndc_ir.MutationRequest {
+    return planMutation(arena, model, admin_types, &.{}, text, session, refusal);
 }
 
 /// `planMutationDocument` for a project with native commands. Run the result
 /// with `executor.runMutationWith` and the procedures `Invocation.bind` gives.
-pub fn planProjectMutation(arena: std.mem.Allocator, project: *const Project, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
-    return planMutation(arena, &project.model, &project.types, &project.commands, text, session);
+pub fn planProjectMutation(arena: std.mem.Allocator, project: *const Project, text: []const u8, session: ?Session, refusal: ?*Refusal) !ndc_ir.MutationRequest {
+    return planMutation(arena, &project.model, &project.types, &project.commands, text, session, refusal);
 }
 
 /// The Zig binding of a registered operation: the same authorization,
@@ -660,8 +666,8 @@ pub fn call(
     return run(allocator, connection, &project.commands, invocation, published, operation, session, surface(&project.model, &project.types));
 }
 
-fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, native: *const Commands, text: []const u8, session: ?Session) !ndc_ir.MutationRequest {
-    const resolved = try resolveDocument(arena, admin_types, text, session);
+fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, native: *const Commands, text: []const u8, session: ?Session, refusal: ?*Refusal) !ndc_ir.MutationRequest {
+    const resolved = try resolveDocument(arena, admin_types, text, session, refusal);
     if (resolved.operation_type != .mutation) return error.ExpectedMutation;
     const operations = try arena.alloc(ndc_ir.MutationOperation, resolved.root_fields.len);
     for (resolved.root_fields, operations) |field, *operation|
@@ -695,5 +701,6 @@ test {
     _ = @import("actions_test.zig");
     _ = @import("remotes_test.zig");
     _ = @import("federation_test.zig");
+    _ = @import("refusal.zig");
     _ = revision;
 }

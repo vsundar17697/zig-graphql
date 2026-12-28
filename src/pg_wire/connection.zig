@@ -659,13 +659,16 @@ pub const Connection = struct {
     /// SQL-level error. Does not clear `res` (the caller's defer does).
     fn resultFailure(self: *Connection, res: *c.PGresult) Error {
         if (c.PQstatus(self.pg) != c.CONNECTION_OK) return self.transportFailure();
-        const sqlstate = c.PQresultErrorField(res, c.PG_DIAG_SQLSTATE);
-        if (sqlstate) |code| trace.databaseFailed(std.mem.span(code));
+        const state = errorField(res, c.PG_DIAG_SQLSTATE);
+        const message = errorField(res, c.PG_DIAG_MESSAGE_PRIMARY);
+        trace.databaseFailed(state, if (tellable(.{
+            .state = state,
+            .message = message,
+            .context = errorField(res, c.PG_DIAG_CONTEXT),
+            .raised_by = errorField(res, c.PG_DIAG_SOURCE_FUNCTION),
+        })) message else "");
         // Never the message or detail: they quote row values.
-        log.warn("postgres error trace={s} sqlstate={s}", .{
-            trace.id(),
-            if (sqlstate != null) std.mem.span(@as([*:0]const u8, @ptrCast(sqlstate))) else "-----",
-        });
+        log.warn("postgres error trace={s} sqlstate={s}", .{ trace.id(), if (state.len == 0) "-----" else state });
         return Error.ServerError;
     }
 
@@ -674,6 +677,58 @@ pub const Connection = struct {
         return Error.ConnectionLost;
     }
 };
+
+fn errorField(res: *c.PGresult, field: c_int) []const u8 {
+    return std.mem.span(@as(?[*:0]const u8, @ptrCast(c.PQresultErrorField(res, field))) orelse return "");
+}
+
+const Diagnosis = struct { state: []const u8, message: []const u8, context: []const u8 = "", raised_by: []const u8 = "" };
+
+/// Whether a message holds no value of a row, which the caller may not be allowed to
+/// see. What this does not recognize, a message in another language for one, it does
+/// not tell.
+fn tellable(of: Diagnosis) bool {
+    // A constraint: names of tables, columns and constraints. The values are in the detail.
+    if (std.mem.startsWith(u8, of.state, "23")) return true;
+    if (!std.mem.startsWith(u8, of.state, "22")) return std.mem.eql(u8, of.state, "21000") and holdsNoValue(of.message);
+    // A value given with the statement could not be read, and is what the message quotes.
+    if (std.mem.indexOf(u8, of.context, "portal parameter $") != null) return true;
+    // The application's own words to its callers, as `RAISE ... USING ERRCODE = '22000'` is under v2.
+    if (std.mem.eql(u8, of.raised_by, "exec_stmt_raise")) return true;
+    // Too long for its type, of which it gives the length.
+    return std.mem.eql(u8, of.state, "22001") or holdsNoValue(of.message);
+}
+
+/// PostgreSQL puts text that varies in quotation marks, and the rest are numbers.
+fn holdsNoValue(message: []const u8) bool {
+    for (message) |byte| switch (byte) {
+        '0'...'9', '"', '\'', '`', 0x80...0xff => return false,
+        else => {},
+    };
+    return true;
+}
+
+test "a message is told only where it holds no value of a row" {
+    const parameter = "unnamed portal parameter $1 = '...'";
+    const Case = struct { bool, Diagnosis };
+    for ([_]Case{
+        .{ true, .{ .state = "23505", .message = "duplicate key value violates unique constraint \"account_email_key\"" } },
+        .{ true, .{ .state = "22P02", .message = "invalid input syntax for type uuid: \"zz\"", .context = parameter } },
+        .{ true, .{ .state = "22P02", .message = "invalid input syntax for type json", .context = "JSON data, line 1: {a\n" ++ parameter } },
+        .{ false, .{ .state = "22P02", .message = "invalid input syntax for type integer: \"secret\"" } },
+        .{ false, .{ .state = "22P02", .message = "invalid input syntax for type integer: \"secret\"", .context = "PL/pgSQL function f(text) line 1 at RETURN" } },
+        // What a server that logs parameters adds to any failure.
+        .{ false, .{ .state = "22P02", .message = "invalid input syntax for type integer: \"secret\"", .context = "unnamed portal with parameters: $1 = 'a'" } },
+        .{ true, .{ .state = "22000", .message = "room 7 is \"taken\"", .raised_by = "exec_stmt_raise" } },
+        .{ false, .{ .state = "P0001", .message = "room 7 is taken", .raised_by = "exec_stmt_raise" } },
+        .{ true, .{ .state = "22003", .message = "smallint out of range" } },
+        .{ true, .{ .state = "22001", .message = "value too long for type character varying(20)" } },
+        .{ true, .{ .state = "21000", .message = "ON CONFLICT DO UPDATE command cannot affect row a second time" } },
+        .{ false, .{ .state = "22P02", .message = "ung\u{fc}ltige Eingabesyntax f\u{fc}r Typ integer: \u{201e}geheim\u{201c}" } },
+        .{ false, .{ .state = "42P01", .message = "relation does not exist" } },
+        .{ false, .{ .state = "XX000", .message = "something of an extension" } },
+    }) |case| try std.testing.expectEqual(case[0], tellable(case[1]));
+}
 
 /// Of the library this process loaded, as `PQlibVersion` numbers it.
 pub fn libpqVersion() u32 {
@@ -746,7 +801,7 @@ fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![
 pub const max_values = std.math.maxInt(u16);
 
 /// What PostgreSQL answers to a zero byte in text, which it cannot hold.
-const zero_byte = "22021";
+const zero_byte = .{ "22021", "invalid byte sequence for encoding \"UTF8\": 0x00" };
 
 fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) error{ OutOfMemory, TooManyValues, ServerError }![]const [*c]const u8 {
     if (params.len > max_values) return error.TooManyValues;
@@ -757,7 +812,7 @@ fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) error{ O
             .text => |text| blk: {
                 // libpq would send what comes before it, and nobody would know.
                 if (std.mem.indexOfScalar(u8, text, 0) != null) {
-                    trace.databaseFailed(zero_byte);
+                    @call(.auto, trace.databaseFailed, zero_byte);
                     return error.ServerError;
                 }
                 break :blk (try scratch.dupeSentinel(u8, text, 0)).ptr;

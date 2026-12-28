@@ -138,7 +138,7 @@ fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []cons
     } else return false;
     const lookup = try std.fmt.allocPrint(arena, "{s}" ++ suffix, .{name});
     for (root.object.fields) |field| if (std.mem.eql(u8, field.name, lookup)) return error.SchemaCollision;
-    if (!types.types.contains("String")) try types.types.put(arena, "String", .{ .scalar = "String" });
+    if (!types.types.contains("String")) try types.types.put(arena, "String", graphql_schema.scalarOf("String"));
 
     const string = try arena.create(graphql_schema.TypeRef);
     string.* = .{ .named = "String" };

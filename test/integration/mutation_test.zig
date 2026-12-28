@@ -268,7 +268,7 @@ test "filtered update and delete preserve rows outside their predicates" {
         "mutation { delete_album(where:{title:{_eq:null}}) { affected_rows } }",
     );
     try std.testing.expectError(error.UnsupportedComparisonValue, pg_gql.executor.runMutation(allocator, conn, &malformed, &model));
-    try std.testing.expectError(error.InvalidArgumentType, pg_gql.graphql_parser.parseToMutationIr(
+    try std.testing.expectError(error.EmptyFilter, pg_gql.graphql_parser.parseToMutationIr(
         a,
         "mutation { delete_album(where:{typo:{}}) { affected_rows } }",
     ));
@@ -340,7 +340,7 @@ test "conflict predicate evaluates against the stored row and preserves it on a 
         \\}
     );
     const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"expected\":\"first\"}", .{});
-    const mutation = try pg_gql.graphql_parser.lowerMutationAll(a, document, null, variables);
+    const mutation = try pg_gql.graphql_parser.lowerMutation(a, document, variables, null);
     var result = try pg_gql.executor.runMutation(allocator, conn, &mutation, &model);
     defer result.deinit();
     const operations = result.value.object.get("operation_results").?.array.items;
@@ -351,7 +351,7 @@ test "conflict predicate evaluates against the stored row and preserves it on a 
     defer stored.deinit();
     try std.testing.expectEqualStrings("second", stored.rows[0].columns[0].?);
 
-    try std.testing.expectError(error.InvalidVariableValue, pg_gql.graphql_parser.lowerMutationAll(a, document, null, null));
+    try std.testing.expectError(error.InvalidVariableValue, pg_gql.graphql_parser.lowerMutation(a, document, null, null));
 }
 
 test "ownership grants scope writes and roll back failed post-write checks" {
@@ -652,7 +652,7 @@ test "delete by primary key accepts direct and grouped compound keys without mix
     );
     const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"seq\":1}", .{});
     const fields = (try pg_gql.graphql_parser.resolveOperation(a, &document, null, variables)).root_fields;
-    const request = try pg_gql.graphql_parser.lowerMutationAll(a, document, null, variables);
+    const request = try pg_gql.graphql_parser.lowerMutation(a, document, variables, null);
     var deleted = try pg_gql.executor.runMutation(allocator, conn, &request, &model);
     defer deleted.deinit();
     const operations = deleted.value.object.get("operation_results").?.array.items;
@@ -735,7 +735,7 @@ test "relationship filters on updates and deletes enforce the related collection
     const fields = (try pg_gql.graphql_parser.resolveOperation(a, &document, null, variables)).root_fields;
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, fields.len);
     const write_policy = pg_gql.executor.write_policy;
-    const first = try pg_gql.graphql_parser.lowerMutationFieldWithSchema(a, fields[0], &model);
+    const first = try pg_gql.graphql_parser.lowerMutationField(a, fields[0], &model);
     try std.testing.expectError(error.MissingSessionClaim, write_policy.applyForRole(a, first, &model, grants, session));
     try claims.put(a, "child-owner", .{ .integer = 10 });
     grants.getPtr("child").?.columns = &.{"parent_id"};
@@ -749,7 +749,7 @@ test "relationship filters on updates and deletes enforce the related collection
         \\  }
         \\}
     );
-    const upsert = try pg_gql.graphql_parser.lowerMutationAllWithSchema(a, upsert_document, null, null, &model);
+    const upsert = try pg_gql.graphql_parser.lowerMutation(a, upsert_document, null, &model);
     upsert.operations[0] = try write_policy.applyForRole(a, upsert.operations[0], &model, grants, session);
     var upserted = try pg_gql.executor.runMutation(allocator, conn, &upsert, &model);
     defer upserted.deinit();
@@ -758,7 +758,7 @@ test "relationship filters on updates and deletes enforce the related collection
     try std.testing.expectEqual(@as(i64, 1), upsert_outcome.get("returning").?.array.items[0].object.get("id").?.integer);
 
     for (fields, operations) |field, *operation| {
-        const lowered = try pg_gql.graphql_parser.lowerMutationFieldWithSchema(a, field, &model);
+        const lowered = try pg_gql.graphql_parser.lowerMutationField(a, field, &model);
         operation.* = try write_policy.applyForRole(a, lowered, &model, grants, session);
     }
 
@@ -802,11 +802,8 @@ test "UUID primary keys and ownership claims bind through real PostgreSQL" {
         \\}
     );
     const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\":\"bbbbbbbb-0000-4000-8000-000000000001\"}", .{});
-    const invalid = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\":\"bad-uuid\"}", .{});
-    try std.testing.expectError(error.InvalidVariableValue, pg_gql.graphql_schema.resolveOperation(a, &document, null, invalid, &types));
-    const resolved = try pg_gql.graphql_schema.resolveOperation(a, &document, null, vars, &types);
-    const validated = try pg_gql.graphql_schema.validateArguments(a, resolved, &types);
-    const operation = try pg_gql.graphql_parser.lowerMutationFieldWithSchema(a, validated.root_fields[0], &model);
+    const resolved = try pg_gql.graphql_schema.prepare(a, &document, null, vars, &types, null);
+    const operation = try pg_gql.graphql_parser.lowerMutationField(a, resolved.root_fields[0], &model);
     const grant: pg_gql.schema.metadata.SelectGrant = .{
         .collection = "uuid_note",
         .columns = &.{ "id", "title" },

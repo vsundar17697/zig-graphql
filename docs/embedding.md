@@ -39,8 +39,10 @@ hosts may set `deadline_ms` on a leased connection.
 
 A failed write was rolled back, except `CommitUnknown`, which may or may not
 have been applied: verify before retrying. In Zig call `markBrokenUnless` with
-the error before releasing. In C, close and reconnect after `ConnectionLost`,
-`DeadlineExceeded` or `CommitUnknown`.
+the error before releasing, and `engine.refusalOf` for the code and words that
+the server would answer with. In C those are the last error, as `<code>: <words>`:
+close and reconnect after `postgres-error`, `deadline-exceeded` or
+`commit-unknown`.
 
 ## Shutdown
 

@@ -66,9 +66,12 @@ def for_v2(metadata, keys):
 
 def same(v2, ours):
     """Whether two answers are one. pg-gql gives a `numeric` as a string, which
-    keeps its digits, and floats summed in another order may end differently."""
+    keeps its digits, and floats summed in another order may end differently. The
+    rows a write returns are in no order."""
     if isinstance(v2, dict):
-        return isinstance(ours, dict) and list(v2) == list(ours) and all(same(v2[key], ours[key]) for key in v2)
+        return isinstance(ours, dict) and list(v2) == list(ours) and all(
+            same(sorted(v2[key], key=json.dumps), sorted(ours[key], key=json.dumps)) if key == "returning" else same(v2[key], ours[key])
+            for key in v2)
     if isinstance(v2, list):
         return isinstance(ours, list) and len(v2) == len(ours) and all(map(same, v2, ours))
     if type(v2) in (int, float) and type(ours) is str:
@@ -92,15 +95,20 @@ class Engines:
                 for engine in ("hge", "zig")]
 
     def compare(self, cases, different=()):
-        """Asks both every case, eight at once: they only read. Those that
-        differ on purpose are in `different`, with what pg-gql answers. Where v2
-        cannot answer a query, a case has another in `v2` that means the same."""
+        """Asks both every case, eight at once, but those of one `lane` in turn.
+        Those that differ on purpose are in `different`, with what pg-gql answers.
+        Where v2 cannot answer a query, a case has another in `v2` that means the
+        same."""
         def answer(case):
             v2, ours = self.ask(case["query"], case.get("variables"), case.get("headers"))
             return self.ask(case["v2"])[0] if "v2" in case else v2, ours
 
+        lanes = {}
+        for case in cases:
+            lanes.setdefault(case.get("lane", case["name"]), []).append(case)
+        cases = [case for lane in lanes.values() for case in lane]
         with ThreadPoolExecutor(8) as pool:
-            answers = list(pool.map(answer, cases))
+            answers = [one for lane in pool.map(lambda lane: list(map(answer, lane)), lanes.values()) for one in lane]
         differ, refused, codes = [], [], []
         for case, (v2, ours) in zip(cases, answers):
             if case["name"] in different:
@@ -109,7 +117,7 @@ class Engines:
                 refused.append((case["name"], v2["errors"][0], ours["errors"][0]))
             elif not same(v2, ours):
                 differ.append((case, v2, ours))
-        for case, v2, ours in differ[:40]:
+        for case, v2, ours in differ if "--report" in sys.argv else differ[:40]:
             print(f"DIFFERS {case['name']}\n  {case['query']} {json.dumps(case.get('variables', ''))}"
                   f"\n  v2   {json.dumps(v2)[:500]}\n  ours {json.dumps(ours)[:500]}")
         if "--report" in sys.argv:

@@ -175,8 +175,7 @@ fn translateConflict(
         if (column != .string) return Error.UnexpectedArgumentShape;
         const field = object_type.fields.get(column.string) orelse return Error.UnknownColumn;
         if (field.is_generated) return Error.ColumnNotInsertable;
-        const entry = try names.getOrPut(allocator, column.string);
-        if (entry.found_existing) return Error.DuplicateConflictColumn;
+        try names.put(allocator, column.string, {});
     }
     const has_filter = if (filter) |item| item != .null else false;
     if (has_filter and (filter.? != .object or operation.conflict_predicate == null)) return Error.InvalidWriteFilter;

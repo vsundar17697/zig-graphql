@@ -12,12 +12,71 @@ pub const TypeRef = union(enum) {
     named: []const u8,
     list: *const TypeRef,
     non_null: *const TypeRef,
+
+    /// As GraphQL writes it.
+    pub fn format(self: TypeRef, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self) {
+            .named => |name| try writer.writeAll(name),
+            .list => |inner| try writer.print("[{f}]", .{inner.*}),
+            .non_null => |inner| try writer.print("{f}!", .{inner.*}),
+        }
+    }
+
+    /// The type inside every list and `!`.
+    pub fn innermost(self: TypeRef) []const u8 {
+        return switch (self) {
+            .named => |name| name,
+            .list, .non_null => |inner| inner.innermost(),
+        };
+    }
+};
+
+/// What holds for an input besides its type.
+pub const Rule = enum {
+    none,
+    /// A number of rows, so none below zero.
+    count,
+    /// An array column's value. As in v2 it may be PostgreSQL's text for one,
+    /// such as `{1,2}`, and its elements may be null although the published type
+    /// says otherwise.
+    array,
+    /// What an action's handler is sent. As in v2, a variable without a value is
+    /// null there and not left out.
+    sent,
+};
+
+/// What a scalar's values may be in a request.
+pub const Takes = enum {
+    /// GraphQL's own, each as the specification has it.
+    int,
+    float,
+    string,
+    boolean,
+    id,
+    /// Text alone. The next three may be given as text as well, which whoever
+    /// knows the type reads.
+    text,
+    integer,
+    number,
+    list,
+    object,
+    any,
+
+    const graphql: std.StaticStringMap(Takes) = .initComptime(.{
+        .{ "Int", .int }, .{ "Float", .float }, .{ "String", .string }, .{ "Boolean", .boolean }, .{ "ID", .id },
+    });
+
+    /// Text alone, where nothing but its name is known of a scalar.
+    pub fn of(scalar: []const u8) Takes {
+        return graphql.get(scalar) orelse .text;
+    }
 };
 
 pub const FieldArgument = struct {
     name: []const u8,
     type: TypeRef,
     default_value: ?[]const u8 = null,
+    rule: Rule = .none,
     /// What a role's permission fills it with.
     preset: ?Preset = null,
 
@@ -61,11 +120,9 @@ pub const InputField = struct {
     name: []const u8,
     type: TypeRef,
     default_value: ?[]const u8 = null,
+    rule: Rule = .none,
     /// A remote schema permission's, which no published type keeps.
     preset: ?FieldArgument.Preset = null,
-    /// An array column's value: as in v2, its elements may be null although
-    /// the published type says otherwise.
-    null_elements: bool = false,
 };
 
 pub const InputObjectTypeDef = struct {
@@ -79,7 +136,7 @@ pub const EnumTypeDef = struct {
 };
 
 pub const TypeDef = union(enum) {
-    scalar: []const u8,
+    scalar: Takes,
     object: ObjectTypeDef,
     input_object: InputObjectTypeDef,
     enum_: EnumTypeDef,
@@ -107,8 +164,6 @@ pub const TypeDef = union(enum) {
 /// structure.
 pub const TypeSystem = struct {
     types: std.StringArrayHashMapUnmanaged(TypeDef) = .{},
-    /// Scalars whose values may be any JSON.
-    open_scalars: std.StringHashMapUnmanaged(void) = .empty,
     query_type_name: []const u8 = "query_root",
     mutation_type_name: ?[]const u8 = null,
     subscription_type_name: ?[]const u8 = null,

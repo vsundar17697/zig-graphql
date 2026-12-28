@@ -5,7 +5,8 @@ const std = @import("std");
 
 pub const default_namespace = "https://hasura.io/jwt/claims";
 
-pub const Error = std.mem.Allocator.Error || error{InvalidToken};
+pub const Refusal = error{ MissingClaims, InvalidClaims };
+pub const Error = std.mem.Allocator.Error || Refusal;
 
 const Step = union(enum) { key: []const u8, index: usize };
 const Path = []const Step;
@@ -132,15 +133,15 @@ pub fn session(arena: std.mem.Allocator, layout: Layout, payload: std.json.Objec
     const root: std.json.Value = .{ .object = payload };
     switch (layout) {
         .block => |block| {
-            var value = find(root, block.at) orelse return error.InvalidToken;
+            var value = find(root, block.at) orelse return error.MissingClaims;
             if (block.stringified) {
-                if (value != .string) return error.InvalidToken;
+                if (value != .string) return error.InvalidClaims;
                 value = std.json.parseFromSliceLeaky(std.json.Value, arena, value.string, .{}) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
-                    else => return error.InvalidToken,
+                    else => return error.InvalidClaims,
                 };
             }
-            return if (value == .object) value.object else error.InvalidToken;
+            return if (value == .object) value.object else error.InvalidClaims;
         },
         .map => |mapped| {
             var claims: std.json.ObjectMap = .empty;

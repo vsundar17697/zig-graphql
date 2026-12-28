@@ -135,8 +135,8 @@ def main():
         assert data("query($m: mood!) { person(where: {mood: {_neq: $m}}, order_by: {id: asc}) { nick } }",
                     {"m": "sad"})["person"][0] == {"nick": "bob"}
         refused = ask('{ person(where: {mood: {_eq: "angry"}}) { id } }')
-        assert refused["errors"][0]["extensions"]["code"] == "data-exception", refused
-        assert "angry" not in json.dumps(refused), "the refusal quotes no value"
+        assert refused["errors"][0]["message"] == 'invalid input value for enum mood: "angry"', refused
+        assert refused["errors"][0]["extensions"] == {"path": "$", "code": "data-exception"}, refused
         assert ask('{ person(where: {mood: {_like: "s%"}}) { id } }').get("errors")
         # Permissions compare enums too, by literal and by claim.
         assert data("{ person { nick } }", role="sad") == {"person": [{"nick": "ann"}]}

@@ -75,13 +75,28 @@ pub fn verbOf(sql: []const u8) Verb {
 
 threadlocal var buffer: [32]u8 = undefined;
 threadlocal var set_len: usize = 0;
-threadlocal var failed_state: ?[5]u8 = null;
+threadlocal var failed: ?Failure = null;
+
+/// A database error as a caller may hear of it.
+pub const Failure = struct {
+    state: [5]u8,
+    text: [max_words]u8 = undefined,
+    length: usize = 0,
+
+    const max_words = 400;
+
+    /// PostgreSQL's message, or nothing where that may hold a value of a row. For the
+    /// answer and never for a log: it may hold a value of the request.
+    pub fn words(self: *const Failure) []const u8 {
+        return self.text[0..self.length];
+    }
+};
 
 /// Accepts exactly 32 lowercase hex digits (a W3C trace id).
 pub fn set(value: *const [32]u8) void {
     buffer = value.*;
     set_len = buffer.len;
-    failed_state = null;
+    failed = null;
     const now = nowUs();
     spans = .{ .started_us = now, .started_unix_ns = clock(.REALTIME), .ended_us = now };
 }
@@ -94,16 +109,26 @@ pub fn id() []const u8 {
     return if (set_len == 0) "-" else buffer[0..set_len];
 }
 
-/// Remembers the SQLSTATE of this request's last database error.
-pub fn databaseFailed(code: []const u8) void {
-    if (code.len == 5) failed_state = code[0..5].*;
+/// Remembers this request's last database error.
+pub fn databaseFailed(code: []const u8, words: []const u8) void {
+    if (code.len != 5) return;
+    failed = .{ .state = code[0..5].* };
+    // The start of a long one, up to a whole character.
+    var length = @min(words.len, Failure.max_words);
+    while (length != 0 and length != words.len and words[length] & 0xc0 == 0x80) length -= 1;
+    @memcpy(failed.?.text[0..length], words[0..length]);
+    failed.?.length = length;
 }
 
 /// It was asked again in another way, and that is what counts.
 pub fn recovered() void {
-    failed_state = null;
+    failed = null;
+}
+
+pub fn failure() ?*const Failure {
+    return if (failed) |*found| found else null;
 }
 
 pub fn sqlstate() ?[5]u8 {
-    return failed_state;
+    return if (failed) |found| found.state else null;
 }

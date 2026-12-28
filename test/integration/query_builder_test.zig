@@ -113,7 +113,7 @@ test "GraphQL-path and query-builder-path produce byte-identical JSON for an exi
 
     const graphql_query = try pg_gql.graphql_parser.parseToIr(
         qa,
-        \\{ album_aggregate(where: {artist: {name: {_eq: "AC/DC"}}}) { total: count } }
+        \\{ album_aggregate(where: {artist: {name: {_eq: "AC/DC"}}}) { aggregate { total: count } } }
     ,
         &schema_model,
     );
@@ -121,7 +121,7 @@ test "GraphQL-path and query-builder-path produce byte-identical JSON for an exi
     var builder = pg_gql.query_builder.Builder.init(qa, "album");
     try builder.registerRelationship("artist", schema_model.relationships.get("album").?.get("artist").?);
     builder.where(try pg_gql.query_builder.exists(qa, "artist", pg_gql.query_builder.column("name").eq("AC/DC")));
-    try builder.aggregate("total", .star_count);
+    try builder.aggregate("aggregate.total", .star_count);
     const builder_query = builder.build();
     try pg_gql.query_builder.validate(&builder_query, &schema_model);
 
@@ -136,13 +136,9 @@ test "GraphQL-path and query-builder-path produce byte-identical JSON for an exi
     defer allocator.free(builder_text);
 
     try std.testing.expectEqualStrings(graphql_text, builder_text);
-    try std.testing.expectEqual(@as(i64, 2), graphql_result.value.array.items[0].object.get("aggregates").?.object.get("total").?.integer);
+    try std.testing.expectEqual(@as(i64, 2), graphql_result.value.array.items[0].object.get("aggregates").?.object.get("aggregate.total").?.integer);
 }
 
-// M4.2 checkpoint (docs/decisions/0013-graphql-type-system.md's Gate 2): the
-// nested `max { ... }` GraphQL syntax must still produce byte-identical NDC
-// output to an equivalent query-builder aggregate -- sql_gen/ir_to_sql never
-// changed, only the GraphQL producer's lowering of the aggregate shape.
 test "GraphQL-path's nested max{} syntax and query-builder-path produce byte-identical JSON" {
     const allocator = std.testing.allocator;
 
@@ -159,18 +155,15 @@ test "GraphQL-path's nested max{} syntax and query-builder-path produce byte-ide
 
     const graphql_query = try pg_gql.graphql_parser.parseToIr(
         qa,
-        \\{ album_aggregate(where: {artist_id: {_eq: 1}}) { max { highest: album_id } } }
+        \\{ album_aggregate(where: {artist_id: {_eq: 1}}) { aggregate { max { highest: album_id } } } }
     ,
         &schema_model,
     );
 
     var builder = pg_gql.query_builder.Builder.init(qa, "album");
     builder.where(pg_gql.query_builder.column("artist_id").eq(1));
-    // The query-builder producer isn't GraphQL-shaped -- it registers the
-    // aggregate directly under the same flat key the GraphQL lowering
-    // synthesizes ("<function>.<response key>"), proving both producers reach
-    // the identical flat NDC entry regardless of surface syntax.
-    try builder.aggregate("max.highest", .{ .single_column = .{ .column = "album_id", .function = .max } });
+    // The key the GraphQL path gives it: where it stands in the selection.
+    try builder.aggregate("aggregate.max.highest", .{ .single_column = .{ .column = "album_id", .function = .max } });
     const builder_query = builder.build();
     try pg_gql.query_builder.validate(&builder_query, &schema_model);
 
@@ -185,7 +178,7 @@ test "GraphQL-path's nested max{} syntax and query-builder-path produce byte-ide
     defer allocator.free(builder_text);
 
     try std.testing.expectEqualStrings(graphql_text, builder_text);
-    try std.testing.expect(graphql_result.value.array.items[0].object.get("aggregates").?.object.get("max.highest").?.integer > 0);
+    try std.testing.expect(graphql_result.value.array.items[0].object.get("aggregates").?.object.get("aggregate.max.highest").?.integer > 0);
 }
 
 // Query variables/batching (docs/decisions/0009-query-variables.md): SQL is

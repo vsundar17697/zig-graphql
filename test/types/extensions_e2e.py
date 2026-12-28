@@ -223,9 +223,9 @@ def main():
         measured = "query ($to: geometry!) { place(order_by: {loc_distance: {to: $to}}, limit: 10) { id loc_distance(to: $to) } }"
         found = data(near, measured, {"to": HERE}, role="owner")["place"]
         close([[r["id"], r["loc_distance"]] for r in found], rows(f"SELECT id, loc <-> {SQL_HERE} FROM place WHERE owner = 'u1' ORDER BY 2 LIMIT 10"))
-        names("UnknownOutputField", near, '{ place(limit: 1) { loc_distance(to: {type: "Point", coordinates: [1, 2]}) } }', role="blind")
-        names("InvalidFieldArgument", near, '{ place(order_by: {loc_distance: {to: {type: "Point", coordinates: [1, 2]}}}, limit: 1) { id } }', role="blind")
-        names("InvalidFieldArgument", near, "query ($to: geometry!) { place(order_by: {city: {centre_distance: {to: $to}}}, limit: 1) { id } }", {"to": HERE}, role="owner")
+        names("field 'loc_distance' not found in type: 'place'", near, '{ place(limit: 1) { loc_distance(to: {type: "Point", coordinates: [1, 2]}) } }', role="blind")
+        names("field 'loc_distance' not found in type: 'place_order_by'", near, '{ place(order_by: {loc_distance: {to: {type: "Point", coordinates: [1, 2]}}}, limit: 1) { id } }', role="blind")
+        names("field 'centre_distance' not found in type: 'city_order_by'", near, "query ($to: geometry!) { place(order_by: {city: {centre_distance: {to: $to}}}, limit: 1) { id } }", {"to": HERE}, role="owner")
         listed = json.dumps(data(near, "{ __schema { types { name fields { name } inputFields { name } } } }", role="blind"))
         assert "_distance" not in listed.replace("hidden_distance", ""), listed
         # A composed role is shown no distance of a cell it is not shown, and no order by one.
@@ -286,7 +286,7 @@ def main():
         both = pages("geometry", "{loc_distance: {to: $to}}", "{id: {_lt: 50}}", role="both")
         assert both == [r["id"] for r in found_by_both], (both, found_by_both)
         first = data(near, "query ($to: geometry!) { place_page(first: 2, order_by: {loc_distance: {to: $to}}) { nextCursor } }", {"to": HERE})["place_page"]["nextCursor"]
-        names("InvalidCursor", near, 'query ($to: geometry!) { place_page(first: 2, after: "%s", order_by: {loc_distance: {to: $to}}) { items { id } } }' % first, {"to": {"type": "Point", "coordinates": [1, 1]}})
+        names("invalid-cursor", near, 'query ($to: geometry!) { place_page(first: 2, after: "%s", order_by: {loc_distance: {to: $to}}) { items { id } } }' % first, {"to": {"type": "Point", "coordinates": [1, 1]}})
         shown = plan(places, sql, '"_pggql_key_1"')
         assert "Index Scan using place_loc_idx" in shown, shown
 
@@ -312,9 +312,8 @@ def main():
                      {"to": {"type": "Point", "coordinates": [3.26, 7.5]}}, role="owner")
         assert found == {"update_place": {"affected_rows": 10}}, found
         # A bound that is not there is not a filter that keeps every row.
-        for wrong in ("{to: $to}", "{_lte: 5}", '{to: $to, _lte: "far"}'):
+        for wrong in ("{to: $to}", "{_lte: 5}", '{to: $to, _lte: "far"}', "{to: $to, _lte: null}"):
             assert "INTERNAL" not in error(near, "query ($to: geometry!) { place(where: {loc_distance: %s}) { id } }" % wrong, {"to": HERE}).upper(), wrong
-        assert data(near, "query ($to: geometry!) { place(where: {loc_distance: {to: $to, _lte: null}}) { id } }", {"to": HERE}) == {"place": []}
         # Nothing is nearer than nought, and no number is a fault of the server's.
         for kind, column in (("geometry", "loc"), ("geography", "spot")):
             for bound, some in (("_lte: -1", False), ("_lt: 0", False), ("_lte: 1e300", True), ("_lt: 1e300", True), ("_lte: 0", False), ("_gte: -1e300", True)):
@@ -324,8 +323,8 @@ def main():
             assert len(data(near, "{ district { outline(%s) } }" % extreme)["district"]) == 6, extreme
         # By halving a distance one could find a place, so it takes the column's grant.
         for role, wrong in (("blind", "{loc_distance: {to: $to, _lte: 5}}"), ("blind", "{_not: {loc_distance: {to: $to, _lte: 5}}}"), ("owner", "{city: {centre_distance: {to: $to, _lte: 5}}}")):
-            names("InvalidFieldArgument", near, "query ($to: geometry!) { place(where: %s) { id } }" % wrong, {"to": HERE}, role=role)
-        names("InvalidFieldArgument", near, "query ($to: geometry!) { place_page(first: 1, order_by: {loc_distance: {to: $to}}) { items { id } nextCursor } }", {"to": HERE}, role="blind")
+            names("_distance' not found in type: '", near, "query ($to: geometry!) { place(where: %s) { id } }" % wrong, {"to": HERE}, role=role)
+        names("field 'loc_distance' not found in type: 'place_order_by'", near, "query ($to: geometry!) { place_page(first: 1, order_by: {loc_distance: {to: $to}}) { items { id } nextCursor } }", {"to": HERE}, role="blind")
         found = data(near, "query ($to: geometry!) { place(where: {id: {_lt: 50}, loc_distance: {to: $to, _gte: 0}}) { id loc } }", {"to": HERE}, role="both")["place"]
         assert found and all(r["loc"] for r in found), "a filter told of a cell that is not shown"
 
@@ -430,8 +429,8 @@ def main():
         shown = plan(documents, sql_documents, '"body" OPERATOR(')
         assert "document_body_idx" in shown, shown
         # A search left out is not a search for everything.
-        assert "UnsetFilterVariable" in error(library, "query ($q: String) { document(where: {body_matches: $q}) { id } }")
-        assert data(library, "query ($q: String) { document(where: {body_matches: $q}) { id } }", {"q": None}) == {"document": []}
+        for left_out in ({}, {"q": None}):
+            names("unexpected null value for type 'String'", library, "query ($q: String) { document(where: {body_matches: $q}) { id } }", left_out)
         # Similar titles, and only on the column that was asked for.
         found = data(library, '{ document(where: {title_similar: "harbor report 17"}, order_by: [{title_similarity: {to: "harbor report 17"}}, {id: asc}], limit: 5) { id title_similarity(to: "harbor report 17") } }')["document"]
         close([[r["id"], r["title_similarity"]] for r in found],
@@ -439,7 +438,7 @@ def main():
         # So few rows are quicker read whole, and here it matters that they need not be.
         shown = plan(documents, sql_documents, '"title" OPERATOR(', "SET enable_seqscan = off;")
         assert "document_title_idx" in shown, shown
-        names("InvalidFieldArgument", library, '{ document(where: {note_similar: "n"}) { id } }')
+        names("field 'note_similar' not found in type: 'document_bool_exp'", library, '{ document(where: {note_similar: "n"}) { id } }')
         for attempt in ('{ document(where: {body_matches: "cat"}) { id } }', '{ document(where: {title_similar: "river"}) { id } }', '{ document(where: {_not: {body_matches: "cat"}}) { id } }',
                         '{ document(order_by: {title_similarity: {to: "river"}}) { id } }', '{ document { body_rank(query: "cat") } }'):
             error(library, attempt, role="blind")
@@ -454,7 +453,7 @@ def main():
             seen += [r["id"] for r in found["items"]]
             after = found["nextCursor"] and ', after: "%s"' % found["nextCursor"]
         assert seen == [i for [i] in written("SELECT id FROM document WHERE id < 60 ORDER BY extensions.similarity(title, 'river report 4') DESC NULLS LAST, id")], seen
-        names("InvalidPage", library, "{ document_page(first: 2, order_by: {embedding_distance: {to: [1, 2, 3]}}) { items { id } } }")
+        names("invalid-page", library, "{ document_page(first: 2, order_by: {embedding_distance: {to: [1, 2, 3]}}) { items { id } } }")
 
         # Nothing is added that was not asked for.
         plain = serve(documents, {"tables": ["document"]})

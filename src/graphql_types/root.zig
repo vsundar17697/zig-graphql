@@ -5,7 +5,7 @@
 const types = @import("types.zig");
 const sdl = @import("sdl.zig");
 const introspection = @import("introspection.zig");
-const input_coercion = @import("input_coercion.zig");
+const validate = @import("validate.zig");
 
 pub const Error = types.Error;
 pub const TypeRef = types.TypeRef;
@@ -18,6 +18,8 @@ pub const EnumTypeDef = types.EnumTypeDef;
 pub const TypeDef = types.TypeDef;
 pub const TypeSystem = types.TypeSystem;
 pub const UnionTypeDef = types.UnionTypeDef;
+pub const Takes = types.Takes;
+pub const Rule = types.Rule;
 
 pub const distinct = types.distinct;
 pub const readSdl = @import("sdl_read.zig").read;
@@ -28,12 +30,14 @@ pub const renderFederatedSdl = sdl.renderFederated;
 pub const Keys = sdl.Keys;
 pub const executeIntrospection = introspection.execute;
 pub const IntrospectionError = introspection.Error;
-pub const prepare = input_coercion.prepare;
-pub const resolveOperation = input_coercion.resolveOperation;
-pub const coerceValue = input_coercion.coerceValue;
-pub const validateArguments = input_coercion.validateArguments;
+pub const prepare = validate.prepare;
+pub const PrepareError = validate.Error;
+pub const coerceValue = validate.coerceValue;
 
 test {
     @import("std").testing.refAllDecls(@This());
+    _ = introspection;
+    _ = validate;
     _ = @import("sdl_read_test.zig");
+    _ = @import("validate_test.zig");
 }

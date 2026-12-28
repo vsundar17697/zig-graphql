@@ -164,15 +164,22 @@ def main():
         assert bodies(first(CACHED)) == ["second"]
         assert bodies(first(CACHED.replace("ttl: 3", "ttl: 3, refresh: true"))) == ["third"]
 
+        # The time may be a variable, and one time's answer is another's.
+        asked = "query Q($t: Int!) @cached(ttl: $t) { note(where: {id: {_eq: 1}}) { body } }"
+        assert bodies(first(asked, variables={"t": 60})) == ["third"]
+        psql("UPDATE note SET body = 'third, again' WHERE id = 1")
+        assert bodies(first(asked, variables={"t": 60})) == ["third"]
+        psql("UPDATE note SET body = 'third' WHERE id = 1")
+
         # An error is not an answer to keep.
         failing = "query @cached { note(where: {id: {_eq: 1}}, limit: -1) { body } }"
         assert first(failing)["errors"] and first(failing)["errors"]
 
         for refused in ("query @cached(ttl: 0) { note { id } }", "query @cached(ttl: 301) { note { id } }",
-                        "query Q($t: Int!) @cached(ttl: $t) { note { id } }", "query @cached(other: 1) { note { id } }",
+                        "query @cached(other: 1) { note { id } }", "query Q($t: Int!) @cached(ttl: $t) { note { id } }",
                         "mutation @cached { delete_note(where: {}) { affected_rows } }", "query @cached @cached { note { id } }",
                         "query @fresh { note { id } }", "{ note { id @cached } }"):
-            answer = first(refused, variables={"t": 1} if "$t" in refused else None)
+            answer = first(refused, variables={"t": 301} if "$t" in refused else None)
             assert answer.get("errors") and "data" not in answer, (refused, answer)
         assert psql("SELECT count(*) FROM note") == "2"
 

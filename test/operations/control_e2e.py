@@ -111,7 +111,7 @@ def main():
                             ({"query": "{ todo { id } }", "session": {}}, "RoleRequired"),
                             ({"query": "mutation { delete_todo(where: {}) { affected_rows } }"}, None)):
             status, answer = call("/explain", body)
-            assert status == 422 and (error is None or answer["error"] == error), (body, status, answer)
+            assert status == 422 and (error or "") in answer["error"], (body, status, answer)
         assert psql("SELECT count(*) FROM todo") == "2"
         assert call("/explain", query, admin=False)[0] == 401
         assert call("/explain", query, port=public)[0] == 404

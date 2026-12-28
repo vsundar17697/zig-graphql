@@ -21,14 +21,10 @@ pub const FieldOutcome = union(enum) {
 
 const aggregate_suffix = "_aggregate";
 
-/// Builds the `{"data": ..., "errors": [...]}` envelope from a query
-/// document's resolved root fields and their outcomes, reshaping NDC's
-/// wire-native JSON into the shape a GraphQL client expects: a collection
-/// field's RowSet unwraps to a plain array (or, for an object relationship,
-/// to a single object or `null`); an `_aggregate` field's flat `aggregates`
-/// map re-nests into `{count, max: {...}, min: {...}, ...}` (see
-/// docs/decisions/0013's Gate 2); `__typename` is injected into every row
-/// that asked for it. `errors` is omitted entirely when every field
+/// The `{"data": ..., "errors": [...]}` of a query's root fields and their
+/// outcomes. A row set becomes a list, or for an object relationship one object
+/// or null; an aggregate's values nest as `{count, max: {...}, ...}`; each row
+/// that asked for its `__typename` has it. There is no `errors` when every field
 /// succeeded. See docs/decisions/0014-graphql-post-endpoint.md.
 pub fn buildQueryEnvelope(
     allocator: std.mem.Allocator,
@@ -38,7 +34,6 @@ pub fn buildQueryEnvelope(
 ) Error!std.json.Value {
     var data: std.json.ObjectMap = .empty;
     var errors: std.json.Array = std.json.Array.init(allocator);
-    var has_error = false;
 
     for (fields, outcomes) |field, outcome| {
         switch (outcome) {
@@ -49,7 +44,6 @@ pub fn buildQueryEnvelope(
             // The one JSON value that is written as it stands.
             .shaped => |text| try data.put(allocator, field.responseKey(), .{ .number_string = text }),
             .err => |message| {
-                has_error = true;
                 try data.put(allocator, field.responseKey(), .null);
                 try errors.append(try errorObject(allocator, message, field.responseKey()));
             },
@@ -58,7 +52,7 @@ pub fn buildQueryEnvelope(
 
     var envelope: std.json.ObjectMap = .empty;
     try envelope.put(allocator, "data", .{ .object = data });
-    if (has_error) try envelope.put(allocator, "errors", .{ .array = errors });
+    if (errors.items.len != 0) try envelope.put(allocator, "errors", .{ .array = errors });
     return .{ .object = envelope };
 }
 
@@ -146,27 +140,27 @@ fn reshapeAggregate(allocator: std.mem.Allocator, schema_model: *const schema.Sc
             }
             try out.put(allocator, key, .{ .array = nodes });
         } else if (std.mem.eql(u8, selection.name, "aggregate")) {
-            const prefix = try std.fmt.allocPrint(allocator, "{s}.", .{key});
             const type_name = try std.fmt.allocPrint(allocator, "{s}_aggregate_fields", .{collection});
             var summary: std.json.ObjectMap = .empty;
             for (selection.selection_set) |metric| {
-                try reshapeAggregateSelection(allocator, &summary, aggregates, metric, prefix, type_name, collection);
+                try reshapeSummary(allocator, &summary, aggregates, metric, key, type_name, collection);
             }
             try out.put(allocator, key, .{ .object = summary });
         } else {
-            const wrapper = try std.fmt.allocPrint(allocator, "{s}_aggregate", .{collection});
-            try reshapeAggregateSelection(allocator, &out, aggregates, selection, "", wrapper, collection);
+            // Nothing but `__typename` is left.
+            try out.put(allocator, key, .{ .string = try std.fmt.allocPrint(allocator, "{s}_aggregate", .{collection}) });
         }
     }
     return .{ .object = out };
 }
 
-fn reshapeAggregateSelection(
+/// One field of the aggregate answered under `summary`.
+fn reshapeSummary(
     allocator: std.mem.Allocator,
     out: *std.json.ObjectMap,
     aggregates: std.json.ObjectMap,
     field: ast.Field,
-    prefix: []const u8,
+    summary: []const u8,
     type_name: []const u8,
     collection: []const u8,
 ) Error!void {
@@ -174,7 +168,7 @@ fn reshapeAggregateSelection(
     if (std.mem.eql(u8, field.name, "__typename")) {
         try out.put(allocator, response_key, .{ .string = type_name });
     } else if (!field.hasSelection()) {
-        const key = try std.fmt.allocPrint(allocator, "{s}{s}", .{ prefix, response_key });
+        const key = try std.fmt.allocPrint(allocator, "{s}.{s}", .{ summary, response_key });
         if (aggregates.get(key)) |value| try out.put(allocator, response_key, value);
     } else {
         var columns: std.json.ObjectMap = .empty;
@@ -184,7 +178,7 @@ fn reshapeAggregateSelection(
                 const function_type = try std.fmt.allocPrint(allocator, "{s}_{s}_fields", .{ collection, field.name });
                 try columns.put(allocator, column_key, .{ .string = function_type });
             } else {
-                const key = try std.fmt.allocPrint(allocator, "{s}{s}.{s}", .{ prefix, response_key, column_key });
+                const key = try std.fmt.allocPrint(allocator, "{s}.{s}.{s}", .{ summary, response_key, column_key });
                 if (aggregates.get(key)) |value| try columns.put(allocator, column_key, value);
             }
         }
@@ -361,14 +355,16 @@ test "reshapes a flat aggregates map into the nested GraphQL shape" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const field = try resolvedField(allocator, "{ album_aggregate { count max { album_id } } }");
+    const field = try resolvedField(allocator, "{ album_aggregate { __typename aggregate { count max { album_id } } } }");
 
     const row_set = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
-        \\{"aggregates": {"count": 2, "max.album_id": 5}}
+        \\{"aggregates": {"aggregate.count": 2, "aggregate.max.album_id": 5}}
     , .{});
     const envelope = try buildQueryEnvelope(allocator, &schema_model, &.{field}, &.{.{ .ok = row_set }});
 
-    const aggregate = envelope.object.get("data").?.object.get("album_aggregate").?.object;
+    const wrapper = envelope.object.get("data").?.object.get("album_aggregate").?.object;
+    try std.testing.expectEqualStrings("album_aggregate", wrapper.get("__typename").?.string);
+    const aggregate = wrapper.get("aggregate").?.object;
     try std.testing.expectEqual(@as(i64, 2), aggregate.get("count").?.integer);
     try std.testing.expectEqual(@as(i64, 5), aggregate.get("max").?.object.get("album_id").?.integer);
 }

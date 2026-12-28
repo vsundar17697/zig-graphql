@@ -128,16 +128,17 @@ fn placeholder(arena: Allocator, types: *const graphql_schema.TypeSystem, type_n
     return named(arena, types, name, 0);
 }
 
-/// An input object holds what it requires, so that it is one.
+/// Only compiled, never read by PostgreSQL. An input object holds what it
+/// requires, so that it is one.
 fn named(arena: Allocator, types: *const graphql_schema.TypeSystem, name: []const u8, depth: usize) Allocator.Error!Value {
-    const eql = std.mem.eql;
-    for ([_][]const u8{ "smallint", "Int", "bigint", "numeric", "money" }) |number| {
-        if (eql(u8, name, number)) return .{ .integer = 0 };
-    }
-    if (eql(u8, name, "Float") or eql(u8, name, "float8")) return .{ .float = 0.5 };
-    if (eql(u8, name, "Boolean")) return .{ .bool = false };
-    if (eql(u8, name, "uuid")) return .{ .string = "00000000-0000-0000-0000-000000000000" };
     if (types.get(name)) |definition| switch (definition) {
+        .scalar => |takes| switch (takes) {
+            .int, .integer, .float, .number => return .{ .integer = 0 },
+            .boolean => return .{ .bool = false },
+            .list => return .{ .array = .init(arena) },
+            .object => return .{ .object = .empty },
+            .string, .id, .text, .any => {},
+        },
         .enum_ => |enumeration| if (enumeration.values.len != 0) return .{ .string = enumeration.values[0] },
         .input_object => |input| {
             var object: std.json.ObjectMap = .empty;
@@ -152,8 +153,6 @@ fn named(arena: Allocator, types: *const graphql_schema.TypeSystem, name: []cons
             };
             return .{ .object = object };
         },
-        // Only compiled, never read by PostgreSQL.
-        .scalar => return .{ .string = "2000-01-01T00:00:00Z" },
         else => {},
     };
     return .{ .string = "x" };
@@ -169,11 +168,8 @@ fn accepts(
     for (endpoint.document.operations[0].variable_definitions) |definition| {
         try values.put(arena, definition.name, try placeholder(arena, types, definition.type_name));
     }
-    const coerced = graphql_schema.resolveOperation(arena, &endpoint.document, null, .{ .object = values }, types) catch |err|
-        return if (err == error.OutOfMemory) error.OutOfMemory else null;
-    const resolved = graphql_schema.validateArguments(arena, coerced, types) catch |err|
-        return if (err == error.OutOfMemory) error.OutOfMemory else null;
-    return resolved;
+    return graphql_schema.prepare(arena, &endpoint.document, null, .{ .object = values }, types, null) catch |err|
+        if (err == error.OutOfMemory) error.OutOfMemory else null;
 }
 
 /// The operation as `types` accepts it, or null where they do not.
@@ -255,8 +251,12 @@ pub fn check(
     for (roots) |field| {
         // Introspection has its own route.
         if (std.mem.startsWith(u8, field.name, "__")) return error.InvalidEndpointDocument;
-        if (!mutation) _ = graphql_parser.lowerRootField(arena, .query, field, model) catch |err|
-            return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEndpoint;
+        if (!mutation) _ = graphql_parser.lowerRootField(arena, .query, field, model) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // Published, and no table's: an action, a page, or what another service answers.
+            error.UnknownCollection, error.UnknownRelationship => {},
+            else => return error.InvalidEndpoint,
+        };
     }
     return endpoint;
 }

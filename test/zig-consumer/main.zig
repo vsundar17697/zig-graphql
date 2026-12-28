@@ -51,7 +51,7 @@ const Engine = struct {
         const model = &self.project.model;
 
         if (std.mem.startsWith(u8, document, "mutation")) {
-            const request = try engine.planMutationDocument(a, model, &self.project.types, document, bound);
+            const request = try engine.planMutationDocument(a, model, &self.project.types, document, bound, null);
             var lease = try self.pool.acquire(io);
             defer lease.release(io);
             var result = pg_gql.executor.runMutation(allocator, lease.conn, &request, model) catch |err| {
@@ -61,7 +61,7 @@ const Engine = struct {
             defer result.deinit();
             return std.json.Stringify.valueAlloc(allocator, result.value, .{});
         }
-        const query = try engine.planDocument(a, model, &self.project.types, document, bound);
+        const query = try engine.planDocument(a, model, &self.project.types, document, bound, null);
         var lease = try self.pool.acquire(io);
         defer lease.release(io);
         var result = pg_gql.executor.run(allocator, lease.conn, &query, model) catch |err| {
@@ -118,7 +118,7 @@ fn slowWrite(owner: *Engine, io: std.Io, lease: *Pool.Lease, finished: *std.atom
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const request = try engine.planMutationDocument(a, &owner.project.model, &owner.project.types, "mutation{insert_embed_note(objects:[{body:\"slow\"}]){affected_rows}}", try owner.session(a, 1));
+    const request = try engine.planMutationDocument(a, &owner.project.model, &owner.project.types, "mutation{insert_embed_note(objects:[{body:\"slow\"}]){affected_rows}}", try owner.session(a, 1), null);
     defer lease.release(io);
     var result = pg_gql.executor.runMutation(std.heap.c_allocator, lease.conn, &request, &owner.project.model) catch |err| {
         lease.markBrokenUnless(err);

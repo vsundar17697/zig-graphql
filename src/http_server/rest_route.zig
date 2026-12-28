@@ -12,53 +12,68 @@ const engine = pg_gql.engine;
 const ServerContext = graphql_route.ServerContext;
 
 pub fn problem(request: *std.http.Server.Request, status: std.http.Status, code: []const u8) !void {
-    // What a client needs to act on the status, where it is known.
-    const hint: ?std.http.Header = switch (status) {
+    var buffer: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write(&writer, status, code, null, null);
+    return send(request, status, writer.buffered(), hintOf(status));
+}
+
+/// With why, in words a caller may read, beside the stable code.
+pub fn explained(a: std.mem.Allocator, request: *std.http.Server.Request, status: std.http.Status, code: []const u8, detail: []const u8, extensions: ?std.json.Value) !void {
+    var out: std.Io.Writer.Allocating = .init(a);
+    try write(&out.writer, status, code, detail, extensions);
+    return send(request, status, out.written(), hintOf(status));
+}
+
+/// A GraphQL code as a problem document has it.
+pub fn codeOf(a: std.mem.Allocator, code: []const u8) std.mem.Allocator.Error![]const u8 {
+    const out = try a.dupe(u8, code);
+    std.mem.replaceScalar(u8, out, '-', '_');
+    return out;
+}
+
+/// A body that could not be read.
+pub fn unread(a: std.mem.Allocator, request: *std.http.Server.Request, fault: routes.Unread) !void {
+    const why = routes.unread(fault);
+    return explained(a, request, why.status, try codeOf(a, why.code), why.message, null);
+}
+
+pub fn notAllowed(request: *std.http.Server.Request, allow: []const u8) !void {
+    var buffer: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    try write(&writer, .method_not_allowed, "method_not_allowed", null, null);
+    return send(request, .method_not_allowed, writer.buffered(), .{ .name = "allow", .value = allow });
+}
+
+/// What a client needs to act on the status, where it is known.
+fn hintOf(status: std.http.Status) ?std.http.Header {
+    return switch (status) {
         .unauthorized => .{ .name = "www-authenticate", .value = "Bearer" },
         .service_unavailable => .{ .name = "retry-after", .value = "1" },
         else => null,
     };
-    return answer(request, status, code, hint);
 }
 
-/// A handler's refusal, with its own words beside the stable code.
-pub fn refusedByHandler(a: std.mem.Allocator, request: *std.http.Server.Request, message: []const u8, extensions: std.json.Value) !void {
-    const body = try std.json.Stringify.valueAlloc(a, .{
-        .type = "about:blank",
-        .title = "Bad Request",
-        .status = 400,
-        .code = "action_refused",
-        .detail = message,
-        .extensions = extensions,
-        .requestId = pg_gql.pg_wire.trace.id(),
-    }, .{});
-    return routes.respond(request, body, .{ .status = .bad_request, .extra_headers = &.{
-        .{ .name = "content-type", .value = "application/problem+json" },
-        .{ .name = "cache-control", .value = "no-store" },
-    } });
-}
-
-pub fn notAllowed(request: *std.http.Server.Request, allow: []const u8) !void {
-    return answer(request, .method_not_allowed, "method_not_allowed", .{ .name = "allow", .value = allow });
-}
-
-fn answer(request: *std.http.Server.Request, status: std.http.Status, code: []const u8, hint: ?std.http.Header) !void {
-    var buffer: [512]u8 = undefined;
-    var writer = std.Io.Writer.fixed(&buffer);
+fn write(writer: *std.Io.Writer, status: std.http.Status, code: []const u8, detail: ?[]const u8, extensions: ?std.json.Value) !void {
     try std.json.Stringify.value(.{
         .type = "about:blank",
         .title = status.phrase() orelse "Error",
         .status = @backingInt(status),
         .code = code,
+        .detail = detail,
+        .extensions = extensions,
         .requestId = pg_gql.pg_wire.trace.id(),
-    }, .{}, &writer);
+    }, .{ .emit_null_optional_fields = false }, writer);
+}
+
+fn send(request: *std.http.Server.Request, status: std.http.Status, body: []const u8, hint: ?std.http.Header) !void {
     var headers = [_]std.http.Header{
         .{ .name = "content-type", .value = "application/problem+json" },
         .{ .name = "cache-control", .value = "no-store" },
         undefined,
     };
     if (hint) |header| headers[2] = header;
-    return routes.respond(request, writer.buffered(), .{
+    return routes.respond(request, body, .{
         .status = status,
         .extra_headers = headers[0..if (hint == null) 2 else 3],
     });
@@ -242,10 +257,7 @@ pub fn handle(
         if (!graphql_route.hasJsonContentType(request)) return problem(request, .unsupported_media_type, "unsupported_media_type");
         const parsed = routes.parseJsonBody(a, request, ctx.max_request_bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.LengthRequired => return problem(request, .length_required, "length_required"),
-            error.TooLarge, error.TooManyValues => return problem(request, .payload_too_large, "body_too_large"),
-            error.ReadTimedOut => return problem(request, .request_timeout, "read_timeout"),
-            error.ReadFailed, error.InvalidJson => return problem(request, .bad_request, "invalid_json"),
+            else => |fault| return unread(a, request, fault),
         };
         if (parsed.value != .object) return problem(request, .bad_request, "invalid_body");
         var fields = parsed.value.object.iterator();

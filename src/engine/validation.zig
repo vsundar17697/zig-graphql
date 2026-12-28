@@ -216,7 +216,7 @@ test "hooks follow the write into composed roles and are refused inside a comman
     const document = try graphql_parser.parse(arena,
         \\mutation { insert_list_one(object: {id: 1, item_by_list_id: {data: [{id: 2}, {id: 3}]}}) { id } }
     );
-    const resolved = try @import("graphql_schema").resolveOperation(arena, &document, null, null, &project.types);
+    const resolved = try @import("graphql_schema").prepare(arena, &document, null, null, &project.types, null);
     const nested = resolved.root_fields[0];
     const found = try calls(arena, &project.model, &role.grants, nested);
     try std.testing.expectEqual(@as(usize, 2), found.len);

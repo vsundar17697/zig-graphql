@@ -70,14 +70,14 @@ test "session: HTTP, Zig and C agree on rows and denials for one role" {
 
     for (allowed) |case| {
         const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
-        const query = try pg_gql.engine.planDocument(a, &model, &types, case.query, .{ .role = role, .claims = .{ .signed = claims.object } });
+        const query = try pg_gql.engine.planDocument(a, &model, &types, case.query, .{ .role = role, .claims = .{ .signed = claims.object } }, null);
         var result = try pg_gql.executor.run(allocator, conn, &query, &model);
         defer result.deinit();
         try expectRows(a, expected, case, try std.json.Stringify.valueAlloc(a, result.value, .{}));
     }
     for (denied) |case| {
         const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, case.claims, .{});
-        const outcome = pg_gql.engine.planDocument(a, &model, &types, case.query, .{ .role = role, .claims = .{ .signed = claims.object } });
+        const outcome = pg_gql.engine.planDocument(a, &model, &types, case.query, .{ .role = role, .claims = .{ .signed = claims.object } }, null);
         try std.testing.expect(std.meta.isError(outcome));
     }
 
@@ -138,7 +138,7 @@ test "session: Zig and C bound writes change the same rows and refuse the same d
     const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
     const session: pg_gql.engine.Session = .{ .role = project.roles.getPtr("writer").?, .claims = .{ .signed = claims.object } };
 
-    const request = try pg_gql.engine.planMutationDocument(a, &project.model, &project.types, rename, session);
+    const request = try pg_gql.engine.planMutationDocument(a, &project.model, &project.types, rename, session, null);
     var zig_result = try pg_gql.executor.runMutation(allocator, conn, &request, &project.model);
     defer zig_result.deinit();
     var undone = try conn.query(restore, &.{.{ .text = name }});
@@ -171,7 +171,7 @@ test "session: Zig and C bound writes change the same rows and refuse the same d
         "mutation{insert_artist(objects:[{name:\"x\"}]){affected_rows}}",
         "mutation{update_artist(where:{},_set:{artist_id:9}){affected_rows}}",
     }) |document| {
-        try std.testing.expect(std.meta.isError(pg_gql.engine.planMutationDocument(a, &project.model, &project.types, document, session)));
+        try std.testing.expect(std.meta.isError(pg_gql.engine.planMutationDocument(a, &project.model, &project.types, document, session, null)));
         try std.testing.expect(c_abi.pg_gql_mutate_graphql_as(connection, schema, "writer", claims_json, document) == null);
     }
 }

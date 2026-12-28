@@ -13,6 +13,19 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A subscription that selects a remote join is one caller's.** Two users of a
   role whose own rules read no claim shared one read, so one could be sent what
   the service had answered the other. Builds of 23 December 2026 only.
+- **A filter on part of a `jsonb` value keeps every key you wrote.** With
+  `_contains: {status: $s}` and no value for `$s`, the key was dropped and the filter
+  matched every row the role may read, in writes too. It is null now, as in v2. Any
+  earlier build: take this one if you filter on `jsonb` with variables inside an object.
+- **An error says what is wrong and where.** It was `invalid GraphQL selection:
+  UnknownOutputField`; it is now v2's `field 'nope' not found in type: 'album'`, with
+  the `path` and `code` that applications written for v2 read. A broken constraint is
+  named. A failed sign-in has v2's code, such as `invalid-jwt`, and keeps its 401 or
+  403. A REST problem document says the same in `detail`; a deadline is 503
+  `deadline_exceeded`, and what another service refused without a code is 500
+  `unexpected`. The last error of the C library is `<code>: <words>`. Code that matches
+  the old texts must change. See
+  [decision 0049](docs/decisions/0049-refusals-say-what-and-where.md).
 - **One request can no longer exhaust memory or hold a worker.** A variable is
   counted wherever it is used, up to 262,140 values, `_entities` counts its rows
   times their fields, and comparing fields of one name is bounded. Over that a
@@ -53,6 +66,20 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   when it is lost, each server uses its own memory as before. See
   [graphql](docs/guides/graphql.md#cached-answers).
 - A REST endpoint takes a `geometry` or `geography` from its URL, as GeoJSON.
+- A REST endpoint may name whatever `/v1/graphql` answers: also a page, an action, or a
+  remote schema's field. A write of a remote schema was accepted and always failed.
+- `_in` and `_nin` take a list of any length that fits the request. The list is one
+  parameter of the statement, so PostgreSQL prepares one statement for all lengths.
+- Update, delete and upsert conditions take every filter that a read takes: those on
+  array columns and `ltree`'s lists were refused. A key may be `jsonb` or an array.
+- Accepted as in v2, and refused before: `__typename` beside a mutation's fields, a
+  column named twice in `update_columns`, `count(columns: null)`, a variable as the
+  `ttl` of `@cached`, a null inside a list sent as a variable to an array column, and a
+  token whose times have fractions.
+- Refused, and accepted before: a directive's argument given twice, and null in an
+  extension's filter, which matched nothing.
+- A server that stops says so to every WebSocket client. One it was answering at that
+  moment was cut off without a word.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
   prepared, as it does reads.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that

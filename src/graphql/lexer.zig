@@ -37,6 +37,8 @@ pub const Error = error{ UnexpectedCharacter, UnterminatedString, InvalidEscape,
 pub const Lexer = struct {
     src: []const u8,
     pos: usize = 0,
+    /// Where the last token starts, also one that could not be read.
+    start: usize = 0,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, src: []const u8) Lexer {
@@ -58,6 +60,7 @@ pub const Lexer = struct {
 
     pub fn next(self: *Lexer) Error!Token {
         self.skipIgnored();
+        self.start = self.pos;
         if (self.pos >= self.src.len) return .{ .type = .eof, .text = "" };
 
         const c = self.src[self.pos];
@@ -109,25 +112,35 @@ pub const Lexer = struct {
 
     fn readNumber(self: *Lexer) Error!Token {
         const start = self.pos;
-        if (self.src[self.pos] == '-') self.pos += 1;
+        _ = self.skip("-");
+        const whole = self.skipDigits();
+        // As in JSON, a first zero stands alone.
+        if (whole == 0 or (whole > 1 and self.src[self.pos - whole] == '0')) return Error.InvalidNumber;
+        const fraction = self.skip(".");
+        if (fraction and self.skipDigits() == 0) return Error.InvalidNumber;
+        const exponent = self.skip("eE");
+        if (exponent) {
+            _ = self.skip("+-");
+            if (self.skipDigits() == 0) return Error.InvalidNumber;
+        }
+        // `1x` is not a number with a name beside it.
+        if (self.pos < self.src.len) switch (self.src[self.pos]) {
+            'a'...'z', 'A'...'Z', '_', '.' => return Error.InvalidNumber,
+            else => {},
+        };
+        return .{ .type = if (fraction or exponent) .float else .int, .text = self.src[start..self.pos] };
+    }
+
+    fn skip(self: *Lexer, any: []const u8) bool {
+        if (self.pos == self.src.len or std.mem.indexOfScalar(u8, any, self.src[self.pos]) == null) return false;
+        self.pos += 1;
+        return true;
+    }
+
+    fn skipDigits(self: *Lexer) usize {
+        const start = self.pos;
         while (self.pos < self.src.len and std.ascii.isDigit(self.src[self.pos])) self.pos += 1;
-
-        var is_float = false;
-        if (self.pos < self.src.len and self.src[self.pos] == '.') {
-            is_float = true;
-            self.pos += 1;
-            while (self.pos < self.src.len and std.ascii.isDigit(self.src[self.pos])) self.pos += 1;
-        }
-        if (self.pos < self.src.len and (self.src[self.pos] == 'e' or self.src[self.pos] == 'E')) {
-            is_float = true;
-            self.pos += 1;
-            if (self.pos < self.src.len and (self.src[self.pos] == '+' or self.src[self.pos] == '-')) self.pos += 1;
-            while (self.pos < self.src.len and std.ascii.isDigit(self.src[self.pos])) self.pos += 1;
-        }
-
-        const text = self.src[start..self.pos];
-        if (text.len == 0 or (text.len == 1 and text[0] == '-')) return Error.InvalidNumber;
-        return .{ .type = if (is_float) .float else .int, .text = text };
+        return self.pos - start;
     }
 
     fn readString(self: *Lexer) Error!Token {
@@ -264,6 +277,14 @@ pub const Lexer = struct {
 
 const block_quote = "\"\"\"";
 
+/// Whether all of `text` is one number.
+pub fn isNumber(text: []const u8) bool {
+    // A number allocates nothing.
+    var lexer: Lexer = .init(undefined, text);
+    _ = lexer.readNumber() catch return false;
+    return lexer.pos == text.len;
+}
+
 test "lexes punctuators, names, numbers and a simple string" {
     var lexer = Lexer.init(std.testing.allocator, "{ album(limit: 10) }");
     const expected = [_]TokenType{ .brace_l, .name, .paren_l, .name, .colon, .int, .paren_r, .brace_r, .eof };
@@ -286,6 +307,21 @@ test "lexes negative and floating point numbers" {
     const c = try lexer.next();
     try std.testing.expectEqual(TokenType.float, c.type);
     try std.testing.expectEqualStrings("-0.5", c.text);
+}
+
+test "a number is written as the specification has it" {
+    for ([_][]const u8{ "0", "-0", "10", "0.5", "1e3", "1E-3", "-1.5e+30" }) |text| {
+        var lexer = Lexer.init(std.testing.allocator, text);
+        try std.testing.expectEqualStrings(text, (try lexer.next()).text);
+        try std.testing.expectEqual(TokenType.eof, (try lexer.next()).type);
+        try std.testing.expect(isNumber(text));
+    }
+    for ([_][]const u8{ "", " 1", "1 ", "1_0", "+1", "NaN" }) |text| try std.testing.expect(!isNumber(text));
+    for ([_][]const u8{ "-", "01", "-01", "1.", ".5", "1.e3", "1e", "1e+", "1x", "1.5.2", "0x1F" }) |text| {
+        var lexer = Lexer.init(std.testing.allocator, text);
+        try std.testing.expect(std.meta.isError(lexer.next()));
+        try std.testing.expectEqual(0, lexer.start);
+    }
 }
 
 test "lexes a string without escapes as a zero-copy slice into source" {

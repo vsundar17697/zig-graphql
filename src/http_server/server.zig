@@ -1806,7 +1806,11 @@ fn connectionWorker(self: *Server) void {
             break :failed false;
         };
         if (keep and self.dispatcher.?.park(io, conn)) continue;
-        if (conn.upgraded) |socket| self.live.close(io, @ptrCast(@alignCast(socket)));
+        if (conn.upgraded) |socket| {
+            // The server stopped during the turn, so the next one says goodbye.
+            if (keep) _ = self.live.serve(io, &conn);
+            self.live.close(io, @ptrCast(@alignCast(socket)));
+        }
         conn.upgraded = null;
         self.dispatcher.?.finish(io, conn);
     }

@@ -108,8 +108,7 @@ test "an asynchronous action is a mutation and a query of its name" {
     const project = try compile(arena, custom, &.{later});
     const writer = project.roles.get("writer").?.type_system;
     const document = try graphql_parser.parse(arena, "{ act(id: \"00000000-0000-0000-0000-000000000000\") { id created_at errors output { id tags } } }");
-    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, &writer);
-    const field = (try graphql_schema.validateArguments(arena, coerced, &writer)).root_fields[0];
+    const field = (try graphql_schema.prepare(arena, &document, null, null, &writer, null)).root_fields[0];
 
     // Pending: no output yet, though its type is the declared one.
     const pending = try actions.result(arena, &writer, project.actions.find("act").?, field.selection_set, .{ .id = "i", .created_at = "t", .output = null, .errors = null });
@@ -171,8 +170,7 @@ test "an answer must have the declared type" {
     const arena = arena_state.allocator();
     const project = try compile(arena, custom, &.{sound});
     const document = try graphql_parser.parse(arena, "mutation { act(in: {a: 1}) { key: id tags } }");
-    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, &project.types);
-    const field = (try graphql_schema.validateArguments(arena, coerced, &project.types)).root_fields[0];
+    const field = (try graphql_schema.prepare(arena, &document, null, null, &project.types, null)).root_fields[0];
     const output = project.actions.find("act").?.output;
 
     const Case = struct { answer: []const u8, becomes: ?[]const u8 };
@@ -231,8 +229,7 @@ test "an output relationship joins declared fields to a table the role reads" {
     // What the handler sends need not hold it.
     const document = try graphql_parser.parse(arena, "mutation { act(in: {a: 1}) { todos { id } } }");
     const types = &project.types;
-    const coerced = try graphql_schema.resolveOperation(arena, &document, null, null, types);
-    const field = (try graphql_schema.validateArguments(arena, coerced, types)).root_fields[0];
+    const field = (try graphql_schema.prepare(arena, &document, null, null, types, null)).root_fields[0];
     const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"todo_id\":1}", .{});
     const shaped = try actions.shape(arena, types, project.actions.find("act").?.output, field.selection_set, answer);
     try std.testing.expectEqualStrings("{\"todos\":null}", try std.json.Stringify.valueAlloc(arena, shaped.value, .{}));

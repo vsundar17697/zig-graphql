@@ -1,7 +1,7 @@
 const std = @import("std");
 const graphql_parser = @import("graphql");
 const type_system = @import("types.zig");
-const input_coercion = @import("input_coercion.zig");
+const prepare = @import("validate.zig").prepare;
 const introspection = @import("introspection.zig");
 const sdl = @import("sdl.zig");
 const read = @import("sdl_read.zig").read;
@@ -83,8 +83,7 @@ test "a schema that does not hold together is refused" {
 
 fn validated(a: std.mem.Allocator, types: *const type_system.TypeSystem, text: []const u8) ![]const graphql_parser.Field {
     const document = try graphql_parser.parse(a, text);
-    const resolved = try input_coercion.resolveOperation(a, &document, null, null, types);
-    return (try input_coercion.validateArguments(a, resolved, types)).root_fields;
+    return (try prepare(a, &document, null, null, types, null)).root_fields;
 }
 
 test "fields under fragments that may not hold are kept apart" {
@@ -135,8 +134,7 @@ test "introspection names interfaces, unions and what each may be" {
         \\  i: __type(name: "Node") { kind possibleTypes { name } fields { name } }
         \\  o: __type(name: "Dog") { interfaces { kind name } fields { name args { name defaultValue } } } }
     );
-    const resolved = try graphql_parser.resolveOperation(a, &document, null, null);
-    const data = try introspection.execute(a, &types, resolved.root_fields);
+    const data = try introspection.execute(a, &types, (try prepare(a, &document, null, null, &types, null)).root_fields);
     const text = try std.json.Stringify.valueAlloc(a, data, .{});
     for ([_][]const u8{
         \\"u":{"kind":"UNION","possibleTypes":[{"name":"Dog"},{"name":"Cat"}],"interfaces":null,"fields":null}

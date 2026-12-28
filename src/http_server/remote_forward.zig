@@ -29,7 +29,6 @@ const Operated = struct {
     environment: handler_call.Environment,
     remotes: *const engine.remotes.Remotes,
     operation: Operation,
-    unset: []const []const u8,
     types: *const pg_gql.graphql_schema.TypeSystem,
     session: ?engine.Session,
     /// As every service is told, and presets read.
@@ -46,7 +45,6 @@ pub fn run(
     remotes: *const engine.remotes.Remotes,
     operation: Operation,
     fields: []const Field,
-    unset: []const []const u8,
     types: *const pg_gql.graphql_schema.TypeSystem,
     session: ?engine.Session,
     deadline: i64,
@@ -57,7 +55,6 @@ pub fn run(
         .environment = environment,
         .remotes = remotes,
         .operation = operation,
-        .unset = unset,
         .types = types,
         .session = session,
         .variables = try handler_call.sessionVariables(a, session),
@@ -166,7 +163,7 @@ fn ask(operated: *Operated, index: usize, fields: []const Field) !?std.json.Obje
         .presets = &(operated.remotes.presets.get(scoped.role.name) orelse return error.InvalidRemoteSchema)[index],
         .session = operated.variables,
     } else null;
-    const call = try engine.remotes.document(a, operated.remotes, index, operated.operation, declared.namespace, fields, operated.unset, bound);
+    const call = try engine.remotes.document(a, operated.remotes, index, operated.operation, declared.namespace, fields, bound);
     const remaining = operated.deadline - pg_gql.pg_wire.monotonicMs();
     if (remaining <= 0) return null;
     var passed: std.ArrayListUnmanaged(std.http.Header) = .empty;
@@ -246,7 +243,6 @@ pub fn join(
         .environment = environment,
         .remotes = remotes,
         .operation = .query,
-        .unset = &.{},
         .types = undefined,
         .session = session,
         .variables = try handler_call.sessionVariables(a, session),

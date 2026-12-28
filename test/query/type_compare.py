@@ -5,6 +5,7 @@ session variable compared with each.
 
     zig build && python3 test/query/type_compare.py [--report]
 """
+import json
 from pathlib import Path
 import sys
 
@@ -112,20 +113,19 @@ def stored(column, row):
 
 
 def json_text(value):
-    import json
     return json.dumps(value)
 
 
-SEED = ("CREATE EXTENSION citext; CREATE EXTENSION ltree; CREATE EXTENSION hstore;"
-        "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); CREATE DOMAIN posint AS int CHECK (VALUE > 0);"
-        "CREATE TABLE thing (id int PRIMARY KEY, twin_id int REFERENCES thing, "
+EXTENSIONS = ("CREATE EXTENSION citext; CREATE EXTENSION ltree; CREATE EXTENSION hstore;"
+              "CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); CREATE DOMAIN posint AS int CHECK (VALUE > 0);")
+SEED = (EXTENSIONS + "CREATE TABLE thing (id int PRIMARY KEY, twin_id int REFERENCES thing, "
         + ", ".join(f"{column} {kind}" for column, (kind, _) in TYPES.items()) + ");"
         + "".join(f"INSERT INTO thing VALUES ({row}, {'NULL' if row % 4 == 1 else (row + 1) // 2}, "
                   + ", ".join(stored(column, row) for column in TYPES) + ");" for row in range(1, ROWS + 1)))
 ORDERED = "order_by: {id: asc}"
 # An empty session variable is refused, where v2 compares with an empty text.
-STRICTER = {f"{column} session 0": {"errors": [{"message": "request rejected: InvalidSessionClaim",
-                                               "extensions": {"code": "access-denied"}}]} for column in ("tx", "vc", "ci")}
+STRICTER = {f"{column} session 0": {"errors": [{"message": "a session variable is not what its column holds: \"x-hasura-value\"",
+                                               "extensions": {"path": "$", "code": "access-denied"}}]} for column in ("tx", "vc", "ci")}
 
 
 def where(name, condition, value, kind=None, v2=None):

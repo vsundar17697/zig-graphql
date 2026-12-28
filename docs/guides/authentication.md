@@ -67,6 +67,21 @@ provider's keys judge it.
 Tenant membership is a pair of issuer and subject, so the same subject from
 another issuer is another person.
 
+**When it is refused.** The error has v2's words and `extensions.code`, so a client written
+for v2 knows when to get a new token. v2 answers all of these with 200; here the status
+says so too, and a 401 has `WWW-Authenticate: Bearer`.
+
+| `code` | Why | Status |
+|---|---|---|
+| `invalid-jwt` | The token has expired, is not valid yet, is forged, or is for another audience. It must say when it expires | 401 |
+| `jwt-invalid-claims`, `jwt-missing-role-claims` | Its session claims are missing or malformed | 401 |
+| `invalid-headers` | There is no token, the header is not `Bearer`, or there are two credentials | 401 |
+| `access-denied` | The admin secret is missing or wrong, or the hook said no | 401 |
+| `access-denied` | The role is not one of the caller's, or this server has none of that name | 403 |
+| `unexpected` | The hook did not answer | 503 |
+
+A REST caller gets the same status and a [problem document](rest.md).
+
 **Webhook.** `PG_GQL_AUTH_HOOK` receives the request's headers, as headers
 (`PG_GQL_AUTH_HOOK_MODE=GET`, the default) or as `{"headers": {...}}` (`POST`).
 It answers 200 with `X-Hasura-Role` and the session variables, or 401; it is not

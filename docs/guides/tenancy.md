@@ -61,7 +61,7 @@ contract.
 
 Each tenant has an `epoch`. To move a tenant or replace its primary, raise it,
 run `pg-gql setup`, then start the new server. Setup waits for writes under way;
-after it, a server still at the old epoch writes nothing (`StalePlacement`).
+after it, a server still at the old epoch writes nothing (`tenant-unavailable`).
 
 ## Tenants that share tables
 

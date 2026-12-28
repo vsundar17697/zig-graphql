@@ -256,7 +256,7 @@ def main():
             ask("north", "mutation { touch { ok } }")
             raise AssertionError("a stale instance called the handler")
         except AssertionError as error:
-            assert "StalePlacement" in str(error), error
+            assert "tenant-unavailable" in str(error), error
         assert len(sent("/handler")) == before
         # Nor store a call, send one, or show one.
         try:

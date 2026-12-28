@@ -228,7 +228,7 @@ def verify_read_deadline(port):
         with HTTPResponse(stalled) as response:
             response.begin()
             assert response.status == 408, response.status
-            assert json.load(response)["error"] == "request body read deadline exceeded"
+            assert json.load(response)["errors"][0]["message"] == "request body read deadline exceeded"
 
 
 def verify_keep_alive(port):
@@ -320,15 +320,14 @@ def verify_directives(graphql):
         }
         fragment TaskDetails on task { title }
     """, {"task": [{"title": "Plan"}]})
-    for query, code in (
-        ("{ task { title @unknown } }", "UnknownDirective"),
-        ("{ task { title @include(if: true) @include(if: false) } }", "DuplicateDirective"),
-        ("query Probe @skip(if: true) { task { title } }", "InvalidDirectiveLocation"),
-        ("{ task { ...Details } } fragment Details on task @include(if: true) { title }",
-         "InvalidDirectiveLocation"),
+    for query, words in (
+        ("{ task { title @unknown } }", "directive 'unknown' is not defined"),
+        ("{ task { title @include(if: true) @include(if: false) } }", "directives are used more than once: ['include']"),
+        ("query Probe @skip(if: true) { task { title } }", "directive 'skip' is not allowed on a query"),
+        ("{ task { ...Details } } fragment Details on task @include(if: true) { title }", "unexpected '@' at line 1"),
     ):
         response = graphql(query)
-        assert response["errors"][0]["message"].endswith(code), response
+        assert words in response["errors"][0]["message"], response
         assert response.get("data") is None, response
 
     response = graphql("""
@@ -908,7 +907,7 @@ def verify_member(graphql):
             update_task_by_pk(pk_columns: {id: 2}, _set: {title: "Retired"}) { id }
         }
     """)
-    assert retired["errors"][0]["message"].endswith("WriteCheckFailed"), retired
+    assert retired["errors"][0]["extensions"]["code"] == "permission-error", retired
     for query in (
         'mutation { insert_task(objects: [{id: 6, title: "Blocked", ready: false}]) { affected_rows } }',
         'mutation { update_task_by_pk(pk_columns: {id: 2}, _set: {editable: false}) { id } }',
@@ -922,7 +921,7 @@ def verify_member(graphql):
         """,
     ):
         result = member(query)
-        assert result["errors"][0]["message"].endswith("WriteCheckFailed"), result
+        assert result["errors"][0]["extensions"]["code"] == "permission-error", result
     denied = member("""
         mutation {
             insert_task(objects: [{id: 6, title: "Forged", source: "admin"}]) {
@@ -938,9 +937,9 @@ def verify_member(graphql):
             }
         }
     """
-    for actor, expected_error in ((None, "MissingSessionClaim"), ("invalid", "InvalidSessionClaim")):
+    for actor, words in ((None, 'missing session variable: "x-hasura-actor-id"'), ("invalid", "a session variable is not what its column holds")):
         result = graphql(insert, {**member_headers(1, actor=actor), "x-hasura-actor-id": "123"})
-        assert result["errors"][0]["message"].endswith(expected_error), result
+        assert result["errors"][0]["message"] == words, result
     accepted = graphql(insert, {**headers, "x-hasura-actor-id": "123"})
     assert accepted == {"data": {"insert_task": {"returning": [{"id": 6}, {"id": 7}]}}}, accepted
 
@@ -952,10 +951,10 @@ def verify_claim_lists(graphql):
         result = graphql(query, {**headers, "x-hasura-project-ids": "[1]"})
         assert result == {"data": {"project": [{"id": value} for value in ids]}}, result
 
-    for projects, code in ((None, "MissingSessionClaim"), (["2", "invalid"], "InvalidSessionClaim")):
+    for projects, words in ((None, 'missing session variable: "x-hasura-project-ids"'), (["2", "invalid"], "a session variable is not what its column holds")):
         headers = member_headers(99, role="list_reader", projects=projects)
         result = graphql(query, {**headers, "x-hasura-project-ids": "[1]"})
-        assert result["errors"][0]["message"].endswith(code), result
+        assert result["errors"][0]["message"] == words, result
 
 
 def verify_shared_writes(graphql):
@@ -975,7 +974,7 @@ def verify_shared_writes(graphql):
         'mutation { update_project_by_pk(pk_columns: {id: 1}, _set: {is_open: false}) { id } }',
     ):
         result = editor(query)
-        assert result["errors"][0]["message"].endswith("WriteCheckFailed"), result
+        assert result["errors"][0]["extensions"]["code"] == "permission-error", result
     expect(editor, """
         mutation {
             draft: insert_project_one(object: {id: 3, name: "Draft"}) {
@@ -1110,9 +1109,7 @@ def main():
                     assert "connection" not in rejected["errors"][0]["message"], rejected
                 assert "title" in task_fields(graphql)
                 failure = graphql("{ task { id } }")
-                assert failure["errors"][0]["message"].startswith(
-                    "no database connection available:"
-                ), failure
+                assert failure["errors"][0]["message"] == "no database connection available", failure
                 assert "title" in task_fields(graphql)
 
         limited = dict(env, PG_GQL_HTTP_WORKERS="1", PG_GQL_HTTP_QUEUE_CAPACITY="1",

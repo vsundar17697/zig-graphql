@@ -27,14 +27,13 @@ pub const Selection = ast.Selection;
 pub const FragmentDefinition = ast.FragmentDefinition;
 pub const VariableDefinition = ast.VariableDefinition;
 pub const parse = parser.parse;
+pub const read = parser.read;
+pub const Refusal = @import("graphql").Refusal;
+pub const Reasons = @import("graphql").Reasons;
 pub const toJson = to_ir.toJsonValue;
 pub const fromJson = @import("graphql").fromJson;
 pub const lower = to_ir.lower;
-pub const lowerAll = to_ir.lowerAll;
-pub const RootQuery = to_ir.RootQuery;
 pub const lowerMutation = to_ir.lowerMutation;
-pub const lowerMutationAll = to_ir.lowerMutationAll;
-pub const lowerMutationAllWithSchema = to_ir.lowerMutationAllWithSchema;
 pub const lowerRootField = to_ir.lowerRootField;
 pub const streamed = to_ir.streamed;
 pub const cursorArgument = to_ir.cursorArgument;
@@ -42,54 +41,27 @@ pub const streamCursor = to_ir.streamCursor;
 pub const Cursor = to_ir.Cursor;
 pub const lowerReturning = to_ir.lowerReturning;
 pub const lowerMutationField = to_ir.lowerMutationField;
-pub const lowerMutationFieldWithSchema = to_ir.lowerMutationFieldWithSchema;
 pub const usesMutationResponse = to_ir.usesMutationResponse;
 pub const LowerError = to_ir.Error;
 pub const resolveOperation = request_mod.resolveOperation;
-pub const resolveOperationWithInputs = request_mod.resolveOperationWithInputs;
-pub const coerceBuiltinInput = request_mod.coerceBuiltinInput;
-pub const fromText = request_mod.fromText;
-pub const wholeNumber = request_mod.wholeNumber;
 pub const ResolvedOperation = request_mod.ResolvedOperation;
 pub const RequestError = request_mod.Error;
 
-/// Convenience entry point: GraphQL text -> ndc_ir.Query in one call. Only
-/// usable for a document with exactly one operation and one root field (the
-/// NDC-native producers' contract); see `lowerAll`/`parseRequestToIr` for a
-/// `POST /graphql`-style request with multiple root fields, an
-/// `operationName`, and/or `variables`.
+/// The text of a query of one root, held to no type system: see `lower`.
 pub fn parseToIr(
     allocator: @import("std").mem.Allocator,
     src: []const u8,
     schema_model: *const @import("schema").SchemaModel,
 ) (parser.Error || to_ir.Error)!@import("ndc_ir").Query {
-    const document = try parser.parse(allocator, src);
-    return to_ir.lower(allocator, document, schema_model);
+    return to_ir.lower(allocator, try parser.parse(allocator, src), schema_model);
 }
 
-/// Convenience entry point: `mutation { ... }` GraphQL text -> ndc_ir.MutationRequest
-/// in one call. No schema needed here -- procedure names are resolved later,
-/// inside sql_gen (see docs/decisions/0010-mutation-procedure-naming.md).
+/// Likewise the text of a mutation.
 pub fn parseToMutationIr(
     allocator: @import("std").mem.Allocator,
     src: []const u8,
 ) (parser.Error || to_ir.Error)!@import("ndc_ir").MutationRequest {
-    const document = try parser.parse(allocator, src);
-    return to_ir.lowerMutation(allocator, document);
-}
-
-/// The full `POST /graphql` shape: GraphQL text, an optional `operationName`,
-/// and an optional `variables` object -> one `ndc_ir.Query` per query-document
-/// root field. See docs/decisions/0014-graphql-post-endpoint.md.
-pub fn parseRequestToIr(
-    allocator: @import("std").mem.Allocator,
-    src: []const u8,
-    operation_name: ?[]const u8,
-    variables: ?@import("std").json.Value,
-    schema_model: *const @import("schema").SchemaModel,
-) (parser.Error || to_ir.Error)![]const to_ir.RootQuery {
-    const document = try parser.parse(allocator, src);
-    return to_ir.lowerAll(allocator, document, operation_name, variables, schema_model);
+    return to_ir.lowerMutation(allocator, try parser.parse(allocator, src), null, null);
 }
 
 test {

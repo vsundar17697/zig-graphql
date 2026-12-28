@@ -85,7 +85,7 @@ test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
 
     const document = try pg_gql.graphql_parser.parse(a,
         \\{ album_aggregate(where: {artist_id: {_eq: 1}}, order_by: {album_id: asc}) {
-        \\    count max { album_id }
+        \\    aggregate { count max { album_id } }
         \\    summary: aggregate {
         \\      total: count highest: max { id: album_id }
         \\      distinctArtists: count(columns: artist_id, distinct: true)
@@ -106,17 +106,18 @@ test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
 
     const envelope = try pg_gql.graphql_schema.buildQueryEnvelope(a, &schema_model, &.{field}, &.{.{ .ok = result.value.array.items[0] }});
 
-    const aggregate = envelope.object.get("data").?.object.get("album_aggregate").?.object;
+    const answered = envelope.object.get("data").?.object.get("album_aggregate").?.object;
+    const aggregate = answered.get("aggregate").?.object;
     try std.testing.expectEqual(@as(i64, 2), aggregate.get("count").?.integer);
     try std.testing.expect(aggregate.get("max").?.object.get("album_id").?.integer > 0);
-    const summary = aggregate.get("summary").?.object;
+    const summary = answered.get("summary").?.object;
     try std.testing.expectEqual(@as(i64, 2), summary.get("total").?.integer);
     try std.testing.expectEqual(aggregate.get("max").?.object.get("album_id").?.integer, summary.get("highest").?.object.get("id").?.integer);
     try std.testing.expectEqual(@as(i64, 1), summary.get("distinctArtists").?.integer);
     try std.testing.expectEqual(@as(i64, 2), summary.get("distinctPairs").?.integer);
     try std.testing.expectEqual(@as(i64, 2), summary.get("pairs").?.integer);
-    const first = aggregate.get("first").?.array.items;
-    const second = aggregate.get("second").?.array.items;
+    const first = answered.get("first").?.array.items;
+    const second = answered.get("second").?.array.items;
     try std.testing.expectEqual(@as(usize, 2), first.len);
     try std.testing.expectEqual(@as(usize, 2), second.len);
     try std.testing.expectEqual(@as(usize, 2), first[0].object.count());
@@ -270,7 +271,7 @@ test "scoped executor confines equivalent GraphQL and Zig queries to the verifie
     try std.testing.expectError(error.ColumnDenied, policy.run(allocator, conn, &hidden_group, &model, grant, &claims));
     const relation = try pg_gql.graphql_parser.parseToIr(a, "{ album { title artist { name } } }", &model);
     try std.testing.expectError(error.UnsupportedPolicyQuery, policy.run(allocator, conn, &relation, &model, grant, &claims));
-    const aggregate = try pg_gql.graphql_parser.parseToIr(a, "{ album_aggregate { count } }", &model);
+    const aggregate = try pg_gql.graphql_parser.parseToIr(a, "{ album_aggregate { aggregate { count } } }", &model);
     try std.testing.expectError(error.AggregateDenied, policy.run(allocator, conn, &aggregate, &model, grant, &claims));
     const nodes_only = try pg_gql.graphql_parser.parseToIr(a, "{ album_aggregate { nodes { __typename } } }", &model);
     try std.testing.expectError(error.AggregateDenied, policy.run(allocator, conn, &nodes_only, &model, grant, &claims));
@@ -283,7 +284,7 @@ test "scoped executor confines equivalent GraphQL and Zig queries to the verifie
     var counted = try policy.run(allocator, conn, &aggregate, &model, aggregate_grant, &claims);
     defer counted.deinit();
     const aggregates = counted.value.array.items[0].object.get("aggregates").?.object;
-    try std.testing.expectEqual(@as(i64, 1), aggregates.get("count").?.integer);
+    try std.testing.expectEqual(@as(i64, 1), aggregates.get("aggregate.count").?.integer);
 
     const other_owner = try pg_gql.graphql_parser.parseToIr(a, "{ album(where:{title:{_eq:\"Let There Be Rock\"}}) { title } }", &model);
     var filtered = try policy.run(allocator, conn, &other_owner, &model, grant, &claims);
