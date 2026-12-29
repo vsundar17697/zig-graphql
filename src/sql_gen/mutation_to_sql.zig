@@ -21,17 +21,6 @@ pub const Error = schema.ProcedureError || ir_to_sql.Error || error{
     UnsupportedArgumentValue,
 } || std.mem.Allocator.Error;
 
-fn jsonValueToSqlValue(value: std.json.Value) Error!ast.Value {
-    return switch (value) {
-        .null => .null_,
-        .bool => |b| .{ .boolean = b },
-        .integer => |i| .{ .integer = i },
-        .float => |f| .{ .float = f },
-        .string, .number_string => |s| .{ .text = s },
-        .array, .object => Error.UnsupportedArgumentValue,
-    };
-}
-
 fn assignmentValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
     return ir_to_sql.columnValue(allocator, field, value) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
@@ -94,8 +83,9 @@ fn databaseRef(ref: ast.ColumnRef, alias: []const u8, collection: schema.Collect
         if (field.identity) |identity| computed.identity = identity else computed.call = .{ .schema = field.db_schema, .name = field.db_name };
         return computed;
     };
-    if (!std.mem.eql(u8, ref.table_alias, alias)) return ref;
-    return .{ .table_alias = ref.table_alias, .column = collection.dbColumn(ref.column), .as_text = ref.as_text, .as_type = ref.as_type };
+    var renamed = ref;
+    if (std.mem.eql(u8, ref.table_alias, alias)) renamed.column = collection.dbColumn(ref.column);
+    return renamed;
 }
 
 fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const u8, collection: schema.Collection) Error!ast.SqlExpr {
@@ -121,16 +111,6 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             if (binary.rhs == .column) out.rhs = .{ .column = databaseRef(binary.rhs.column, alias, collection) };
             return .{ .binary = out };
         },
-        .in_ => |in| {
-            var out = in;
-            out.column = databaseRef(in.column, alias, collection);
-            return .{ .in_ = out };
-        },
-        .any_ => |any| {
-            var out = any;
-            out.column = databaseRef(any.column, alias, collection);
-            return .{ .any_ = out };
-        },
         .holds => |measured| {
             var out = measured;
             out.column = databaseRef(measured.column, alias, collection);
@@ -144,7 +124,6 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
         .is_null => |ref| return .{ .is_null = databaseRef(ref, alias, collection) },
         .aggregate_exists => |aggregate| {
             const where = aggregate.select.where orelse return expr;
-            if (std.mem.eql(u8, aggregate.select.from.alias, alias)) return expr;
             const select = try allocator.create(ast.Select);
             select.* = aggregate.select.*;
             select.where = try databaseExpr(allocator, where, alias, collection);
@@ -154,9 +133,7 @@ fn databaseExpr(allocator: std.mem.Allocator, expr: ast.SqlExpr, alias: []const 
             return .{ .aggregate_exists = out };
         },
         .exists => |select| {
-            // A subquery under the same alias hides the written table.
             const where = select.where orelse return expr;
-            if (std.mem.eql(u8, select.from.alias, alias)) return expr;
             const out = try allocator.create(ast.Select);
             out.* = select.*;
             out.where = try databaseExpr(allocator, where, alias, collection);
@@ -195,13 +172,12 @@ fn translateConflict(
         if (column != .string) return Error.UnexpectedArgumentShape;
         const field = object_type.fields.get(column.string) orelse return Error.UnknownColumn;
         if (field.is_generated) return Error.ColumnNotInsertable;
-        const entry = try names.getOrPut(allocator, column.string);
-        if (entry.found_existing) return Error.DuplicateConflictColumn;
+        try names.put(allocator, column.string, {});
     }
     const has_filter = if (filter) |item| item != .null else false;
     if (has_filter and (filter.? != .object or operation.conflict_predicate == null)) return Error.InvalidWriteFilter;
     const predicate = if (operation.conflict_predicate) |expr|
-        try translateBoundPredicate(allocator, expr, object_type, ast.insert_target_alias, name, schema_model)
+        try translateBoundPredicate(allocator, expr, ast.insert_target_alias, name, schema_model)
     else
         null;
 
@@ -287,7 +263,7 @@ const PkColumns = struct { columns: []const []const u8, values: []const ast.Valu
 /// declared primary-key columns, no more and no fewer -- a partial or
 /// over-specified `pk_columns` argument is a caller error, not something to
 /// silently ignore or pad.
-fn translatePkColumns(allocator: std.mem.Allocator, pk_obj: std.json.ObjectMap, collection: schema.Collection) Error!PkColumns {
+fn translatePkColumns(allocator: std.mem.Allocator, pk_obj: std.json.ObjectMap, collection: schema.Collection, object_type: schema.ObjectType) Error!PkColumns {
     if (pk_obj.count() != collection.primary_key.len) return Error.MissingPrimaryKeyColumn;
 
     const values = try allocator.alloc(ast.Value, collection.primary_key.len);
@@ -295,7 +271,7 @@ fn translatePkColumns(allocator: std.mem.Allocator, pk_obj: std.json.ObjectMap, 
     for (collection.primary_key, values) |column, *value| {
         const input = pk_obj.get(column) orelse return Error.MissingPrimaryKeyColumn;
         if (input == .null) return Error.UnsupportedArgumentValue;
-        value.* = try jsonValueToSqlValue(input);
+        value.* = try assignmentValue(allocator, object_type.fields.get(column) orelse return Error.UnknownColumn, input);
     }
     return .{ .columns = collection.primary_key, .values = values };
 }
@@ -309,7 +285,7 @@ fn translateUpdate(
     by_pk: bool,
 ) Error!ast.UpdateStatement {
     const pk: PkColumns = if (by_pk)
-        try translatePkColumns(allocator, try objectArgument(operation, "pk_columns"), collection)
+        try translatePkColumns(allocator, try objectArgument(operation, "pk_columns"), collection, object_type)
     else
         .{ .columns = &.{}, .values = &.{} };
 
@@ -328,8 +304,7 @@ fn translateUpdate(
             if (entry.found_existing) return Error.DuplicateUpdateColumn;
             const field = object_type.fields.get(name) orelse return Error.UnknownColumn;
             if (field.is_generated) return Error.ColumnNotInsertable;
-            const rhs = try updateOperand(allocator, field, operator, value);
-            try assignments.append(allocator, .{ .column = name, .rhs = rhs, .operator = operator });
+            try assignments.append(allocator, .{ .column = name, .value = try updateOperand(allocator, field, operator, value), .operator = operator });
         }
     }
 
@@ -342,10 +317,10 @@ fn translateUpdate(
     };
 }
 
-fn updateOperand(allocator: std.mem.Allocator, field: schema.ObjectField, operator: ndc_ir.UpdateOperator, value: std.json.Value) Error!ast.BinaryRhs {
-    switch (operator) {
-        ._set => return .{ .value = try assignmentValue(allocator, field, value) },
-        ._inc => {
+fn updateOperand(allocator: std.mem.Allocator, field: schema.ObjectField, operator: ndc_ir.UpdateOperator, value: std.json.Value) Error!ast.Value {
+    const operand: schema.ObjectField = switch (operator) {
+        ._set => field,
+        ._inc => number: {
             const kind = field.incrementKind() orelse return Error.InvalidIncrementValue;
             const valid = switch (value) {
                 .integer => true,
@@ -355,36 +330,34 @@ fn updateOperand(allocator: std.mem.Allocator, field: schema.ObjectField, operat
                 else => false,
             };
             if (!valid) return Error.InvalidIncrementValue;
-            return .{ .value = try jsonValueToSqlValue(value) };
+            break :number field;
         },
-        else => {},
-    }
-
-    if (field.array or !std.mem.eql(u8, field.scalar_type, "jsonb") or value == .null) return Error.InvalidJsonbUpdate;
-    return switch (operator) {
-        ._append, ._prepend => .{ .value = try ir_to_sql.jsonbValue(allocator, value) },
-        ._delete_key => if (value == .string) .{ .value = .{ .text = value.string } } else Error.InvalidJsonbUpdate,
-        ._delete_elem => if (value == .integer and std.math.cast(i32, value.integer) != null)
-            .{ .value = .{ .integer = value.integer } }
-        else
-            Error.InvalidJsonbUpdate,
-        ._delete_at_path => blk: {
-            if (value != .array) return Error.InvalidJsonbUpdate;
-            const keys = try allocator.alloc(ast.Value, value.array.items.len);
-            for (value.array.items, keys) |item, *key| {
-                if (item != .string) return Error.InvalidJsonbUpdate;
-                key.* = .{ .text = item.string };
-            }
-            break :blk .{ .text_array = keys };
+        else => document: {
+            if (field.array or !std.mem.eql(u8, field.scalar_type, "jsonb")) return Error.InvalidJsonbUpdate;
+            const valid = switch (operator) {
+                ._delete_key => value == .string,
+                ._delete_elem => value == .integer and std.math.cast(i32, value.integer) != null,
+                ._delete_at_path => value == .array and for (value.array.items) |key| {
+                    if (key != .string) break false;
+                } else true,
+                else => value != .null,
+            };
+            if (!valid) return Error.InvalidJsonbUpdate;
+            break :document .{ .nullable = false, .array = operator == ._delete_at_path, .scalar_type = switch (operator) {
+                ._delete_key, ._delete_at_path => "String",
+                ._delete_elem => "Int",
+                else => "jsonb",
+            } };
         },
-        ._set, ._inc => unreachable,
     };
+    return assignmentValue(allocator, operand, value);
 }
 
 fn translateDeleteByPk(
     allocator: std.mem.Allocator,
     operation: *const ndc_ir.MutationOperation,
     collection: schema.Collection,
+    object_type: schema.ObjectType,
     predicate: ?ast.SqlExpr,
 ) Error!ast.DeleteStatement {
     const grouped_key = operation.arguments.get("pk_columns");
@@ -392,7 +365,7 @@ fn translateDeleteByPk(
         if (operation.arguments.count() != 1) return Error.UnexpectedArgumentShape;
         break :blk grouped_key.?.object;
     } else operation.arguments;
-    const pk = try translatePkColumns(allocator, pk_obj, collection);
+    const pk = try translatePkColumns(allocator, pk_obj, collection, object_type);
 
     return .{
         .table = tableRefFor(collection),
@@ -402,93 +375,9 @@ fn translateDeleteByPk(
     };
 }
 
-/// A write must never broaden its predicate by dropping a malformed operand.
-fn validateWritePredicate(expr: ndc_ir.Expression, object: schema.ObjectType, model: *const schema.SchemaModel, collection: []const u8, depth: usize) Error!void {
-    if (depth >= 64) return Error.InvalidWriteFilter;
-    switch (expr) {
-        .and_, .or_ => |children| for (children) |child| {
-            try validateWritePredicate(child, object, model, collection, depth + 1);
-        },
-        .not_ => |child| try validateWritePredicate(child.*, object, model, collection, depth + 1),
-        .ruled => |both| for ([_]*const ndc_ir.Expression{ both.rule, both.asked }) |child|
-            try validateWritePredicate(child.*, object, model, collection, depth + 1),
-        .exists => |exists| {
-            // Only a permission names an unrelated collection; callers'
-            // predicates are refused one before they reach here.
-            const target_name = switch (exists.in_collection) {
-                .related => |rel| related: {
-                    const relationships = model.relationships.get(collection) orelse return Error.InvalidWriteFilter;
-                    const relationship = relationships.get(rel.relationship) orelse return Error.InvalidWriteFilter;
-                    if (relationship.column_mapping.count() == 0) return Error.InvalidWriteFilter;
-                    break :related relationship.target_collection;
-                },
-                .unrelated => |named| named.collection,
-            };
-            const target = model.collections.get(target_name) orelse return Error.InvalidWriteFilter;
-            const target_object = model.object_types.get(target.object_type) orelse return Error.InvalidWriteFilter;
-            if (exists.predicate) |child| try validateWritePredicate(child.*, target_object, model, target_name, depth + 1);
-        },
-        .aggregate => |aggregate| {
-            const relationships = model.relationships.get(collection) orelse return Error.InvalidWriteFilter;
-            const relationship = relationships.get(aggregate.relationship) orelse return Error.InvalidWriteFilter;
-            if (relationship.column_mapping.count() == 0) return Error.InvalidWriteFilter;
-            const target = model.collections.get(relationship.target_collection) orelse return Error.InvalidWriteFilter;
-            const target_object = model.object_types.get(target.object_type) orelse return Error.InvalidWriteFilter;
-            for (aggregate.columns) |column| if (!target_object.fields.contains(column)) return Error.InvalidWriteFilter;
-            if (aggregate.filter) |child| try validateWritePredicate(child.*, target_object, model, relationship.target_collection, depth + 1);
-            if (aggregate.condition.* != .and_) return Error.InvalidWriteFilter;
-        },
-        .unary_op => |comparison| {
-            _ = try writeFilterScalar(comparison.column, object);
-        },
-        .binary_op => |comparison| {
-            const scalar = try writeFilterScalar(comparison.column, object);
-            const value = switch (comparison.value) {
-                .scalar => |value| value,
-                .variable => return Error.InvalidWriteFilter,
-            };
-            if (comparison.operator == .in or comparison.operator == .nin) {
-                if (value != .array) return Error.InvalidWriteFilter;
-                for (value.array.items) |item| {
-                    if (!validFilterScalar(item, scalar)) return Error.InvalidWriteFilter;
-                }
-            } else if (!validFilterScalar(value, scalar)) return Error.InvalidWriteFilter;
-        },
-    }
-}
-
-fn writeFilterScalar(column: ndc_ir.ComparisonTarget, object: schema.ObjectType) Error![]const u8 {
-    if (column.path.len != 0) return Error.InvalidWriteFilter;
-    const field = object.fields.get(column.name) orelse return Error.UnknownColumn;
-    return if (column.measured != null) "Float" else field.scalar_type;
-}
-
-fn validFilterScalar(value: std.json.Value, name: []const u8) bool {
-    if (schema.isJsonScalar(name)) return value != .null;
-    if (schema.isGeoScalar(name)) return value == .object;
-    return switch (value) {
-        .integer => |n| if (std.mem.eql(u8, name, "Int"))
-            std.math.cast(i32, n) != null
-        else if (std.mem.eql(u8, name, "smallint"))
-            std.math.cast(i16, n) != null
-        else
-            schema.isNumberScalar(name),
-        .float => schema.isFloatScalar(name) or std.mem.eql(u8, name, "numeric") or std.mem.eql(u8, name, "money"),
-        // PostgreSQL parses the text of every type that is not a JSON number.
-        .string => |text| if (std.mem.eql(u8, name, "uuid"))
-            schema.isUuid(text)
-        else
-            !schema.isIntegerScalar(name) and !schema.isFloatScalar(name) and !std.mem.eql(u8, name, "Boolean"),
-        .number_string => schema.isNumberScalar(name),
-        .bool => std.mem.eql(u8, name, "Boolean"),
-        else => false,
-    };
-}
-
 fn translateWritePredicate(
     allocator: std.mem.Allocator,
     operation: *const ndc_ir.MutationOperation,
-    object: schema.ObjectType,
     collection: schema.Collection,
     name: []const u8,
     schema_model: *const schema.SchemaModel,
@@ -497,35 +386,33 @@ fn translateWritePredicate(
     if ((operation.arguments.get("where") orelse return Error.MissingArgument) != .object) {
         return Error.InvalidWriteFilter;
     }
-    return translateBoundPredicate(allocator, expr, object, collection.db_table, name, schema_model);
+    return translateBoundPredicate(allocator, expr, collection.db_table, name, schema_model);
 }
 
 fn translateBoundPredicate(
     allocator: std.mem.Allocator,
     expr: ndc_ir.Expression,
-    object: schema.ObjectType,
     alias: []const u8,
     name: []const u8,
     schema_model: *const schema.SchemaModel,
 ) Error!ast.SqlExpr {
-    try validateWritePredicate(expr, object, schema_model, name, 0);
     const query: ndc_ir.Query = .{ .collection = name };
-    return ir_to_sql.translateExpr(allocator, &query, schema_model, name, alias, expr);
+    return ir_to_sql.translateExpr(allocator, &query, schema_model, &.{ .collection = name, .alias = alias }, expr);
 }
 
-/// Only `Field.column` is meaningful for RETURNING in milestone 3 --
-/// relationship fields inside `returning` are deferred (see docs/archive/roadmap.md).
-fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelection, object: schema.ObjectType) Error![]const ast.ColumnItem {
+/// Columns only: what follows a relationship is read back after the write.
+fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelection, object: schema.ObjectType, names: []ast.RowField) Error![]const ast.ColumnItem {
     const out = try allocator.alloc(ast.ColumnItem, fields.count());
     var it = fields.iterator();
     var i: usize = 0;
     while (it.next()) |entry| : (i += 1) {
+        names[i] = try .of(allocator, entry.key_ptr.*, i);
         out[i] = switch (entry.value_ptr.*) {
             // The engine reads what an extension measures back from the written rows.
             .column => |c| if (c.measured != null or !std.meta.eql(c.shape, ndc_ir.Shape{})) return Error.UnsupportedReturningField else .{
                 .column = .{ .table_alias = "mutated", .column = c.column },
                 .path = c.path,
-                .alias = entry.key_ptr.*,
+                .alias = names[i].column,
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
                 .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
                 .array = if (object.fields.get(c.column)) |field| field.array else false,
@@ -558,7 +445,7 @@ pub fn translateMutation(
         return Error.InvalidWriteFilter;
     const pk_scope = switch (proc.kind) {
         .update_by_pk, .delete_by_pk => if (operation.predicate) |expr|
-            try translateBoundPredicate(allocator, expr, object_type, collection.db_table, proc.collection, schema_model)
+            try translateBoundPredicate(allocator, expr, collection.db_table, proc.collection, schema_model)
         else
             null,
         else => null,
@@ -566,33 +453,35 @@ pub fn translateMutation(
     const op: ast.MutationOp = switch (proc.kind) {
         .insert => .{ .insert = try translateInsert(allocator, operation, collection, object_type, proc.collection, schema_model) },
         .update_by_pk => .{ .update = try translateUpdate(allocator, operation, collection, object_type, pk_scope, true) },
-        .delete_by_pk => .{ .delete = try translateDeleteByPk(allocator, operation, collection, pk_scope) },
+        .delete_by_pk => .{ .delete = try translateDeleteByPk(allocator, operation, collection, object_type, pk_scope) },
         .update_where => blk: {
-            const predicate = try translateWritePredicate(allocator, operation, object_type, collection, proc.collection, schema_model);
+            const predicate = try translateWritePredicate(allocator, operation, collection, proc.collection, schema_model);
             break :blk .{ .update = try translateUpdate(allocator, operation, collection, object_type, predicate, false) };
         },
         // Planned as one `update_where` per entry.
         .update_many => return Error.UnexpectedArgumentShape,
         .delete_where => blk: {
             if (operation.arguments.count() != 1) return Error.UnexpectedArgumentShape;
-            const predicate = try translateWritePredicate(allocator, operation, object_type, collection, proc.collection, schema_model);
+            const predicate = try translateWritePredicate(allocator, operation, collection, proc.collection, schema_model);
             break :blk .{ .delete = .{ .table = tableRefFor(collection), .predicate = predicate } };
         },
     };
 
-    const returning = if (operation.fields) |fields| try translateReturning(allocator, fields, object_type) else null;
+    const names = try allocator.alloc(ast.RowField, if (operation.fields) |fields| fields.count() else 0);
+    const returning = if (operation.fields) |fields| try translateReturning(allocator, fields, object_type, names) else null;
 
     const stmt = try allocator.create(ast.MutationStatement);
     stmt.* = .{
         .op = if (collection.columns.len == 0 and collection.computed.len == 0) op else try databaseColumns(allocator, op, collection),
         .returning = returning,
+        .returning_fields = ast.RowField.unlessNamed(names),
         .rows = operation.returning.len != 0 or operation.wants_rows,
         .post_check = if (operation.post_check) |expr|
-            try translateBoundPredicate(allocator, expr, object_type, "mutated", proc.collection, schema_model)
+            try translateBoundPredicate(allocator, expr, "mutated", proc.collection, schema_model)
         else
             null,
         .conflict_check = if (operation.conflict_check) |expr|
-            try translateBoundPredicate(allocator, expr, object_type, "mutated", proc.collection, schema_model)
+            try translateBoundPredicate(allocator, expr, "mutated", proc.collection, schema_model)
         else
             null,
     };

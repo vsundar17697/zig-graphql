@@ -35,8 +35,7 @@ pub const MutationOperation = struct {
     conflict_check: ?@import("expression.zig").Expression = null,
     /// RETURNING selection. Reuses the read-side FieldSelection/Field union so
     /// producers don't need a second field-selection type; only `Field.column`
-    /// is meaningful in milestone 3 -- relationship fields inside `returning`
-    /// are deferred (see docs/archive/roadmap.md). `null` means the caller requested no
+    /// is meaningful, and what follows a relationship is in `returning`. `null` means the caller requested no
     /// returning data at all (only `affected_rows`).
     fields: ?FieldSelection = null,
     /// Returning selections that follow relationships. Each is read back from
@@ -50,9 +49,9 @@ pub const MutationOperation = struct {
     /// and `arguments` is empty.
     nested: ?[]const InsertRow = null,
     /// A function exposed as a mutation: this read runs in the transaction.
-    call: ?*const query_mod.Query = null,
+    call: ?*query_mod.Query = null,
 
-    pub const Returning = struct { key: []const u8, query: *const query_mod.Query };
+    pub const Returning = struct { key: []const u8, query: *query_mod.Query };
 
     pub fn updateValues(self: *const MutationOperation, operator: UpdateOperator) error{UnexpectedArgumentShape}!std.json.ObjectMap {
         return switch (self.arguments.get(@tagName(operator)) orelse .null) {

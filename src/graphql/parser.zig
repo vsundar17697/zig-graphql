@@ -2,42 +2,30 @@ const std = @import("std");
 const json_numbers = @import("json_numbers");
 const lexer_mod = @import("lexer.zig");
 const ast = @import("ast.zig");
+const refusal = @import("refusal");
 
 const Lexer = lexer_mod.Lexer;
 const Token = lexer_mod.Token;
 const TokenType = lexer_mod.TokenType;
 
-pub const Error = lexer_mod.Error || error{ UnexpectedToken, ExpectedValue, InvalidDirectiveLocation, UnknownDirective, DuplicateDirective, DocumentTooDeep };
+pub const Error = lexer_mod.Error || error{ UnexpectedToken, DocumentTooDeep };
 
 /// Bounds recursion over selection sets, values and type references, so a
 /// small hostile document cannot exhaust the stack.
 pub const max_depth = 64;
 
-/// Recursive-descent parser for the full GraphQL document grammar this engine
-/// supports: one or more operations (named or the anonymous shorthand),
-/// fragment definitions (spread anywhere a selection is expected, forward
-/// references allowed), directives, and variable definitions/references.
-///
-/// The parser's output (`ast.Document`) is *raw*: fragment spreads are not
-/// yet expanded, directives are not yet evaluated, and `$variable`
-/// references are not yet substituted -- see `request.zig` for the
-/// resolution pass that turns this into the flat `ast.Field` tree
-/// `graphql_parser/to_ir.zig` consumes.
-pub const Parser = struct {
+/// A recursive-descent parser. What it answers is the document as written:
+/// `request.zig` spreads the fragments and decides the directives.
+const Parser = struct {
     lexer: Lexer,
-    current: Token,
+    /// The one token read ahead, which starts at `lexer.start`.
+    current: Token = undefined,
     allocator: std.mem.Allocator,
     depth: usize = 0,
 
     fn enter(self: *Parser) Error!void {
         if (self.depth == max_depth) return Error.DocumentTooDeep;
         self.depth += 1;
-    }
-
-    pub fn init(allocator: std.mem.Allocator, src: []const u8) Error!Parser {
-        var lex = Lexer.init(allocator, src);
-        const first = try lex.next();
-        return .{ .lexer = lex, .current = first, .allocator = allocator };
     }
 
     fn advance(self: *Parser) Error!void {
@@ -51,12 +39,8 @@ pub const Parser = struct {
         return tok;
     }
 
-    fn expectKeyword(self: *Parser, keyword: []const u8) Error!void {
-        const tok = try self.expect(.name);
-        if (!std.mem.eql(u8, tok.text, keyword)) return Error.UnexpectedToken;
-    }
-
-    pub fn parseDocument(self: *Parser) Error!ast.Document {
+    fn parseDocument(self: *Parser) Error!ast.Document {
+        try self.advance();
         var operations: std.ArrayListUnmanaged(ast.Operation) = .empty;
         var fragments: std.ArrayListUnmanaged(ast.FragmentDefinition) = .empty;
 
@@ -69,50 +53,30 @@ pub const Parser = struct {
                 continue;
             }
 
-            const keyword = try self.expect(.name);
-            if (std.mem.eql(u8, keyword.text, "fragment")) {
-                try fragments.append(self.allocator, try self.parseFragmentDefinitionRest());
-                continue;
-            }
-
-            var operation_type: ast.OperationType = .query;
-            if (std.mem.eql(u8, keyword.text, "mutation")) {
-                operation_type = .mutation;
-            } else if (std.mem.eql(u8, keyword.text, "subscription")) {
-                operation_type = .subscription;
-            } else if (!std.mem.eql(u8, keyword.text, "query")) {
-                return Error.UnexpectedToken;
-            }
-
-            var name: ?[]const u8 = null;
-            if (self.current.type == .name) {
-                name = self.current.text;
-                try self.advance();
-            }
-
-            const variable_definitions = if (self.current.type == .paren_l)
-                try self.parseVariableDefinitions()
-            else
-                &.{};
-
-            // `@cached` is v2's, and only a query has it.
-            var cached: ?[]const ast.Argument = null;
-            while (self.current.type == .at) {
-                try self.advance();
-                if (!std.mem.eql(u8, (try self.expect(.name)).text, "cached")) return Error.InvalidDirectiveLocation;
-                if (operation_type != .query) return Error.InvalidDirectiveLocation;
-                if (cached != null) return Error.DuplicateDirective;
-                cached = if (self.current.type == .paren_l) try self.parseArguments() else &.{};
-            }
-
+            const Keyword = enum { query, mutation, subscription, fragment };
+            const keyword = if (self.current.type == .name) std.meta.stringToEnum(Keyword, self.current.text) else null;
+            const operation_type: ast.OperationType = switch (keyword orelse return Error.UnexpectedToken) {
+                .query => .query,
+                .mutation => .mutation,
+                .subscription => .subscription,
+                .fragment => {
+                    try self.advance();
+                    try fragments.append(self.allocator, try self.parseFragmentDefinitionRest());
+                    continue;
+                },
+            };
+            try self.advance();
+            const name = if (self.current.type == .name) (try self.expect(.name)).text else null;
             try operations.append(self.allocator, .{
                 .operation_type = operation_type,
                 .name = name,
-                .cached = cached,
-                .variable_definitions = variable_definitions,
+                .variable_definitions = if (self.current.type == .paren_l) try self.parseVariableDefinitions() else &.{},
+                .directives = try self.parseDirectivesOpt(),
                 .selection_set = try self.parseSelectionSet(),
             });
         }
+        // The grammar asks for at least one.
+        if (operations.items.len + fragments.items.len == 0) return Error.UnexpectedToken;
 
         return .{
             .operations = try operations.toOwnedSlice(self.allocator),
@@ -122,9 +86,9 @@ pub const Parser = struct {
 
     fn parseFragmentDefinitionRest(self: *Parser) Error!ast.FragmentDefinition {
         const name = (try self.expect(.name)).text;
-        try self.expectKeyword("on");
+        if (self.current.type != .name or !std.mem.eql(u8, self.current.text, "on")) return Error.UnexpectedToken;
+        try self.advance();
         const type_condition = (try self.expect(.name)).text;
-        if (self.current.type == .at) return Error.InvalidDirectiveLocation;
         return .{ .name = name, .type_condition = type_condition, .selection_set = try self.parseSelectionSet() };
     }
 
@@ -143,7 +107,6 @@ pub const Parser = struct {
                 default_value = try self.parseValue();
             }
 
-            if (self.current.type == .at) return Error.InvalidDirectiveLocation;
             try defs.append(self.allocator, .{ .name = name, .type_name = type_name, .default_value = default_value });
         }
         _ = try self.expect(.paren_r);
@@ -179,13 +142,6 @@ pub const Parser = struct {
         while (self.current.type == .at) {
             try self.advance();
             const name = (try self.expect(.name)).text;
-            if (std.mem.eql(u8, name, "deprecated") or std.mem.eql(u8, name, "specifiedBy"))
-                return Error.InvalidDirectiveLocation;
-            if (!std.mem.eql(u8, name, "skip") and !std.mem.eql(u8, name, "include"))
-                return Error.UnknownDirective;
-            for (directives.items) |directive| {
-                if (std.mem.eql(u8, directive.name, name)) return Error.DuplicateDirective;
-            }
             const arguments = if (self.current.type == .paren_l) try self.parseArguments() else &.{};
             try directives.append(self.allocator, .{ .name = name, .arguments = arguments });
         }
@@ -269,14 +225,13 @@ pub const Parser = struct {
                 return .{ .variable = name };
             },
             .int => {
-                const text = self.current.text;
+                const number = std.fmt.parseInt(i64, self.current.text, 10) catch return Error.InvalidNumber;
                 try self.advance();
-                return .{ .int = std.fmt.parseInt(i64, text, 10) catch return Error.UnexpectedToken };
+                return .{ .int = number };
             },
             .float => {
                 const text = self.current.text;
                 try self.advance();
-                _ = std.fmt.parseFloat(f64, text) catch return Error.UnexpectedToken;
                 return if (json_numbers.double(text)) |number| .{ .float = number } else .{ .decimal = text };
             },
             .string => {
@@ -294,7 +249,7 @@ pub const Parser = struct {
             },
             .bracket_l => return self.parseList(),
             .brace_l => return self.parseObject(),
-            else => return Error.ExpectedValue,
+            else => return Error.UnexpectedToken,
         }
     }
 
@@ -323,8 +278,33 @@ pub const Parser = struct {
 };
 
 pub fn parse(allocator: std.mem.Allocator, src: []const u8) Error!ast.Document {
-    var parser = try Parser.init(allocator, src);
-    return parser.parseDocument();
+    return read(.{ .arena = allocator }, src);
+}
+
+/// `parse`, with what stands in the way and where.
+pub fn read(reasons: refusal.Reasons, src: []const u8) Error!ast.Document {
+    var parser: Parser = .{ .lexer = .init(reasons.arena, src), .allocator = reasons.arena };
+    return parser.parseDocument() catch |err| {
+        const before = src[0..parser.lexer.start];
+        const line_start = if (std.mem.lastIndexOfScalar(u8, before, '\n')) |end| end + 1 else 0;
+        const what: []const u8 = switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.UnexpectedCharacter => "unexpected character",
+            error.UnterminatedString => "a string without an end",
+            error.InvalidEscape => "a string with an unknown escape",
+            error.InvalidNumber => "malformed number",
+            error.DocumentTooDeep => std.fmt.comptimePrint("more than {d} levels", .{max_depth}),
+            error.UnexpectedToken => switch (parser.current.type) {
+                .eof => "unexpected end",
+                .string => "unexpected string",
+                else => try std.fmt.allocPrint(reasons.arena, "unexpected '{s}'", .{parser.current.text}),
+            },
+        };
+        const start: refusal.Place = .{};
+        return reasons.refuse(err, &start.field("query"), "not a valid graphql query: {s} at line {d}, column {d}", .{
+            what, std.mem.count(u8, before, "\n") + 1, before.len - line_start + 1,
+        });
+    };
 }
 
 test "nesting limit: the deepest allowed value parses, one more is rejected" {
@@ -343,6 +323,29 @@ test "nesting limit: the deepest allowed value parses, one more is rejected" {
     var hostile: std.ArrayListUnmanaged(u8) = .empty;
     try hostile.appendNTimes(a, '{', 30_000);
     try std.testing.expect(std.meta.isError(parse(a, hostile.items)));
+}
+
+test "a document that cannot be read says what is wrong and where" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { []const u8, Error, []const u8 };
+    for ([_]Case{
+        .{ "{ album { id } } }", error.UnexpectedToken, "unexpected '}' at line 1, column 18" },
+        .{ "{\n  album(\n", error.UnexpectedToken, "unexpected end at line 3, column 1" },
+        .{ "", error.UnexpectedToken, "unexpected end at line 1, column 1" },
+        .{ "{ album(a: ) { id } }", error.UnexpectedToken, "unexpected ')' at line 1, column 12" },
+        .{ "{ album(a: \"x) }", error.UnterminatedString, "a string without an end at line 1, column 12" },
+        .{ "{ album(a: 99999999999999999999) }", error.InvalidNumber, "malformed number at line 1, column 12" },
+        .{ "{ album ? }", error.UnexpectedCharacter, "unexpected character at line 1, column 9" },
+        .{ "querry { album }", error.UnexpectedToken, "unexpected 'querry' at line 1, column 1" },
+        .{ "query($a: Int @x) { album }", error.UnexpectedToken, "unexpected '@' at line 1, column 15" },
+    }) |case| {
+        var why: refusal.Refusal = .{};
+        try std.testing.expectError(case[1], read(.{ .arena = a, .into = &why }, case[0]));
+        try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ "not a valid graphql query: ", case[2] }), why.message);
+        try std.testing.expectEqualStrings("$.query", why.path);
+    }
 }
 
 test "parses a scalar-only selection set" {
@@ -546,8 +549,7 @@ test "parses inline fragments" {
     try std.testing.expect(fields[1].inline_fragment.type_condition == null);
 }
 
-// Coverage-guided fuzz target (docs/archive/roadmap-v1.md milestone 5): the parser sits on
-// the untrusted-input boundary (`POST /graphql` hands it raw client bytes),
+// Coverage-guided fuzz target: the parser is handed raw client bytes,
 // so arbitrary input must produce a Document or an Error -- never a crash,
 // hang, or leak. Runs once as a plain test; runs coverage-guided under
 // `zig build test --fuzz`.

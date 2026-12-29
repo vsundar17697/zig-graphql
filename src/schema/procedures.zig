@@ -62,7 +62,7 @@ fn parseProcedure(schema_model: *const model.SchemaModel, name: []const u8) Erro
 
 fn hasPrimaryKey(schema: *const model.SchemaModel, name: []const u8) bool {
     const collection = schema.collections.get(name) orelse return false;
-    return collection.primary_key.len > 0;
+    return collection.hasVisiblePrimaryKey(schema.object_types.get(collection.object_type) orelse return false);
 }
 
 /// Enumerates every procedure name the schema exposes -- `insert_<t>` for
@@ -76,7 +76,7 @@ pub fn listProcedureNames(allocator: std.mem.Allocator, schema_model: *const mod
     while (it.next()) |entry| {
         if (entry.value_ptr.read_only) continue;
         try out.append(allocator, try std.fmt.allocPrint(allocator, "insert_{s}", .{entry.key_ptr.*}));
-        if (entry.value_ptr.primary_key.len > 0) {
+        if (hasPrimaryKey(schema_model, entry.key_ptr.*)) {
             try out.append(allocator, try std.fmt.allocPrint(allocator, "update_{s}_by_pk", .{entry.key_ptr.*}));
             try out.append(allocator, try std.fmt.allocPrint(allocator, "delete_{s}_by_pk", .{entry.key_ptr.*}));
         }
@@ -86,6 +86,9 @@ pub fn listProcedureNames(allocator: std.mem.Allocator, schema_model: *const mod
 
 fn testSchema(allocator: std.mem.Allocator) !model.SchemaModel {
     var schema = model.SchemaModel{};
+    var album: model.ObjectType = .{};
+    try album.fields.put(allocator, "album_id", .{ .scalar_type = "Int", .nullable = false });
+    try schema.object_types.put(allocator, "album", album);
     try schema.collections.put(allocator, "album", .{
         .db_schema = "public",
         .db_table = "album",

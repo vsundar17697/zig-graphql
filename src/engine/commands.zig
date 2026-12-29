@@ -14,7 +14,7 @@ const tenancy = @import("tenancy");
 const roles_mod = @import("roles.zig");
 
 const Role = roles_mod.Role;
-pub const Claims = executor.select_policy.SessionClaims;
+pub const Claims = executor.Claims;
 
 pub const Scalar = enum { Int, String, Boolean };
 pub const Field = struct { name: []const u8, type: Scalar };
@@ -183,11 +183,7 @@ pub const Context = struct {
     /// A verified session claim as an integer.
     pub fn claimInt(self: *const Context, name: []const u8) !i64 {
         const claims = self.claims orelse return error.MissingSessionClaim;
-        const value = try claims.scalarValue("Int", name);
-        return switch (value) {
-            .integer => |integer| integer,
-            else => error.InvalidSessionClaim,
-        };
+        return std.fmt.parseInt(i64, try claims.text(self.arena, name), 10) catch error.InvalidSessionClaim;
     }
 
     pub fn set(self: *Context, name: []const u8, value: std.json.Value) !void {
@@ -360,7 +356,7 @@ fn addField(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, command
         out.* = .{ .name = result.name, .type = try typeRef(arena, result.type) };
     for (std.enums.values(Scalar)) |scalar|
         if (!types.types.contains(@tagName(scalar)))
-            try types.types.put(arena, @tagName(scalar), .{ .scalar = @tagName(scalar) });
+            try types.types.put(arena, @tagName(scalar), graphql_schema.scalarOf(@tagName(scalar)));
     try types.types.put(arena, result_name, .{ .object = .{ .name = result_name, .fields = results } });
 
     const root = switch (command.kind) {
@@ -473,7 +469,6 @@ pub const Session = struct {
 pub fn pin(arena: std.mem.Allocator, serving: *const tenancy.Tenancy, identity: tenancy.Identity, session: Session) tenancy.PinError!Session {
     const bound = try tenancy.pin(arena, serving, identity, session.role.name, switch (session.claims) {
         .signed => |signed| signed,
-        .values => |values| values.*,
         // Headers are not a verified identity.
         .headers => return error.InvalidIdentity,
     });
@@ -502,7 +497,7 @@ fn checkArguments(command: *const Command, arguments: *const ndc_ir.ArgumentMap)
 /// Authorizes one GraphQL call and lowers it to what `executor` runs.
 pub fn plan(arena: std.mem.Allocator, published: *const Published, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
     try authorize(published, session);
-    const operation = try graphql_parser.lowerMutationFieldWithSchema(arena, field, null);
+    const operation = try graphql_parser.lowerMutationField(arena, field, null);
     if (operation.fields == null) return error.InvalidArgumentType;
     try checkArguments(published.command, &operation.arguments);
     return operation;
@@ -575,8 +570,8 @@ pub const Idempotency = struct {
 fn receiptScope(arena: std.mem.Allocator, session: ?Session) ![]const u8 {
     const scoped = session orelse return std.json.Stringify.valueAlloc(arena, .{ null, null }, .{});
     const tenant: ?[]const u8 = if (scoped.tenant) |pinned| pinned.id else null;
-    const principal = scoped.claims.scalarValue("String", "x-hasura-user-id") catch
-        try scoped.claims.document(arena, scoped.role.name);
+    const user = scoped.claims.get("x-hasura-user-id") catch .null;
+    const principal = if (user == .string) user else try scoped.claims.document(arena, scoped.role.name);
     return std.json.Stringify.valueAlloc(arena, .{ tenant, principal }, .{});
 }
 

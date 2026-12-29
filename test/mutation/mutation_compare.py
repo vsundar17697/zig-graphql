@@ -317,7 +317,9 @@ DIFFERENT = {
     "update many partly empty": {"data": {"update_author_many": [
         NOTHING, {"affected_rows": 1, "returning": [{"id": 2}]}, NOTHING]}},
     "update by pk without operators": {"data": {"update_book_by_pk": None}},
-    "role nested, a link against the preset": {"errors": [{"message": "mutation failed: LinkedColumnAssigned"}]},
+    "role nested, a link against the preset": {"errors": [{
+        "message": "a nested insert gives a column that its relationship already determines",
+        "extensions": {"path": "$.selectionSet.insert_crew_one.args.object", "code": "validation-failed"}}]},
 }
 
 

@@ -7,6 +7,7 @@ pub const parser = @import("parser.zig");
 pub const field_merge = @import("field_merge.zig");
 pub const Document = ast.Document;
 pub const parse = parser.parse;
+pub const read = parser.read;
 pub const Lexer = lexer.Lexer;
 pub const Token = lexer.Token;
 pub const Field = ast.Field;
@@ -28,15 +29,17 @@ pub const request = @import("request.zig");
 pub const RequestError = request.Error;
 pub const ResolvedOperation = request.ResolvedOperation;
 pub const resolveOperation = request.resolveOperation;
-pub const resolveOperationWithInputs = request.resolveOperationWithInputs;
-pub const fromJson = request.jsonValueToAstValue;
-pub const coerceBuiltinInput = request.coerceBuiltinInput;
-pub const fromText = request.fromText;
-pub const wholeNumber = request.wholeNumber;
+pub const fromJson = request.fromJson;
+
+const refusal = @import("refusal");
+pub const Refusal = refusal.Refusal;
+pub const Reasons = refusal.Reasons;
+pub const Place = refusal.Place;
 
 test {
     _ = lexer;
     _ = parser;
     _ = field_merge;
     _ = request;
+    _ = refusal;
 }

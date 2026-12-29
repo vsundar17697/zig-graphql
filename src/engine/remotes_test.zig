@@ -19,11 +19,11 @@ const pets: []const u8 =
 ;
 
 fn compiled(arena: std.mem.Allocator, declared: []const Declaration) !engine.Project {
-    return engine.compileProject(arena, .{
+    return engine.compileProject(arena, .{ .rows = .{
         .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
         .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
         .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
-    }, null, .{ .version = 1, .tables = &.{"todo"}, .remote_schemas = declared });
+    }, .metadata = .{ .version = 1, .tables = &.{"todo"}, .remote_schemas = declared } }, null);
 }
 
 const prefixed: Declaration = .{ .name = "pets", .url = "https://pets.internal/graphql", .sdl = pets, .root_fields = .{ .prefix = "pets_" }, .type_names = .{ .prefix = "Pets" } };
@@ -57,13 +57,44 @@ test "every type a composed schema names is in it" {
     const project = try compiled(a, &.{prefixed});
     const graphql_parser = @import("graphql_parser");
     const parsed = try graphql_parser.parse(a, "query " ++ graphql_schema.introspected.query[6..]);
-    const resolved = try graphql_parser.resolveOperation(a, &parsed, null, null);
+    const resolved = try graphql_schema.prepare(a, &parsed, null, null, &project.types, null);
     const data = try graphql_schema.executeIntrospection(a, &project.types, resolved.root_fields);
     // What introspection says reads back as a schema holding the remote's.
     const text = try graphql_schema.introspected.fromIntrospection(a, data);
     const again = try graphql_schema.readSdl(a, text);
     try std.testing.expect(again.get("PetsPet").? == .union_ and again.get("ID").? == .scalar);
     try std.testing.expectEqual(@as(usize, 0), (try graphql_schema.introspected.differences(a, &again, &again)).len);
+}
+
+test "a stored operation may name what a service answers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const project = try engine.compileProject(a, .{ .rows = .{
+        .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
+        .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
+        .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
+    }, .metadata = .{ .version = 1, .tables = &.{"todo"}, .pages = &.{"todo"}, .remote_schemas = &.{prefixed}, .endpoints = &.{
+        .{ .name = "pet", .method = "GET", .path = "/api/v1/pets/{id}", .query = "query($id: ID!) { pets_pet(id: $id) { kind: __typename ... on PetsDog { name friend { ... on PetsCat { lives } } } ... on PetsCat { lives } } }" },
+        .{ .name = "feed", .method = "POST", .path = "/api/v1/pets", .query = "mutation($id: ID!) { pets_feed(id: $id) { ... on PetsNamed { name } id } }" },
+        .{ .name = "page", .method = "GET", .path = "/api/v1/todos", .query = "{ todo_page(first: 5) { items { id } } }" },
+    } } }, null);
+    try std.testing.expectEqual(@as(usize, 3), project.endpoints.len);
+    const paths = (try engine.openapi.document(a, &project, null)).object.get("paths").?.object;
+    const answer = struct {
+        fn of(from: std.json.ObjectMap, path: []const u8, method: []const u8) std.json.ObjectMap {
+            const done = from.get(path).?.object.get(method).?.object.get("responses").?.object.get("200").?;
+            return done.object.get("content").?.object.get("application/json").?.object.get("schema").?.object;
+        }
+    }.of;
+    // Every field asked for, and required only where every answer has it.
+    const pet = answer(paths, "/api/v1/pets/{id}", "get");
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "kind", "name", "friend", "lives" }), pet.get("properties").?.object.keys());
+    try std.testing.expectEqual(@as(usize, 1), pet.get("required").?.array.items.len);
+    try std.testing.expectEqualStrings("kind", pet.get("required").?.array.items[0].string);
+    const fed = answer(paths, "/api/v1/pets", "post");
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "name", "id" }), fed.get("properties").?.object.keys());
+    try std.testing.expectEqual(@as(usize, 2), fed.get("required").?.array.items.len);
 }
 
 test "what is already published is not replaced" {
@@ -119,9 +150,8 @@ test "one document asks a service for its fields, values apart" {
     );
     var variables: std.json.ObjectMap = .empty;
     try variables.put(a, "id", .{ .string = "7" });
-    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, .{ .object = variables }, &project.types);
-    const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
-    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, resolved.unset_variables, null);
+    const fields = (try graphql_schema.prepare(a, &parsed, null, .{ .object = variables }, &project.types, null)).root_fields;
+    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, null);
     try std.testing.expectEqualStrings("query($v0: ID!, $v1: Size, $v2: ID!) { first: pet(id: $v0, size: $v1) { __typename ... on Dog { x: name } ... on Dog { friend { __typename } } ... on Cat { x: lives } } pets_pet: pet(id: $v2) { ... on Named { name } } }", call.query);
     try std.testing.expectEqualStrings(
         \\{"v0":"7","v1":"BIG","v2":"\") { evil }"}
@@ -148,16 +178,16 @@ const notes: []const u8 =
 ;
 
 fn scoped(arena: std.mem.Allocator, sdl: []const u8) !engine.Project {
-    return engine.compileProject(arena, .{
+    return engine.compileProject(arena, .{ .rows = .{
         .tables = &.{.{ .schema_name = "public", .table_name = "todo" }},
         .columns = &.{.{ .table_name = "todo", .column_name = "id", .pg_type = "integer", .nullable = false, .has_default = true }},
         .primary_keys = &.{.{ .table_name = "todo", .column_name = "id" }},
-    }, null, .{
+    }, .metadata = .{
         .version = 1,
         .tables = &.{"todo"},
         .remote_schemas = &.{.{ .name = "notes", .url = "https://notes.internal/", .sdl = notes, .type_names = .{ .prefix = "N" }, .roles = &.{.{ .role = "user", .sdl = sdl }} }},
         .roles = &.{.{ .name = "user", .select = &.{} }},
-    });
+    } }, null);
 }
 
 test "role schema, presets and the document they make" {
@@ -186,12 +216,11 @@ test "role schema, presets and the document they make" {
 
     const graphql_parser = @import("graphql_parser");
     const parsed = try graphql_parser.parse(a, "{ note { id child(depth: 2) } named { child ... on NNote { child(depth: 3) } } }");
-    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &role.type_system);
-    const fields = (try graphql_schema.validateArguments(a, resolved, &role.type_system)).root_fields;
+    const fields = (try graphql_schema.prepare(a, &parsed, null, null, &role.type_system, null)).root_fields;
     var session: std.json.ObjectMap = .empty;
     try session.put(a, "x-hasura-user-id", .{ .string = "u1" });
     const presets = &project.remotes.presets.get("user").?[0];
-    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = presets, .session = .{ .object = session } });
+    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, .{ .presets = presets, .session = .{ .object = session } });
     try std.testing.expectEqualStrings(
         "query($v0: String!, $v1: Int, $v2: Mode, $v3: Int, $v4: String, $v5: String, $v6: Int, $v7: String) { note(owner: $v0, limit: $v1, mode: $v2) { id child(depth: $v3, owner: $v4) } named { child(owner: $v5) ... on Note { child(depth: $v6, owner: $v7) } } }",
         call.query,
@@ -201,7 +230,7 @@ test "role schema, presets and the document they make" {
     , try std.json.Stringify.valueAlloc(a, call.variables, .{}));
 
     session = .empty;
-    try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = presets, .session = .{ .object = session } }));
+    try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, "", fields, .{ .presets = presets, .session = .{ .object = session } }));
 }
 
 test "preset input fields leave the role's schema and are sent with what holds them" {
@@ -223,9 +252,8 @@ test "preset input fields leave the role's schema and are sent with what holds t
         const text = try graphql_schema.renderSdl(a, &role.type_system);
         try std.testing.expect(std.mem.indexOf(u8, text, "owner") == null);
         const parsed = try graphql_parser.parse(a, case[1]);
-        const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &role.type_system);
-        const fields = (try graphql_schema.validateArguments(a, resolved, &role.type_system)).root_fields;
-        const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, .{ .presets = &project.remotes.presets.get("user").?[0], .session = .{ .object = session } });
+        const fields = (try graphql_schema.prepare(a, &parsed, null, null, &role.type_system, null)).root_fields;
+        const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, .{ .presets = &project.remotes.presets.get("user").?[0], .session = .{ .object = session } });
         try std.testing.expectEqualStrings(case[2], std.mem.trimEnd(u8, call.query, " "));
         try std.testing.expectEqualStrings(case[3], try std.json.Stringify.valueAlloc(a, call.variables, .{}));
     }
@@ -296,9 +324,8 @@ test "a namespace holds a service's root fields under its own name" {
 
     const graphql_parser = @import("graphql_parser");
     const parsed = try graphql_parser.parse(a, "{ ... on query_root { ns { ... on nsQuery { x: one(id: 1) } todo } } }");
-    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &project.types);
-    const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
-    const call = try remotes.document(a, &project.remotes, 0, .query, "ns", fields[0].selection_set, &.{}, null);
+    const fields = (try graphql_schema.prepare(a, &parsed, null, null, &project.types, null)).root_fields;
+    const call = try remotes.document(a, &project.remotes, 0, .query, "ns", fields[0].selection_set, null);
     try std.testing.expectEqualStrings("query($v0: Int) { x: one(id: $v0) todo }", call.query[0..call.query.len]);
 }
 
@@ -314,9 +341,8 @@ test "fields of a service's own types are renamed, an interface's and its types'
     const project = try compiled(a, &.{.{ .name = "pets", .url = url, .sdl = pets, .root_fields = .{ .prefix = "pets_" }, .field_names = field_names }});
     const graphql_parser = @import("graphql_parser");
     const parsed = try graphql_parser.parse(a, "{ pets_pet(id: 1) { ... on Dog { called friend { ... on Cat { nick: called } } } } }");
-    const resolved = try graphql_schema.resolveOperation(a, &parsed, null, null, &project.types);
-    const fields = (try graphql_schema.validateArguments(a, resolved, &project.types)).root_fields;
-    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, &.{}, null);
+    const fields = (try graphql_schema.prepare(a, &parsed, null, null, &project.types, null)).root_fields;
+    const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, null);
     for ([_][]const u8{ "called: name", "nick: name" }) |expected|
         try std.testing.expect(std.mem.indexOf(u8, call.query, expected) != null);
 

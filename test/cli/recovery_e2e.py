@@ -232,7 +232,7 @@ def main():
         assert move.returncode == 0, moved_report
         assert answer[0]["body"]["data"], answer
         refused = insert(servers["north"], "north", 5000001)["body"]
-        assert "StalePlacement" in json.dumps(refused), refused
+        assert refused["errors"][0]["extensions"]["code"] == "tenant-unavailable", refused
         assert psql("SELECT count(*) FROM north.orders WHERE id = 5000001", standby) == "0"
         assert insert(servers["south"], "south", 5000002)["body"]["data"], "south is where it was"
         current = serve("north", manifest("north-2.json", serves="north", north=2))

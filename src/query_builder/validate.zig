@@ -7,8 +7,7 @@ pub const Error = error{ UnknownCollection, UnknownColumn, UnknownRelationship, 
 /// Checks every collection/column/relationship a query_builder-constructed
 /// Query references against the live introspected SchemaModel, failing fast
 /// with a specific error rather than letting a typo become a confusing
-/// sql_gen error or, worse, a silently wrong query. This is the milestone-1
-/// "runtime validation, not codegen" reconciliation strategy -- see
+/// sql_gen error or, worse, a silently wrong query. See
 /// docs/decisions/0004-schema-reconciliation-runtime-validation.md.
 pub fn validate(query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!void {
     const collection = schema_model.collections.get(query.collection) orelse return Error.UnknownCollection;

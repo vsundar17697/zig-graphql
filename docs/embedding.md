@@ -37,10 +37,17 @@ none. A C connection also has the server's default row
 and byte limits. It has no whole-call deadline: run a timer and cancel. Zig
 hosts may set `deadline_ms` on a leased connection.
 
+Metadata that cannot be kept is refused whole. What is wrong with it and where, such as
+`'titel' is no column or relationship of 'todo' at $.roles.user.todo.predicate.titel`, is
+in the last error in C, and in Zig in the `engine.Refusal` that you may pass to
+`compileProject`.
+
 A failed write was rolled back, except `CommitUnknown`, which may or may not
 have been applied: verify before retrying. In Zig call `markBrokenUnless` with
-the error before releasing. In C, close and reconnect after `ConnectionLost`,
-`DeadlineExceeded` or `CommitUnknown`.
+the error before releasing, and `engine.refusalOf` for the code and words that
+the server would answer with. In C those are the last error, as `<code>: <words>`:
+close and reconnect after `postgres-error`, `deadline-exceeded` or
+`commit-unknown`.
 
 ## Shutdown
 

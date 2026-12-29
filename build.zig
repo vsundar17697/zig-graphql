@@ -28,11 +28,18 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const refusal = b.addModule("refusal", .{
+        .root_source_file = b.path("src/refusal/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const graphql = b.addModule("graphql", .{
         .root_source_file = b.path("src/graphql/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "refusal", .module = refusal },
             .{ .name = "json_numbers", .module = json_numbers },
         },
     });
@@ -84,6 +91,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "refusal", .module = refusal },
             .{ .name = "ndc_ir", .module = ndc_ir },
         },
     });

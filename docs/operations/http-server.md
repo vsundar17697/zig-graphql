@@ -54,6 +54,9 @@ server cannot disagree on where a request ends. `/metrics` counts them as
 once the server starts sending a response. An expired response write
 closes the connection so its worker can serve another request.
 
+A project's metadata may be 16 MiB, in its file or sent to `/revision`, and so may a catalog
+snapshot.
+
 ## Limits on a request
 
 Over one of these, a request fails. An answer is never cut short in silence.

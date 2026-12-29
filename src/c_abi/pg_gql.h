@@ -20,7 +20,8 @@ extern "C" {
  *
  * Every handle-returning function returns NULL on failure. Call
  * pg_gql_last_error() to get a human-readable message for the most recent
- * failure on the calling thread.
+ * failure on the calling thread. That of a GraphQL document starts with the
+ * code the server would answer with and a colon, "validation-failed: ...".
  */
 
 typedef struct PgGqlConnection PgGqlConnection;
@@ -82,7 +83,7 @@ int pg_gql_require_tenancy(PgGqlSchema *schema, const char *manifest_json);
  * authenticated claims, e.g. {"x-hasura-user-id": "1"}. The caller is trusted
  * to have verified them. Rows and denials match the server's.
  *
- * A mutation failing with "CommitUnknown" may or may not have been applied.
+ * A mutation failing with "commit-unknown" may or may not have been applied.
  * Verify before retrying, and reconnect. */
 PgGqlSchema *pg_gql_load_project(PgGqlConnection *connection, const char *metadata_json);
 

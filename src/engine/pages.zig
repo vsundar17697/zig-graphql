@@ -63,7 +63,7 @@ fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []cons
     for (root.object.fields) |field| if (std.mem.eql(u8, field.name, page)) return error.SchemaCollision;
     if (types.types.contains(page)) return error.SchemaCollision;
     for ([_][]const u8{ "Int", "String" }) |scalar|
-        if (!types.types.contains(scalar)) try types.types.put(arena, scalar, .{ .scalar = scalar });
+        if (!types.types.contains(scalar)) try types.types.put(arena, scalar, graphql_schema.scalarOf(scalar));
 
     const item = try arena.create(graphql_schema.TypeRef);
     item.* = .{ .named = name };

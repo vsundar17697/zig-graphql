@@ -63,81 +63,25 @@ Primary-key updates and deletes are available when the role can select every
 key column. The engine applies the ownership condition alongside the key
 and returns null when no accessible row matches.
 
-### Row rules
-
-An optional `row_filter` object adds fixed conditions to a grant. For
-example, `"row_filter": {"visible": true, "archived_at": null}` requires a
-visible row with no archive timestamp. Entries are ANDed with the owner and
-client filters, and may refer to hidden columns. Non-null values support
-text, UUID, Boolean, and integer columns. For write grants, the filter also
-applies to target rows and the transactional insert or update check.
-
-For Boolean conditions, add a `predicate` using `_and`, `_or`, and
-`_not`. Column comparisons support `_eq`, `_neq`, `_lt`, `_lte`, `_gt`,
-`_gte`, `_in`, `_nin`, and `_is_null`. Membership operators accept arrays
-of typed literals and session references. A membership operand can also
-reference a whole claim, for example
-`{"project_id": {"_in": {"session": "x-hasura-project-ids"}}}`.
-JWT claims can supply a JSON array directly or as a JSON-encoded string.
-Trusted session headers use JSON-encoded strings. Every element must match
-the column type. For example, this condition permits rows marked
-public or assigned to the verified session user:
-
-```json
-{
-  "predicate": {
-    "_or": [
-      {"is_public": {"_eq": true}},
-      {"assignee_id": {"_eq": {"session": "x-hasura-user-id"}}}
-    ]
-  }
-}
-```
-
-The predicate adds to ownership and fixed filters and applies to both
-write targets and resulting rows. Every referenced session claim must be
-present and valid.
-
-A predicate can follow a configured or foreign-key-derived relationship.
-For example, `"predicate": {"project": {"is_open": {"_eq": true}}}`
-requires a related open project. A relationship predicate matches when any
-related row satisfies the listed conditions. The metadata author can use
-related collections and columns that the role cannot select directly.
-The relationship uses the server's catalog mapping.
+An upsert whose `update_columns` are `[]` ignores conflicts. A grant with
+`"columns": []` is for writing alone.
 
 ### Presets
 
 Use `insert_presets` to assign metadata-defined values to every row in an
 insert. For example, `"insert_presets": {"source": "member"}` sets the
 source on each insert by the role. Preset columns must be separate from
-the role's `insert_columns` and ownership column. Presets use the same
-supported literal types as `row_filter`.
+the role's `insert_columns` and ownership column. A preset may be of any type, and
+null where the column takes it.
 
 Use `"insert_session_presets": {"created_by": "x-hasura-user-id"}` to set
 a column from a verified session claim. For bearer requests, the engine
 reads the claim from the signed token. A missing or invalid claim rejects
-the insert. Session presets support text, UUID, Boolean, and integer columns.
+the insert.
 
 The corresponding `update_presets` and `update_session_presets` apply to
 primary-key and filtered updates and to the conflict-update branch of an
-upsert. Preset columns must be separate from `update_columns`. An upsert
-using an empty `update_columns` list still ignores conflicts.
-
-### Checks on the row that results
-
-Use `insert_check` and `update_check` objects for conditions that apply only
-to the resulting row. They use the same syntax as `row_filter` and add to
-the ownership and fixed row conditions. An upsert with conflict updates
-requires both checks for returned rows. A failed check rolls back the
-GraphQL mutation transaction.
-
-### Shared records
-
-An ownership column is optional for shared records. Configure a
-`row_filter` or `predicate` to authorize updates and deletes without an
-owner. An insert-only grant can also use an `insert_check` to scope new
-rows. An explicit empty predicate grants access to every row allowed by the
-remaining conditions.
+upsert. Preset columns must be separate from `update_columns`.
 
 ### Related tables
 
@@ -149,25 +93,68 @@ generated GraphQL filter inputs include granted relationships. Reads, filtered
 writes, and conflict updates apply the related table’s row policy when
 evaluating relationship filters.
 
-## Role composition
+## Rules
 
-A grant with `"columns": []` and write permissions is write-only. A permission
-filter may use `{"_exists": {"_table": "t", "_where": {...}}}`.
-`inherited_roles: [{"name": "n", "roles": ["a", "b"]}]` composes roles as v2
-does: cells no parent shows read as null. The role gets an insert, update or
-delete when every parent that has it states it alike. Where parents read
-different rows, a write without a scope of its own may be left out, a write
-returns only the columns its parents all show, and computed fields needing the
-whole row are not offered. Writes publish the session as `hasura.user` for
-triggers and row-level security; an administrator's carries only the role.
+A rule is a condition on a row, written like a query's `where`. A grant may have one
+for each thing it decides:
 
-## Rows a write reaches
+| In the grant | What it decides |
+|---|---|
+| `predicate` | The rows the role reads, and those that a write with no rule of its own reaches |
+| `insert_scope`, `update_filter`, `delete_filter` | The rows that one write reaches ([below](#rows-a-write-reaches)) |
+| `insert_predicate`, `update_predicate` | What a row must also be once it is written. A write that leaves one otherwise changes nothing |
 
-A write reaches the rows the role reads, unless its grant says otherwise in the
-same form as `predicate`: `update_filter` and `delete_filter` choose the rows an
-update or delete may touch, and `insert_scope` what a new row must match. An
-update with its own filter may leave a row outside the read scope; only its
-checks bind the result. They cannot be combined with `owner`. What a mutation
+This role reads public tasks and its own:
+
+```json
+{"predicate": {"_or": [
+  {"is_public": {"_eq": true}},
+  {"assignee_id": {"_eq": {"session": "x-hasura-user-id"}}}
+]}}
+```
+
+- **Operators.** Those of a query's filter, for [every type](schema.md#filters), with
+  `_and`, `_or` and `_not`. A rule may use columns, computed fields and relationships
+  that the role itself does not have.
+- **The caller's session** stands for a value, as `{"session": "x-hasura-user-id"}`. Where
+  the operator or the column takes a list, it is the whole one:
+  `{"project_id": {"_in": {"session": "x-hasura-project-ids"}}}`, JSON in a token, and in a
+  header `[1, 2]` or PostgreSQL's `{1,2}`. A request is refused that lacks a variable its
+  rules read, or that holds in it what the column's type cannot be.
+- **Another column** of the same type is compared by `_ceq`, `_cneq`, `_cgt`, `_cgte`,
+  `_clt` and `_clte`: `{"starts_at": {"_clt": "ends_at"}}`. From within a related row,
+  `["$", "org_id"]` is the column of the row that the rule is about:
+  `{"owner": {"org_id": {"_ceq": ["$", "org_id"]}}}`.
+- **Related rows.** `{"project": {"is_open": {"_eq": true}}}` holds where a related row is
+  so, and `{"_exists": {"_table": "holiday", "_where": {…}}}` where any row of
+  another table is.
+- **Null.** Comparing with a column that is null is neither true nor false. Such a row is
+  not read, and a check refuses it, as PostgreSQL's own row security does and v2's checks
+  do not. Say what you want of one with `_is_null`: `{"_or": [{"score": {"_is_null":
+  true}}, {"score": {"_gt": 0}}]}`.
+
+Rules are read once, when the metadata is loaded. One that cannot be kept stops the load, and
+the error names it:
+
+```
+'titel' is no column or relationship of 'todo' at $.roles.user.todo.predicate.titel
+```
+
+### Short forms
+
+`owner` is the rule that a column equals a session variable, and sets that column in
+each insert. `"row_filter": {"visible": true, "archived_at": null}` is a rule that each
+column has that value. `insert_check` and `update_check` are the same for a row
+once written. All that a grant says holds at once.
+
+### Rows a write reaches
+
+A write reaches the rows the role reads, and a row it writes must still be one of them.
+A write with a rule of its own goes by that alone: `update_filter` and `delete_filter`
+choose the rows an update or delete may touch, and `insert_scope` what a new row must
+match. An update with its own filter may leave a row outside the read scope; only its
+checks bind the result. They cannot be combined with `owner`. Something must say which
+rows a write reaches: a `predicate` of `{}` is every row. What a mutation
 returns is not filtered again, as in v2. An upsert checks each row it inserts
 as an insert and each row it updates as an update; an update with no check of
 its own answers to the insert's. Where the two differ, the table cannot be
@@ -181,11 +168,15 @@ secret, names the role and sends `x-hasura-use-backend-only-permissions: true`.
 `subscription_root_fields` does the same for [subscriptions](subscriptions.md), on
 its own and with `select_stream` too: leave it out for all, or give `[]` for none.
 
-## Written-row checks
+## Role composition
 
-A grant's `insert_predicate` and `update_predicate`, in the same form as
-`predicate`, must also hold for every row written. A write that breaks one
-changes nothing.
+`inherited_roles: [{"name": "n", "roles": ["a", "b"]}]` composes roles as v2
+does: cells no parent shows read as null. The role gets an insert, update or
+delete when every parent that has it states it alike. Where parents read
+different rows, a write without a scope of its own may be left out, a write
+returns only the columns its parents all show, and computed fields needing the
+whole row are not offered. Writes publish the session as `hasura.user` for
+triggers and row-level security; an administrator's carries only the role.
 
 ## Input validation
 
@@ -236,8 +227,8 @@ caps the entries of one request, within the overall 10. `requests_per_minute`
 counts operations per role, in fixed minutes of the database's clock, and also
 covers typed commands. Replicas share the count, and each tenant has its own.
 `timeout_seconds` ends a role's request sooner than the server's own time limit,
-and never later: the database statement is cancelled and the answer says
-`DeadlineExceeded`. A role's value replaces the global one, key by key.
+and never later: the database statement is cancelled and the answer has the code
+`deadline-exceeded`. A role's value replaces the global one, key by key.
 
 `rate_key`, beside `requests_per_minute`, gives each value of the session
 variables it lists a budget of its own, as v2's `unique_params` does:

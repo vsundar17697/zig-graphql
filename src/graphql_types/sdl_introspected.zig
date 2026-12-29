@@ -7,7 +7,6 @@ const read = @import("sdl_read.zig").read;
 
 const Allocator = std.mem.Allocator;
 const TypeSystem = type_system.TypeSystem;
-const TypeRef = type_system.TypeRef;
 const Value = std.json.Value;
 
 pub const query =
@@ -175,14 +174,6 @@ pub fn fromIntrospection(arena: Allocator, data: Value) Error![]const u8 {
     return writer.out.items;
 }
 
-fn refText(arena: Allocator, ref: TypeRef) Allocator.Error![]const u8 {
-    return switch (ref) {
-        .named => |name| name,
-        .list => |inner| std.mem.concat(arena, u8, &.{ "[", try refText(arena, inner.*), "]" }),
-        .non_null => |inner| std.mem.concat(arena, u8, &.{ try refText(arena, inner.*), "!" }),
-    };
-}
-
 /// One line for each thing a schema promises.
 fn facts(arena: Allocator, types: *const TypeSystem) Allocator.Error!std.StringArrayHashMapUnmanaged(void) {
     var out: std.StringArrayHashMapUnmanaged(void) = .empty;
@@ -192,17 +183,17 @@ fn facts(arena: Allocator, types: *const TypeSystem) Allocator.Error!std.StringA
         .scalar => try out.put(arena, try std.fmt.allocPrint(arena, "scalar {s}", .{name}), {}),
         .enum_ => |enumeration| for (enumeration.values) |value| try out.put(arena, try std.fmt.allocPrint(arena, "enum {s}.{s}", .{ name, value }), {}),
         .union_ => |union_| for (union_.members) |value| try out.put(arena, try std.fmt.allocPrint(arena, "union {s} = {s}", .{ name, value }), {}),
-        .input_object => |input| for (input.fields) |field| try out.put(arena, try std.fmt.allocPrint(arena, "input {s}.{s}: {s}{s}{s}", .{
-            name, field.name, try refText(arena, field.type), if (field.default_value == null) "" else " = ", field.default_value orelse "",
+        .input_object => |input| for (input.fields) |field| try out.put(arena, try std.fmt.allocPrint(arena, "input {s}.{s}: {f}{s}{s}", .{
+            name, field.name, field.type, if (field.default_value == null) "" else " = ", field.default_value orelse "",
         }), {}),
         .object, .interface => |object| {
             const word = if (definition == .object) "type" else "interface";
             try out.put(arena, try std.fmt.allocPrint(arena, "{s} {s}", .{ word, name }), {});
             for (object.interfaces) |other| try out.put(arena, try std.fmt.allocPrint(arena, "{s} {s} implements {s}", .{ word, name, other }), {});
             for (object.fields) |field| {
-                try out.put(arena, try std.fmt.allocPrint(arena, "{s}.{s}: {s}", .{ name, field.name, try refText(arena, field.type) }), {});
-                for (field.arguments) |argument| try out.put(arena, try std.fmt.allocPrint(arena, "{s}.{s}({s}: {s}{s}{s})", .{
-                    name, field.name, argument.name, try refText(arena, argument.type), if (argument.default_value == null) "" else " = ", argument.default_value orelse "",
+                try out.put(arena, try std.fmt.allocPrint(arena, "{s}.{s}: {f}", .{ name, field.name, field.type }), {});
+                for (field.arguments) |argument| try out.put(arena, try std.fmt.allocPrint(arena, "{s}.{s}({s}: {f}{s}{s})", .{
+                    name, field.name, argument.name, argument.type, if (argument.default_value == null) "" else " = ", argument.default_value orelse "",
                 }), {});
             }
         },

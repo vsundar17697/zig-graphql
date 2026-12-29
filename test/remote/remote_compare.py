@@ -197,9 +197,10 @@ REFUSED = [
 ]
 SHAPES = [case("roots " + (role or "admin"), ROOTS, role, user_id="1")
           for role in (None, "user", "other", "both", "alike", "filled", "renamed")]
-# The service's own answers where it has nothing to give.
-FAILED = [case("service error", "{ author(limit: -1) { id } }"),
-          case("service error beside a row", "{ author(limit: -1) { id } todo { title } }"),
+# The service's own answers where it has nothing to give. It names what it was
+# sent, which is a variable from both only where the caller wrote one.
+FAILED = [case("service error", "query ($n: Int) { author(limit: $n) { id } }", variables={"n": -1}),
+          case("service error beside a row", "query ($n: Int) { author(limit: $n) { id } todo { title } }", variables={"n": -1}),
           case("no row", "{ author_by_pk(id: 9) { id } todo { title } }"),
           case("no row, namespaced", "{ ns { author_by_pk(id: 9) { id } } }")]
 TYPES = case("types", '{ ren: __type(name: "R_author") { fields { name } } ns: __type(name: "Ns_author") { fields { name } } px: __type(name: "Px_author") '

@@ -158,7 +158,7 @@ def main():
         status, headers, answers = send(batch)
         assert status == 200 and headers.get_content_type() == JSON and len(answers) == len(batch), answers
         assert answers[0]["data"]["todo_by_pk"] == row and answers[1]["data"]["insert_todo_one"] == {"id": 101}
-        assert "syntax" in message(answers[2]) and "data" not in answers[2], answers[2]
+        assert "not a valid graphql query" in message(answers[2]) and "data" not in answers[2], answers[2]
         assert answers[3]["errors"][0]["extensions"]["code"] == "constraint-violation", answers[3]
         assert answers[4]["data"]["insert_todo_one"] == {"id": 102}, answers[4]
         assert [r["id"] for r in answers[5]["data"]["todo"]][-2:] == [101, 102] and count() == 42
@@ -174,10 +174,15 @@ def main():
             status, headers, answer = send({"query": READ, "variables": {"id": "one"}}, headers={"Accept": accept})
             assert status == expected and answer["errors"] and "data" not in answer, (status, answer)
             assert headers.get_content_type() == accept, headers
-        assert send(first, headers={"Content-Type": "text/plain"})[0] == 415
-        assert send(first, headers={"Accept": "text/html"})[0] == 406
-        status, _, answer = send(gzip.compress(json.dumps(first).encode()), headers={"Content-Encoding": "gzip"})
-        assert status == 415 and "Content-Encoding" in message(answer), (status, answer)
+        # What is wrong with the HTTP request is a GraphQL error all the same.
+        for sent, headers, method, expected, code in (
+                (first, {"Content-Type": "text/plain"}, "POST", 415, "unsupported-media-type"), (first, {"Accept": "text/html"}, "POST", 406, "not-acceptable"),
+                (gzip.compress(json.dumps(first).encode()), {"Content-Encoding": "gzip"}, "POST", 415, "unsupported-media-type"),
+                (b'{"query"', {}, "POST", 400, "invalid-json"), (b"", {}, "POST", 400, "invalid-json"), (b"3", {}, "POST", 400, "parse-failed"),
+                (None, {}, "PUT", 405, "method-not-allowed")):
+            status, found, answer = send(sent, headers=headers, method=method)
+            assert status == expected and list(answer) == ["errors"], (sent, status, answer)
+            assert answer["errors"][0]["extensions"] == {"path": "$", "code": code} and message(answer), (sent, answer)
         assert send(first, headers={"Content-Encoding": "identity"})[0] == 200
 
         # Large answers are compressed for clients that ask; all vary and none
@@ -237,16 +242,19 @@ def main():
             psql("DELETE FROM todo WHERE id >= 1000")
 
         # Nor more values than PostgreSQL takes at once, in the body or in what is
-        # made of it. The connection is none the worse, and the text is for text.
+        # made of it. A list is one of them, however long. The connection is none
+        # the worse, and the text is for text.
         listen = serve(PG_GQL_POOL_SIZE="1")
         among = "query ($i: [Int!]!) { todo(where: {_and: [{id: {_in: $i}}, {id: {_in: $i}}]}, limit: 1) { id } }"
-        assert len(data({"query": among, "variables": {"i": [1] * 32000}})["todo"]) == 1
+        assert len(data({"query": among, "variables": {"i": [1] * 60000}})["todo"]) == 1
+        either = "query ($w: [todo_bool_exp!]!) { todo(where: {_and: [{_or: $w}, {_or: $w}, {_or: $w}, {_or: $w}]}, limit: 1) { id } }"
+        assert len(data({"query": either, "variables": {"w": [{"id": {"_eq": 1}}] * 1000}})["todo"]) == 1
         backend = "SELECT string_agg(pid::text, ',') FROM pg_stat_activity WHERE application_name LIKE 'pg-gql%'"
         held = psql(backend)
-        _, _, answer = send({"query": among, "variables": {"i": [1] * 40000}})
+        _, _, answer = send({"query": either, "variables": {"w": [{"id": {"_eq": 1}}] * 16500}})
         assert "over 65535 values in one statement" in message(answer) and psql(backend) == held, answer
         status, _, answer = send({"query": among, "variables": {"i": [1] * 70000}})
-        assert status == 413 and "over 65535 values" in answer["error"], (status, answer)
+        assert status == 413 and "over 65535 values" in message(answer) and answer["errors"][0]["extensions"]["code"] == "body-too-large", (status, answer)
         for depth, expected in ((490, 200), (501, 413), (60000, 413)):
             deep = ('{"query": %s, "variables": {"i": %s1%s}}' % (json.dumps(among), "[" * depth, "]" * depth)).encode()
             assert send(deep)[0] == expected, depth

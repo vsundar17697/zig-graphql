@@ -27,9 +27,8 @@ test "a role's write scopes stay in the tenant's schema" {
             },
             .primary_keys = &.{.{ .schema_name = tenant, .table_name = "note", .column_name = "id" }},
         };
-        const project = try root.compileProject(a, rows, null, try @import("tenancy").place(a, metadata, tenant));
+        const project = try root.compileProject(a, .{ .rows = rows, .metadata = try @import("tenancy").place(a, metadata, tenant) }, null);
         const role = project.roles.get("writer").?;
-        var claims: std.json.ObjectMap = .empty;
         var body: std.json.ObjectMap = .empty;
         try body.put(a, "body", .{ .string = "x" });
         var row: std.json.ObjectMap = .empty;
@@ -48,7 +47,7 @@ test "a role's write scopes stay in the tenant's schema" {
             .{ .name = "update_note", .arguments = assigned, .predicate = none },
             .{ .name = "delete_note", .arguments = deleted, .predicate = none },
         }) |operation| {
-            const authorized = try executor.write_policy.applyForRole(a, operation, &project.model, role.grants, .{ .values = &claims });
+            const authorized = try executor.write_policy.apply(a, operation, &project.model, role.grants, .{ .signed = .empty });
             const sql = (try sql_gen.generateMutation(a, &authorized, &project.model)).sql;
             const own = try std.fmt.allocPrint(a, "\"{s}\".\"member\"", .{tenant});
             try std.testing.expect(std.mem.indexOf(u8, sql, own) != null);
@@ -78,26 +77,27 @@ test "a project with shared tables is held to a tenant or refused" {
             .{ .schema_name = "public", .table_name = "country", .column_name = "code", .pg_type = "text", .nullable = false },
         },
     };
-    const text =
+    const declared =
         \\{"version": 1, "tables": ["note", "country"], "column_names": {"note": {"tenant_id": "account"}},
         \\ "event_triggers": [{"name": "noted", "table": "note", "insert": {"payload": ["id"]}, "delete": {}},
         \\  {"name": "named", "table": "country", "insert": {}}],
         \\ "roles": [{"name": "member", "select": [
         \\  {"collection": "note", "columns": ["id"], "predicate": {}, "insert_columns": ["id", "account"], "update_columns": ["account"],
-        \\   "insert_session_presets": {"account": "X-Hasura-Tenant-Id"}},
+        \\   "insert_session_presets": {"account": "X-Hasura-Tenant-Id"}, "update_presets": {"id": 7}},
         \\  {"collection": "country", "columns": ["code"], "predicate": {}}]}]}
     ;
-    const metadata = try schema.metadata.parse(a, text);
+    const metadata = try schema.metadata.parse(a, declared);
     const rows: tenancy.Rows = .{ .column = "tenant_id", .global = &.{"country"} };
     const shared = try tenancy.share(a, metadata, rows);
     const grant = shared.roles[0].select[0];
     try std.testing.expectEqual(1, grant.insert_columns.?.len);
     try std.testing.expect(grant.update_columns == null and grant.insert_session_presets.map.count() == 0);
+    // Nor is anything preset by an update that there is no longer.
+    try std.testing.expectEqual(0, grant.update_presets.map.count());
     // What was given is left as it was.
     try std.testing.expectEqual(2, metadata.roles[0].select[0].insert_columns.?.len);
 
-    var project = try root.compileProject(a, catalog, null, shared);
-    try root.shared_rows.apply(a, &project, rows);
+    const project = try root.compileProject(a, .{ .rows = catalog, .metadata = metadata, .shared = rows }, null);
     try std.testing.expectEqualStrings("account", project.model.collections.get("note").?.tenant.?);
     try std.testing.expect(project.model.collections.get("country").?.tenant == null and project.model.requires_tenant);
 
@@ -110,10 +110,11 @@ test "a project with shared tables is held to a tenant or refused" {
     }
 
     // Without the claim there is no condition to do without.
-    const object = project.model.object_types.get("note").?;
-    const none: std.json.ObjectMap = .empty;
-    const executor = @import("executor");
-    if (executor.select_policy.tenantCondition(&project.model, "note", object, .{ .values = &none })) |_| return error.TestUnexpectedResult else |_| {}
+    var bound: commands.Session = .{ .role = project.roles.getPtr("member").?, .claims = .{ .signed = .empty } };
+    const text = "{ note { id } }";
+    try std.testing.expectError(error.TenantRequired, root.planDocument(a, &project.model, &project.types, text, bound, null));
+    bound.tenant = .{ .id = "north", .epoch = 1, .valid_ms = 1000 };
+    try std.testing.expectError(error.MissingSessionClaim, root.planDocument(a, &project.model, &project.types, text, bound, null));
 
     const wide: tenancy.Rows = .{ .column = "tenant_id", .global = &.{ "country", "note" } };
     try std.testing.expectError(error.GlobalTableWritten, tenancy.share(a, metadata, wide));

@@ -11,6 +11,7 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -20,12 +21,13 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
 sys.path.insert(0, str(ROOT / "test/types"))
 from extensions_e2e import POSTGIS  # noqa: E402
-from replay import bind, docker, free_port, http_ok, port, post, wait  # noqa: E402
+from replay import bind, docker, free_port, http_ok, port, wait  # noqa: E402
 
 BIN = ROOT / "zig-out/bin/pg-gql-server"
 
@@ -412,9 +414,21 @@ def main():
                 assert process.poll() is None, log.read_text()
                 pair.append((name, listen))
 
+        # A connection for each of so many requests would use up the machine's ports.
+        kept = threading.local()
+
         def ask(listen, query, role):
-            headers = {"x-hasura-admin-secret": admin} | ({"x-hasura-role": role, "x-hasura-user-id": "me"} if role else {})
-            return post(f"http://127.0.0.1:{listen}/v1/graphql", {"query": query}, headers)["body"]
+            headers = {"Content-Type": "application/json", "x-hasura-admin-secret": admin} | ({"x-hasura-role": role, "x-hasura-user-id": "me"} if role else {})
+            for last in (False, True):
+                connection = kept.__dict__.setdefault(listen, http.client.HTTPConnection("127.0.0.1", int(listen), timeout=60))
+                try:
+                    connection.request("POST", "/v1/graphql", json.dumps({"query": query}), headers)
+                    return json.loads(connection.getresponse().read())
+                except (http.client.RemoteDisconnected, ConnectionError):
+                    # Closed by the server while it was idle.
+                    connection.close()
+                    if last:
+                        raise
 
         def everywhere(query, role, servers=servers):
             return [json.loads(re.sub(r"v1\.([\w-]+)\.[\w-]+", position, json.dumps(ask(listen, query, role)))) for _, listen in servers]

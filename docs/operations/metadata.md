@@ -48,7 +48,7 @@ the metadata against the database as it is now. It activates it only if
 | 200 | Active for new requests, and written to the metadata file |
 | 409 `RevisionConflict` | Someone else published first; review again |
 | 409 `RevisionDraining` | Requests still run under an earlier revision |
-| 422 | The candidate is invalid, or `BreakingChange` ([what counts](../guides/rest.md#changes-within-a-version)); nothing changed |
+| 422 | The candidate is invalid: `message` says what is wrong and `path` where, such as `$.roles.user.task.predicate.titel`. Or `BreakingChange` ([what counts](../guides/rest.md#changes-within-a-version)). Nothing changed |
 
 ### Changing a part
 

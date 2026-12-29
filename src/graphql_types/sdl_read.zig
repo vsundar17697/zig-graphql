@@ -220,7 +220,7 @@ pub fn readPermission(arena: std.mem.Allocator, text: []const u8) Error!TypeSyst
 fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!TypeSystem {
     var reader: Reader = .{ .arena = arena, .lexer = Lexer.init(arena, text), .permission = permission };
     var ts: TypeSystem = .{};
-    for (builtins) |name| try ts.register(arena, name, .{ .scalar = name });
+    for (builtins) |name| try ts.register(arena, name, .{ .scalar = .of(name) });
     var query: ?[]const u8 = null;
     var mutation: ?[]const u8 = null;
     var subscription: ?[]const u8 = null;
@@ -262,8 +262,7 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
                 .{ .interface = try reader.objectType(name) }
             else if (eql(u8, keyword, "scalar")) scalar: {
                 try reader.plainDirectives();
-                try ts.open_scalars.put(arena, name, {});
-                break :scalar .{ .scalar = name };
+                break :scalar .{ .scalar = .any };
             } else if (eql(u8, keyword, "union")) members: {
                 try reader.plainDirectives();
                 try reader.expect('=');

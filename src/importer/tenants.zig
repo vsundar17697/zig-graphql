@@ -263,9 +263,9 @@ fn logical(arena: Allocator, json: []const u8, tenant_schema: []const u8) !schem
     return metadata;
 }
 
-fn contract(arena: Allocator, catalog: schema.IntrospectionRows, metadata: schema.metadata.Metadata, tenant_schema: []const u8) !engine.bundle.Digest {
+fn contract(arena: Allocator, catalog: schema.IntrospectionRows, metadata: schema.metadata.Metadata, tenant_schema: []const u8, why: *engine.Refusal) !engine.bundle.Digest {
     const placed = try engine.tenancy.place(arena, metadata, tenant_schema);
-    const project = try engine.compileProject(arena, catalog, null, placed);
+    const project = try engine.compileProject(arena, .{ .rows = catalog, .metadata = placed }, why);
     return (try engine.bundle.manifest(arena, &project, catalog)).contract;
 }
 
@@ -341,9 +341,10 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
     if (!rewrite.blocked) if (first) |agreed| {
         // The databases must agree as well: types, keys and constraints.
         for (names.tenants) |tenant| {
-            const found = contract(arena, catalog, agreed, tenant.schema) catch |err| {
+            var why: engine.Refusal = .{};
+            const found = contract(arena, catalog, agreed, tenant.schema, &why) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                try rewrite.block("tenant {s}", .{tenant.id}, @errorName(err));
+                try rewrite.block("tenant {s}", .{tenant.id}, try std.fmt.allocPrint(arena, "{f}", .{engine.Rejected{ .err = err, .why = why }}));
                 continue;
             };
             if (digest) |expected| {

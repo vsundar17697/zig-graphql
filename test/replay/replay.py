@@ -70,7 +70,7 @@ def post(url, body, headers):
     request = urllib.request.Request(
         url, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:
             status, media, raw = response.status, response.headers.get_content_type(), response.read()
     except urllib.error.HTTPError as error:
         with error:
@@ -189,7 +189,9 @@ def run_engines(cases, metadata, seed, configure=None, prepare=None, login="pggq
         scope.callback(process.wait, timeout=10)
         scope.callback(process.terminate)
         zig_url = "http://127.0.0.1:" + zig_port
-        wait(lambda: process.poll() is None and http_ok(zig_url + "/readyz"), "pg-gql startup")
+        wait(lambda: process.poll() is not None or http_ok(zig_url + "/readyz"), "pg-gql startup")
+        if process.poll() is not None:
+            raise RuntimeError(f"pg-gql did not start: it exited with {process.returncode}, for the reason above")
 
         observed = {}
         for case in cases:

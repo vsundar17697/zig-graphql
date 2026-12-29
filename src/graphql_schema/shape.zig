@@ -20,8 +20,8 @@ pub const Plan = struct {
     many: bool,
 
     const Field = struct {
-        /// The key in quotes.
-        key: []const u8,
+        /// `,"key":`, as `row_to_json` writes it after another.
+        lead: []const u8,
         value: union(enum) {
             stored,
             /// Not in the row: the type's name, in quotes.
@@ -45,7 +45,7 @@ pub fn plan(a: std.mem.Allocator, model: *const schema.SchemaModel, field: ast.F
 fn rowSet(a: std.mem.Allocator, model: *const schema.SchemaModel, collection: []const u8, selections: []const ast.Field, many: bool) std.mem.Allocator.Error!?Plan {
     const fields = try a.alloc(Plan.Field, selections.len);
     for (selections, fields) |selection, *out| {
-        out.* = .{ .key = try std.json.Stringify.valueAlloc(a, selection.responseKey(), .{}), .value = .stored };
+        out.* = .{ .lead = try std.fmt.allocPrint(a, ",\"{s}\":", .{selection.responseKey()}), .value = .stored };
         if (std.mem.eql(u8, selection.name, "__typename")) {
             out.value = .{ .typename = try std.json.Stringify.valueAlloc(a, collection, .{}) };
         } else if (selection.hasSelection()) {
@@ -69,7 +69,7 @@ pub const Shaped = struct {
     rows: usize,
 };
 
-/// `text` is one row set. The answer is allocated in `a`, an arena.
+/// `text` is one row set, whose rows nest others bare. The answer is allocated in `a`, an arena.
 pub fn write(a: std.mem.Allocator, planned: *const Plan, text: []const u8) std.mem.Allocator.Error!?Shaped {
     if (!std.unicode.utf8ValidateSlice(text)) return null;
     var self: Writer = .{ .a = a, .text = text, .out = try .initCapacity(a, text.len) };
@@ -77,6 +77,7 @@ pub fn write(a: std.mem.Allocator, planned: *const Plan, text: []const u8) std.m
         error.Unusual => false,
         error.OutOfMemory => return error.OutOfMemory,
     };
+    if (whole) try self.out.appendSlice(a, text[self.from..]);
     return if (whole) .{ .text = self.out.items, .rows = self.rows } else null;
 }
 
@@ -89,79 +90,81 @@ const Writer = struct {
     a: std.mem.Allocator,
     text: []const u8,
     at: usize = 0,
+    /// What is read is written, unless it is left out: in spans, and this is
+    /// where the one not yet written starts.
+    from: usize = 0,
     out: std.ArrayListUnmanaged(u8),
     rows: usize = 0,
     /// The keys of the stored objects being written, outermost first.
     keys: std.ArrayListUnmanaged([]const u8) = .empty,
 
     fn document(self: *Writer, planned: *const Plan) Error!bool {
-        try self.rowSetAt(planned, max_depth);
-        self.space();
+        for ([_][]const u8{ "{", "\"rows\"", ":" }) |word| try self.leaveOut(word);
+        if (planned.many) try self.list(planned, max_depth) else {
+            try self.leaveOut("[");
+            if (self.peek() == '{') try self.one(planned, max_depth) else try self.write("null");
+            try self.leaveOut("]");
+        }
+        try self.leaveOut("}");
+        try self.space();
         return self.at == self.text.len;
     }
 
-    fn rowSetAt(self: *Writer, planned: *const Plan, depth: usize) Error!void {
+    fn list(self: *Writer, planned: *const Plan, depth: usize) Error!void {
         if (depth == 0) return error.Unusual;
-        try self.expect("{");
-        try self.expect("\"rows\"");
-        try self.expect(":");
         try self.expect("[");
-        if (planned.many) try self.out.append(self.a, '[');
-        self.space();
-        var count: usize = 0;
+        try self.space();
         if (self.peek() != ']') while (true) {
-            if (count > 0) {
-                if (!planned.many) return error.Unusual;
-                try self.out.append(self.a, ',');
-            }
-            try self.row(planned, depth - 1);
-            count += 1;
-            self.space();
+            try self.one(planned, depth - 1);
+            try self.space();
             if (self.peek() != ',') break;
             self.at += 1;
         };
         try self.expect("]");
-        try self.expect("}");
-        self.rows += count;
-        if (planned.many) try self.out.append(self.a, ']') else if (count == 0) try self.out.appendSlice(self.a, "null");
     }
 
-    fn row(self: *Writer, planned: *const Plan, depth: usize) Error!void {
+    fn one(self: *Writer, planned: *const Plan, depth: usize) Error!void {
         if (depth == 0) return error.Unusual;
+        self.rows += 1;
         try self.expect("{");
-        try self.out.append(self.a, '{');
-        var stored: usize = 0;
+        var stored = false;
         for (planned.fields, 0..) |*field, i| {
-            if (i > 0) try self.out.append(self.a, ',');
-            try self.out.appendSlice(self.a, field.key);
-            try self.out.append(self.a, ':');
             if (field.value == .typename) {
-                try self.out.appendSlice(self.a, field.value.typename);
+                try self.write(field.lead[if (i == 0) 1 else 0..]);
+                try self.write(field.value.typename);
                 continue;
             }
-            if (stored > 0) try self.expect(",");
-            stored += 1;
-            try self.expect(field.key);
-            try self.expect(":");
+            if (i > 0 and !stored) try self.write(",");
+            const lead = field.lead[if (stored) 0 else 1..];
+            if (std.mem.startsWith(u8, self.text[self.at..], lead)) {
+                self.at += lead.len;
+            } else {
+                if (stored) try self.expect(",");
+                try self.expect(field.lead[1 .. field.lead.len - 1]);
+                try self.expect(":");
+            }
+            stored = true;
             switch (field.value) {
                 .stored => try self.value(depth - 1),
-                .rows => |*inner| try self.rowSetAt(inner, depth - 1),
+                .rows => |*inner| {
+                    try self.space();
+                    if (inner.many) try self.list(inner, depth - 1) else if (self.peek() == 'n') try self.expect("null") else try self.one(inner, depth - 1);
+                },
                 .typename => unreachable,
             }
         }
         try self.expect("}");
-        try self.out.append(self.a, '}');
     }
 
     /// Any value, without its white space.
     fn value(self: *Writer, depth: usize) Error!void {
-        self.space();
+        try self.space();
         switch (self.peek()) {
             '"' => _ = try self.string(),
             '-', '0'...'9' => try self.number(),
-            't' => try self.literal("true"),
-            'f' => try self.literal("false"),
-            'n' => try self.literal("null"),
+            't' => try self.expect("true"),
+            'f' => try self.expect("false"),
+            'n' => try self.expect("null"),
             '{' => try self.object(depth),
             '[' => try self.array(depth),
             else => return error.Unusual,
@@ -171,12 +174,11 @@ const Writer = struct {
     fn object(self: *Writer, depth: usize) Error!void {
         if (depth == 0) return error.Unusual;
         self.at += 1;
-        try self.out.append(self.a, '{');
         const first = self.keys.items.len;
         defer self.keys.shrinkRetainingCapacity(first);
-        self.space();
+        try self.space();
         if (self.peek() != '}') while (true) {
-            self.space();
+            try self.space();
             if (self.peek() != '"') return error.Unusual;
             const key = try self.string();
             // One key may be spelled in two ways, and the last of two counts.
@@ -186,31 +188,25 @@ const Writer = struct {
             for (before) |other| if (std.mem.eql(u8, other, key)) return error.Unusual;
             try self.keys.append(self.a, key);
             try self.expect(":");
-            try self.out.append(self.a, ':');
             try self.value(depth - 1);
-            self.space();
+            try self.space();
             if (self.peek() != ',') break;
             self.at += 1;
-            try self.out.append(self.a, ',');
         };
         try self.expect("}");
-        try self.out.append(self.a, '}');
     }
 
     fn array(self: *Writer, depth: usize) Error!void {
         if (depth == 0) return error.Unusual;
         self.at += 1;
-        try self.out.append(self.a, '[');
-        self.space();
+        try self.space();
         if (self.peek() != ']') while (true) {
             try self.value(depth - 1);
-            self.space();
+            try self.space();
             if (self.peek() != ',') break;
             self.at += 1;
-            try self.out.append(self.a, ',');
         };
         try self.expect("]");
-        try self.out.append(self.a, ']');
     }
 
     /// Copied as it stands, so an escape must be the one `std.json` would write.
@@ -218,10 +214,10 @@ const Writer = struct {
     fn string(self: *Writer) Error![]const u8 {
         const start = self.at;
         var end = start + 1;
+        var long = start + 16;
         while (end < self.text.len) : (end += 1) switch (self.text[end]) {
             '"' => {
                 self.at = end + 1;
-                try self.out.appendSlice(self.a, self.text[start..self.at]);
                 return self.text[start + 1 .. end];
             },
             '\\' => {
@@ -237,9 +233,27 @@ const Writer = struct {
                 }
             },
             0...0x1f => return error.Unusual,
-            else => {},
+            // Most are short. A long one is read many at a time.
+            else => if (end >= long) {
+                end = self.plain(end + 1) - 1;
+                long = end + 64;
+            },
         };
         return error.Unusual;
+    }
+
+    /// Skips what a string holds as it is, a vector at a time.
+    fn plain(self: *const Writer, start: usize) usize {
+        const width = std.simd.suggestVectorLength(u8) orelse 16;
+        const Bytes = @Vector(width, u8);
+        var at = start;
+        while (at + width <= self.text.len) : (at += width) {
+            const bytes: Bytes = self.text[at..][0..width].*;
+            // The least of these is zero where any of them is met.
+            const met = @min(bytes ^ @as(Bytes, @splat('"')), bytes ^ @as(Bytes, @splat('\\')), bytes & @as(Bytes, @splat(0xe0)));
+            if (@reduce(.Min, met) == 0) break;
+        }
+        return at;
     }
 
     /// Four digits for a control character that has no escape of its own.
@@ -264,28 +278,28 @@ const Writer = struct {
         const whole = self.at;
         const length = self.digits();
         if (length == 0 or (length > 1 and self.text[whole] == '0')) return error.Unusual;
-        var plain = length <= 18 and !(whole > start and self.text[whole] == '0');
+        var whole_number = length <= 18 and !(whole > start and self.text[whole] == '0');
         if (self.peek() == '.') {
-            plain = false;
+            whole_number = false;
             self.at += 1;
             if (self.digits() == 0) return error.Unusual;
         }
         if (self.peek() == 'e' or self.peek() == 'E') {
-            plain = false;
+            whole_number = false;
             self.at += 1;
             if (self.peek() == '+' or self.peek() == '-') self.at += 1;
             if (self.digits() == 0) return error.Unusual;
         }
         const spelled = self.text[start..self.at];
-        if (plain) return self.out.appendSlice(self.a, spelled);
+        if (whole_number) return;
         var parsed: std.json.Value = .{ .number_string = spelled };
         ndc_ir.numbers.restore(&parsed);
-        if (parsed == .number_string) return self.out.appendSlice(self.a, spelled);
+        if (parsed == .number_string) return;
         // Room for any double written out.
         var buffer: [512]u8 = undefined;
         var fixed: std.Io.Writer = .fixed(&buffer);
         std.json.Stringify.value(parsed, .{}, &fixed) catch return error.Unusual;
-        try self.out.appendSlice(self.a, fixed.buffered());
+        try self.instead(start, fixed.buffered());
     }
 
     fn digits(self: *Writer) usize {
@@ -294,13 +308,27 @@ const Writer = struct {
         return self.at - start;
     }
 
-    fn literal(self: *Writer, word: []const u8) Error!void {
+    /// Writes `text` where the document has nothing.
+    fn write(self: *Writer, text: []const u8) Error!void {
+        try self.instead(self.at, text);
+    }
+
+    /// Writes `text` for what was read since `start`.
+    fn instead(self: *Writer, start: usize, text: []const u8) Error!void {
+        try self.out.appendSlice(self.a, self.text[self.from..start]);
+        try self.out.appendSlice(self.a, text);
+        self.from = self.at;
+    }
+
+    /// Reads `word` and the white space around it, and writes none of it.
+    fn leaveOut(self: *Writer, word: []const u8) Error!void {
         try self.expect(word);
-        try self.out.appendSlice(self.a, word);
+        try self.instead(self.at - word.len, "");
+        try self.space();
     }
 
     fn expect(self: *Writer, word: []const u8) Error!void {
-        self.space();
+        try self.space();
         if (!std.mem.startsWith(u8, self.text[self.at..], word)) return error.Unusual;
         self.at += word.len;
     }
@@ -310,11 +338,14 @@ const Writer = struct {
         return if (self.at < self.text.len) self.text[self.at] else 0;
     }
 
-    fn space(self: *Writer) void {
+    /// Leaves out white space.
+    fn space(self: *Writer) Error!void {
+        const start = self.at;
         while (true) switch (self.peek()) {
             ' ', '\n', '\r', '\t' => self.at += 1,
-            else => return,
+            else => break,
         };
+        if (self.at != start) try self.instead(start, "");
     }
 };
 
@@ -345,7 +376,7 @@ const nesting = "{ album { __typename album_id t: title artist { name __typename
 
 fn nestingRows(a: std.mem.Allocator, stored: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a,
-        \\{{"rows" : [{{"album_id" : 1, "t" : {s}, "artist" : {{"rows":[{{"name":"A","albums":{{"rows":[{{"title":"x"}},{{"title":null}}]}}}}]}}}}, {{"album_id":2,"t":"","artist":{{"rows":[]}}}}]}}
+        \\{{"rows" : [{{"album_id" : 1, "t" : {s}, "artist" : {{"name":"A","albums":[{{"title":"x"}},{{"title":null}}]}}}}, {{"album_id":2,"t":"","artist":null}}]}}
     , .{stored});
 }
 
@@ -392,6 +423,22 @@ test "ordinary rows are written here as the tree writes them" {
     try std.testing.expect(try example.compare(a, "{\"rows\":[]}"));
 }
 
+test "whatever a long string holds is found, wherever it is" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer scratch.deinit();
+    const a = arena.allocator();
+    const example: Example = try .init(a, "{ album { title } }");
+    var long: [200]u8 = @splat('x');
+    for (0..long.len - 1) |i| for ([_]struct { *const [2]u8, bool }{ .{ "\\n", true }, .{ "\\\\", true }, .{ "\\x", false }, .{ "\"x", false }, .{ "\x1fx", false }, .{ "é", true }, .{ " !", true } }) |case| {
+        _ = scratch.reset(.retain_capacity);
+        long[i..][0..2].* = case[0].*;
+        try std.testing.expectEqual(case[1], try example.compare(scratch.allocator(), try std.fmt.allocPrint(scratch.allocator(), "{{\"rows\":[{{\"title\":\"{s}\"}}]}}", .{&long})));
+        long[i..][0..2].* = "xx".*;
+    };
+}
+
 test "oddities are left to the tree" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -407,13 +454,25 @@ test "oddities are left to the tree" {
         };
     }
     for ([_][]const u8{
-        "",                                                               "null",                                                  "{}",                                                                        "{\"rows\":null}", "{\"rows\":[]} 1", "{\"rows\":[{}]}", "{\"rows\":[],\"aggregates\":{}}",
-        "{\"rows\":[{\"t\":1,\"album_id\":1,\"artist\":{\"rows\":[]}}]}", "{\"rows\":[{\"album_id\":1,\"t\":1,\"artist\":null}]}", "{\"rows\":[{\"album_id\":1,\"t\":1,\"artist\":{\"rows\":[]},\"more\":1}]}",
+        "",                                                      "null",                                                "{}",                                                               "{\"rows\":null}", "{\"rows\":[]} 1", "{\"rows\":[{}]}", "{\"rows\":[],\"aggregates\":{}}",
+        "{\"rows\":[{\"t\":1,\"album_id\":1,\"artist\":null}]}", "{\"rows\":[{\"album_id\":1,\"t\":1,\"artist\":[]}]}", "{\"rows\":[{\"album_id\":1,\"t\":1,\"artist\":null,\"more\":1}]}",
     }) |text| try std.testing.expect(!try example.compare(a, text));
-    // More than one row where one belongs.
+    // A list where one belongs.
     const one: Example = try .init(a, "{ album { artist { name } } }");
-    for ([_][]const u8{ "", "{\"name\":\"x\"}", "{\"name\":\"x\"},{\"name\":\"y\"}" }, 0..) |rows, count|
-        try std.testing.expectEqual(count < 2, try one.compare(a, try std.fmt.allocPrint(a, "{{\"rows\":[{{\"artist\":{{\"rows\":[{s}]}}}}]}}", .{rows})));
+    for ([_][]const u8{ "null", "{\"name\":\"x\"}", "[]", "[{\"name\":\"x\"}]", "1" }, 0..) |artist, i|
+        try std.testing.expectEqual(i < 2, try one.compare(a, try std.fmt.allocPrint(a, "{{\"rows\":[{{\"artist\":{s}}}]}}", .{artist})));
+    // As a primary key is read.
+    var by_key = example.planned.?;
+    by_key.many = false;
+    by_key.fields = by_key.fields[0..2];
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "{\"rows\" : [ ]}", "null" },
+        .{ "{\"rows\" : [{\"album_id\" : 7}, \n {\"album_id\" : 8}]}", null },
+        .{ "{\"rows\" : [ {\"album_id\" : 7} ] } ", "{\"__typename\":\"album\",\"album_id\":7}" },
+    }) |case| {
+        const shaped = try write(a, &by_key, case[0]);
+        if (case[1]) |expected| try std.testing.expectEqualStrings(expected, shaped.?.text) else try std.testing.expect(shaped == null);
+    }
     const aggregated: Example = try .init(a, "{ artist { album_by_artist_id_aggregate { aggregate { count } } } }");
     try std.testing.expect(aggregated.planned == null);
 }

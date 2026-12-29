@@ -78,27 +78,6 @@ fn columnOf(value: Value) ?[]const u8 {
     return value.string[1..];
 }
 
-fn jsonValue(arena: Allocator, given: std.json.Value) !Value {
-    return switch (given) {
-        .null => .null_,
-        .bool => |flag| .{ .boolean = flag },
-        .integer => |number| .{ .int = number },
-        .float => |number| .{ .float = number },
-        .number_string => |number| .{ .decimal = number },
-        .string => |text| .{ .string = text },
-        .array => |items| blk: {
-            const out = try arena.alloc(Value, items.items.len);
-            for (items.items, out) |item, *into| into.* = try jsonValue(arena, item);
-            break :blk .{ .list = out };
-        },
-        .object => |object| blk: {
-            const out = try arena.alloc(graphql_parser.ast.ObjectField, object.count());
-            for (object.keys(), object.values(), out) |name, item, *into| into.* = .{ .name = name, .value = try jsonValue(arena, item) };
-            break :blk .{ .object = out };
-        },
-    };
-}
-
 /// Every column a template names, each once, all of them the table's.
 fn referenced(arena: Allocator, object: schema.ObjectType, value: Value, out: *std.StringArrayHashMapUnmanaged(void)) !void {
     if (columnOf(value)) |column| {
@@ -130,7 +109,7 @@ fn parsePath(arena: Allocator, given: std.json.Value) !Declared {
         if (bound != .object) return error.InvalidRemoteRelationship;
         const out = try arena.alloc(Argument, bound.object.count());
         for (bound.object.keys(), bound.object.values(), out) |argument, value, *into|
-            into.* = .{ .name = argument, .value = try jsonValue(arena, value) };
+            into.* = .{ .name = argument, .value = try graphql_parser.fromJson(arena, value) };
         try names.append(arena, name);
         try arguments.append(arena, out);
         next = body.object.get("field");
@@ -349,7 +328,6 @@ const Rewriter = struct {
     arena: Allocator,
     types: *const Types,
     joins: *const Joins,
-    unset: []const []const u8,
     uses: std.ArrayListUnmanaged(Use) = .empty,
     path: std.ArrayListUnmanaged([]const u8) = .empty,
 
@@ -365,7 +343,7 @@ const Rewriter = struct {
                     alias.* = try std.fmt.allocPrint(self.arena, "join:{d}.{d}", .{ self.uses.items.len, at });
                     try out.append(self.arena, .{ .name = column, .alias = alias.*, .fragment_types = field.fragment_types, .join_key = true });
                 }
-                try self.uses.append(self.arena, .{ .join = join, .field = try self.given(field), .aliases = aliases, .path = try self.arena.dupe([]const u8, self.path.items) });
+                try self.uses.append(self.arena, .{ .join = join, .field = field, .aliases = aliases, .path = try self.arena.dupe([]const u8, self.path.items) });
                 continue;
             }
             var copy = field;
@@ -377,22 +355,6 @@ const Rewriter = struct {
             try out.append(self.arena, copy);
         }
         return out.items;
-    }
-
-    /// Without the arguments whose variable the request left out, which are
-    /// not nulls.
-    fn given(self: *Rewriter, field: Field) !Field {
-        var out = field;
-        var arguments: std.ArrayListUnmanaged(Argument) = .empty;
-        for (field.arguments, 0..) |argument, index| {
-            const written: Value = if (index < field.original_arguments.len) field.original_arguments[index].value else .null_;
-            const omitted = written == .variable and for (self.unset) |name| {
-                if (std.mem.eql(u8, name, written.variable)) break true;
-            } else false;
-            if (!omitted) try arguments.append(self.arena, argument);
-        }
-        out.arguments = arguments.items;
-        return out;
     }
 
     /// The type a field is selected on: under a union or interface, the fragment's.
@@ -407,8 +369,8 @@ const Rewriter = struct {
 };
 
 /// `fields` are the validated roots of an operation on `root`.
-pub fn rewrite(arena: Allocator, types: *const Types, joins: *const Joins, unset: []const []const u8, root: []const u8, fields: []const Field) !Rewritten {
-    var rewriter: Rewriter = .{ .arena = arena, .types = types, .joins = joins, .unset = unset };
+pub fn rewrite(arena: Allocator, types: *const Types, joins: *const Joins, root: []const u8, fields: []const Field) !Rewritten {
+    var rewriter: Rewriter = .{ .arena = arena, .types = types, .joins = joins };
     const out = try rewriter.selection(root, fields);
     return .{ .fields = out, .uses = rewriter.uses.items };
 }
@@ -453,7 +415,7 @@ fn merged(arena: Allocator, bound: Value, given: Value) Allocator.Error!Value {
 /// The root field asking for one key's value, answered under `alias`.
 pub fn request(arena: Allocator, use: Use, key: []const std.json.Value, alias: []const u8) !Field {
     const values = try arena.alloc(Value, key.len);
-    for (key, values) |given, *into| into.* = try jsonValue(arena, given);
+    for (key, values) |given, *into| into.* = try graphql_parser.fromJson(arena, given);
     const path = use.join.path;
     var inner: Field = undefined;
     var at = path.len;

@@ -94,6 +94,9 @@ closed its cloud; its code stays open.
 | Console | ● | ● | ● | ◐ Hasura's | ◐ explorer | ◐ VS Code | ◐ Supabase's | ○ | ● | ●* |
 | Single sign-on for operators | ● | ◐ paid | ◐* | ○ | ○ | ○ | ◐* | ○ | ◐ paid | ? |
 
+How fast ours and v2 are, and where their answers were compared:
+[assessment](production/assessment.md#against-hasura-v2503).
+
 Resident memory: ours starts at 18 MB, and held 48 MB against v2's 247 MB after
 the same reads ([journal](production/journal.md)). Nhost reports
 [about 15 MB for Constellation against 180 MB for Hasura](https://nhost.io/blog/introducing-constellation)

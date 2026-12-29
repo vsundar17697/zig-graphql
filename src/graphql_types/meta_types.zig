@@ -62,6 +62,7 @@ const objects = [_]type_system.ObjectTypeDef{
         deprecatable("enumValues", list(required(named("__EnumValue")))),
         deprecatable("inputFields", list(required(named("__InputValue")))),
         field("ofType", @"type"),
+        field("isOneOf", boolean),
     } },
     .{ .name = "__Field", .fields = &(name_and_description ++ [_]ObjectField{
         deprecatable("args", required(list(required(named("__InputValue"))))),
@@ -89,15 +90,35 @@ const enums = [_]type_system.EnumTypeDef{
     } },
 };
 
+const definitions = blk: {
+    var out: [objects.len + enums.len]struct { []const u8, type_system.TypeDef } = undefined;
+    for (objects, out[0..objects.len]) |definition, *entry| entry.* = .{ definition.name, .{ .object = definition } };
+    for (enums, out[objects.len..]) |definition, *entry| entry.* = .{ definition.name, .{ .enum_ = definition } };
+    break :blk out;
+};
+const by_name: std.StaticStringMap(type_system.TypeDef) = .initComptime(definitions);
+
+pub fn get(name: []const u8) ?type_system.TypeDef {
+    return by_name.get(name);
+}
+
+/// What the query root answers besides the fields it publishes.
+pub const root_fields = [_]ObjectField{
+    field("__schema", required(named("__Schema"))),
+    .{ .name = "__type", .type = @"type", .arguments = &.{.{ .name = "name", .type = required(string) }} },
+};
+
+/// What every object, interface and union answers.
+pub const typename = field("__typename", required(string));
+
 /// `types` with the introspection types added. Borrows from `types`.
 pub fn added(allocator: std.mem.Allocator, types: *const TypeSystem) std.mem.Allocator.Error!TypeSystem {
     var out = types.*;
     out.types = try types.types.clone(allocator);
-    for (objects) |definition| try out.types.put(allocator, definition.name, .{ .object = definition });
-    for (enums) |definition| try out.types.put(allocator, definition.name, .{ .enum_ = definition });
+    for (definitions) |entry| try out.types.put(allocator, entry[0], entry[1]);
     // A project may use neither, and the types above refer to both.
     for ([_][]const u8{ "String", "Boolean" }) |scalar| {
-        if (!out.types.contains(scalar)) try out.types.put(allocator, scalar, .{ .scalar = scalar });
+        if (!out.types.contains(scalar)) try out.types.put(allocator, scalar, .{ .scalar = .of(scalar) });
     }
     return out;
 }

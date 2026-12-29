@@ -48,6 +48,37 @@ Set
 GraphQL also accepts scoped roles, by any way to [authenticate](authentication.md). An explicitly empty secret is a startup error. Keep the default
 loopback listener when deploying behind a TLS terminator on the same host.
 
+Each root field of a query is one statement, run after the one before it. What is nested in a
+root is of one moment. Two roots may not be: a write between them shows in the second only.
+All fields of a mutation are one transaction.
+
+## Errors
+
+An error has v2's `message`, and in `extensions` its `code` and the `path` to what is wrong,
+by the names of fields and arguments:
+
+```json
+{"errors": [{"message": "field 'album_id' not found in type: 'album'",
+             "extensions": {"path": "$.selectionSet.album.selectionSet.album_id", "code": "validation-failed"}}]}
+```
+
+| `code` | Why |
+|---|---|
+| `validation-failed`, `parse-failed`, `invalid-json` | The request does not fit the role's schema, or cannot be read |
+| `constraint-violation` | A write broke a constraint, which the message names |
+| `data-exception` | PostgreSQL could not take a value that the request gave |
+| `permission-error` | The role's rule refuses the row to be written |
+| `result-too-large`, `deadline-exceeded` | Ask for less at a time |
+| `concurrent-update` | The write met another at the same rows and did nothing: send it again |
+| `commit-unknown` | The connection was lost while the write was being kept: look before you send it again |
+| `postgres-error`, `unexpected` | A fault of the database or the server, whose log names the answer's `x-request-id` |
+
+The status is 200 for `application/json`, as in v2, and 4xx or 5xx for
+`application/graphql-response+json`. What the HTTP request itself got wrong, such as its
+media type or size, has its 4xx in both. An error never quotes a row the caller has not
+sent ([0049](../decisions/0049-refusals-say-what-and-where.md)). For sign-in errors see
+[authentication](authentication.md).
+
 ## Cached answers
 
 A query may ask for its answer to be kept, as in v2:

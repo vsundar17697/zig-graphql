@@ -20,6 +20,21 @@ pub const Value = union(enum) {
     variable: []const u8,
     list: []Value,
     object: []ObjectField,
+
+    /// What it is, in the words a refusal uses. JSON has one kind of number.
+    pub fn kind(self: Value, json: bool) []const u8 {
+        return switch (self) {
+            .int => if (json) "a number" else "an integer",
+            .float, .decimal => if (json) "a number" else "a float",
+            .string => "a string",
+            .boolean => "a boolean",
+            .null_ => "null",
+            .enum_ => "an enum value",
+            .variable => "a variable",
+            .list => "a list",
+            .object => "an object",
+        };
+    }
 };
 
 pub const ObjectField = struct {
@@ -39,15 +54,14 @@ pub const Directive = struct {
 
 /// A fully **resolved** field: fragments already spread in, `@skip`/`@include`
 /// already evaluated and stripped, `$variable` references already substituted
-/// with concrete values. This is what `graphql_parser/to_ir.zig` consumes --
-/// it is deliberately identical in shape to milestone 1-3's `Field` type, so
-/// lowering needed no changes for fragment/directive/variable support (see
-/// `request.zig`, which produces this from the parser's raw `RawField` tree).
+/// with concrete values. This is what `graphql_parser/to_ir.zig` consumes, and
+/// `request.zig` makes from the parser's raw `RawField` tree.
 pub const Field = struct {
     alias: ?[]const u8 = null,
     name: []const u8,
     arguments: []const Argument = &.{},
-    original_arguments: []const Argument = &.{},
+    /// The arguments with their variables, by which two fields are one.
+    written: []const Argument = &.{},
     included: bool = true,
     selected_children: bool = false,
     fragment_types: []const []const u8 = &.{},
@@ -115,8 +129,7 @@ pub const Operation = struct {
     operation_type: OperationType = .query,
     name: ?[]const u8 = null,
     variable_definitions: []const VariableDefinition = &.{},
-    /// The arguments of `@cached`, where a query has it.
-    cached: ?[]const Argument = null,
+    directives: []const Directive = &.{},
     selection_set: []const Selection,
 };
 

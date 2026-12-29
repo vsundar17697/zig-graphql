@@ -6,7 +6,6 @@
 //! when every parent that has it states it alike, as in v2.
 const std = @import("std");
 const schema = @import("schema");
-const rootUnion = @import("executor").select_policy.rootUnion;
 const Grant = schema.metadata.SelectGrant;
 const Declaration = schema.metadata.Role;
 const Inherited = schema.metadata.InheritedRole;
@@ -230,6 +229,15 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
         out.delete_backend_only = from.delete_backend_only;
         out.delete_validation = from.delete_validation;
     }
+}
+
+/// Every query root any of the grants offers.
+fn rootUnion(arena: std.mem.Allocator, grants: []const Grant, comptime which: []const u8) std.mem.Allocator.Error!?[]const schema.metadata.QueryRoot {
+    var found = std.enums.EnumArray(schema.metadata.QueryRoot, bool).initFill(false);
+    for (grants) |grant| for (@field(grant, which) orelse return null) |root| found.set(root, true);
+    var out: std.ArrayListUnmanaged(schema.metadata.QueryRoot) = .empty;
+    for (std.enums.values(schema.metadata.QueryRoot)) |root| if (found.get(root)) try out.append(arena, root);
+    return out.items;
 }
 
 /// The union of what grants allow to be read. The largest row limit stated

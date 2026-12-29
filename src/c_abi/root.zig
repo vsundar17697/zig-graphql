@@ -28,12 +28,9 @@ threadlocal var last_error_buf: [512]u8 = undefined;
 threadlocal var last_error_len: usize = 0;
 
 fn setLastError(comptime fmt: []const u8, args: anytype) void {
-    const msg = std.fmt.bufPrint(last_error_buf[0 .. last_error_buf.len - 1], fmt, args) catch blk: {
-        const truncated = "error message too long";
-        @memcpy(last_error_buf[0..truncated.len], truncated);
-        break :blk last_error_buf[0..truncated.len];
-    };
-    last_error_len = msg.len;
+    var writer: std.Io.Writer = .fixed(last_error_buf[0 .. last_error_buf.len - 1]);
+    writer.print(fmt, args) catch {}; // As much of it as fits.
+    last_error_len = writer.end;
 }
 
 pub export fn pg_gql_last_error() [*:0]const u8 {
@@ -118,7 +115,7 @@ pub const PgGqlSchema = struct {
     arena: std.heap.ArenaAllocator,
     model: schema.SchemaModel,
     roles: engine.Registry = .{},
-    types: ?graphql_schema.TypeSystem = null,
+    types: graphql_schema.TypeSystem = .{},
     /// What the database is bound to; null for a schema never loaded from one.
     record: ?engine.isolation.Record = null,
 };
@@ -144,6 +141,7 @@ fn introspect(schema_handle: *PgGqlSchema, handle: *PgGqlConnection) !void {
     const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
     schema_handle.model = try executor.introspectLive(a, handle.conn);
     schema_handle.model.requires_tenant = record.model != .database;
+    schema_handle.types = try graphql_schema.buildTypeSystem(a, &schema_handle.model);
     schema_handle.record = record;
 }
 
@@ -155,30 +153,32 @@ pub export fn pg_gql_free_schema(handle: *PgGqlSchema) void {
 /// Loads a schema from the same metadata JSON the server takes, including
 /// its roles. Free with `pg_gql_free_schema`.
 pub export fn pg_gql_load_project(handle: *PgGqlConnection, metadata_json: [*:0]const u8) ?*PgGqlSchema {
-    return loadProject(handle, std.mem.span(metadata_json)) catch |err| {
-        setLastError("loading project failed: {t}", .{err});
+    const schema_handle = handle_allocator.create(PgGqlSchema) catch {
+        setLastError("out of memory allocating schema handle", .{});
         return null;
     };
+    schema_handle.* = .{ .arena = .init(handle_allocator), .model = .{} };
+    var why: engine.Refusal = .{};
+    loadProject(schema_handle, handle, std.mem.span(metadata_json), &why) catch |err| {
+        setLastError("loading project failed: {f}", .{engine.Rejected{ .err = err, .why = why }});
+        pg_gql_free_schema(schema_handle);
+        return null;
+    };
+    return schema_handle;
 }
 
-fn loadProject(handle: *PgGqlConnection, json: []const u8) !*PgGqlSchema {
-    const schema_handle = try handle_allocator.create(PgGqlSchema);
-    errdefer handle_allocator.destroy(schema_handle);
-    schema_handle.* = .{ .arena = std.heap.ArenaAllocator.init(handle_allocator), .model = .{} };
-    errdefer schema_handle.arena.deinit();
+fn loadProject(schema_handle: *PgGqlSchema, handle: *PgGqlConnection, json: []const u8, why: *engine.Refusal) !void {
     const a = schema_handle.arena.allocator();
-
     const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
-    const config = try schema.metadata.parse(a, json);
+    const config = try schema.metadata.parseReasoned(a, json, .{ .arena = a, .into = why });
     const rows = try executor.introspectRowsWithScope(a, handle.conn, true);
-    const project = try engine.compileProject(a, rows, null, config);
+    const project = try engine.compileProject(a, .{ .rows = rows, .metadata = config }, why);
     schema_handle.model = project.model;
     // Where one database holds several tenants, nothing runs unpinned.
     schema_handle.model.requires_tenant = record.model != .database;
     schema_handle.record = record;
     schema_handle.roles = project.roles;
     schema_handle.types = project.types;
-    return schema_handle;
 }
 
 /// From here on every call for this schema must be `_as`, with claims that
@@ -209,37 +209,13 @@ pub const PgGqlQueryResult = struct {
     json_text: ?[:0]u8 = null,
 };
 
+/// Runs a single-root query with no role, so with no rules.
 pub export fn pg_gql_query_graphql(
     conn_handle: *PgGqlConnection,
     schema_handle: *PgGqlSchema,
     query_text: [*:0]const u8,
 ) ?*PgGqlQueryResult {
-    const allocator = handle_allocator;
-    if (schema_handle.model.requires_tenant) {
-        setLastError("query failed: {t}", .{error.TenantRequired});
-        return null;
-    }
-
-    var query_arena = std.heap.ArenaAllocator.init(allocator);
-    defer query_arena.deinit();
-
-    const query = graphql_parser.parseToIr(query_arena.allocator(), std.mem.span(query_text), &schema_handle.model) catch |err| {
-        setLastError("GraphQL parse/lower failed: {t}", .{err});
-        return null;
-    };
-
-    const parsed = executor.run(allocator, conn_handle.conn, &query, &schema_handle.model) catch |err| {
-        setLastError("query execution failed: {t}", .{err});
-        return null;
-    };
-
-    const result_handle = allocator.create(PgGqlQueryResult) catch {
-        parsed.deinit();
-        setLastError("out of memory allocating result handle", .{});
-        return null;
-    };
-    result_handle.* = .{ .parsed = parsed };
-    return result_handle;
+    return answer(conn_handle, schema_handle, .query, null, query_text);
 }
 
 /// Runs a single-root query as `role` with the verified session claims in
@@ -252,10 +228,7 @@ pub export fn pg_gql_query_graphql_as(
     claims_json: [*:0]const u8,
     query_text: [*:0]const u8,
 ) ?*PgGqlQueryResult {
-    return queryAs(conn_handle, schema_handle, std.mem.span(role_name), std.mem.span(claims_json), std.mem.span(query_text)) catch |err| {
-        setLastError("query as role failed: {t}", .{err});
-        return null;
-    };
+    return answer(conn_handle, schema_handle, .query, .{ .role = std.mem.span(role_name), .claims = std.mem.span(claims_json) }, query_text);
 }
 
 /// Runs a mutation document as `role`, in one transaction. The result is
@@ -267,8 +240,21 @@ pub export fn pg_gql_mutate_graphql_as(
     claims_json: [*:0]const u8,
     mutation_text: [*:0]const u8,
 ) ?*PgGqlQueryResult {
-    return mutateAs(conn_handle, schema_handle, std.mem.span(role_name), std.mem.span(claims_json), std.mem.span(mutation_text)) catch |err| {
-        setLastError("mutation as role failed: {t}", .{err});
+    return answer(conn_handle, schema_handle, .mutation, .{ .role = std.mem.span(role_name), .claims = std.mem.span(claims_json) }, mutation_text);
+}
+
+const Caller = struct { role: []const u8, claims: []const u8 };
+const Operation = enum { query, mutation };
+
+fn answer(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, operation: Operation, caller: ?Caller, text: [*:0]const u8) ?*PgGqlQueryResult {
+    var arena = std.heap.ArenaAllocator.init(handle_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var session: ?engine.Session = null;
+    var why: engine.Refusal = .{};
+    return run(a, conn_handle, schema_handle, operation, caller, &session, std.mem.span(text), &why) catch |err| {
+        if (why.message.len == 0) why = engine.refusalOf(a, err, session) catch .{ .code = "unexpected", .message = "out of memory" };
+        setLastError("{s}: {f}", .{ why.code, why });
         return null;
     };
 }
@@ -290,43 +276,25 @@ fn stringClaim(claims: std.json.ObjectMap, name: []const u8) []const u8 {
     return if (value == .string) value.string else "";
 }
 
-/// The statements of one call end within the placement's validity.
-fn pinDeadline(conn_handle: *PgGqlConnection, session: engine.Session) void {
-    if (session.tenant) |pinned| conn_handle.conn.deadline_ms = pg_wire.monotonicMs() + pinned.valid_ms;
-}
+fn run(a: std.mem.Allocator, conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, operation: Operation, caller: ?Caller, bound_session: *?engine.Session, text: []const u8, why: *engine.Refusal) !*PgGqlQueryResult {
+    const model = &schema_handle.model;
+    if (caller) |named| bound_session.* = try bindSession(a, schema_handle, named.role, named.claims);
+    const session = bound_session.*;
+    if (session == null and model.requires_tenant) return error.TenantRequired;
 
-/// Allocated before any statement runs, so nothing can fail after a commit.
-fn queryAs(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8, text: []const u8) !*PgGqlQueryResult {
-    var arena = std.heap.ArenaAllocator.init(handle_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    const types = if (schema_handle.types) |*value| value else return error.RolesNotLoaded;
-    const session = try bindSession(a, schema_handle, role_name, claims_json);
-    const query = try engine.planDocument(a, &schema_handle.model, types, text, session);
-
+    // Allocated before any statement runs, so nothing can fail after a commit.
     const result = try handle_allocator.create(PgGqlQueryResult);
     errdefer handle_allocator.destroy(result);
-    pinDeadline(conn_handle, session);
-    defer conn_handle.conn.deadline_ms = null;
-    result.* = .{ .parsed = try executor.run(handle_allocator, conn_handle.conn, &query, &schema_handle.model) };
-    return result;
-}
-
-fn mutateAs(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8, text: []const u8) !*PgGqlQueryResult {
-    var arena = std.heap.ArenaAllocator.init(handle_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    const types = if (schema_handle.types) |*value| value else return error.RolesNotLoaded;
-    const session = try bindSession(a, schema_handle, role_name, claims_json);
-    const request = try engine.planMutationDocument(a, &schema_handle.model, types, text, session);
-
-    const result = try handle_allocator.create(PgGqlQueryResult);
-    errdefer handle_allocator.destroy(result);
-    pinDeadline(conn_handle, session);
-    defer conn_handle.conn.deadline_ms = null;
-    result.* = .{ .parsed = try executor.runMutation(handle_allocator, conn_handle.conn, &request, &schema_handle.model) };
+    const conn = conn_handle.conn;
+    // The statements of one call end within the placement's validity.
+    if (session) |bound| if (bound.tenant) |pinned| {
+        conn.deadline_ms = pg_wire.monotonicMs() + pinned.valid_ms;
+    };
+    defer conn.deadline_ms = null;
+    result.* = .{ .parsed = switch (operation) {
+        .query => try executor.run(handle_allocator, conn, &try engine.planDocument(a, model, &schema_handle.types, text, session, why), model),
+        .mutation => try executor.runMutation(handle_allocator, conn, &try engine.planMutationDocument(a, model, &schema_handle.types, text, session, why), model),
+    } };
     return result;
 }
 

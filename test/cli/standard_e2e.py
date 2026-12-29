@@ -1,5 +1,5 @@
 """One project standard (G2.12): the same declaration is accepted or refused,
-by the same name, by the CLI, server startup, live activation and the C
+in the same words, by the CLI, server startup, live activation and the C
 library; no transport or setting is a way round it. Run `zig build` first."""
 import contextlib
 import ctypes
@@ -28,14 +28,21 @@ def with_grant(**changes):
     return json.dumps(dict(GOOD, roles=[{"name": "user", "select": [dict(GRANT, **changes)]}]))
 
 
+# Each with the error's name, and what is wrong and where, where that is said.
 REFUSED = {
-    "unknown key": (json.dumps(dict(GOOD, allow_unscoped_writes=True)), "UnknownField"),
-    "unknown key in a grant": (with_grant(filter={}), "UnknownField"),
-    "duplicate key": ('{"version":1,"tables":["todo"],"roles":[],"roles":[]}', "DuplicateField"),
-    "another format": (json.dumps(dict(GOOD, version=2)), "UnsupportedMetadataVersion"),
-    "wildcard grant": (with_grant(columns=["*"]), "InvalidGrant"),
-    "write without a scope": (with_grant(update_columns=["title"]), "InvalidGrant"),
-    "the server's own table": (json.dumps(dict(GOOD, tables=["pggql_control.project"], roles=[])), "ReservedSchema"),
+    "unknown key": (json.dumps(dict(GOOD, allow_unscoped_writes=True)), "UnknownField", "there is no such key", "$.allow_unscoped_writes"),
+    "unknown key in a grant": (with_grant(filter={}), "UnknownField", "there is no such key", "$.roles[0].select[0].filter"),
+    "duplicate key": ('{"version":1,"tables":["todo"],"roles":[],"roles":[]}', "DuplicateField", "the key is given twice", "$.roles"),
+    "another format": (json.dumps(dict(GOOD, version=2)), "UnsupportedMetadataVersion",
+                       "the version must be 1; `pg-gql import` turns metadata of Hasura into it", "$.version"),
+    "wildcard grant": (with_grant(columns=["*"]), "InvalidGrant", "'todo' has no column '*'", "$.roles.user.todo.columns.*"),
+    "write without a scope": (with_grant(update_columns=["title"]), "InvalidGrant",
+                              "nothing says which rows the role writes: add 'update_filter', or a 'predicate' for all it does, which may be {}",
+                              "$.roles.user.todo"),
+    "an operator its column has not": (with_grant(predicate={"_or": [{"id": {"_gt": 1}}, {"id": {"_like": "1%"}}]}), "InvalidGrant",
+                                       "'_like' does not compare Int", "$.roles.user.todo.predicate._or[1].id._like"),
+    "the server's own table": (json.dumps(dict(GOOD, tables=["pggql_control.project"], roles=[])), "ReservedSchema",
+                               "'pggql_control.project' is this engine's own", "$.tables"),
 }
 
 
@@ -95,7 +102,7 @@ def main():
 
         def refused_at_startup(environment, expected):
             done = subprocess.run([server], env=environment, capture_output=True, text=True, timeout=60)
-            assert done.returncode != 0 and expected in done.stderr, (expected, done.returncode, done.stderr[-600:])
+            assert done.returncode != 0 and all(one in done.stderr for one in expected), (expected, done.returncode, done.stderr[-600:])
 
         def command(*args):
             done = subprocess.run([str(BIN / "pg-gql"), *map(str, args)], capture_output=True, text=True, timeout=60,
@@ -103,17 +110,20 @@ def main():
             return done.returncode, done.stdout
 
         url = "http://127.0.0.1:" + management
-        for name, (declaration, expected) in REFUSED.items():
+        for name, (declaration, *expected) in REFUSED.items():
             path = write("bad.json", declaration)
             code, out = command("bundle", path, catalog)
-            assert code != 0 and json.loads(out) == {"error": expected}, ("CLI", name, out)
+            assert code != 0 and json.loads(out) == dict(zip(("error", "message", "path"), expected)), ("CLI", name, out)
             refused_at_startup(dict(base, PG_GQL_METADATA_FILE=str(path), PG_GQL_LISTEN_PORT=free_port()), expected)
             assert not library.pg_gql_load_project(embedded, declaration.encode()), ("C", name)
-            assert expected.encode() in library.pg_gql_last_error(), ("C", name, library.pg_gql_last_error())
+            said = library.pg_gql_last_error().decode()
+            assert all(one in said for one in expected), ("C", name, said)
             current = json.loads(command("status", url)[1])["revision"]
             # Sent as text: a duplicate key must reach the server as written.
+            # There it is refused with the request, before the metadata is looked at.
             response = post_text(url + "/revision", '{"expected":"%s","metadata":%s}' % (current, declaration), key)
-            assert response[0] != 200 and expected in response[1], ("activation", name, response)
+            answer = json.loads(response[1])
+            assert response[0] != 200 and [answer[key] for key in ("error", "message", "path") if key in answer] == (expected[:1] if name == "duplicate key" else expected), ("activation", name, response)
             assert json.loads(command("status", url)[1])["revision"] == current, name
 
         # The same good declaration is accepted by each.
@@ -126,14 +136,20 @@ def main():
         assert not library.pg_gql_load_project(connect(b"unset"), json.dumps(GOOD).encode())
         assert b"ProjectNotSetUp" in library.pg_gql_last_error()
         served = dict(base, PG_GQL_METADATA_FILE=str(good), PG_GQL_LISTEN_PORT=free_port())
-        refused_at_startup(dict(served, PG_GQL_DB_NAME="unset"), "ProjectNotSetUp")
+        refused_at_startup(dict(served, PG_GQL_DB_NAME="unset"), ["ProjectNotSetUp"])
         for name, value, expected in (
                 ("PG_GQL_STATEMENT_TIMEOUT_MS", "0", "UnknownSetting"),
                 ("PG_GQL_ALLOW_UNLOCKED", "true", "UnknownSetting"),
                 ("PG_GQL_TRACKED_TABLES", "todo", "ConflictingTrackingConfiguration"),
                 ("PG_GQL_DB_STATEMENT_TIMEOUT_MS", "0", "InvalidPositiveConfiguration"),
                 ("PG_GQL_DEV_MODE", "true", "DevModeWithCredentials")):
-            refused_at_startup(dict(served, **{name: value}), expected)
+            refused_at_startup(dict(served, **{name: value}), [expected])
+        # A file that cannot be taken is named by its setting. One just within the limit is taken.
+        limit = 16 * 1024 * 1024
+        for path, expected in ((write("long.json", json.dumps(GOOD) + " " * limit), f"PG_GQL_METADATA_FILE names a file of over {limit} bytes"),
+                               (directory / "missing.json", "PG_GQL_METADATA_FILE names a file that cannot be read")):
+            refused_at_startup(dict(served, PG_GQL_METADATA_FILE=str(path)), [expected])
+        assert command("bundle", write("long.json", json.dumps(GOOD) + " " * (limit - 4096)), catalog)[0] == 0
         # A declaration for a tenant-bound library host must fit the database.
         manifest = {"project": "fixture", "isolation": "database", "serves": "main",
                     "tenants": [{"id": "main", "target": "main", "epoch": 1}]}

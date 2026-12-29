@@ -7,8 +7,16 @@ const introspect = @import("introspect.zig");
 const procedures = @import("procedures.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const metadata = @import("metadata.zig");
+pub const because = @import("because.zig").because;
 pub const edit = @import("edit.zig");
 pub const extension = @import("extension.zig");
+const operators_mod = @import("operators.zig");
+pub const operators = operators_mod.operators;
+pub const unordered_operators = operators_mod.unordered;
+pub const Operand = operators_mod.Operand;
+pub const operand = operators_mod.operand;
+pub const castTo = operators_mod.castTo;
+pub const takes = operators_mod.takes;
 
 pub const SchemaModel = model.SchemaModel;
 pub const ScalarType = model.ScalarType;
@@ -69,6 +77,7 @@ pub const listProcedureNames = procedures.listProcedureNames;
 
 test {
     @import("std").testing.refAllDecls(@This());
+    _ = operators_mod;
 }
 pub const nativeProbes = introspect.nativeProbes;
 pub const matchesFunction = introspect.matchesFunction;

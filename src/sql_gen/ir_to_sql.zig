@@ -15,19 +15,7 @@ pub const Error = error{
     InvalidDistinctOrder,
     InvalidOrderPath,
     InvalidOrderColumn,
-    UnsupportedTextPattern,
 } || std.mem.Allocator.Error;
-
-fn toSqlValue(value: std.json.Value) Error!ast.Value {
-    return switch (value) {
-        .null => .null_,
-        .bool => |b| .{ .boolean = b },
-        .integer => |i| .{ .integer = i },
-        .float => |f| .{ .float = f },
-        .string, .number_string => |s| .{ .text = s },
-        .array, .object => Error.UnsupportedComparisonValue,
-    };
-}
 
 fn functionArguments(allocator: std.mem.Allocator, call: ndc_ir.FunctionCall) Error![]const ast.FunctionArgument {
     const arguments = try allocator.alloc(ast.FunctionArgument, call.arguments.len);
@@ -47,33 +35,64 @@ fn functionArguments(allocator: std.mem.Allocator, call: ndc_ir.FunctionCall) Er
 /// it is sent: JSON for `json` columns, an array literal for arrays.
 pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, value: std.json.Value) Error!ast.Value {
     if (value == .null) return .null_;
-    const json = schema.isJsonScalar(field.scalar_type);
     if (schema.isGeoScalar(field.scalar_type)) {
-        // GeoJSON, which no array of them has here.
-        if (field.array or value != .object) return Error.UnsupportedComparisonValue;
-        return geoValue(allocator, field.scalar_type, .{ .text = (try jsonbValue(allocator, value)).text });
+        // GeoJSON or the text of it, which no array of them has here.
+        const text = switch (value) {
+            .string => |text| text,
+            .object => try valueText(allocator, "jsonb", value),
+            else => return Error.UnsupportedComparisonValue,
+        };
+        return if (field.array) Error.UnsupportedComparisonValue else geoValue(allocator, field.scalar_type, .{ .text = text });
     }
-    if (!field.array) {
-        if (json) return jsonbValue(allocator, value);
-        // A list for a type that is not built in is its text, as a `vector` is written.
-        if (value == .array and schema.isEnumScalar(field.scalar_type)) return jsonbValue(allocator, value);
-        return toSqlValue(value);
-    }
+    if (!field.array) return .{ .text = try valueText(allocator, field.scalar_type, value) };
+    // A string is an array already, in PostgreSQL's own notation, as in v2.
+    if (value == .string) return .{ .text = value.string };
     if (value != .array) return Error.UnsupportedComparisonValue;
     const elements = try allocator.alloc(?[]const u8, value.array.items.len);
-    for (value.array.items, elements) |item, *element| {
-        element.* = switch (item) {
-            .null => null,
-            else => if (json) try std.json.Stringify.valueAlloc(allocator, item, .{}) else switch (item) {
-                .string, .number_string => |text| text,
-                .bool => |flag| if (flag) "t" else "f",
-                .integer => |number| try std.fmt.allocPrint(allocator, "{d}", .{number}),
-                .float => |number| try std.fmt.allocPrint(allocator, "{d}", .{number}),
-                else => return Error.UnsupportedComparisonValue,
-            },
-        };
-    }
+    for (value.array.items, elements) |item, *element|
+        element.* = if (item == .null) null else try valueText(allocator, field.scalar_type, item);
     return .{ .text = try pg_array.encodeLiteral(allocator, elements) };
+}
+
+fn valueText(allocator: std.mem.Allocator, scalar: []const u8, value: std.json.Value) Error![]const u8 {
+    // A list for a type that is not built in is its text, as a `vector` is written.
+    if (schema.isJsonScalar(scalar) or (value == .array and schema.isEnumScalar(scalar)))
+        return std.json.Stringify.valueAlloc(allocator, value, .{});
+    return switch (value) {
+        .string, .number_string => |text| text,
+        .bool => |flag| if (flag) "t" else "f",
+        inline .integer, .float => |number| std.fmt.allocPrint(allocator, "{d}", .{number}),
+        .null, .array, .object => Error.UnsupportedComparisonValue,
+    };
+}
+
+/// What an operator compares with: a value of the query, or a variable of it.
+fn operandValue(allocator: std.mem.Allocator, field: schema.ObjectField, given: ndc_ir.ComparisonValue) Error!ast.Value {
+    const geo = schema.isGeoScalar(field.scalar_type);
+    const variable = try allocator.create(ast.Variable);
+    variable.* = switch (given) {
+        .scalar => |value| return columnValue(allocator, field, value),
+        .session, .column => return Error.UnsupportedComparisonValue,
+        .variable => |name| .{ .name = name, .type = if (geo) .{ .scalar_type = "jsonb", .nullable = true } else field },
+    };
+    return if (geo) geoValue(allocator, field.scalar_type, .{ .variable = variable }) else .{ .variable = variable };
+}
+
+/// `{distance, from, use_spheroid}` as `ST_DWithin` takes them.
+fn distanceArguments(allocator: std.mem.Allocator, field: schema.ObjectField, given: ndc_ir.ComparisonValue) Error![]const ast.Value {
+    // A variable would hold the whole object, which is three parameters.
+    if (given != .scalar or given.scalar != .object) return Error.UnsupportedComparisonValue;
+    const object = given.scalar.object;
+    const distance = object.get("distance") orelse return Error.UnsupportedComparisonValue;
+    const spheroid: std.json.Value = object.get("use_spheroid") orelse .{ .bool = true };
+    const from = object.get("from") orelse return Error.UnsupportedComparisonValue;
+    if (distance == .bool or from == .null or (spheroid != .bool and spheroid != .string)) return Error.UnsupportedComparisonValue;
+    const arguments = try allocator.dupe(ast.Value, &.{
+        try columnValue(allocator, field, from),
+        .{ .text = try valueText(allocator, "Float", distance) },
+        .{ .text = try valueText(allocator, "Boolean", spheroid) },
+    });
+    return if (std.mem.eql(u8, field.scalar_type, "geography")) arguments else arguments[0..2];
 }
 
 fn columnNamed(model: *const schema.SchemaModel, collection: []const u8, name: []const u8) Error!schema.ObjectField {
@@ -103,66 +122,47 @@ fn geoValue(allocator: std.mem.Allocator, scalar_type: []const u8, inner: ast.Va
     return .{ .geo = .{ .inner = owned, .geography = std.mem.eql(u8, scalar_type, "geography") } };
 }
 
-/// Serialize a JSONB bind parameter. PostgreSQL infers its type from the
-/// assigned or compared column. GraphQL null maps to SQL NULL.
-pub fn jsonbValue(allocator: std.mem.Allocator, value: std.json.Value) Error!ast.Value {
-    if (value == .null) return .null_;
-    return .{ .text = try std.json.Stringify.valueAlloc(allocator, value, .{}) };
-}
+/// A table as a statement reads it, and those that it is read inside of.
+pub const Scope = struct {
+    /// Empty for what an aggregate comes to, which is no table's.
+    collection: []const u8,
+    alias: []const u8,
+    outer: ?*const Scope = null,
+    depth: usize = 0,
 
-fn toBinaryOp(op: ndc_ir.BinaryOperator) ast.BinaryOp {
-    return switch (op) {
-        .eq => .eq,
-        .neq => .neq,
-        .gt => .gt,
-        .gte => .gte,
-        .lt => .lt,
-        .lte => .lte,
-        .like => .like,
-        .nlike => .nlike,
-        .ilike => .ilike,
-        .nilike => .nilike,
-        .regex => .regex,
-        .nregex => .nregex,
-        .iregex => .iregex,
-        .niregex => .niregex,
-        .similar => .similar,
-        .nsimilar => .nsimilar,
-        .contains => .contains,
-        .contained_in => .contained_in,
-        .has_key => .has_key,
-        .has_keys_any => .has_keys_any,
-        .has_keys_all => .has_keys_all,
-        .jsonb_path_exists => .jsonb_path_exists,
-        .jsonb_path_match => .jsonb_path_match,
-        .ancestor => .ancestor,
-        .ancestor_any => .ancestor_any,
-        .descendant => .descendant,
-        .descendant_any => .descendant_any,
-        .matches => .matches,
-        .matches_any => .matches_any,
-        .matches_fulltext => .matches_fulltext,
-        .st_contains => .st_contains,
-        .st_crosses => .st_crosses,
-        .st_equals => .st_equals,
-        .st_intersects => .st_intersects,
-        .st_overlaps => .st_overlaps,
-        .st_touches => .st_touches,
-        .st_within => .st_within,
-        .st_d_within => .st_d_within,
-        .st_3d_d_within => .st_3d_d_within,
-        .st_3d_intersects => .st_3d_intersects,
-        .in, .nin => unreachable, // Lowered as membership expressions.
-    };
-}
+    /// `collection` read inside this one. Its alias is new all the way out, so it
+    /// hides no table that a condition within may name. A table's own name is not:
+    /// it may come again, and PostgreSQL drops what is over 63 bytes of it.
+    fn inner(self: *const Scope, allocator: std.mem.Allocator, collection: []const u8) Error!Scope {
+        const depth = self.depth + 1;
+        return .{
+            .collection = collection,
+            .alias = try std.fmt.allocPrint(allocator, "__pg_gql_{d}", .{depth}),
+            .outer = self,
+            .depth = depth,
+        };
+    }
 
-fn nestedAlias(collection: []const u8, outer_alias: []const u8) []const u8 {
-    if (!std.mem.eql(u8, collection, outer_alias)) return collection;
-    return if (std.mem.eql(u8, outer_alias, "pg_gql_nested")) "pg_gql_nested_2" else "pg_gql_nested";
-}
+    fn table(self: *const Scope, model: *const schema.SchemaModel) Error!ast.TableRef {
+        const found = model.collections.get(self.collection) orelse return Error.UnknownCollection;
+        return .{ .schema = found.db_schema, .table = found.db_table, .alias = self.alias, .columns = found.columns, .computed = found.computed, .mask = found.mask };
+    }
 
-/// Appends the FK-equality conjuncts joining `source_alias` (the collection
-/// already being queried) to `target_alias` (the collection a relationship or
+    fn column(self: *const Scope, name: []const u8) ast.ColumnRef {
+        return .{ .table_alias = self.alias, .column = name };
+    }
+
+    /// The column that a rule compares one of this table with.
+    fn other(self: *const Scope, model: *const schema.SchemaModel, given: ndc_ir.OtherColumn) Error!ast.ColumnRef {
+        var found = self;
+        for (0..given.out) |_| found = found.outer orelse return Error.UnsupportedComparisonValue;
+        _ = try columnNamed(model, found.collection, given.name);
+        return found.column(given.name);
+    }
+};
+
+/// Appends the FK-equality conjuncts joining `source` (the collection
+/// already being queried) to `target` (the collection a relationship or
 /// exists check reaches into) onto `out`, from a Relationship's column_mapping
 /// (key = source column, value = target column -- see docs/decisions/0006 and
 /// schema/introspect.zig's forward/reverse derivation). Shared between
@@ -173,70 +173,57 @@ fn appendJoinConjuncts(
     schema_model: *const schema.SchemaModel,
     out: *std.ArrayListUnmanaged(ast.SqlExpr),
     rel: ndc_ir.Relationship,
-    source_collection: []const u8,
-    source_alias: []const u8,
-    target_alias: []const u8,
+    from: *const Scope,
+    to: *const Scope,
 ) Error!void {
-    const source = schema_model.collections.get(source_collection) orelse return Error.UnknownCollection;
-    const target = schema_model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
+    const source = schema_model.collections.get(from.collection) orelse return Error.UnknownCollection;
+    const target = schema_model.collections.get(to.collection) orelse return Error.UnknownCollection;
+    // A join on nothing would match every row.
+    if (rel.column_mapping.count() == 0) return Error.UnknownRelationship;
     var mapping_it = rel.column_mapping.iterator();
     while (mapping_it.next()) |mapping| {
         try out.append(allocator, .{ .binary = .{
-            .column = .{ .table_alias = target_alias, .column = try target.joinColumn(allocator, mapping.value_ptr.*) },
+            .column = to.column(try target.joinColumn(allocator, mapping.value_ptr.*)),
             .op = .eq,
-            .rhs = .{ .column = .{ .table_alias = source_alias, .column = try source.joinColumn(allocator, mapping.key_ptr.*) } },
+            .rhs = .{ .column = from.column(try source.joinColumn(allocator, mapping.key_ptr.*)) },
         } });
     }
 }
 
-/// A predicate over `collection` read as `alias`.
-pub fn condition(
-    allocator: std.mem.Allocator,
-    query: *const ndc_ir.Query,
-    schema_model: *const schema.SchemaModel,
-    collection: []const u8,
-    alias: []const u8,
-    expr: ndc_ir.Expression,
-) Error!ast.SqlExpr {
-    return translateExpr(allocator, query, schema_model, collection, alias, expr);
-}
-
-/// `query`/`schema_model` are threaded through purely to resolve relationship
-/// names inside `exists(related: ...)`; `current_collection` is the collection
-/// `alias` refers to, which only equals `query.collection` at the top of the
-/// tree -- see `resolveRelationship`'s doc comment for why that distinction
-/// matters once `exists` changes collection context partway through a tree.
+/// A condition on the rows of `scope`. `query` is only for the relationships that
+/// it carries: see `resolveRelationship`.
 pub fn translateExpr(
     allocator: std.mem.Allocator,
     query: *const ndc_ir.Query,
     schema_model: *const schema.SchemaModel,
-    current_collection: []const u8,
-    alias: []const u8,
+    scope: *const Scope,
     expr: ndc_ir.Expression,
 ) Error!ast.SqlExpr {
     switch (expr) {
         .and_ => |list| {
             const out = try allocator.alloc(ast.SqlExpr, list.len);
-            for (list, 0..) |child, i| out[i] = try translateExpr(allocator, query, schema_model, current_collection, alias, child);
+            for (list, 0..) |child, i| out[i] = try translateExpr(allocator, query, schema_model, scope, child);
             return .{ .and_ = out };
         },
         .or_ => |list| {
             const out = try allocator.alloc(ast.SqlExpr, list.len);
-            for (list, 0..) |child, i| out[i] = try translateExpr(allocator, query, schema_model, current_collection, alias, child);
+            for (list, 0..) |child, i| out[i] = try translateExpr(allocator, query, schema_model, scope, child);
             return .{ .or_ = out };
         },
         .not_ => |child| {
             const inner = try allocator.create(ast.SqlExpr);
-            inner.* = try translateExpr(allocator, query, schema_model, current_collection, alias, child.*);
+            inner.* = try translateExpr(allocator, query, schema_model, scope, child.*);
             return .{ .not_ = inner };
         },
         .ruled => |both| {
             const out = try allocator.alloc(ast.SqlExpr, 2);
             for ([_]*const ndc_ir.Expression{ both.rule, both.asked }, out) |child, *translated|
-                translated.* = try translateExpr(allocator, query, schema_model, current_collection, alias, child.*);
+                translated.* = try translateExpr(allocator, query, schema_model, scope, child.*);
             return .{ .ruled = .{ .rule = &out[0], .asked = &out[1] } };
         },
         .binary_op => |b| {
+            // Nothing equals null, and a filter that is never true is a mistake.
+            if (b.value == .scalar and b.value.scalar == .null) return Error.UnsupportedComparisonValue;
             if (b.column.measured) |given| {
                 switch (b.operator) {
                     .eq, .gt, .gte, .lt, .lte => {},
@@ -244,226 +231,94 @@ pub fn translateExpr(
                 }
                 if (b.value != .scalar) return Error.UnsupportedComparisonValue;
                 return .{ .compared = .{
-                    .measured = try measuredColumn(allocator, schema_model, current_collection, .{ .table_alias = alias, .column = b.column.name }, given),
-                    .op = toBinaryOp(b.operator),
+                    .measured = try measuredColumn(allocator, schema_model, scope.collection, scope.column(b.column.name), given),
+                    .op = b.operator,
                     .value = try columnValue(allocator, .{ .scalar_type = "Float", .nullable = true }, b.value.scalar),
                 } };
             }
-            var column = ast.ColumnRef{ .table_alias = alias, .column = b.column.name, .as_text = b.column.as_text, .as_type = b.column.cast_to };
-            const stored: schema.ObjectField = blk: {
-                const unknown: schema.ObjectField = .{ .scalar_type = "", .nullable = true };
-                const collection = schema_model.collections.get(current_collection) orelse break :blk unknown;
-                const object = schema_model.object_types.get(collection.object_type) orelse break :blk unknown;
-                break :blk object.fields.get(b.column.name) orelse unknown;
-            };
-            const stored_type = stored.scalar_type;
-            column.cast = stored.cast;
-            if (b.column.as_text and !std.mem.eql(u8, stored_type, "jsonb")) return Error.UnsupportedComparisonValue;
-            if (b.column.cast_to.len != 0 and (!schema.isGeoScalar(stored_type) or std.mem.eql(u8, stored_type, b.column.cast_to) or stored.array))
-                return Error.UnsupportedComparisonValue;
-            const scalar_type: []const u8 = if (b.column.as_text) "String" else if (b.column.cast_to.len != 0) b.column.cast_to else stored_type;
-            const jsonb = schema.isJsonScalar(scalar_type);
-            const jsonb_operator = std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.jsonb_operators, b.operator) != null;
-            const containment = b.operator == .contains or b.operator == .contained_in;
-            if (jsonb_operator and !jsonb and !(stored.array and containment)) return Error.UnsupportedComparisonValue;
-            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.ltree_operators, b.operator) != null) {
-                if (stored.array or !std.mem.eql(u8, scalar_type, "ltree")) return Error.UnsupportedComparisonValue;
-                const list = b.operator == .ancestor_any or b.operator == .descendant_any or b.operator == .matches_any;
-                const operand: ast.Value = switch (b.value) {
-                    .scalar => |s| try columnValue(allocator, .{ .scalar_type = "String", .nullable = false, .array = list }, s),
-                    .variable => return Error.UnsupportedComparisonValue,
-                };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = operand } } };
-            }
-            if (b.operator == .has_key or b.operator == .has_keys_any or b.operator == .has_keys_all) {
-                if (b.value == .variable) {
-                    return .{ .binary = .{
-                        .column = column,
-                        .op = toBinaryOp(b.operator),
-                        .rhs = .{ .value = .{ .typed_variable_ref = .{
-                            .name = b.value.variable,
-                            .encoding = if (b.operator == .has_key) .text else .text_array,
-                        } } },
-                    } };
-                }
-                const value = b.value.scalar;
-                const rhs: ast.BinaryRhs = if (b.operator == .has_key) blk: {
-                    if (value != .string) return Error.UnsupportedComparisonValue;
-                    break :blk .{ .value = .{ .text = value.string } };
-                } else blk: {
-                    if (value != .array) return Error.UnsupportedComparisonValue;
-                    const keys = try allocator.alloc(ast.Value, value.array.items.len);
-                    for (value.array.items, keys) |item, *key| {
-                        if (item != .string) return Error.UnsupportedComparisonValue;
-                        key.* = .{ .text = item.string };
-                    }
-                    break :blk .{ .text_array = keys };
-                };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = rhs } };
-            }
-            if (b.operator == .jsonb_path_exists or b.operator == .jsonb_path_match) {
-                const path: ast.Value = switch (b.value) {
-                    .scalar => |s| if (s == .string) .{ .text = s.string } else return Error.UnsupportedComparisonValue,
-                    .variable => |name| .{ .typed_variable_ref = .{ .name = name, .encoding = .text } },
-                };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = path } } };
-            }
-            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.spatial_operators, b.operator) != null) {
-                if (stored.array or !schema.isGeoScalar(scalar_type)) return Error.UnsupportedComparisonValue;
-                const geography = std.mem.eql(u8, scalar_type, "geography");
-                const target: schema.ObjectField = .{ .scalar_type = scalar_type, .nullable = true };
-                const distance = b.operator == .st_d_within or b.operator == .st_3d_d_within;
-                if (geography and b.operator != .st_intersects and b.operator != .st_d_within) return Error.UnsupportedComparisonValue;
-                const operand = switch (b.value) {
-                    .scalar => |s| s,
-                    .variable => |name| {
-                        // A variable holds the whole operand, which only a plain one can use as it is.
-                        if (distance) return Error.UnsupportedComparisonValue;
-                        const arguments = try allocator.alloc(ast.Value, 1);
-                        arguments[0] = try geoValue(allocator, scalar_type, .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } });
-                        return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
-                    },
-                };
-                if (!distance) {
-                    const arguments = try allocator.alloc(ast.Value, 1);
-                    arguments[0] = try columnValue(allocator, target, operand);
-                    return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
-                }
-                if (operand != .object) return Error.UnsupportedComparisonValue;
-                const from = operand.object.get("from") orelse return Error.UnsupportedComparisonValue;
-                const far = operand.object.get("distance") orelse return Error.UnsupportedComparisonValue;
-                const meters: f64 = switch (far) {
-                    .integer => |n| @floatFromInt(n),
-                    .float => |n| n,
-                    .number_string => |text| std.fmt.parseFloat(f64, text) catch return Error.UnsupportedComparisonValue,
-                    else => return Error.UnsupportedComparisonValue,
-                };
-                const spheroid = if (operand.object.get("use_spheroid")) |flag| (if (flag == .bool) flag.bool else return Error.UnsupportedComparisonValue) else true;
-                const arguments = try allocator.alloc(ast.Value, if (geography) 3 else 2);
-                arguments[0] = try columnValue(allocator, target, from);
-                arguments[1] = .{ .float = meters };
-                if (geography) arguments[2] = .{ .boolean = spheroid };
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .arguments = arguments } } };
-            }
-            if (stored.array) {
-                const operand = switch (b.value) {
-                    .scalar => |s| s,
-                    .variable => return Error.UnsupportedComparisonValue,
-                };
-                if (b.operator == .in or b.operator == .nin) {
-                    if (operand != .array) return Error.UnsupportedComparisonValue;
-                    const values = try allocator.alloc(ast.Value, operand.array.items.len);
-                    for (operand.array.items, values) |item, *value| value.* = try columnValue(allocator, stored, item);
-                    return .{ .in_ = .{ .column = column, .values = values, .negated = b.operator == .nin } };
-                }
-                if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.text_patterns, b.operator) != null)
-                    return Error.UnsupportedTextPattern;
-                return .{ .binary = .{ .column = column, .op = toBinaryOp(b.operator), .rhs = .{ .value = try columnValue(allocator, stored, operand) } } };
-            }
-            if (b.operator == .in or b.operator == .nin) {
-                const negated = b.operator == .nin;
-                // A literal list lowers to `IN ($1, $2, ...)`; a variable's
-                // element count isn't known at render time, so it lowers to
-                // `= ANY($N)` with the whole array bound as one parameter
-                // (the docs/decisions/0009-query-variables.md deferral,
-                // lifted once libpq landed -- see executor/pg_array.zig).
-                const scalar = switch (b.value) {
-                    .scalar => |s| s,
-                    .variable => |name| return .{ .any_ = .{
-                        .column = column,
-                        .param = if (jsonb)
-                            .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb_array } }
-                        else
-                            .{ .array_variable_ref = name },
-                        .negated = negated,
-                    } },
-                };
-                const array = switch (scalar) {
-                    .array => |a| a,
-                    else => return Error.UnsupportedComparisonValue,
-                };
-                const values = try allocator.alloc(ast.Value, array.items.len);
-                for (array.items, 0..) |item, i| values[i] = try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, item);
-                return .{ .in_ = .{ .column = column, .values = values, .negated = negated } };
-            }
-            if (std.mem.indexOfScalar(ndc_ir.BinaryOperator, &ndc_ir.BinaryOperator.text_patterns, b.operator) != null) {
-                if (!schema.isTextScalar(scalar_type)) return Error.UnsupportedTextPattern;
-                if (b.value == .scalar and b.value.scalar != .string) return Error.UnsupportedComparisonValue;
-            }
-            const value: ast.Value = switch (b.value) {
-                .scalar => |s| try columnValue(allocator, .{ .scalar_type = scalar_type, .nullable = true }, s),
-                .variable => |name| if (jsonb)
-                    .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } }
-                else if (schema.isGeoScalar(scalar_type))
-                    try geoValue(allocator, scalar_type, .{ .typed_variable_ref = .{ .name = name, .encoding = .jsonb } })
+            // An aggregate's own condition names no column of the table.
+            const stored: schema.ObjectField = if (scope.collection.len == 0)
+                .{ .scalar_type = "", .nullable = true }
+            else
+                try columnNamed(schema_model, scope.collection, b.column.name);
+            const read = if (b.column.cast_to.len == 0) stored else schema.castTo(stored, b.column.cast_to) orelse return Error.UnsupportedComparisonValue;
+            const column: ast.ColumnRef = .{ .table_alias = scope.alias, .column = b.column.name, .read_as = b.column.cast_to, .cast = stored.cast };
+            const rhs: ast.BinaryRhs = switch (schema.operand(read, b.operator) orelse return Error.UnsupportedComparisonValue) {
+                .value => |field| if (b.value == .column)
+                    .{ .column = try scope.other(schema_model, b.value.column) }
                 else
-                    .{ .variable_ref = name },
+                    .{ .value = try operandValue(allocator, field, b.value) },
+                .within => |field| .{ .arguments = try distanceArguments(allocator, field, b.value) },
+                .any_of => |field| list: {
+                    if (!field.array and !schema.isGeoScalar(field.scalar_type)) {
+                        var values = field;
+                        values.array = true;
+                        break :list .{ .value = try operandValue(allocator, values, b.value) };
+                    }
+                    // One array cannot hold arrays, or GeoJSON, so each is compared by itself.
+                    if (b.value != .scalar or b.value.scalar != .array) return Error.UnsupportedComparisonValue;
+                    const each = try allocator.alloc(ast.SqlExpr, b.value.scalar.array.items.len);
+                    for (b.value.scalar.array.items, each) |item, *out| out.* = .{ .binary = .{
+                        .column = column,
+                        .op = if (b.operator == .in) .eq else .neq,
+                        .rhs = .{ .value = try columnValue(allocator, field, item) },
+                    } };
+                    return if (b.operator == .in) .{ .or_ = each } else .{ .and_ = each };
+                },
             };
-            return .{ .binary = .{
-                .column = column,
-                .op = toBinaryOp(b.operator),
-                .rhs = .{ .value = value },
-            } };
+            return .{ .binary = .{ .column = column, .op = b.operator, .rhs = rhs } };
         },
         .unary_op => |u| {
             if (u.operator == .holds) {
                 const given = u.column.measured orelse return Error.UnsupportedComparisonValue;
-                const field = try columnNamed(schema_model, current_collection, u.column.name);
+                const field = try columnNamed(schema_model, scope.collection, u.column.name);
                 for (field.filters) |filter| if (std.mem.eql(u8, filter.name, given.name))
-                    return .{ .holds = try measure(allocator, .{ .table_alias = alias, .column = u.column.name }, filter, given.value) };
+                    return .{ .holds = try measure(allocator, scope.column(u.column.name), filter, given.value) };
                 return Error.UnsupportedComparisonValue;
             }
             if (u.column.measured) |given| return .{ .compared = .{
-                .measured = try measuredColumn(allocator, schema_model, current_collection, .{ .table_alias = alias, .column = u.column.name }, given),
+                .measured = try measuredColumn(allocator, schema_model, scope.collection, scope.column(u.column.name), given),
                 .value = null,
             } };
-            return .{ .is_null = .{ .table_alias = alias, .column = u.column.name } };
+            return .{ .is_null = scope.column(u.column.name) };
         },
         .exists => |e| {
             var conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-            const target_name = switch (e.in_collection) {
+            const target = switch (e.in_collection) {
                 .related => |r| blk: {
-                    const rel = resolveRelationship(query, schema_model, current_collection, r.relationship) orelse return Error.UnknownRelationship;
-                    try appendJoinConjuncts(allocator, schema_model, &conjuncts, rel, current_collection, alias, nestedAlias(rel.target_collection, alias));
-                    break :blk rel.target_collection;
+                    const rel = resolveRelationship(query, schema_model, scope.collection, r.relationship) orelse return Error.UnknownRelationship;
+                    const target = try scope.inner(allocator, rel.target_collection);
+                    try appendJoinConjuncts(allocator, schema_model, &conjuncts, rel, scope, &target);
+                    break :blk target;
                 },
-                .unrelated => |u| u.collection,
+                .unrelated => |u| try scope.inner(allocator, u.collection),
             };
-            const target_alias = nestedAlias(target_name, alias);
-            const target_collection = schema_model.collections.get(target_name) orelse return Error.UnknownCollection;
-
-            if (e.predicate) |pred| {
-                const translated = try translateExpr(allocator, query, schema_model, target_name, target_alias, pred.*);
-                try conjuncts.append(allocator, translated);
-            }
+            if (e.predicate) |pred| try conjuncts.append(allocator, try translateExpr(allocator, query, schema_model, &target, pred.*));
 
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target_collection.db_schema, .table = target_collection.db_table, .alias = target_alias, .columns = target_collection.columns, .computed = target_collection.computed, .mask = target_collection.mask },
+                .from = try target.table(schema_model),
                 .where = if (conjuncts.items.len > 0) .{ .and_ = try conjuncts.toOwnedSlice(allocator) } else null,
             };
             return .{ .exists = sub_select };
         },
         .aggregate => |a| {
-            const rel = resolveRelationship(query, schema_model, current_collection, a.relationship) orelse return Error.UnknownRelationship;
-            const target_alias = nestedAlias(rel.target_collection, alias);
-            const target = schema_model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
-            const object = schema_model.object_types.get(target.object_type) orelse return Error.UnknownCollection;
+            const rel = resolveRelationship(query, schema_model, scope.collection, a.relationship) orelse return Error.UnknownRelationship;
+            const target = try scope.inner(allocator, rel.target_collection);
             var conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-            try appendJoinConjuncts(allocator, schema_model, &conjuncts, rel, current_collection, alias, target_alias);
-            if (a.filter) |filter|
-                try conjuncts.append(allocator, try translateExpr(allocator, query, schema_model, rel.target_collection, target_alias, filter.*));
+            try appendJoinConjuncts(allocator, schema_model, &conjuncts, rel, scope, &target);
+            if (a.filter) |filter| try conjuncts.append(allocator, try translateExpr(allocator, query, schema_model, &target, filter.*));
 
             const arguments = try allocator.alloc(ast.ColumnRef, a.columns.len);
             for (a.columns, arguments) |column, *argument| {
-                if (!object.fields.contains(column)) return Error.InvalidAggregateColumn;
-                argument.* = .{ .table_alias = target_alias, .column = column };
+                _ = columnNamed(schema_model, target.collection, column) catch return Error.InvalidAggregateColumn;
+                argument.* = target.column(column);
             }
             const sub_select = try allocator.create(ast.Select);
             sub_select.* = .{
                 .items = &.{},
-                .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed, .mask = target.mask },
+                .from = try target.table(schema_model),
                 .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
             };
             const aggregate = try allocator.create(ast.AggregateExists);
@@ -472,14 +327,14 @@ pub fn translateExpr(
                 .distinct = a.distinct,
                 .arguments = arguments,
                 .select = sub_select,
-                .condition = try translateExpr(allocator, query, schema_model, rel.target_collection, ast.aggregate_alias, a.condition.*),
+                .condition = try translateExpr(allocator, query, schema_model, &.{ .collection = "", .alias = ast.aggregate_alias, .outer = scope, .depth = scope.depth + 1 }, a.condition.*),
             };
             return .{ .aggregate_exists = aggregate };
         },
     }
 }
 
-fn translateOrderBy(allocator: std.mem.Allocator, alias: []const u8, query: *const ndc_ir.Query, model: *const schema.SchemaModel) Error![]const ast.OrderByItem {
+fn translateOrderBy(allocator: std.mem.Allocator, scope: *const Scope, query: *const ndc_ir.Query, model: *const schema.SchemaModel) Error![]const ast.OrderByItem {
     const out = try allocator.alloc(ast.OrderByItem, query.order_by.len);
     for (query.order_by, 0..) |element, i| {
         if (element.target.path.len >= 64 or
@@ -489,7 +344,7 @@ fn translateOrderBy(allocator: std.mem.Allocator, alias: []const u8, query: *con
             (element.distinct and element.aggregate != .column_count))
             return Error.InvalidOrderPath;
         out[i] = .{
-            .value = try translateOrderValue(allocator, query, model, element, query.collection, alias, 0),
+            .value = try translateOrderValue(allocator, query, model, element, scope, 0),
             .direction = switch (element.direction) {
                 .asc => .asc,
                 .desc => .desc,
@@ -508,21 +363,18 @@ fn translateOrderValue(
     query: *const ndc_ir.Query,
     model: *const schema.SchemaModel,
     element: ndc_ir.OrderByElement,
-    current: []const u8,
-    alias: []const u8,
+    scope: *const Scope,
     depth: usize,
 ) Error!ast.OrderValue {
     if (depth == element.target.path.len) {
-        const column: ast.ColumnRef = .{ .table_alias = alias, .column = element.target.name };
+        const column = scope.column(element.target.name);
         if (element.target.measured) |given| {
             if (element.aggregate != null) return Error.InvalidOrderPath;
-            return .{ .measured = try measuredColumn(allocator, model, current, column, given) };
+            return .{ .measured = try measuredColumn(allocator, model, scope.collection, column, given) };
         }
         if (element.aggregate == .count) return .{ .aggregate = .{ .function = .count, .column = null } };
         if (depth > 0) {
-            const collection = model.collections.get(current) orelse return Error.UnknownCollection;
-            const object = model.object_types.get(collection.object_type) orelse return Error.InvalidOrderColumn;
-            const info = object.fields.get(element.target.name) orelse return Error.InvalidOrderColumn;
+            const info = columnNamed(model, scope.collection, element.target.name) catch return Error.InvalidOrderColumn;
             if (element.aggregate) |function| {
                 if (!info.supportsAggregateOrder(function)) return Error.InvalidOrderColumn;
                 return .{ .aggregate = .{ .function = function, .column = column, .distinct = element.distinct } };
@@ -532,25 +384,24 @@ fn translateOrderValue(
     }
 
     const name = element.target.path[depth];
-    const rel = resolveRelationship(query, model, current, name) orelse return Error.UnknownRelationship;
+    const rel = resolveRelationship(query, model, scope.collection, name) orelse return Error.UnknownRelationship;
     const is_aggregate_target = element.aggregate != null and depth + 1 == element.target.path.len;
     const expected: @TypeOf(rel.relationship_type) = if (is_aggregate_target) .array else .object;
     if (rel.relationship_type != expected or rel.column_mapping.count() == 0)
         return Error.InvalidOrderPath;
-    const target = model.collections.get(rel.target_collection) orelse return Error.UnknownCollection;
-    const target_alias = nestedAlias(rel.target_collection, alias);
+    const target = try scope.inner(allocator, rel.target_collection);
     var conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-    try appendJoinConjuncts(allocator, model, &conjuncts, rel, current, alias, target_alias);
+    try appendJoinConjuncts(allocator, model, &conjuncts, rel, scope, &target);
     if (element.path_predicates.len != 0) {
         if (element.path_predicates[depth]) |predicate| {
-            try conjuncts.append(allocator, try translateExpr(allocator, query, model, rel.target_collection, target_alias, predicate));
+            try conjuncts.append(allocator, try translateExpr(allocator, query, model, &target, predicate));
         }
     }
     const related = try allocator.create(ast.RelatedOrder);
     related.* = .{
-        .from = .{ .schema = target.db_schema, .table = target.db_table, .alias = target_alias, .columns = target.columns, .computed = target.computed, .mask = target.mask },
+        .from = try target.table(model),
         .where = .{ .and_ = try conjuncts.toOwnedSlice(allocator) },
-        .value = try translateOrderValue(allocator, query, model, element, rel.target_collection, target_alias, depth + 1),
+        .value = try translateOrderValue(allocator, query, model, element, &target, depth + 1),
         .aggregate_limit = if (is_aggregate_target) element.aggregate_limit else null,
     };
     return .{ .related = related };
@@ -584,12 +435,12 @@ fn resolveRelationship(query: *const ndc_ir.Query, schema_model: *const schema.S
 /// whatever alias it's available under in `items`. Reuses an existing display
 /// field's alias if one already selects the same column (no point adding a
 /// duplicate); otherwise appends a new item under an available alias and
-/// flags `added_extra.*` so the caller knows to re-project 'rows' down to only
+/// flags `added_extra.*` so the caller knows to show only
 /// the originally-requested aliases (see docs/decisions/0008-aggregate-rendering.md).
 fn ensureColumnAvailable(
     items: *std.ArrayListUnmanaged(ast.SelectItem),
     allocator: std.mem.Allocator,
-    table_alias: []const u8,
+    scope: *const Scope,
     column_name: []const u8,
     added_extra: *bool,
 ) Error![]const u8 {
@@ -614,7 +465,7 @@ fn ensureColumnAvailable(
         next_suffix += 1;
     }
     try items.append(allocator, .{ .column = .{
-        .column = .{ .table_alias = table_alias, .column = column_name },
+        .column = scope.column(column_name),
         .alias = support_alias,
     } });
     added_extra.* = true;
@@ -626,7 +477,7 @@ fn ensureColumnAvailable(
 /// lifetime beyond what `allocator` owns (an arena is expected — see
 /// docs/architecture.md's arena-per-request convention).
 pub fn translate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!*const ast.RowSetQuery {
-    const rows = try translateRows(allocator, query, schema_model);
+    const rows = try translateRows(allocator, query, schema_model, &.{ .collection = query.collection, .alias = query.collection });
     if (!query.over_written_rows) return rows;
     var select = try allocator.create(ast.Select);
     select.* = rows.select.*;
@@ -637,22 +488,21 @@ pub fn translate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schem
     return out;
 }
 
-fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!*const ast.RowSetQuery {
-    return translateWithAlias(allocator, query, schema_model, query.collection);
-}
-
-fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel, alias: []const u8) Error!*const ast.RowSetQuery {
+fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel, scope: *const Scope) Error!*const ast.RowSetQuery {
     const collection = schema_model.collections.get(query.collection) orelse return Error.UnknownCollection;
 
     const object = schema_model.object_types.get(collection.object_type) orelse schema.ObjectType{};
     var items = try std.ArrayListUnmanaged(ast.SelectItem).initCapacity(allocator, query.fields.count());
     var field_it = query.fields.iterator();
+    const row_fields = try allocator.alloc(ast.RowField, query.fields.count());
     while (field_it.next()) |entry| {
-        const field_alias = entry.key_ptr.*;
+        const index = field_it.index - 1;
+        row_fields[index] = try .of(allocator, entry.key_ptr.*, index);
+        const field_alias = row_fields[index].column;
         switch (entry.value_ptr.*) {
             .column => |c| {
                 if (c.measured) |given| {
-                    const column: ast.ColumnRef = .{ .table_alias = alias, .column = c.column };
+                    const column = scope.column(c.column);
                     try items.append(allocator, .{ .column = .{
                         .column = column,
                         .measured = try measuredColumn(allocator, schema_model, query.collection, column, given),
@@ -665,7 +515,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                 };
                 try items.append(allocator, .{ .column = .{
                     .path = c.path,
-                    .column = .{ .table_alias = alias, .column = c.column },
+                    .column = scope.column(c.column),
                     .alias = field_alias,
                     .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
                     .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
@@ -676,13 +526,13 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
             .relationship => |r| {
                 const rel = resolveRelationship(query, schema_model, query.collection, r.relationship) orelse return Error.UnknownRelationship;
 
-                const target_alias = nestedAlias(r.query.collection, alias);
-                const nested_rsq = try translateWithAlias(allocator, r.query, schema_model, target_alias);
+                const target = try scope.inner(allocator, r.query.collection);
+                const nested_rsq = try translateRows(allocator, r.query, schema_model, &target);
 
                 // Fold the FK join condition into the nested select's WHERE, ANDed
                 // with whatever predicate the nested query already carries.
                 var join_conjuncts: std.ArrayListUnmanaged(ast.SqlExpr) = .empty;
-                try appendJoinConjuncts(allocator, schema_model, &join_conjuncts, rel, query.collection, alias, target_alias);
+                try appendJoinConjuncts(allocator, schema_model, &join_conjuncts, rel, scope, &target);
                 if (nested_rsq.select.where) |existing| try join_conjuncts.append(allocator, existing);
 
                 var joined_select = nested_rsq.select.*;
@@ -699,10 +549,11 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     .alias = field_alias,
                     .subquery = joined_rsq_ptr,
                     .single_row = rel.relationship_type == .object,
+                    .bare = r.bare,
                 } });
             },
             .computed => |computed| {
-                const row: ast.ColumnRef = .{ .table_alias = alias, .column = ast.row_column };
+                const row = scope.column(ast.row_column);
                 const nested = computed.query orelse {
                     try items.append(allocator, .{ .call = .{
                         .schema = computed.call.schema,
@@ -714,21 +565,15 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     } });
                     continue;
                 };
-                const target_alias = nestedAlias(nested.collection, alias);
-                const nested_rsq = try translateWithAlias(allocator, nested, schema_model, target_alias);
+                const target = try scope.inner(allocator, nested.collection);
+                const nested_rsq = try translateRows(allocator, nested, schema_model, &target);
                 const select = try allocator.create(ast.Select);
                 select.* = nested_rsq.select.*;
-                const target = schema_model.collections.get(nested.collection).?;
-                select.from = .{
-                    .schema = computed.call.schema,
-                    .table = computed.call.name,
-                    .alias = target_alias,
-                    .columns = target.columns,
-                    .computed = target.computed,
-                    .mask = target.mask,
-                    .function = try functionArguments(allocator, computed.call),
-                    .function_row = row,
-                };
+                select.from = try target.table(schema_model);
+                select.from.schema = computed.call.schema;
+                select.from.table = computed.call.name;
+                select.from.function = try functionArguments(allocator, computed.call);
+                select.from.function_row = row;
                 const joined = try allocator.create(ast.RowSetQuery);
                 joined.* = nested_rsq.*;
                 joined.select = select;
@@ -736,22 +581,10 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     .alias = field_alias,
                     .subquery = joined,
                     .single_row = false,
+                    .bare = computed.bare,
                 } });
             },
         }
-    }
-
-    // Snapshot the display-field aliases (both column and relationship items)
-    // before the aggregate loop below might append aggregate-support-only
-    // columns -- these are exactly the aliases 'rows' should expose if a
-    // re-projection turns out to be needed.
-    const display_aliases = try allocator.alloc([]const u8, items.items.len);
-    for (items.items, display_aliases) |item, *out| {
-        out.* = switch (item) {
-            .column => |c| c.alias,
-            .relationship => |r| r.alias,
-            .call => |c| c.alias,
-        };
     }
 
     var aggregate_items: std.ArrayListUnmanaged(ast.AggregateItem) = .empty;
@@ -762,14 +595,14 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         switch (entry.value_ptr.*) {
             .star_count => try aggregate_items.append(allocator, .{ .alias = agg_alias, .expr = .star_count }),
             .column_count => |cc| {
-                const col_alias = try ensureColumnAvailable(&items, allocator, alias, cc.column, &added_extra_column);
+                const col_alias = try ensureColumnAvailable(&items, allocator, scope, cc.column, &added_extra_column);
                 try aggregate_items.append(allocator, .{ .alias = agg_alias, .expr = .{ .column_count = .{ .column_alias = col_alias, .distinct = cc.distinct } } });
             },
             .composite_count => |cc| {
                 if (cc.columns.len < 2) return Error.InvalidCompositeCount;
                 const aliases = try allocator.alloc([]const u8, cc.columns.len);
                 for (cc.columns, aliases) |column, *column_alias| {
-                    column_alias.* = try ensureColumnAvailable(&items, allocator, alias, column, &added_extra_column);
+                    column_alias.* = try ensureColumnAvailable(&items, allocator, scope, column, &added_extra_column);
                 }
                 try aggregate_items.append(allocator, .{ .alias = agg_alias, .expr = .{ .composite_count = .{ .column_aliases = aliases, .distinct = cc.distinct } } });
             },
@@ -778,7 +611,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
                     const field = object.fields.get(sc.column) orelse return Error.InvalidAggregateColumn;
                     break :blk field.aggregateResultScalar(sc.function) orelse return Error.InvalidAggregateColumn;
                 } else "";
-                const col_alias = try ensureColumnAvailable(&items, allocator, alias, sc.column, &added_extra_column);
+                const col_alias = try ensureColumnAvailable(&items, allocator, scope, sc.column, &added_extra_column);
                 try aggregate_items.append(allocator, .{
                     .alias = agg_alias,
                     .stringify = std.mem.eql(u8, scalar, "numeric"),
@@ -789,25 +622,29 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
         }
     }
 
-    const where = if (query.predicate) |predicate| try translateExpr(allocator, query, schema_model, query.collection, alias, predicate) else null;
-    const order_by = try translateOrderBy(allocator, alias, query, schema_model);
+    const where = if (query.predicate) |predicate| try translateExpr(allocator, query, schema_model, scope, predicate) else null;
+    const order_by = try translateOrderBy(allocator, scope, query, schema_model);
     if (!query.distinctOrderMatches()) return Error.InvalidDistinctOrder;
     const distinct_on = try allocator.alloc(ast.ColumnRef, query.distinct_on.len);
     if (distinct_on.len > 0) {
         for (query.distinct_on, distinct_on) |column, *ref| {
             if (!object.fields.contains(column)) return Error.InvalidDistinctColumn;
-            ref.* = .{ .table_alias = alias, .column = column };
+            ref.* = scope.column(column);
         }
     }
 
     if (collection.logical and query.function == null) return Error.UnknownCollection;
+    var from = try scope.table(schema_model);
+    if (query.function) |call| {
+        from.schema = call.schema;
+        from.table = call.name;
+        from.function = try functionArguments(allocator, call);
+        from.template = call.template;
+    }
     const select = try allocator.create(ast.Select);
     select.* = .{
         .items = try items.toOwnedSlice(allocator),
-        .from = if (query.function) |call|
-            .{ .schema = call.schema, .table = call.name, .alias = alias, .columns = collection.columns, .computed = collection.computed, .function = try functionArguments(allocator, call), .template = call.template, .mask = collection.mask }
-        else
-            .{ .schema = collection.db_schema, .table = collection.db_table, .alias = alias, .columns = collection.columns, .computed = collection.computed, .mask = collection.mask },
+        .from = from,
         .where = where,
         .order_by = order_by,
         .distinct_on = distinct_on,
@@ -820,7 +657,7 @@ fn translateWithAlias(allocator: std.mem.Allocator, query: *const ndc_ir.Query, 
     rsq.* = .{
         .aggregate_window = if (query.aggregate_window) |window| .{ .limit = window.limit } else null,
         .select = select,
-        .row_field_aliases = if (added_extra_column) display_aliases else null,
+        .row_fields = if (added_extra_column) row_fields else ast.RowField.unlessNamed(row_fields),
         .include_empty_rows = query.include_empty_rows,
         .aggregates = try aggregate_items.toOwnedSlice(allocator),
     };
@@ -843,7 +680,7 @@ test "translates a scalar-only query against a schema fixture" {
     try std.testing.expectEqualStrings("album", rsq.select.from.table);
     try std.testing.expectEqual(@as(usize, 1), rsq.select.items.len);
     try std.testing.expectEqualStrings("AlbumId", rsq.select.items[0].column.alias);
-    try std.testing.expect(rsq.row_field_aliases == null);
+    try std.testing.expect(rsq.row_fields == null);
     try std.testing.expectEqual(@as(usize, 0), rsq.aggregates.len);
 }
 
@@ -854,6 +691,10 @@ test "translates a predicate, order_by, limit and offset" {
 
     var schema_model = schema.SchemaModel{};
     try schema_model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
+
+    var album: schema.ObjectType = .{};
+    try album.fields.put(allocator, "ArtistId", .{ .scalar_type = "Int", .nullable = false });
+    try schema_model.object_types.put(allocator, "album", album);
 
     var query = ndc_ir.Query{ .collection = "album" };
     query.predicate = .{ .binary_op = .{
@@ -870,7 +711,7 @@ test "translates a predicate, order_by, limit and offset" {
     const rsq = try translate(allocator, &query, &schema_model);
 
     try std.testing.expect(rsq.select.where != null);
-    try std.testing.expectEqual(ast.BinaryOp.eq, rsq.select.where.?.binary.op);
+    try std.testing.expectEqual(ndc_ir.BinaryOperator.eq, rsq.select.where.?.binary.op);
     try std.testing.expectEqual(@as(usize, 1), rsq.select.order_by.len);
     try std.testing.expectEqual(@as(?u32, 10), rsq.select.limit);
     try std.testing.expectEqual(@as(?u32, 5), rsq.select.offset);
@@ -950,6 +791,10 @@ test "translates exists(related: ...) into a joined EXISTS subquery" {
     try schema_model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
     try schema_model.collections.put(allocator, "artist", .{ .db_schema = "public", .db_table = "artist", .object_type = "artist" });
 
+    var artist: schema.ObjectType = .{};
+    try artist.fields.put(allocator, "name", .{ .scalar_type = "String", .nullable = true });
+    try schema_model.object_types.put(allocator, "artist", artist);
+
     var rel = ndc_ir.Relationship{ .target_collection = "artist", .relationship_type = .object };
     try rel.column_mapping.put(allocator, "artist_id", "artist_id");
     var album_relationships = ndc_ir.RelationshipMap{};
@@ -978,13 +823,67 @@ test "translates exists(related: ...) into a joined EXISTS subquery" {
 
     const join_expr = exists_select.where.?.and_[0].binary;
     try std.testing.expectEqualStrings("artist_id", join_expr.column.column);
-    try std.testing.expectEqualStrings("artist", join_expr.column.table_alias);
+    try std.testing.expectEqualStrings("__pg_gql_1", join_expr.column.table_alias);
     try std.testing.expectEqualStrings("artist_id", join_expr.rhs.column.column);
     try std.testing.expectEqualStrings("album", join_expr.rhs.column.table_alias);
 
     const name_expr = exists_select.where.?.and_[1].binary;
     try std.testing.expectEqualStrings("name", name_expr.column.column);
     try std.testing.expectEqualStrings("AC/DC", name_expr.rhs.value.text);
+}
+
+test "a condition that could match too much or never is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var model = schema.SchemaModel{};
+    var album: schema.ObjectType = .{};
+    try album.fields.put(allocator, "id", .{ .scalar_type = "Int", .nullable = false });
+    try model.object_types.put(allocator, "album", album);
+    try model.collections.put(allocator, "album", .{ .db_schema = "public", .db_table = "album", .object_type = "album" });
+    var relationships = ndc_ir.RelationshipMap{};
+    try relationships.put(allocator, "itself", .{ .target_collection = "album", .relationship_type = .object });
+    try model.relationships.put(allocator, "album", relationships);
+
+    const equals = struct {
+        fn call(column: []const u8, value: std.json.Value) ndc_ir.Expression {
+            return .{ .binary_op = .{ .column = .{ .name = column }, .operator = .eq, .value = .{ .scalar = value } } };
+        }
+    }.call;
+    // The owner's rows, of an owner that nobody has filled in.
+    var owner: ndc_ir.Expression = equals("id", .null);
+    owner.binary_op.value = .{ .session = .{ .variable = .{ .name = "x-hasura-user-id", .scalar = "Int" } } };
+    const query: ndc_ir.Query = .{ .collection = "album" };
+    for ([_]struct { ndc_ir.Expression, Error }{
+        .{ equals("id", .null), Error.UnsupportedComparisonValue },
+        .{ equals("typo", .{ .integer = 1 }), Error.UnsupportedComparisonValue },
+        .{ owner, Error.UnsupportedComparisonValue },
+        // It has no columns to join on.
+        .{ .{ .exists = .{ .in_collection = .{ .related = .{ .relationship = "itself" } }, .predicate = null } }, Error.UnknownRelationship },
+    }) |case| try std.testing.expectError(case[1], translateExpr(allocator, &query, &model, &.{ .collection = "album", .alias = "album" }, case[0]));
+}
+
+test "what a session holds for a spatial operator is the text of GeoJSON and of numbers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const field: schema.ObjectField = .{ .scalar_type = "geography", .nullable = true };
+    const point = "{\"type\":\"Point\",\"coordinates\":[1,2]}";
+    for ([_][]const u8{
+        "{\"distance\":5,\"from\":" ++ point ++ ",\"use_spheroid\":false}",
+        "{\"distance\":\"5\",\"from\":\"{\\\"type\\\":\\\"Point\\\",\\\"coordinates\\\":[1,2]}\",\"use_spheroid\":\"f\"}",
+    }) |text| {
+        const given = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{});
+        const arguments = try distanceArguments(allocator, field, .{ .scalar = given });
+        try std.testing.expectEqualStrings(point, arguments[0].geo.inner.text);
+        try std.testing.expectEqualStrings("5", arguments[1].text);
+        try std.testing.expectEqualStrings("f", arguments[2].text);
+    }
+    for ([_][]const u8{ "{\"distance\":true,\"from\":" ++ point ++ "}", "{\"distance\":5,\"from\":null}", "{\"distance\":5,\"from\":[1,2]}" }) |text| {
+        const given = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{});
+        try std.testing.expectError(Error.UnsupportedComparisonValue, distanceArguments(allocator, field, .{ .scalar = given }));
+    }
 }
 
 test "translates exists(unrelated: ...) with no join conjuncts" {
@@ -1025,7 +924,7 @@ test "translates aggregates that only reference already-selected display columns
     const rsq = try translate(allocator, &query, &schema_model);
 
     try std.testing.expectEqual(@as(usize, 1), rsq.select.items.len); // AlbumId reused, not duplicated
-    try std.testing.expect(rsq.row_field_aliases == null); // no extra column added
+    try std.testing.expect(rsq.row_fields == null); // no extra column added
     try std.testing.expectEqual(@as(usize, 2), rsq.aggregates.len);
     try std.testing.expectEqual(ast.AggregateExpr.star_count, rsq.aggregates[0].expr);
     try std.testing.expectEqualStrings("AlbumId", rsq.aggregates[1].expr.single_column.column_alias);
@@ -1052,13 +951,13 @@ test "translates an aggregate referencing a column not otherwise selected, trigg
     try std.testing.expectEqualStrings("Title", rsq.select.items[0].column.alias);
     try std.testing.expectEqualStrings("AlbumId", rsq.select.items[1].column.alias);
 
-    // row_field_aliases is set to exactly the original display aliases (Title only).
-    try std.testing.expect(rsq.row_field_aliases != null);
-    try std.testing.expectEqual(@as(usize, 1), rsq.row_field_aliases.?.len);
-    try std.testing.expectEqualStrings("Title", rsq.row_field_aliases.?[0]);
+    // row_fields is set to exactly the original display aliases (Title only).
+    try std.testing.expect(rsq.row_fields != null);
+    try std.testing.expectEqual(@as(usize, 1), rsq.row_fields.?.len);
+    try std.testing.expectEqualStrings("Title", rsq.row_fields.?[0].key);
 }
 
-test "a pure-aggregate query (no display fields) sets row_field_aliases to an empty, non-null slice" {
+test "a pure-aggregate query (no display fields) sets row_fields to an empty, non-null slice" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -1072,8 +971,8 @@ test "a pure-aggregate query (no display fields) sets row_field_aliases to an em
     const rsq = try translate(allocator, &query, &schema_model);
 
     try std.testing.expectEqual(@as(usize, 1), rsq.select.items.len); // just the aggregate-support column
-    try std.testing.expect(rsq.row_field_aliases != null);
-    try std.testing.expectEqual(@as(usize, 0), rsq.row_field_aliases.?.len);
+    try std.testing.expect(rsq.row_fields != null);
+    try std.testing.expectEqual(@as(usize, 0), rsq.row_fields.?.len);
     try std.testing.expect(!rsq.aggregates[0].expr.column_count.distinct);
 }
 

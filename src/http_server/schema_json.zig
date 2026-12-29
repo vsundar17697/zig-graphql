@@ -1,31 +1,24 @@
 const std = @import("std");
-const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 
 fn emptyObject() std.json.Value {
     return .{ .object = std.json.ObjectMap.empty };
 }
 
-/// Serializes a SchemaModel into the NDC SchemaResponse JSON shape (see the
-/// approved plan for the documented field names). This is a deliberately
-/// simplified rendering -- e.g. every comparison operator is emitted as an
-/// empty placeholder object rather than the full operatorKind/argumentType
-/// detail the real NDC spec carries -- since /schema's job for milestone 1 is
-/// to prove the shape and the introspection data are right end-to-end, not to
-/// byte-match every field of the full spec (the hard, risky part of this
-/// project is query execution correctness, already covered by the executor
-/// and integration tests).
+/// Serializes a SchemaModel into the NDC SchemaResponse JSON shape in
+/// outline: a comparison operator is an empty object, without the kind and the
+/// argument's type that the specification gives it.
 pub fn toJson(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel) !std.json.Value {
     var scalar_types: std.json.ObjectMap = .empty;
     var st_it = schema_model.scalar_types.iterator();
     while (st_it.next()) |entry| {
         var comparison_operators: std.json.ObjectMap = .empty;
-        for (entry.value_ptr.comparison_operators) |op| {
-            try comparison_operators.put(allocator, try std.fmt.allocPrint(allocator, "_{s}", .{@tagName(op)}), emptyObject());
-        }
-        if (entry.value_ptr.supports_is_null) {
-            try comparison_operators.put(allocator, "is_null", emptyObject());
-        }
+        const operators = if (schema_model.enum_types.contains(entry.key_ptr.*))
+            &schema.unordered_operators
+        else
+            schema.operators(.{ .scalar_type = entry.key_ptr.*, .nullable = false });
+        for (operators) |op| try comparison_operators.put(allocator, try std.fmt.allocPrint(allocator, "_{t}", .{op}), emptyObject());
+        try comparison_operators.put(allocator, "is_null", emptyObject());
 
         var scalar_obj: std.json.ObjectMap = .empty;
         try scalar_obj.put(allocator, "representation", .{ .string = entry.value_ptr.name });
@@ -72,7 +65,7 @@ test "toJson renders collections, object types and scalar types" {
     const allocator = arena.allocator();
 
     var model = schema.SchemaModel{};
-    try model.scalar_types.put(allocator, "Int", .{ .name = "Int", .comparison_operators = &.{.eq} });
+    try model.scalar_types.put(allocator, "Int", .{ .name = "Int" });
 
     var album_object_type = schema.ObjectType{};
     try album_object_type.fields.put(allocator, "album_id", .{ .scalar_type = "Int", .nullable = false });

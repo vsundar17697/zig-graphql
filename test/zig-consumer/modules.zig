@@ -63,14 +63,15 @@ const Service = struct {
 
         const text = try (try request.readerExpectContinue(&.{})).allocRemaining(a, .limited(4096));
         const document = try graphql.parse(a, text);
-        const operation = graphql_types.prepare(a, &document, null, null, &self.types) catch {
-            try request.respond("{}", .{ .status = .bad_request });
+        var refusal: graphql.Refusal = .{};
+        const operation = graphql_types.prepare(a, &document, null, null, &self.types, &refusal) catch {
+            try request.respond(try std.fmt.allocPrint(a, "{f}", .{refusal}), .{ .status = .bad_request });
             return true;
         };
         const field = operation.root_fields[0];
         var out: std.Io.Writer.Allocating = .init(a);
         if (std.mem.eql(u8, field.name, "whoami"))
-            try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), try jwt.stringField(claims, "sub") })
+            try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), jwt.stringField(claims, "sub").? })
         else
             try std.json.Stringify.value(try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{}, &out.writer);
         try request.respond(out.written(), .{});
@@ -122,7 +123,7 @@ pub fn main(init: std.process.Init) !void {
     for ([_]struct { authorization: []const u8 = "", query: []const u8 = whoami, status: std.http.Status = .ok, body: []const u8 = "{}" }{
         .{ .authorization = good, .body = "{\"me\":\"alice\"}" },
         .{ .authorization = good, .query = "{ __type(name: \"Style\") { kind } }", .body = "{\"__type\":{\"kind\":\"ENUM\"}}" },
-        .{ .authorization = good, .query = "{ whoami(as: LOUD) }", .status = .bad_request },
+        .{ .authorization = good, .query = "{ whoami(as: LOUD) }", .status = .bad_request, .body = "expected one of the values ['PLAIN'] for type 'Style', but found 'LOUD' at $.selectionSet.whoami.args.as" },
         .{ .authorization = "Bearer nobody", .status = .unauthorized },
     }) |case| {
         const accepting = try std.Thread.spawn(.{}, Service.accept, .{ &service, &listener });

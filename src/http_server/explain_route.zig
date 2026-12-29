@@ -31,15 +31,17 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         return routes.respondJson(request, "{\"error\":\"expected {\\\"query\\\":...,\\\"session\\\":{}}\"}", .bad_request);
     const active = server.revisions.pin(io);
     defer server.revisions.unpin(io, active);
-    const answer = explain(server, io, a, &active.project, body) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, .{ .@"error" = @errorName(err) }, .{}), .unprocessable_entity),
+    var session: ?engine.Session = null;
+    var why: engine.Refusal = .{};
+    const answer = explain(server, io, a, &active.project, body, &session, &why) catch |err| {
+        if (why.message.len == 0) why = try engine.refusalOf(a, err, session);
+        return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, .{ .@"error" = try std.fmt.allocPrint(a, "{f}", .{why}) }, .{}), .unprocessable_entity);
     };
     return routes.respondJson(request, answer, .ok);
 }
 
-fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const engine.Project, body: Body) ![]const u8 {
-    const session: ?engine.Session = if (body.session) |given| session: {
+fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const engine.Project, body: Body, caller: *?engine.Session, why: *engine.Refusal) ![]const u8 {
+    caller.* = if (body.session) |given| session: {
         if (given != .object) return error.InvalidSession;
         const named = given.object.get("x-hasura-role") orelse return error.RoleRequired;
         if (named != .string) return error.InvalidSession;
@@ -51,13 +53,10 @@ fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const en
         const issuer = body.issuer orelse if (providers.len == 1) providers[0].token.issuer else return error.IssuerRequired;
         break :session try engine.pin(a, &server.tenancy, .{ .issuer = issuer, .subject = body.subject orelse "" }, claimed);
     } else null;
+    const session = caller.*;
     const types = if (session) |bound| &bound.role.type_system else &project.types;
-    const document = try pg_gql.graphql_parser.parse(a, body.query);
-    const resolved = try pg_gql.graphql_schema.validateArguments(
-        a,
-        try pg_gql.graphql_schema.resolveOperation(a, &document, body.operationName, body.variables, types),
-        types,
-    );
+    const document = try pg_gql.graphql_parser.read(.{ .arena = a, .into = why }, body.query);
+    const resolved = try pg_gql.graphql_schema.prepare(a, &document, body.operationName, body.variables, types, why);
     if (resolved.operation_type != .query) return error.ExpectedOneQueryRoot;
 
     const Statement = struct { field: []const u8, sql: []const u8, plan: std.json.Value };

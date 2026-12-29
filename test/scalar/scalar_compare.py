@@ -48,8 +48,6 @@ COLUMNS = ("id i2 i4 i8 f4 f8 n n2 m tx vc ch ci nm b d ts tz tm tmz iv u j jb b
            "r4 r8 nr dr tsr tzr mr tv tq pt dom lt hs mo ai at an au ab atz aj am ad abo").split()
 ALL = " ".join(COLUMNS)
 
-# A variable declared `[Int!]` refuses a null element; v2 lets it through.
-STRICTER = {"array null variable"}
 # v2 fails to build valid SQL for these; they work here.
 DIFFERENT = {
     "jb in": {"sample": [{"id": 1}]},
@@ -217,10 +215,6 @@ def main():
         hasura, zig = result["hasura"]["body"], result["zig"]["body"]
         if name in DIFFERENT:
             assert hasura.get("errors") and zig == {"data": DIFFERENT[name]}, (name, hasura, zig)
-            continue
-        if name in STRICTER:
-            assert zig.get("errors") and not hasura.get("errors"), (name, hasura, zig)
-            refused += 1
             continue
         if same(hasura, zig):
             refused += bool(hasura.get("errors"))

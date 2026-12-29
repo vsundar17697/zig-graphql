@@ -20,8 +20,8 @@ nothing.
 
 The answer is the root field's value, not wrapped in `data`. A null value is a
 404, except that an insert whose conflict clause wrote nothing answers 204. A
-failure is a `problem+json` document: a broken constraint is 409, a refused row
-or role 403.
+failure is a `problem+json` document, whose `detail` is what GraphQL would say: a
+broken constraint is 409, a refused row or role 403, a token that is not accepted 401.
 
 A query is always a `GET`, and a mutation never is. A `POST` write must send
 `content-type: application/json`, with or without a body, so a page on another
@@ -32,8 +32,9 @@ Activation refuses a binding outside `/api/v1/`, a query that is not a `GET`, a
 `GET` that writes, more than one root field, templates that overlap or name one
 path's parameter two ways, a variable the schema cannot accept, and an operation
 no one may run. `pg-gql plan` lists changed routes with the roles that may call
-each. An endpoint calls generated operations; application commands have their
-own REST binding.
+each. An endpoint may name any field that `/v1/graphql` answers: a table's, a
+page, an [action](actions.md) or a [remote schema's](remote-schemas.md).
+Application commands have their own REST binding.
 
 ## OpenAPI and tooling
 

@@ -91,8 +91,12 @@ METADATA = {
         ]},
         {"name": "reader", "select": [{"collection": "item", "columns": ["id", "name"],
                                        "predicate": {"id": {"_gt": 1}}, "limit": 2}]},
+        {"name": "makers", "select": [{"collection": "maker", "columns": ["id", "name"], "predicate": {}}]},
     ],
+    # It sees an item's price only where `user` does.
+    "inherited_roles": [{"name": "composed", "roles": ["user", "reader", "makers"]}],
 }
+FILTERS = {"user": {"owner": {"_eq": "x-hasura-user"}}, "reader": {"id": {"_gt": 1}}, "makers": {}}
 
 
 def configure(metadata, admin):
@@ -128,7 +132,7 @@ def configure(metadata, admin):
             computed = [c["name"] for c in metadata["computed_fields"] if c["source"] == grant["collection"]]
             permission = {"columns": [c for c in grant["columns"] if c not in computed],
                           "computed_fields": [c for c in grant["columns"] if c in computed], "allow_aggregations": grant.get("allow_aggregates", False),
-                          "filter": {"owner": {"_eq": "x-hasura-user"}} if role["name"] == "user" else {"id": {"_gt": 1}}}
+                          "filter": FILTERS[role["name"]]}
             if "limit" in grant:
                 permission["limit"] = grant["limit"]
             admin({"type": "pg_create_select_permission", "args": {
@@ -136,10 +140,13 @@ def configure(metadata, admin):
         for function in role.get("functions", []):
             admin({"type": "pg_create_function_permission", "args": {
                 "source": "default", "function": function, "role": role["name"]}})
+    for role in metadata["inherited_roles"]:
+        admin({"type": "add_inherited_role", "args": {"role_name": role["name"], "role_set": role["roles"]}})
 
 
 USER = {"x-hasura-role": "user", "x-hasura-user": "u1"}
 READER = {"x-hasura-role": "reader"}
+COMPOSED = {"x-hasura-role": "composed", "x-hasura-user": "u1"}
 CASES = []
 
 
@@ -193,6 +200,9 @@ case("computed rows", "{ maker(order_by: {id: asc}) { name cheap(args: {below: 6
 case("computed rows filtered", '{ maker(order_by: {id: asc}) { cheap(args: {below: 99}, where: {label: {_neq: "apple:3"}}, order_by: {price: desc_nulls_last}, limit: 1) { name } } }')
 case("computed rows without args", "{ maker { cheap { id } } }")
 case("computed rows user", "{ item(order_by: {id: asc}) { label } }", USER)
+case("composed rows", "{ item(order_by: {id: asc}) { id name price label } }", COMPOSED)
+case("composed function", '{ search_item(args: {q: "a"}) { id name price } }', COMPOSED)
+case("composed computed rows", "{ maker(order_by: {id: asc}) { name cheap(args: {below: 99}) { id name price } first { id name price } } }", COMPOSED)
 case("computed through relationship", '{ item(where: {maker: {name: {_eq: "mill"}}}, order_by: {id: asc}) { label maker { first { label } } } }')
 case("computed on function root", '{ all_items(where: {label: {_like: "%an%"}}) { label scaled(args: {factor: 10}) maker { cheap(args: {below: 4}) { name } } } }')
 case("computed by key", "{ item_by_pk(id: 2) { label double } }")

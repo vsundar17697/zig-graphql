@@ -180,7 +180,7 @@ fn publishedNames(arena: Allocator, remote: *const Remote, names: []const []cons
 
 fn publishedType(arena: Allocator, remote: *const Remote, name: []const u8, definition: TypeDef) Error!TypeDef {
     return switch (definition) {
-        .scalar => .{ .scalar = name },
+        .scalar => definition,
         .enum_ => |enumeration| .{ .enum_ = .{ .name = name, .values = enumeration.values } },
         .object => |object| .{ .object = .{ .name = name, .fields = try renamedFields(arena, remote, remote.ownName(name), object.fields), .interfaces = try publishedNames(arena, remote, object.interfaces) } },
         .interface => |object| .{ .interface = .{ .name = name, .fields = try renamedFields(arena, remote, remote.ownName(name), object.fields), .interfaces = try publishedNames(arena, remote, object.interfaces) } },
@@ -277,8 +277,8 @@ fn compose(
 ) Error!void {
     const own = &remote.own;
     // Its fields may be of a built-in scalar nothing local is.
-    for (own.types.keys()) |name| {
-        if (isBuiltin(name) and types.get(name) == null) try types.register(arena, name, .{ .scalar = name });
+    for (own.types.keys(), own.types.values()) |name, definition| {
+        if (isBuiltin(name) and types.get(name) == null) try types.register(arena, name, definition);
     }
     for (own.types.keys(), own.types.values()) |name, definition| {
         if (isRoot(own, name) or isBuiltin(name)) continue;
@@ -292,7 +292,6 @@ fn compose(
                 ((leaf or remote_types.contains(other)) and sameType(existing, made))) continue;
             return taken(remote, "type", other);
         }
-        if (definition == .scalar) try types.open_scalars.put(arena, other, {});
         try types.register(arena, other, made);
         try remote_types.put(arena, other, {});
     }
@@ -670,69 +669,16 @@ pub const Bound = struct {
 
 pub const SessionError = error{ MissingSessionClaim, InvalidSessionClaim };
 
-/// The session variable as the argument's type takes it. A header is text.
-fn sessionValue(own: *const Types, ref: TypeRef, given: std.json.Value) SessionError!std.json.Value {
-    const name = switch (ref) {
-        .named => |name| name,
-        .non_null => |inner| return sessionValue(own, inner.*, given),
-        .list => return error.InvalidSessionClaim,
-    };
-    const eql = std.mem.eql;
-    if (eql(u8, name, "Int")) return switch (given) {
-        .integer => |number| if (std.math.cast(i32, number) != null) given else error.InvalidSessionClaim,
-        .string => |text| .{ .integer = std.fmt.parseInt(i32, text, 10) catch return error.InvalidSessionClaim },
-        else => error.InvalidSessionClaim,
-    };
-    if (eql(u8, name, "Float")) return switch (given) {
-        .integer, .float => given,
-        .string => |text| number: {
-            const value = std.fmt.parseFloat(f64, text) catch return error.InvalidSessionClaim;
-            if (!std.math.isFinite(value)) return error.InvalidSessionClaim;
-            break :number .{ .float = value };
-        },
-        else => error.InvalidSessionClaim,
-    };
-    if (eql(u8, name, "Boolean")) {
-        if (given == .bool) return given;
-        if (given != .string or (!eql(u8, given.string, "true") and !eql(u8, given.string, "false"))) return error.InvalidSessionClaim;
-        return .{ .bool = given.string[0] == 't' };
-    }
-    const definition = own.get(name) orelse return error.InvalidSessionClaim;
-    if (definition == .enum_) {
-        if (given != .string or !listed(definition.enum_.values, given.string)) return error.InvalidSessionClaim;
-        return given;
-    }
-    if (eql(u8, name, "String") and given != .string) return error.InvalidSessionClaim;
-    if (eql(u8, name, "ID") and given != .string and given != .integer) return error.InvalidSessionClaim;
-    return given;
-}
-
 const Writer = struct {
     arena: Allocator,
     remote: *const Remote,
     bound: ?Bound,
-    unset: []const []const u8,
     body: std.ArrayListUnmanaged(u8) = .empty,
     declarations: std.ArrayListUnmanaged(u8) = .empty,
     variables: std.json.ObjectMap = .empty,
 
     fn add(self: *Writer, text: []const u8) Allocator.Error!void {
         try self.body.appendSlice(self.arena, text);
-    }
-
-    fn typeText(self: *Writer, ref: TypeRef) Allocator.Error!void {
-        switch (ref) {
-            .named => |name| try self.declarations.appendSlice(self.arena, name),
-            .list => |inner| {
-                try self.declarations.append(self.arena, '[');
-                try self.typeText(inner.*);
-                try self.declarations.append(self.arena, ']');
-            },
-            .non_null => |inner| {
-                try self.typeText(inner.*);
-                try self.declarations.append(self.arena, '!');
-            },
-        }
     }
 
     const FillError = Allocator.Error || SessionError || error{InvalidRemoteSchema};
@@ -769,24 +715,23 @@ const Writer = struct {
     fn presetValue(self: *Writer, preset: Preset) FillError!std.json.Value {
         return switch (preset.value) {
             .literal => |literal| literal,
-            .session => |name| try sessionValue(&self.remote.own, preset.type, self.bound.?.session.object.get(name) orelse return error.MissingSessionClaim),
+            .session => |name| value: {
+                const held = self.bound.?.session.object.get(name) orelse return error.MissingSessionClaim;
+                if (held == .null) return error.InvalidSessionClaim;
+                // A header is text, which a number or truth value may be given as.
+                const value = graphql_schema.coerceValue(self.arena, &self.remote.own, preset.type, try graphql_parser.fromJson(self.arena, held)) catch |err|
+                    return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidSessionClaim;
+                break :value try graphql_parser.toJson(self.arena, value);
+            },
             .object => try self.fill(preset.type, .{ .object = .empty }),
         };
-    }
-
-    fn omitted(self: *const Writer, value: graphql_parser.Value) bool {
-        if (value != .variable) return false;
-        for (self.unset) |name| if (std.mem.eql(u8, name, value.variable)) return true;
-        return false;
     }
 
     /// Every value goes as a variable, so nothing a caller wrote becomes part
     /// of the document.
     fn arguments(self: *Writer, field: Field, declared: []const graphql_schema.FieldArgument, presets: []const Preset) !void {
         var written: usize = 0;
-        for (field.arguments, 0..) |argument, index| {
-            // A variable that was not given is not a null.
-            if (index < field.original_arguments.len and self.omitted(field.original_arguments[index].value)) continue;
+        for (field.arguments) |argument| {
             const ref = for (declared) |candidate| {
                 if (std.mem.eql(u8, candidate.name, argument.name)) break candidate.type;
             } else return error.InvalidRemoteSchema;
@@ -802,8 +747,7 @@ const Writer = struct {
         const variable = try std.fmt.allocPrint(self.arena, "v{d}", .{self.variables.count()});
         try self.variables.put(self.arena, variable, value);
         if (self.declarations.items.len != 0) try self.declarations.appendSlice(self.arena, ", ");
-        try self.declarations.print(self.arena, "${s}: ", .{variable});
-        try self.typeText(ref);
+        try self.declarations.print(self.arena, "${s}: {f}", .{ variable, ref });
         try self.add(if (written.* == 0) "(" else ", ");
         try self.add(name);
         try self.add(": $");
@@ -856,8 +800,7 @@ const Writer = struct {
 };
 
 /// The one document for `fields`, root fields of one service in one operation,
-/// or those under its `namespace`, under the response keys the caller asked for. `unset` names the variables
-/// the request left out.
+/// or those under its `namespace`, under the response keys the caller asked for.
 pub fn document(
     arena: Allocator,
     remotes: *const Remotes,
@@ -865,11 +808,10 @@ pub fn document(
     operation: graphql_parser.OperationType,
     namespace: []const u8,
     fields: []const Field,
-    unset: []const []const u8,
     bound: ?Bound,
 ) !Call {
     const remote = &remotes.items[index];
-    var writer: Writer = .{ .arena = arena, .remote = remote, .unset = unset, .bound = bound };
+    var writer: Writer = .{ .arena = arena, .remote = remote, .bound = bound };
     const parent = switch (operation) {
         .query => remote.own.query_type_name,
         .mutation => remote.own.mutation_type_name orelse return error.InvalidRemoteSchema,

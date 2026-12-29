@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const schema = @import("schema");
+const executor = @import("executor");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
 const roles_mod = @import("roles.zig");
@@ -106,7 +107,7 @@ const Publication = struct {
     admin: *const Types,
     declared: []const TypeDeclaration,
     /// What the schema being added to may read; null for the operator's.
-    grants: ?*const std.StringHashMapUnmanaged(schema.metadata.SelectGrant) = null,
+    grants: ?*const executor.Grants = null,
 
     fn declaration(self: Publication, name: []const u8) ?*const TypeDeclaration {
         for (self.declared) |*found| if (std.mem.eql(u8, found.name, name)) return found;
@@ -125,14 +126,11 @@ const Publication = struct {
             if (!fits) return error.InvalidActionType;
             if (types.types.contains(name)) return;
             switch (found.kind) {
-                .scalar => {
-                    try types.types.put(arena, name, .{ .scalar = name });
-                    try types.open_scalars.put(arena, name, {});
-                },
+                .scalar => try types.types.put(arena, name, .{ .scalar = .any }),
                 .@"enum" => try types.types.put(arena, name, .{ .enum_ = .{ .name = name, .values = found.values } }),
                 .input => {
                     const fields = try arena.alloc(graphql_schema.InputField, found.fields.len);
-                    for (found.fields, fields) |field, *out| out.* = .{ .name = field.name, .type = try typeRef(arena, field.type) };
+                    for (found.fields, fields) |field, *out| out.* = .{ .name = field.name, .type = try typeRef(arena, field.type), .rule = .sent };
                     // Registered before what it refers to: a type may name itself.
                     try types.types.put(arena, name, .{ .input_object = .{ .name = name, .fields = fields } });
                     for (fields) |field| try self.need(types, namedOf(field.type), .input);
@@ -150,7 +148,7 @@ const Publication = struct {
         // A scalar or enum the schema already has, never a table's object.
         const existing = types.get(name) orelse self.admin.get(name) orelse {
             if (!listed(&builtin, name)) return error.InvalidActionType;
-            return types.types.put(arena, name, .{ .scalar = name });
+            return types.types.put(arena, name, graphql_schema.scalarOf(name));
         };
         if (existing != .scalar and existing != .enum_) return error.InvalidActionType;
         try types.types.put(arena, name, existing);
@@ -160,8 +158,8 @@ const Publication = struct {
     fn join(self: Publication, types: *const Types, fields: *std.ArrayListUnmanaged(graphql_schema.ObjectField), relationship: TypeDeclaration.Relationship) Error!void {
         const arena = self.arena;
         if (self.grants) |grants| {
-            const grant = grants.get(relationship.target) orelse return;
-            if (grant.columns.len == 0 and grant.reads == null) return;
+            const grant = grants.getPtr(relationship.target) orelse return;
+            if (grant.read.columns.len == 0) return;
         }
         const target = types.get(relationship.target) orelse return;
         if (target != .object) return;
@@ -241,7 +239,7 @@ const Publication = struct {
         const declared = action.declared;
         const arguments = try arena.alloc(graphql_schema.FieldArgument, declared.arguments.len);
         for (declared.arguments, arguments) |argument, *out| {
-            out.* = .{ .name = argument.name, .type = try typeRef(arena, argument.type) };
+            out.* = .{ .name = argument.name, .type = try typeRef(arena, argument.type), .rule = .sent };
             try self.need(types, namedOf(out.type), .input);
         }
         try self.need(types, namedOf(action.output), .output);
@@ -250,7 +248,7 @@ const Publication = struct {
             return self.root(types, action.mutation(), .{ .name = declared.name, .type = action.output, .arguments = arguments });
 
         for ([_][]const u8{ "uuid", "timestamptz", "json" }) |name| {
-            if (!types.types.contains(name)) try types.types.put(arena, name, self.admin.get(name) orelse .{ .scalar = name });
+            if (!types.types.contains(name)) try types.types.put(arena, name, self.admin.get(name) orelse graphql_schema.scalarOf(name));
         }
         const uuid = try typeRef(arena, "uuid!");
         const answered = try arena.alloc(graphql_schema.ObjectField, 4);

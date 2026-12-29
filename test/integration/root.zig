@@ -11,18 +11,18 @@
 //!   (see src/pg_gql.zig for the faster SQL-text-only version of this same claim).
 //! - mutation_test.zig: executor.runMutation against real Postgres -- insert/update/
 //!   delete-by-pk, and the all-or-nothing transaction + pg_wire protocol-resync proof.
-//! - graphql_schema_test.zig: SDL + introspection execution against the live fixture (M4.4/4.5).
+//! - graphql_schema_test.zig: SDL + introspection execution against the live fixture.
 //! - graphql_route_test.zig: the /v1/graphql parse->resolve->lower->execute->envelope
-//!   pipeline against real Postgres (M4.6).
-//! - pool_test.zig: pg_wire.Pool concurrency, broken-connection recovery (M4.7), and
-//!   the milestone 6 staleness policy (max-lifetime recycling, validate-on-acquire).
+//!   pipeline against real Postgres.
+//! - pool_test.zig: pg_wire.Pool concurrency, broken-connection recovery, and
+//!   the staleness policy (max-lifetime recycling, validate-on-acquire).
 //! - connection_test.zig: statement timeouts, cross-thread cancellation, and unnamed
-//!   prepared statements (milestone 6).
+//!   prepared statements.
 //! - recovery_test.zig: fault injection for transaction certainty and lease reuse (G1.03).
 //! - command_test.zig: native commands: scoped CRUD and no surviving writes (G1.10).
 //! - app_test.zig: server instances, startup unwind and shutdown (G1.11).
 //! - tls_test.zig: negotiated-TLS assertions driven by the environment; the
-//!   suite-wide connection settings themselves live in fixture.zig (milestone 6).
+//!   suite-wide connection settings themselves live in fixture.zig.
 
 const std = @import("std");
 

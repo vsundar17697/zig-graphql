@@ -42,7 +42,7 @@ test "GraphQL query with where/order_by/relationship returns the correct nested 
     try std.testing.expectEqualStrings("AC/DC", artist_rows.items[0].object.get("name").?.string);
 }
 
-// Confirms the array-relationship claim from docs/decisions/0006 and the milestone 2
+// Confirms the array-relationship claim from docs/decisions/0006 and the
 // design: the reverse (array) relationship derived by schema/introspect.zig requires
 // zero changes anywhere else in the pipeline (sql_gen, pg_wire, executor, this
 // producer) to work correctly end to end -- it returns *all* matching child rows,
@@ -123,12 +123,10 @@ test "album_aggregate returns count and max(album_id) over the filtered row set"
     var query_arena = std.heap.ArenaAllocator.init(allocator);
     defer query_arena.deinit();
 
-    // AC/DC (artist_id 1) has exactly two albums in the seed data. `max` is
-    // nested (docs/decisions/0013-graphql-type-system.md's Gate 2), not
-    // milestone 2's `max(column: "album_id")`.
+    // AC/DC (artist_id 1) has exactly two albums in the seed data.
     const query = try pg_gql.graphql_parser.parseToIr(
         query_arena.allocator(),
-        \\{ album_aggregate(where: {artist_id: {_eq: 1}}) { total: count max { highest: album_id } } }
+        \\{ album_aggregate(where: {artist_id: {_eq: 1}}) { aggregate { total: count max { highest: album_id } } } }
     ,
         &schema_model,
     );
@@ -139,10 +137,8 @@ test "album_aggregate returns count and max(album_id) over the filtered row set"
     const row_set = parsed.value.array.items[0].object;
     try std.testing.expect(row_set.get("rows") == null); // no display fields requested
     const aggregates = row_set.get("aggregates").?.object;
-    try std.testing.expectEqual(@as(i64, 2), aggregates.get("total").?.integer);
-    // The flat NDC key is "<function>.<column response key>" -- album_id is a
-    // serial PK; the higher of AC/DC's two albums' ids.
-    try std.testing.expect(aggregates.get("max.highest").?.integer > 0);
+    try std.testing.expectEqual(@as(i64, 2), aggregates.get("aggregate.total").?.integer);
+    try std.testing.expect(aggregates.get("aggregate.max.highest").?.integer > 0);
 }
 
 test "PostgreSQL text patterns, negated membership, and null filters execute through GraphQL" {
@@ -177,5 +173,5 @@ test "PostgreSQL text patterns, negated membership, and null filters execute thr
         try std.testing.expectEqual(case.count, result.value.array.items[0].object.get("rows").?.array.items.len);
     }
     const invalid = try pg_gql.graphql_parser.parseToIr(a, "{album(where:{artist_id:{_like:\"1%\"}}){title}}", &model);
-    try std.testing.expectError(error.UnsupportedTextPattern, pg_gql.executor.run(allocator, conn, &invalid, &model));
+    try std.testing.expectError(error.UnsupportedComparisonValue, pg_gql.executor.run(allocator, conn, &invalid, &model));
 }

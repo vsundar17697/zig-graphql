@@ -127,12 +127,14 @@ def main():
         def openssl(*args):
             subprocess.run(["openssl", *args], cwd=directory, check=True, capture_output=True)
 
+        # Said in full, since macOS's own openssl has other defaults, which the server's TLS does not take.
+        curve = ("-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve")
         for authority in ("ca", "stranger"):
-            openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-subj", f"/CN={authority}",
-                    "-keyout", f"{authority}.key", "-out", f"{authority}.crt")
+            openssl("req", "-x509", "-newkey", "ec", *curve, "-nodes", "-days", "2", "-subj", f"/CN={authority}",
+                    "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", f"{authority}.key", "-out", f"{authority}.crt")
         (directory / "names").write_text("subjectAltName=DNS:localhost\n")
-        openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr")
-        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "names", "-out", "server.crt")
+        openssl("req", "-newkey", "ec", *curve, "-nodes", "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr")
+        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-sha256", "-days", "2", "-extfile", "names", "-out", "server.crt")
         for path in directory.iterdir():
             path.chmod(0o644)
         directory.chmod(0o755)

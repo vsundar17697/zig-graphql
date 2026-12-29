@@ -32,7 +32,7 @@ SEED = """
 CREATE TABLE item (id int PRIMARY KEY, owner text NOT NULL);
 INSERT INTO item VALUES (1, 'u1'), (2, 'u2'), (3, 'open');
 """
-METADATA = {"version": 1, "tables": ["item"], "roles": [
+METADATA = {"version": 1, "tables": ["item"], "pages": ["item"], "roles": [
     {"name": "user", "select": [{"collection": "item", "columns": ["id"],
                                  "predicate": {"owner": {"_eq": {"session": "x-hasura-user-id"}}}}]},
     {"name": "guest", "select": [{"collection": "item", "columns": ["id"],
@@ -87,6 +87,7 @@ class Signer:
                                                     "x-hasura-allowed-roles": ["user"],
                                                     "x-hasura-user-id": "u1"}}
         payload.update(changed)
+        payload = {claim: value for claim, value in payload.items() if value is not None}
         head = {"alg": self.algorithm, "kid": self.kid, "typ": "JWT", **(header or {})}
         signed = f"{b64(json.dumps(head).encode())}.{b64(json.dumps(payload).encode())}"
         return f"{signed}.{b64(self.sign(signed.encode()) if signature is None else signature)}"
@@ -115,6 +116,11 @@ def ids(response):
     status, body = response
     assert status == 200 and "errors" not in body, response
     return [row["id"] for row in body["data"]["item"]]
+
+
+def says(response, status, code, message):
+    """A refusal in v2's words and code, which its clients act on. The status is ours."""
+    assert response == (status, {"errors": [{"message": message, "extensions": {"path": "$", "code": code}}]}), response
 
 
 class Hook(http.server.BaseHTTPRequestHandler):
@@ -405,11 +411,14 @@ def hooked(scope, directory, base, secret):
         assert ids(post({"x-hasura-admin-secret": secret})) == [1, 2, 3]
         # A caller cannot add to what the hook says.
         assert ids(post(caller("u2", **{"x-hasura-user-id": "u1"}))) == [2]
-        for name, status in (("unknown", 401), ("admin", 401), ("nobody", 403), ("broken", 503)):
-            found = post(caller(name))
-            assert found[0] == status and "data" not in found[1], (mode, name, found)
-        assert post({})[0] == 401
-        assert post(caller("u2", **{"x-hasura-admin-secret": "wrong"}))[0] in (401, 403)
+        unauthorized = "Authentication hook unauthorized this request"
+        for name, *expected in (("unknown", 401, "access-denied", unauthorized), ("admin", 401, "access-denied", unauthorized),
+                                ("nobody", 403, "access-denied", "requested role is unavailable"),
+                                ("broken", 503, "unexpected", "Invalid response from authorization hook")):
+            says(post(caller(name)), *expected)
+        says(post({}), 401, "access-denied", unauthorized)
+        says(post({"x-hasura-admin-secret": "wrong"}), 401, "access-denied", 'invalid "x-hasura-admin-secret"')
+        says(post(caller("u2", **{"x-hasura-admin-secret": "wrong"})), 401, "invalid-headers", "a request carries one credential")
         started = time.monotonic()
         assert post(caller("slow"))[0] == 503
         assert time.monotonic() - started < 7, "the hook deadline"
@@ -451,7 +460,7 @@ def main():
                     PG_GQL_ADMIN_SECRETS=f"{current},{previous}", PG_GQL_JWT_ISSUER=ISSUER,
                     PG_GQL_JWT_AUDIENCE=AUDIENCE,
                     PG_GQL_JWT_JWKS_URL=f"http://127.0.0.1:{provider.server_port}/jwks.json",
-                    PG_GQL_JWT_JWKS_REFRESH_SECONDS="1", PG_GQL_UNAUTHORIZED_ROLE="guest")
+                    PG_GQL_JWT_JWKS_REFRESH_SECONDS="1", PG_GQL_UNAUTHORIZED_ROLE="guest", PG_GQL_CURSOR_KEYS="k" * 40)
 
         # A configuration that could let the wrong caller in does not start.
         for changed, error in (
@@ -490,29 +499,56 @@ def main():
             for signer in (rsa, ec):
                 assert ids(transport(bearer(signer.token()))) == [1], signer.algorithm
 
+        now = int(time.time())
+        unsigned = "JWSError JWSInvalidSignature"
         forged = {
-            "wrong audience": rsa.token(aud="someone-else"),
-            "wrong issuer": rsa.token(iss="https://other.test"),
-            "expired": rsa.token(exp=int(time.time()) - 1),
-            "not yet valid": rsa.token(nbf=int(time.time()) + 300),
-            "unknown key": later.token(),
-            "another key's name": rsa.token(header={"kid": "e1"}),
-            "no signature": rsa.token(header={"alg": "none"}, signature=b""),
+            "wrong audience": (rsa.token(aud="someone-else"), "JWTNotInAudience"),
+            "wrong issuer": (rsa.token(iss="https://other.test"), "JWTNotInIssuer"),
+            "expired": (rsa.token(exp=now - 1), "JWTExpired"),
+            "expired between two seconds": (rsa.token(exp=now - 0.5), "JWTExpired"),
+            "never expiring": (rsa.token(exp=None), "it does not say when it expires"),
+            "not yet valid": (rsa.token(nbf=now + 300), "JWTNotYetValid"),
+            "unknown key": (later.token(), unsigned),
+            "another key's name": (rsa.token(header={"kid": "e1"}), unsigned),
+            "no signature": (rsa.token(header={"alg": "none"}, signature=b""), unsigned),
             # The public key used as a shared secret.
-            "shared-secret confusion": rsa.token(header={"alg": "HS256"}, signature=b"0" * 32),
-            "tampered": rsa.token()[:-4] + "AAAA",
+            "shared-secret confusion": (rsa.token(header={"alg": "HS256"}, signature=b"0" * 32), unsigned),
+            "tampered": (rsa.token()[:-4] + "AAAA", unsigned),
+            "no token": ("abc", "it is not a signed token"),
         }
-        for name, token in forged.items():
-            status, body = post(bearer(token))
-            assert status == 401 and "data" not in body, (name, status, body)
+        for name, (token, why) in forged.items():
+            says(post(bearer(token)), 401, "invalid-jwt", "Could not verify JWT: " + why)
+        assert ids(post(bearer(rsa.token(exp=now + 60.5, nbf=now - 0.5)))) == [1], "times with a fraction"
 
         # Conflicting credentials are refused, not ranked.
-        for headers in (bearer(rsa.token(), **{"x-hasura-admin-secret": current}),
-                        bearer(rsa.token(), **{"x-hasura-admin-secret": "wrong"}),
-                        {"x-hasura-role": "user"}, {"Authorization": "Basic abc"}):
-            assert post(headers)[0] in (401, 403), headers
-        assert post(bearer(rsa.token(), **{"x-hasura-role": "admin"}))[0] == 403
-        assert post(bearer(rsa.token(), **{"x-hasura-role": "guest"}))[0] == 403
+        for wrong in (current, "wrong"):
+            says(post(bearer(rsa.token(), **{"x-hasura-admin-secret": wrong})), 401, "invalid-headers", "a request carries one credential")
+        says(post({"x-hasura-admin-secret": "wrong"}), 401, "access-denied", 'invalid "x-hasura-admin-secret"')
+        says(post({"Authorization": "Basic abc"}), 401, "invalid-headers", "Malformed Authorization header")
+        says(post({"x-hasura-role": "user"}), 401, "invalid-headers", "Missing 'Authorization' or 'Cookie' header in JWT authentication mode")
+        for role in ("admin", "guest"):
+            says(post(bearer(rsa.token(), **{"x-hasura-role": role})), 403, "access-denied", "Your requested role is not in allowed roles")
+        # What a token must say of its bearer.
+        for block, why in ((None, "the token has no claims where this server looks for them"),
+                           ("text", "the token's claims are not of the form this server expects")):
+            says(post(bearer(rsa.token(**{HASURA: block}))), 401, "jwt-invalid-claims", why)
+        whole = {"x-hasura-default-role": "user", "x-hasura-allowed-roles": ["user"], "x-hasura-user-id": "u1"}
+        for name in ("x-hasura-default-role", "x-hasura-allowed-roles"):
+            says(post(bearer(rsa.token(**{HASURA: {k: v for k, v in whole.items() if k != name}}))), 401,
+                 "jwt-missing-role-claims", f'JWT claim does not contain "{name}"')
+        says(post(bearer(rsa.token(**{HASURA: {**whole, "x-hasura-default-role": "absent", "x-hasura-allowed-roles": ["absent"]}}))), 403,
+             "access-denied", "requested role is unavailable")
+        # A REST caller gets a problem document, and both are told how to sign in.
+        for path, kind in (("/api/v1/pages/item?first=1", "application/problem+json"), ("/v1/graphql", "application/json")):
+            asked = urllib.request.Request(url + path, None if "pages" in path else b"{}", {"Content-Type": "application/json", **bearer("abc")})
+            try:
+                urllib.request.urlopen(asked, timeout=15)
+                raise AssertionError(path)
+            except urllib.error.HTTPError as error:
+                with error:
+                    found = json.loads(error.read())
+                assert (error.code, error.headers["Content-Type"], error.headers["WWW-Authenticate"]) == (401, kind, "Bearer"), (path, found)
+                assert found.get("code") == ("unauthenticated" if "pages" in path else None), found
 
         # Backend-only writes take the admin secret; a token cannot ask for them.
         write = {"query": "mutation { insert_item(objects: []) { affected_rows } }"}

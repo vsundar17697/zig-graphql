@@ -16,7 +16,8 @@
 | [Tenant routing](tenancy.md) | Stable client names, verified claims, fixed isolation and migration targets |
 | [API contracts](api.md) | REST and GraphQL, shared IDs and cursors, client migration |
 | [Application foundation](foundation.md) | App-owned source, in-process business logic, testing and deployment |
-| [Review and evidence](review.md) | What works today, release blockers, exact locations and local test results |
+| [Assessment](assessment.md) | What works today, against Hasura v2, the trade-offs and what is next. 29 December |
+| [First review](review.md) | The same on 13 December, with blockers since fixed |
 | [Architecture and Zig rules](architecture.md) | Module boundaries, contracts, TigerBeetle practices, memory and concurrency |
 | [v2 coverage and acceptance](parity.md) | API families, allowed differences, migration and capability tests |
 | [Delivery and production gates](delivery.md) | Implementation order, next changes, measurement, cutover and rollback |
@@ -65,4 +66,4 @@ The following are proposed engineering choices. Treat the first production miles
 - **Operations, before setting service objectives.** Select hardware, traffic mix, maximum query size, pool budget and outage objectives from the pilot. The thresholds in [delivery](delivery.md) are experiment proposals.
 - **Maintainers, before parity sign-off.** Confirm versioned Enterprise behavior through authorized test deployments or fixtures. Record unverified features as such. Review release and third-party licensing before distribution. Use upstream behavior and design lessons without depending on private implementation code.
 
-This specification takes precedence for planning over the earlier milestone lists. Runtime behavior remains as documented in the [review](review.md) until the corresponding gates pass.
+This specification takes precedence for planning over the earlier milestone lists. Runtime behavior remains as documented in the [assessment](assessment.md) until the corresponding gates pass.

@@ -125,12 +125,11 @@ pub fn provider(arena: std.mem.Allocator, providers: []const Config, source: Sou
         count += 1;
     };
     if (count == 1) return only.?;
-    if (count == 0) return error.InvalidToken;
     const issuer = try jwt.unverifiedIssuer(arena, token);
     for (providers) |*config| {
         if (config.source.same(source) and std.mem.eql(u8, config.token.issuer, issuer)) return config;
     }
-    return error.InvalidToken;
+    return error.WrongIssuer;
 }
 
 pub const Session = struct {
@@ -141,7 +140,9 @@ pub const Session = struct {
     expires: i64,
 };
 
-pub const Error = std.mem.Allocator.Error || error{ InvalidToken, InvalidRole };
+/// Why a token gives no session.
+pub const Refusal = jwt.Refusal || layout.Refusal || error{ MissingDefaultRole, MissingAllowedRoles, RoleNotAllowed };
+pub const Error = std.mem.Allocator.Error || Refusal;
 
 pub fn verify(
     arena: std.mem.Allocator,
@@ -152,22 +153,19 @@ pub fn verify(
 ) Error!Session {
     const payload = try jwt.verify(arena, config.token, token, now);
     const session = try layout.session(arena, config.claims, payload);
-    const default_role = try jwt.stringField(session, "x-hasura-default-role");
-    const roles = session.get("x-hasura-allowed-roles") orelse return error.InvalidToken;
-    if (roles != .array) return error.InvalidToken;
+    const default_role = jwt.stringField(session, "x-hasura-default-role") orelse return error.MissingDefaultRole;
+    const roles = session.get("x-hasura-allowed-roles") orelse return error.MissingAllowedRoles;
+    if (roles != .array) return error.InvalidClaims;
     const selected = requested_role orelse default_role;
-    var selected_allowed = false;
-    var default_allowed = false;
+    var allowed = false;
     for (roles.array.items) |role| {
-        if (role != .string or role.string.len == 0) return error.InvalidToken;
-        selected_allowed = selected_allowed or std.mem.eql(u8, role.string, selected);
-        default_allowed = default_allowed or std.mem.eql(u8, role.string, default_role);
+        if (role != .string or role.string.len == 0) return error.InvalidClaims;
+        allowed = allowed or std.mem.eql(u8, role.string, selected);
     }
-    if (!default_allowed) return error.InvalidToken;
-    if (!selected_allowed or std.mem.eql(u8, selected, "admin")) return error.InvalidRole;
+    if (!allowed or std.mem.eql(u8, selected, "admin")) return error.RoleNotAllowed;
 
     const subject: ?[]const u8 = if (payload.get("sub")) |value| if (value == .string) value.string else null else null;
-    return .{ .role = selected, .claims = session, .subject = subject, .expires = payload.get("exp").?.integer +| config.token.skew_seconds };
+    return .{ .role = selected, .claims = session, .subject = subject, .expires = jwt.expiry(payload).? +| config.token.skew_seconds };
 }
 
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
@@ -200,7 +198,20 @@ test "a token permits only the roles it lists, and never admin" {
     try std.testing.expectEqualStrings("user", session.role);
     try std.testing.expectEqualStrings("alice", session.claims.get("x-hasura-user-id").?.string);
     try std.testing.expectEqualStrings("reader", (try verify(a, config, token, "reader", 19)).role);
-    try std.testing.expectError(error.InvalidRole, verify(a, config, token, "admin", 19));
-    try std.testing.expectError(error.InvalidRole, verify(a, config, token, "unlisted", 19));
-    try std.testing.expectError(error.InvalidToken, verify(a, config, token, null, 20));
+    try std.testing.expectError(error.RoleNotAllowed, verify(a, config, token, "admin", 19));
+    try std.testing.expectError(error.RoleNotAllowed, verify(a, config, token, "unlisted", 19));
+    try std.testing.expectError(error.TokenExpired, verify(a, config, token, null, 20));
+    for ([_]struct { []const u8, Error }{
+        .{ "null", error.InvalidClaims },
+        .{ "{\"x-hasura-default-role\":\"user\"}", error.MissingAllowedRoles },
+        .{ "{\"x-hasura-allowed-roles\":[\"user\"]}", error.MissingDefaultRole },
+        .{ "{\"x-hasura-default-role\":\"user\",\"x-hasura-allowed-roles\":\"user\"}", error.InvalidClaims },
+        .{ "{\"x-hasura-default-role\":\"user\",\"x-hasura-allowed-roles\":[\"user\",1]}", error.InvalidClaims },
+        .{ "{\"x-hasura-default-role\":\"user\",\"x-hasura-allowed-roles\":[]}", error.RoleNotAllowed },
+    }) |case| {
+        const payload = try std.fmt.allocPrint(a, "{{\"iss\":\"fixture\",\"aud\":\"zig\",\"exp\":20,\"https://hasura.io/jwt/claims\":{s}}}", .{case[0]});
+        try std.testing.expectError(case[1], verify(a, config, try signTestToken(a, "{\"alg\":\"HS256\"}", payload, config.token.key), null, 10));
+    }
+    const bare = try signTestToken(a, "{\"alg\":\"HS256\"}", "{\"iss\":\"fixture\",\"aud\":\"zig\",\"exp\":20}", config.token.key);
+    try std.testing.expectError(error.MissingClaims, verify(a, config, bare, null, 10));
 }

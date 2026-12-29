@@ -44,11 +44,12 @@ export function consequence(answer: string): string {
   return breaking.length ? `${seen} It breaks ${breaking.join(", ")}, so it will be refused.` : seen
 }
 
-/** Why it was refused, with the operations a candidate would break. */
+/** Why it was refused: what is wrong and where, or the operations a candidate would break. */
 export function refusal(answer: string): string {
   try {
-    const { error, breaking } = JSON.parse(answer) as { error?: string; breaking?: string[] }
+    const { error, message, path, breaking } = JSON.parse(answer) as { error?: string; message?: string; path?: string; breaking?: string[] }
     if (!error) return answer
+    if (message) return `${error}: ${message} at ${path}`
     return breaking?.length ? `${error}: ${breaking.join(", ")}` : error
   } catch {
     return answer

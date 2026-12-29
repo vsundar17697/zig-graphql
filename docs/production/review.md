@@ -2,6 +2,8 @@
 
 13 December 2026 · Review baseline before the Zig upgrade in this change
 
+**Kept as history.** Its release blockers are fixed. The current one is the [assessment of 29 December](assessment.md).
+
 The working tree is a credible PostgreSQL compiler prototype. **Do not expose the default server to application traffic.** The strongest asset is the shared translation and SQL pipeline. The highest priority is making policy and resource bounds unavoidable wherever the engine runs.
 
 ## Tenant routing gap

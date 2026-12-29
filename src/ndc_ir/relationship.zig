@@ -1,8 +1,6 @@
 const std = @import("std");
 
-/// Milestone 1 requires `object`; `array` is reserved so sql_gen can add a
-/// second lowering case later without changing this type (see
-/// docs/decisions/0003-json-shaping-sql-in-generator.md).
+/// Whether a row has at most one related row, or a list.
 pub const RelationshipType = enum { object, array };
 
 /// Source column name -> target column name, derived from a foreign key.

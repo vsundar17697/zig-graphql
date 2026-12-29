@@ -5,9 +5,14 @@ const run_mod = @import("run.zig");
 const introspect_mod = @import("introspect.zig");
 const mutation_mod = @import("mutation.zig");
 
+const grant_mod = @import("grant.zig");
+pub const Grant = grant_mod.Grant;
+pub const View = grant_mod.View;
+pub const Preset = grant_mod.Preset;
+pub const Grants = grant_mod.Map;
+pub const Claims = @import("session.zig").Claims;
 pub const select_policy = @import("select_policy.zig");
 pub const write_policy = @import("write_policy.zig");
-pub const insert_policy = write_policy;
 pub const run = run_mod.run;
 pub const ask = run_mod.ask;
 pub const explain = run_mod.explain;

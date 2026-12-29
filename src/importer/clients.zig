@@ -308,7 +308,7 @@ test "only roots and types are renamed, wherever they are written" {
     try types.types.put(a, "query_root", .{ .object = .{ .name = "query_root", .fields = &.{.{ .name = "orders", .type = unused }} } });
     try types.types.put(a, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = &.{.{ .name = "insert_orders_one", .type = unused }} } });
     try types.types.put(a, "subscription_root", .{ .object = .{ .name = "subscription_root", .fields = &.{.{ .name = "orders", .type = unused }} } });
-    for ([_][]const u8{ "orders", "orders_order_by", "orders_insert_input", "Int" }) |name| try types.types.put(a, name, .{ .scalar = name });
+    for ([_][]const u8{ "orders", "orders_order_by", "orders_insert_input", "Int" }) |name| try types.types.put(a, name, .{ .scalar = .any });
     var renaming: Renaming = .{ .namespace = "shop", .type_prefix = "s_" };
     try renaming.bases.put(a, "shop_orders", "orders");
 

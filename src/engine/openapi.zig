@@ -82,17 +82,19 @@ fn required(arena: Allocator, types: *const Types, kind: TypeRef, selection: []c
         }),
         .named => |name| {
             const definition = types.get(name) orelse return scalar(arena, types, name);
-            if (definition != .object) return scalar(arena, types, name);
+            if (!definition.isComposite()) return scalar(arena, types, name);
             var properties: Object = .empty;
             var keys = std.json.Array.init(arena);
             for (selection) |child| {
+                const within = if (child.fragment_types.len == 0) definition else types.get(child.fragment_types[0]) orelse continue;
                 const child_shape = if (std.mem.eql(u8, child.name, "__typename"))
                     try literal(arena, .{ .type = "string" })
-                else for (definition.object.fields) |field| {
+                else for (within.selectable() orelse continue) |field| {
                     if (std.mem.eql(u8, field.name, child.name)) break try shape(arena, types, field.type, child.selection_set);
                 } else continue;
                 try properties.put(arena, child.responseKey(), child_shape);
-                try keys.append(.{ .string = child.responseKey() });
+                // Of an interface or a union, a fragment's fields are only some answers'.
+                if (definition == .object or child.fragment_types.len == 0) try keys.append(.{ .string = child.responseKey() });
             }
             return object(arena, &.{
                 .{ "type", .{ .string = "object" } },
@@ -504,6 +506,7 @@ pub fn document(arena: Allocator, project: *const engine.Project, role: ?[]const
                     .title = .{ .type = "string" },
                     .status = .{ .type = "integer" },
                     .code = .{ .type = "string" },
+                    .detail = .{ .type = "string" },
                     .requestId = .{ .type = "string" },
                 },
                 .required = [_][]const u8{ "type", "title", "status", "code", "requestId" },

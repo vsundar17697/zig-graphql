@@ -3,91 +3,29 @@ const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
-const pg_array = sql_gen.pg_array;
 
 pub const Error = sql_gen.Error || pg_wire.Error || std.mem.Allocator.Error ||
     std.json.ParseError(std.json.Scanner) || error{ UnexpectedResultShape, UnboundVariable, UnsupportedVariableValue };
 
-/// Maps sql_gen's bindable Value to pg_wire's text-format QueryParam. This
-/// mapping is the reason `executor` is allowed to depend on both `sql_gen`
-/// and `pg_wire` when neither of those may depend on each other directly
-/// (see docs/architecture.md). `variable_ref` reaching here means `run` (the
-/// no-variables entry point) was given a query that actually needs variables
-/// -- see docs/decisions/0009-query-variables.md.
-pub fn toQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value) Error!pg_wire.QueryParam {
+/// A parameter as `pg_wire` sends it. A variable has no value here: `run` was
+/// given a query that needs `runWithVariables`.
+pub fn toQueryParam(value: sql_gen.ast.Value) error{UnboundVariable}!pg_wire.QueryParam {
     return switch (value) {
         .null_ => .null_,
-        .boolean => |b| .{ .text = if (b) "t" else "f" },
-        .integer => |i| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{i}) },
-        .float => |f| .{ .text = try std.fmt.allocPrint(allocator, "{d}", .{f}) },
-        .text => |t| .{ .text = t },
-        .variable_ref, .array_variable_ref, .typed_variable_ref, .written_rows, .geo => Error.UnboundVariable,
+        .text => |text| .{ .text = text },
+        .variable, .written_rows, .geo => error.UnboundVariable,
     };
 }
 
-/// Renders one JSON scalar to the text encoding Postgres expects for a bound
-/// parameter; JSON null maps to Zig null. Shared between scalar variable
-/// resolution and array-element encoding so the two encodings can never
-/// drift apart. Nested arrays/objects are rejected -- NDC variable values
-/// are scalars or flat scalar arrays, nothing deeper.
-fn jsonScalarText(allocator: std.mem.Allocator, value: std.json.Value) Error!?[]const u8 {
-    return switch (value) {
-        .null => null,
-        .bool => |b| if (b) "t" else "f",
-        .integer => |i| try std.fmt.allocPrint(allocator, "{d}", .{i}),
-        .float => |f| try std.fmt.allocPrint(allocator, "{d}", .{f}),
-        .string => |s| s,
-        .number_string => |s| s,
-        .array, .object => Error.UnsupportedVariableValue,
-    };
-}
-
-/// Resolves a `variable_ref`/`array_variable_ref` against one VariableSet's
-/// JSON value into a bindable QueryParam; every other Value variant passes
-/// through `toQueryParam` unchanged (a variable set only needs to supply
-/// values for the columns that actually reference variables). An array
-/// variable binds as a single Postgres array-literal text parameter (see
-/// pg_array.zig), which `= ANY($N)` consumes server-side.
+/// As `toQueryParam`, with a variable read from `variables` and encoded as a
+/// value written in the query is.
 fn resolveQueryParam(allocator: std.mem.Allocator, value: sql_gen.ast.Value, variables: *const ndc_ir.VariableSet) Error!pg_wire.QueryParam {
-    return switch (value) {
-        .variable_ref => |name| blk: {
-            const json_value = variables.get(name) orelse return Error.UnboundVariable;
-            const text = (try jsonScalarText(allocator, json_value)) orelse break :blk .null_;
-            break :blk .{ .text = text };
-        },
-        .typed_variable_ref => |ref| blk: {
-            const json = variables.get(ref.name) orelse return Error.UnboundVariable;
-            const text = switch (ref.encoding) {
-                .jsonb => if (json == .null) break :blk .null_ else try std.json.Stringify.valueAlloc(allocator, json, .{}),
-                .text => if (json == .string) json.string else return Error.UnsupportedVariableValue,
-                .text_array, .jsonb_array => inner: {
-                    if (json != .array) return Error.UnsupportedVariableValue;
-                    const elements = try allocator.alloc(?[]const u8, json.array.items.len);
-                    for (json.array.items, elements) |item, *element| {
-                        element.* = if (ref.encoding == .jsonb_array)
-                            if (item == .null) null else try std.json.Stringify.valueAlloc(allocator, item, .{})
-                        else if (item == .string)
-                            item.string
-                        else
-                            return Error.UnsupportedVariableValue;
-                    }
-                    break :inner try pg_array.encodeLiteral(allocator, elements);
-                },
-            };
-            break :blk .{ .text = text };
-        },
-        .array_variable_ref => |name| blk: {
-            const json_value = variables.get(name) orelse return Error.UnboundVariable;
-            const array = switch (json_value) {
-                .array => |a| a,
-                else => return Error.UnsupportedVariableValue,
-            };
-            const elements = try allocator.alloc(?[]const u8, array.items.len);
-            for (array.items, 0..) |item, i| elements[i] = try jsonScalarText(allocator, item);
-            break :blk .{ .text = try pg_array.encodeLiteral(allocator, elements) };
-        },
-        else => try toQueryParam(allocator, value),
-    };
+    if (value != .variable) return toQueryParam(value);
+    const given = variables.get(value.variable.name) orelse return Error.UnboundVariable;
+    return toQueryParam(sql_gen.columnValue(allocator, value.variable.type, given) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => Error.UnsupportedVariableValue,
+    });
 }
 
 /// Executes already-rendered SQL with the given bound params and decodes the
@@ -137,8 +75,19 @@ pub fn runInTransaction(
 
 /// Charges every returned row, at every nesting level, against one budget.
 fn countRows(query: *const ndc_ir.Query, row_set: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
-    const rows = switch (row_set.object.get("rows") orelse return) {
+    return chargeRows(query, row_set.object.get("rows") orelse return, budget);
+}
+
+fn chargeNested(query: *const ndc_ir.Query, bare: bool, answered: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
+    if (bare) return chargeRows(query, answered, budget);
+    if (answered == .object) try countRows(query, answered, budget);
+}
+
+/// `answered` is a list of rows, or one.
+fn chargeRows(query: *const ndc_ir.Query, answered: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
+    const rows: []const std.json.Value = switch (answered) {
         .array => |array| array.items,
+        .object => &.{answered},
         else => return,
     };
     if (rows.len > budget.*) return error.ResultTooLarge;
@@ -147,11 +96,11 @@ fn countRows(query: *const ndc_ir.Query, row_set: std.json.Value, budget: *usize
     while (fields.next()) |field| switch (field.value_ptr.*) {
         .relationship => |relationship| for (rows) |row| {
             const child = row.object.get(field.key_ptr.*) orelse continue;
-            if (child == .object) try countRows(relationship.query, child, budget);
+            try chargeNested(relationship.query, relationship.bare, child, budget);
         },
         .computed => |computed| if (computed.query) |nested| for (rows) |row| {
             const child = row.object.get(field.key_ptr.*) orelse continue;
-            if (child == .object) try countRows(nested, child, budget);
+            try chargeNested(nested, computed.bare, child, budget);
         },
         else => {},
     };
@@ -247,7 +196,7 @@ pub fn ask(
     const rendered = try sql_gen.generate(a, query, schema_model);
 
     const params = try a.alloc(pg_wire.QueryParam, rendered.params.len + 1);
-    for (rendered.params, params[0..rendered.params.len]) |value, *param| param.* = try toQueryParam(a, value);
+    for (rendered.params, params[0..rendered.params.len]) |value, *param| param.* = try toQueryParam(value);
     params[rendered.params.len] = .{ .text = try std.fmt.allocPrint(a, "{d}", .{connection.byte_budget orelse connection.max_answer_bytes}) };
 
     var result = connection.queryKept(try sql_gen.boundedByParam(a, rendered), params) catch |err| again: {
@@ -275,7 +224,7 @@ pub fn explain(
 ) Error!Explained {
     const rendered = try sql_gen.generate(arena, query, schema_model);
     const params = try arena.alloc(pg_wire.QueryParam, rendered.params.len);
-    for (rendered.params, params) |value, *param| param.* = try toQueryParam(arena, value);
+    for (rendered.params, params) |value, *param| param.* = try toQueryParam(value);
     var found = try connection.query(try std.mem.concat(arena, u8, &.{ "EXPLAIN (FORMAT JSON) ", rendered.sql }), params);
     defer found.deinit();
     return .{ .sql = rendered.sql, .plan = try arena.dupe(u8, found.rows[0].columns[0].?) };
@@ -333,125 +282,39 @@ pub fn runWithVariables(
     return .{ .arena = heap_arena, .value = .{ .array = response_array } };
 }
 
-test "toQueryParam maps every sql_gen.ast.Value variant to a text QueryParam" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    try std.testing.expectEqual(pg_wire.QueryParam.null_, try toQueryParam(allocator, .null_));
-
-    const int_param = try toQueryParam(allocator, .{ .integer = 42 });
-    try std.testing.expectEqualStrings("42", int_param.text);
-
-    const bool_param = try toQueryParam(allocator, .{ .boolean = true });
-    try std.testing.expectEqualStrings("t", bool_param.text);
-
-    const text_param = try toQueryParam(allocator, .{ .text = "hello" });
-    try std.testing.expectEqualStrings("hello", text_param.text);
+fn boundTo(arena: std.mem.Allocator, column: schema.ObjectField, json: []const u8) !?[]const u8 {
+    var variables: ndc_ir.VariableSet = .{};
+    try variables.put(arena, "given", try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{}));
+    return switch (try resolveQueryParam(arena, .{ .variable = &.{ .name = "given", .type = column } }, &variables)) {
+        .null_ => null,
+        .text => |text| text,
+    };
 }
 
-test "toQueryParam rejects an unresolved variable_ref" {
-    const result = toQueryParam(std.testing.allocator, .{ .variable_ref = "x" });
-    try std.testing.expectError(Error.UnboundVariable, result);
-}
-
-test "resolveQueryParam resolves a variable_ref against a VariableSet" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var variables = ndc_ir.VariableSet{};
-    try variables.put(allocator, "artist_id", .{ .integer = 1 });
-
-    const param = try resolveQueryParam(allocator, .{ .variable_ref = "artist_id" }, &variables);
-    try std.testing.expectEqualStrings("1", param.text);
-}
-
-test "resolveQueryParam rejects a variable name not present in the set" {
-    var variables = ndc_ir.VariableSet{};
-    const result = resolveQueryParam(std.testing.allocator, .{ .variable_ref = "missing" }, &variables);
-    try std.testing.expectError(Error.UnboundVariable, result);
-}
-
-test "resolveQueryParam passes non-variable values straight through to toQueryParam" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var variables = ndc_ir.VariableSet{};
-    const param = try resolveQueryParam(allocator, .{ .integer = 7 }, &variables);
-    try std.testing.expectEqualStrings("7", param.text);
-}
-
-test "resolveQueryParam encodes an array variable as one Postgres array literal" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var items = std.json.Array.init(allocator);
-    try items.append(.{ .string = "plain" });
-    try items.append(.{ .string = "with \"quotes\" and \\slash" });
-    try items.append(.{ .integer = 42 });
-    try items.append(.null);
-    try items.append(.{ .bool = true });
-
-    var variables = ndc_ir.VariableSet{};
-    try variables.put(allocator, "values", .{ .array = items });
-
-    const param = try resolveQueryParam(allocator, .{ .array_variable_ref = "values" }, &variables);
-    try std.testing.expectEqualStrings(
-        \\{"plain","with \"quotes\" and \\slash","42",NULL,"t"}
-    , param.text);
-}
-
-test "resolveQueryParam rejects a non-array value bound in array position" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var variables = ndc_ir.VariableSet{};
-    try variables.put(allocator, "values", .{ .integer = 1 });
-
-    const result = resolveQueryParam(allocator, .{ .array_variable_ref = "values" }, &variables);
-    try std.testing.expectError(Error.UnsupportedVariableValue, result);
-}
-
-test "resolveQueryParam rejects nested arrays inside an array variable" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const allocator = arena.allocator();
-
-    var inner = std.json.Array.init(allocator);
-    var items = std.json.Array.init(allocator);
-    try items.append(.{ .array = inner });
-    _ = &inner;
-
-    var variables = ndc_ir.VariableSet{};
-    try variables.put(allocator, "values", .{ .array = items });
-
-    const result = resolveQueryParam(allocator, .{ .array_variable_ref = "values" }, &variables);
-    try std.testing.expectError(Error.UnsupportedVariableValue, result);
-}
-
-test "toQueryParam rejects an unresolved array_variable_ref" {
-    const result = toQueryParam(std.testing.allocator, .{ .array_variable_ref = "x" });
-    try std.testing.expectError(Error.UnboundVariable, result);
-}
-
-test "typed JSONB variables preserve JSON strings and reject invalid key lists" {
+test "a variable is bound as a value of its type is" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var vars: ndc_ir.VariableSet = .{};
-    try vars.put(a, "input", .{ .string = "plain text" });
-    const scalar = try resolveQueryParam(a, .{ .typed_variable_ref = .{ .name = "input", .encoding = .jsonb } }, &vars);
-    try std.testing.expectEqualStrings("\"plain text\"", scalar.text);
+    const text: schema.ObjectField = .{ .scalar_type = "String", .nullable = false };
+    const texts: schema.ObjectField = .{ .scalar_type = "String", .array = true, .nullable = false };
+    const document: schema.ObjectField = .{ .scalar_type = "jsonb", .nullable = false };
+    const documents: schema.ObjectField = .{ .scalar_type = "jsonb", .array = true, .nullable = false };
+    for ([_]struct { schema.ObjectField, []const u8, []const u8 }{
+        .{ text, "1", "1" },
+        .{ text, "true", "t" },
+        .{ text, "\"hello\"", "hello" },
+        .{ texts, "[\"plain\", \"with \\\"quotes\\\" and \\\\slash\", 42, null, true]", "{\"plain\",\"with \\\"quotes\\\" and \\\\slash\",\"42\",NULL,\"t\"}" },
+        .{ texts, "\"{a,b}\"", "{a,b}" },
+        .{ document, "\"plain text\"", "\"plain text\"" },
+        .{ documents, "[\"plain text\", {\"tag\": true}]", "{\"\\\"plain text\\\"\",\"{\\\"tag\\\":true}\"}" },
+    }) |case| try std.testing.expectEqualStrings(case[2], (try boundTo(a, case[0], case[1])).?);
+    try std.testing.expectEqual(null, try boundTo(a, text, "null"));
+    for ([_]struct { schema.ObjectField, []const u8 }{ .{ texts, "1" }, .{ texts, "[[]]" }, .{ texts, "[{}]" }, .{ text, "{}" } }) |case|
+        try std.testing.expectError(Error.UnsupportedVariableValue, boundTo(a, case[0], case[1]));
+}
 
-    const array = try std.json.parseFromSliceLeaky(std.json.Value, a, "[\"plain text\",{\"tag\":true}]", .{});
-    try vars.put(a, "input", array);
-    const jsonb_array = try resolveQueryParam(a, .{ .typed_variable_ref = .{ .name = "input", .encoding = .jsonb_array } }, &vars);
-    try std.testing.expectEqualStrings(
-        \\{"\"plain text\"","{\"tag\":true}"}
-    , jsonb_array.text);
-    try std.testing.expectError(Error.UnsupportedVariableValue, resolveQueryParam(a, .{ .typed_variable_ref = .{ .name = "input", .encoding = .text_array } }, &vars));
+test "a variable that no set gives is refused" {
+    const missing: sql_gen.ast.Value = .{ .variable = &.{ .name = "missing", .type = .{ .scalar_type = "Int", .nullable = false } } };
+    try std.testing.expectError(Error.UnboundVariable, toQueryParam(missing));
+    try std.testing.expectError(Error.UnboundVariable, resolveQueryParam(std.testing.allocator, missing, &.{}));
 }

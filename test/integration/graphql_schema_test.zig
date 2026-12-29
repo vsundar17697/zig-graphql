@@ -2,7 +2,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
-// M4.4 checkpoint: a golden SDL snapshot against the real fixture schema.
+// A golden SDL snapshot against the real fixture schema.
 // Asserted as a set of exact substrings rather than one full byte-exact
 // document -- a full snapshot would be hundreds of lines and re-break on
 // every unrelated schema change this session, while these substrings pin
@@ -67,7 +67,7 @@ test "SDL rendered from the live fixture schema has the expected shapes" {
     try std.testing.expect(std.mem.indexOf(u8, text, "scalar String\n") == null);
 }
 
-// M4.5 checkpoint: the actual fragment-heavy introspection document real
+// The actual fragment-heavy introspection document real
 // clients (GraphiQL, Apollo, urql) send, executed against the live fixture
 // schema -- proves fragment expansion (request.zig) and introspection
 // execution compose correctly end to end, not just against a hand-built
@@ -143,7 +143,7 @@ test "the canonical GraphiQL/Apollo introspection query executes against the liv
         \\  }
         \\}
     );
-    const resolved = try pg_gql.graphql_parser.resolveOperation(a, &document, null, null);
+    const resolved = try pg_gql.graphql_schema.prepare(a, &document, null, null, &type_system, null);
     const result = try pg_gql.graphql_schema.executeIntrospection(a, &type_system, resolved.root_fields);
 
     const schema_obj = result.object.get("__schema").?.object;
@@ -178,17 +178,15 @@ test "inline arguments follow generated inputs and reject the retired insert arg
         "mutation {update_album_by_pk(_set:{title:\"x\"}){title}}",
     }) |source| {
         const doc = try pg_gql.graphql_parser.parse(a, source);
-        const resolved = try pg_gql.graphql_schema.resolveOperation(a, &doc, null, null, &types);
-        try std.testing.expectError(error.InvalidFieldArgument, pg_gql.graphql_schema.validateArguments(a, resolved, &types));
+        try std.testing.expectError(error.InvalidFieldArgument, pg_gql.graphql_schema.prepare(a, &doc, null, null, &types, null));
     }
     for ([_][]const u8{
         "{album(where:{artist_id:{_in:1}}){title}}",
-        "{album_aggregate{aggregate{count(column:\"artist_id\",distinct:true)}}}",
+        "{album_aggregate{aggregate{count(columns:artist_id,distinct:true)}}}",
         "mutation {insert_album(objects:{title:\"x\",artist_id:1}){returning{title}}}",
     }) |source| {
         const doc = try pg_gql.graphql_parser.parse(a, source);
-        const resolved = try pg_gql.graphql_schema.resolveOperation(a, &doc, null, null, &types);
-        _ = try pg_gql.graphql_schema.validateArguments(a, resolved, &types);
+        _ = try pg_gql.graphql_schema.prepare(a, &doc, null, null, &types, null);
     }
 
     const supplied = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"value\":1}", .{});
@@ -198,23 +196,19 @@ test "inline arguments follow generated inputs and reject the retired insert arg
         "query($value:Int){album_by_pk(album_id:$value) @skip(if:true){title}}",
     }) |source| {
         const doc = try pg_gql.graphql_parser.parse(a, source);
-        const resolved = try pg_gql.graphql_schema.resolveOperation(a, &doc, null, supplied, &types);
-        try std.testing.expectError(error.InvalidVariablePosition, pg_gql.graphql_schema.validateArguments(a, resolved, &types));
+        try std.testing.expectError(error.InvalidVariablePosition, pg_gql.graphql_schema.prepare(a, &doc, null, supplied, &types, null));
     }
     const defaulted = try pg_gql.graphql_parser.parse(a, "query($value:Int = 1){album_by_pk(album_id:$value){title}}");
-    const resolved = try pg_gql.graphql_schema.resolveOperation(a, &defaulted, null, null, &types);
-    _ = try pg_gql.graphql_schema.validateArguments(a, resolved, &types);
+    _ = try pg_gql.graphql_schema.prepare(a, &defaulted, null, null, &types, null);
 
     for ([_][]const u8{
         "{album{...wrong}} fragment wrong on artist {__typename}",
         "{album{...on artist @skip(if:true){__typename}}}",
     }) |source| {
         const doc = try pg_gql.graphql_parser.parse(a, source);
-        const operation = try pg_gql.graphql_schema.resolveOperation(a, &doc, null, null, &types);
-        try std.testing.expectError(error.InvalidFragmentType, pg_gql.graphql_schema.validateArguments(a, operation, &types));
+        try std.testing.expectError(error.InvalidFragmentType, pg_gql.graphql_schema.prepare(a, &doc, null, null, &types, null));
     }
     const fragments = try pg_gql.graphql_parser.parse(a, "{album{...valid ...on album {title}}} fragment valid on album {album_id}");
-    const selected = try pg_gql.graphql_schema.resolveOperation(a, &fragments, null, null, &types);
-    const validated = try pg_gql.graphql_schema.validateArguments(a, selected, &types);
-    try std.testing.expectEqual(@as(usize, 2), validated.root_fields[0].selection_set.len);
+    const selected = try pg_gql.graphql_schema.prepare(a, &fragments, null, null, &types, null);
+    try std.testing.expectEqual(@as(usize, 2), selected.root_fields[0].selection_set.len);
 }

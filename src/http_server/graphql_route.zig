@@ -85,6 +85,7 @@ pub const ServerContext = struct {
 };
 
 const Session = engine.Session;
+const Refusal = engine.Refusal;
 
 /// An application's own handler on the public listener.
 pub const Route = struct {
@@ -146,8 +147,6 @@ const Reply = struct {
     media: Media,
     gzip: bool = false,
     slot: ?*std.json.Value = null,
-    /// Answered as one `/api/v1/` resource.
-    resource: bool = false,
     /// Remote join fields to answer before the response goes.
     joined: ?*const Joined = null,
     /// Where a `@cached` query's answer is to be kept.
@@ -175,7 +174,6 @@ fn joining(
     ctx: *const ServerContext,
     operation: pg_gql.graphql_parser.OperationType,
     root_fields: []const pg_gql.graphql_parser.Field,
-    unset: []const []const u8,
     session: ?Session,
     deadline: i64,
     committed: bool,
@@ -187,7 +185,7 @@ fn joining(
         .mutation => types.mutation_type_name orelse return root_fields,
         .subscription => types.subscription_type_name.?,
     };
-    const rewritten = try engine.joins.rewrite(a, types, &ctx.joins, unset, root, root_fields);
+    const rewritten = try engine.joins.rewrite(a, types, &ctx.joins, root, root_fields);
     if (rewritten.uses.len == 0) return root_fields;
     const joined = try a.create(Joined);
     joined.* = .{ .io = io, .ctx = ctx, .uses = rewritten.uses, .session = session, .deadline = deadline, .committed = committed };
@@ -201,11 +199,8 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     defer arena.deinit();
     const a = arena.allocator();
 
-    const media = graphql_media.negotiate(request) orelse return routes.respondJson(
-        request,
-        "{\"errors\":[{\"message\":\"no supported GraphQL response media type is acceptable\"}]}",
-        .not_acceptable,
-    );
+    const media = graphql_media.negotiate(request) orelse
+        return routes.respondJson(request, unanswerable("no supported GraphQL response media type is acceptable", "not-acceptable"), .not_acceptable);
     // Read now: header memory is invalid once the body has been read.
     const reply: Reply = .{ .request = request, .media = media, .gzip = graphql_media.acceptsGzip(request) };
 
@@ -216,32 +211,32 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             .{ .signed = claims }
         else
             .{ .headers = session_headers.collectHeaders(a, request, scoped.role) catch |err|
-                return respondRequestError(reply, a, .bad_request, try errMessage(a, "invalid session headers", err)) },
+                return refuseMalformed(reply, a, .{ .message = try std.fmt.allocPrint(a, "invalid session headers: {t}", .{err}), .code = "parse-failed" }) },
     } else null;
     const work: Work = .{ .a = a, .io = io, .ctx = ctx, .session = session, .deadline = deadline };
 
     if (request.head.method == .GET) {
         const parameters = parseGetParameters(a, request.head.target) catch |err| switch (err) {
             error.OutOfMemory => return err,
-            else => return respondRequestError(reply, a, .bad_request, try errMessage(a, "invalid GraphQL request parameters", err)),
+            else => return refuseMalformed(reply, a, .{ .message = try std.fmt.allocPrint(a, "invalid GraphQL request parameters: {t}", .{err}), .code = "parse-failed" }),
         };
         return execute(work, reply, parameters, true);
     }
-    if (!hasJsonContentType(request)) return routes.respondJson(
-        request,
-        "{\"errors\":[{\"message\":\"GraphQL POST requires application/json encoded as UTF-8\"}]}",
-        .unsupported_media_type,
-    );
-    if (hasContentEncoding(request)) return routes.respondJson(
-        request,
-        "{\"errors\":[{\"message\":\"send the request body without Content-Encoding\"}]}",
-        .unsupported_media_type,
-    );
-    const parsed = try routes.readJsonBody(a, request, ctx.max_request_bytes) orelse return;
+    if (!hasJsonContentType(request))
+        return respondRefusal(reply, a, .unsupported_media_type, .{ .message = "GraphQL POST requires application/json encoded as UTF-8", .code = "unsupported-media-type" });
+    if (hasContentEncoding(request))
+        return respondRefusal(reply, a, .unsupported_media_type, .{ .message = "send the request body without Content-Encoding", .code = "unsupported-media-type" });
+    const parsed = routes.parseJsonBody(a, request, ctx.max_request_bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => |fault| {
+            const why = routes.unread(fault);
+            return respondRefusal(reply, a, why.status, .{ .message = why.message, .code = why.code });
+        },
+    };
     switch (parsed.value) {
         .object => |object| return execute(work, reply, object, false),
         .array => |entries| return executeBatch(work, reply, entries.items),
-        else => return respondRequestError(reply, a, .bad_request, "request body must be a JSON object"),
+        else => return refuseMalformed(reply, a, .{ .message = "request body must be a JSON object", .code = "parse-failed" }),
     }
 }
 
@@ -313,19 +308,19 @@ pub fn answerNow(
 fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void {
     const a = work.a;
     if (entries.len == 0 or entries.len > max_batch)
-        return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{max_batch}));
+        return refuseMalformed(reply, a, .{ .message = try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{max_batch}), .code = "parse-failed" });
     if (work.session) |scoped| if (scoped.role.controls.limits.batch) |limit| if (entries.len > limit)
-        return respondRequestError(reply, a, .bad_request, try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{limit}));
-    if (routes.idempotency_key != null) return respondRequestError(reply, a, .bad_request, "an Idempotency-Key covers one request");
+        return refuseMalformed(reply, a, .{ .message = try std.fmt.allocPrint(a, "a batch holds 1 to {d} requests", .{limit}), .code = "parse-failed" });
+    if (routes.idempotency_key != null) return refuseMalformed(reply, a, .{ .message = "an Idempotency-Key covers one request" });
     // All shapes first: a malformed batch runs nothing.
     var documents: usize = 0;
     for (entries) |entry| {
-        if (entry != .object) return respondRequestError(reply, a, .bad_request, "every batch entry must be a JSON object");
+        if (entry != .object) return refuseMalformed(reply, a, .{ .message = "every batch entry must be a JSON object", .code = "parse-failed" });
         if (entry.object.get("query")) |text| if (text == .string) {
             documents += text.string.len;
         };
     }
-    if (documents > max_document) return respondRequestError(reply, a, .bad_request, document_too_long);
+    if (documents > max_document) return refuseMalformed(reply, a, .{ .message = document_too_long, .path = "$.query", .code = "parse-failed" });
 
     var body: std.ArrayListUnmanaged(u8) = .empty;
     try body.append(a, '[');
@@ -340,7 +335,7 @@ fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void
         var one = reply;
         one.slot = &slot;
         if (body.items.len >= work.ctx.batch_response_limit) {
-            try respondRequestError(one, a, .ok, "not run: the batch response limit was reached; send this request alone");
+            try respondRefusal(one, a, .ok, .{ .message = "not run: the batch response limit was reached; send this request alone" });
         } else try execute(alone, one, entry.object, false);
         if (index != 0) try body.append(a, ',');
         try body.appendSlice(a, try std.json.Stringify.valueAlloc(a, slot, .{}));
@@ -366,99 +361,82 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     const a = work.a;
     const ctx = work.ctx;
     const session = work.session;
-    const media = reply.media;
 
     if (session) |scoped| if (!work.again) switch (rate.take(work.io, ctx, scoped)) {
         .admitted => {},
-        .limited => return respondCodedError(reply, a, .too_many_requests, "rate-limit-exceeded", "rate limit exceeded"),
-        .unavailable => return respondCodedError(reply, a, .service_unavailable, "rate-limit-unavailable", "the rate limit cannot be checked"),
+        .limited => return respondRefusal(reply, a, .too_many_requests, .{ .message = "rate limit exceeded", .code = "rate-limit-exceeded" }),
+        .unavailable => return respondRefusal(reply, a, .service_unavailable, .{ .message = "the rate limit cannot be checked", .code = "rate-limit-unavailable" }),
     };
     if (parameters.get("extensions")) |value| {
         if (value != .object and value != .null)
-            return respondRequestError(reply, a, .bad_request, "\"extensions\" must be an object");
+            return refuseMalformed(reply, a, .{ .message = "\"extensions\" must be an object", .path = "$.extensions", .code = "parse-failed" });
     }
     const named = persistedHash(parameters) catch
-        return respondRequestError(reply, a, .bad_request, "\"persistedQuery\" needs version 1 and a sha256Hash");
+        return refuseMalformed(reply, a, .{ .message = "\"persistedQuery\" needs version 1 and a sha256Hash", .path = "$.extensions", .code = "parse-failed" });
     const query_text = if (parameters.get("query")) |value| blk: {
-        if (value != .string) return respondRequestError(reply, a, .bad_request, "\"query\" must be a string");
+        if (value != .string) return refuseMalformed(reply, a, .{ .message = "\"query\" must be a string", .path = "$.query", .code = "parse-failed" });
         if (named) |hash| if (!std.mem.eql(u8, hash, &engine.persisted.hash(value.string)))
-            return respondRequestError(reply, a, .bad_request, "provided sha does not match query");
-        if (value.string.len > max_document) return respondRequestError(reply, a, .bad_request, document_too_long);
+            return refuseMalformed(reply, a, .{ .message = "provided sha does not match query", .path = "$.extensions", .code = "parse-failed" });
+        if (value.string.len > max_document) return refuseMalformed(reply, a, .{ .message = document_too_long, .path = "$.query", .code = "parse-failed" });
         break :blk value.string;
     } else blk: {
-        const hash = named orelse return respondRequestError(reply, a, .bad_request, "missing \"query\"");
+        const hash = named orelse return refuseMalformed(reply, a, .{ .message = "missing \"query\"", .path = "$.query", .code = "parse-failed" });
         break :blk ctx.documents.get(hash) orelse return respondUnknownDocument(reply, a);
     };
     const operation_name: ?[]const u8 = if (parameters.get("operationName")) |v| switch (v) {
         .string => |s| s,
         .null => null,
-        else => return respondRequestError(reply, a, .bad_request, "\"operationName\" must be a string"),
+        else => return refuseMalformed(reply, a, .{ .message = "\"operationName\" must be a string", .path = "$.operationName", .code = "parse-failed" }),
     } else null;
     const variables: ?std.json.Value = if (parameters.get("variables")) |value| switch (value) {
         .object => value,
         .null => null,
-        else => return respondRequestError(reply, a, .bad_request, "\"variables\" must be an object"),
+        else => return refuseMalformed(reply, a, .{ .message = "\"variables\" must be an object", .path = "$.variables", .code = "parse-failed" }),
     } else null;
 
-    const document = pg_gql.graphql_parser.parse(a, query_text) catch |err| {
-        // v2 reports a directive it does not accept as a validation failure.
-        const code = if (err == error.UnknownDirective or err == error.DuplicateDirective) "validation-failed" else "parse-failed";
-        return respondCodedError(reply, a, if (media != .legacy) .bad_request else .ok, code, try errMessage(a, "invalid GraphQL syntax", err));
-    };
-    const refused: std.http.Status = if (media != .legacy) .bad_request else .ok;
+    var why: Refusal = .{};
+    const reasons: pg_gql.graphql_parser.Reasons = .{ .arena = a, .into = &why };
+    const document = pg_gql.graphql_parser.read(reasons, query_text) catch |err| return refuseDocument(reply, a, err, why);
     if (session) |scoped| if (!try scoped.role.controls.allows(a, &document))
-        return respondCodedError(reply, a, refused, "validation-failed", "query is not allowed");
-    if (is_get) {
-        const operation = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch |err| {
-            return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "failed to select operation", err));
-        };
-        if (operation.operation_type == .mutation) {
-            return routes.methodNotAllowed(reply.request.?, "{\"errors\":[{\"message\":\"GraphQL mutations require POST\"}]}", "POST, OPTIONS");
-        }
-    }
-    if (pg_gql.graphql_parser.selectOperation(&document, operation_name)) |operation| {
-        routes.operation_name = operation.name orelse "";
-    } else |_| {}
+        return refuse(reply, a, .bad_request, .{ .message = "query is not allowed" });
+    const operation = pg_gql.graphql_parser.selectOperation(reasons, &document, operation_name) catch |err| return refuseDocument(reply, a, err, why);
+    routes.operation_name = operation.name orelse "";
+    if (is_get and operation.operation_type == .mutation)
+        return routes.methodNotAllowed(reply.request.?, unanswerable("GraphQL mutations require POST", "method-not-allowed"), "POST, OPTIONS");
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
-    const coerced = pg_gql.graphql_schema.resolveOperation(a, &document, operation_name, variables, inputs) catch |err| {
-        // GraphQL over HTTP asks for 400 when variables cannot be coerced.
-        return respondCodedError(reply, a, if (media != .legacy) .bad_request else .ok, "validation-failed", try errMessage(a, "failed to resolve operation", err));
-    };
+    const resolved = pg_gql.graphql_schema.prepare(a, &document, operation_name, variables, inputs, &why) catch |err| return refuseDocument(reply, a, err, why);
 
-    const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| {
-        return respondCodedError(reply, a, if (media != .legacy) .unprocessable_entity else .ok, "validation-failed", try errMessage(a, "invalid GraphQL selection", err));
-    };
-
-    if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |refusal|
-        return respondCodedError(reply, a, refused, "validation-failed", refusalMessage(refusal));
+    if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |limit|
+        return refuse(reply, a, .bad_request, .{ .message = refusalMessage(limit) });
     if (resolved.operation_type == .subscription) {
+        if (resolved.root_fields.len != 1)
+            return refuse(reply, a, .bad_request, .{ .message = "subscriptions must select one top level field" });
+        if (isIntrospectionField(resolved.root_fields[0]))
+            return refuse(reply, a, .bad_request, .{ .message = "Introspection at root field level is not supported over subscriptions", .code = "not-supported" });
         const subscribed = work.subscribed orelse
-            return respondCodedError(reply, a, refused, "validation-failed", "subscriptions are answered over a WebSocket");
-        if (resolved.root_fields.len != 1 or isIntrospectionField(resolved.root_fields[0]))
-            return respondCodedError(reply, a, refused, "validation-failed", "a subscription selects one field");
+            return refuse(reply, a, .bad_request, .{ .message = "subscriptions are not supported over HTTP, use websockets instead", .code = "unexpected-payload" });
         subscribed.is = true;
         const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
         if (pg_gql.graphql_parser.streamed(visible, resolved.root_fields[0].name) != null)
-            return handleStream(work, reply, subscribed, resolved.root_fields[0], resolved.unset_variables, parameters);
-        return handleQueryOperation(a, work.io, reply, ctx, .subscription, resolved.root_fields, resolved.unset_variables, session, work.deadline);
+            return handleStream(work, reply, subscribed, resolved.root_fields[0], parameters);
+        return handleQueryOperation(a, work.io, reply, ctx, .subscription, resolved.root_fields, session, work.deadline);
     }
     var selects_action = false;
     for (resolved.root_fields) |field| selects_action = selects_action or ctx.actions.find(field.name) != null;
     if (selects_action) {
         // No receipt is kept, so a repeat would call the handler again.
         if (routes.idempotency_key != null or routes.invalid_key)
-            return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover actions");
+            return refuseMalformed(reply, a, .{ .message = "an Idempotency-Key does not cover actions" });
         // Refused before any handler is called.
         if (ctx.joins.count() != 0) {
             const root = if (resolved.operation_type == .query) inputs.query_type_name else inputs.mutation_type_name.?;
-            if ((try engine.joins.rewrite(a, inputs, &ctx.joins, resolved.unset_variables, root, resolved.root_fields)).uses.len != 0)
-                return respondCodedError(reply, a, refused, "validation-failed", "a remote join is not answered beneath an action");
+            if ((try engine.joins.rewrite(a, inputs, &ctx.joins, root, resolved.root_fields)).uses.len != 0)
+                return refuse(reply, a, .bad_request, .{ .message = "a remote join is not answered beneath an action" });
         }
-        if (resolved.operation_type == .mutation) stillPlaced(work.io, ctx, work.deadline) catch |err|
-            return respondCodedError(reply, a, refused, "unexpected", try std.fmt.allocPrint(a, "mutation failed: {t}", .{err}));
+        if (resolved.operation_type == .mutation) stillPlaced(work.io, ctx, work.deadline) catch |err| return refuseFailed(reply, a, ctx, err, session);
         return switch (try runActions(a, work.io, ctx, resolved, query_text, session, work.deadline)) {
             .none => unreachable,
-            .mixed => respondCodedError(reply, a, refused, "validation-failed", "an operation with an action can select only actions"),
+            .mixed => refuse(reply, a, .bad_request, .{ .message = "an operation with an action can select only actions" }),
             .data => |data| respondActed(reply, a, data, "", null),
             .refused => |answer| respondActed(reply, a, null, answer.message, answer.extensions),
             .failed => respondActed(reply, a, null, "action failed", null),
@@ -480,32 +458,19 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
         if (remote_fields == 0)
             return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, false);
         if (others != 0)
-            return respondCodedError(reply, a, refused, "validation-failed", "a mutation of a remote service can select only its fields");
+            return refuse(reply, a, .bad_request, .{ .message = "a mutation of a remote service can select only its fields" });
         if (routes.idempotency_key != null or routes.invalid_key)
-            return respondRequestError(reply, a, .bad_request, "an Idempotency-Key does not cover remote schemas");
-        routes.observed.write = true;
-        stillPlaced(work.io, ctx, work.deadline) catch |err|
-            return respondCodedError(reply, a, refused, "unexpected", try std.fmt.allocPrint(a, "mutation failed: {t}", .{err}));
-        const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
-        const answered = remote_forward.run(a, work.io, ctx.environment, &ctx.remotes, .mutation, resolved.root_fields, resolved.unset_variables, types, session, work.deadline) catch |err| switch (err) {
-            error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
-            else => return err,
-        };
-        var ordered: std.json.ObjectMap = .empty;
-        for (resolved.root_fields) |field| {
-            if (answered.data.get(field.responseKey())) |value| try ordered.put(a, field.responseKey(), value);
-        }
-        var envelope: std.json.ObjectMap = .empty;
-        try envelope.put(a, "data", if (answered.nulled) .null else .{ .object = ordered });
-        var value: std.json.Value = .{ .object = envelope };
-        try addErrors(a, &value, answered.errors.items);
-        return respondEnvelope(reply, a, .ok, value);
+            return refuseMalformed(reply, a, .{ .message = "an Idempotency-Key does not cover remote schemas" });
+        return handleRemoteMutation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline);
     }
     // Registered queries run like commands, in one read-only transaction.
     var operations: usize = 0;
-    for (resolved.root_fields) |field| operations += @intFromBool(ctx.commands.field(field.name) != null);
+    var other: usize = 0;
+    for (resolved.root_fields) |field| {
+        if (ctx.commands.field(field.name) != null) operations += 1 else if (!std.mem.eql(u8, field.name, "__typename")) other += 1;
+    }
     if (operations > 0) {
-        if (operations != resolved.root_fields.len) return respondRequestError(reply, a, planStatus(media, error.Mixed), "registered queries cannot be combined with other root fields");
+        if (other != 0) return refuse(reply, a, .unprocessable_entity, .{ .message = "registered queries cannot be combined with other root fields" });
         return handleMutationOperation(a, work.io, reply, ctx, resolved.root_fields, session, work.deadline, true);
     }
     var answering = reply;
@@ -513,10 +478,9 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
     for (resolved.root_fields) |field| {
         if (ctx.remotes.find(.query, field.name) != null) break;
     } else if (ctx.results) |results| {
-        const wanted = pg_gql.graphql_parser.selectOperation(&document, operation_name) catch unreachable;
-        if (wanted.cached) |arguments| {
+        if (resolved.cached) |arguments| {
             const options = cache.options(arguments) orelse
-                return respondCodedError(reply, a, refused, "validation-failed", "@cached takes a ttl of 1 to 300 seconds and a boolean refresh");
+                return refuse(reply, a, .bad_request, .{ .message = "an answer is kept for 1 to 300 seconds", .path = "$.cached.args.ttl" });
             const key = try cache.key(a, &document, operation_name, variables, session, routedTo(ctx, session));
             const keep: cache.Keep = .{ .io = work.io, .results = results, .key = key, .ttl_ms = options.ttl_ms, .shared = ctx.shared_cache, .scope = ctx.shared_scope };
             // A kept answer may be older than the primary's.
@@ -532,7 +496,27 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             answering.keep = keep;
         }
     }
-    return handleQueryOperation(a, work.io, answering, ctx, .query, resolved.root_fields, resolved.unset_variables, session, work.deadline);
+    return handleQueryOperation(a, work.io, answering, ctx, .query, resolved.root_fields, session, work.deadline);
+}
+
+/// Writes of one other service, which are in no transaction of ours.
+fn handleRemoteMutation(a: std.mem.Allocator, io: std.Io, reply: Reply, ctx: *const ServerContext, fields: []const pg_gql.graphql_parser.Field, session: ?Session, deadline: i64) !void {
+    routes.observed.write = true;
+    stillPlaced(io, ctx, deadline) catch |err| return refuseFailed(reply, a, ctx, err, session);
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const answered = remote_forward.run(a, io, ctx.environment, &ctx.remotes, .mutation, fields, types, session, deadline) catch |err| switch (err) {
+        error.MissingSessionClaim, error.InvalidSessionClaim => return refuseFailed(reply, a, ctx, err, session),
+        else => return err,
+    };
+    var ordered: std.json.ObjectMap = .empty;
+    for (fields) |field| {
+        if (answered.data.get(field.responseKey())) |value| try ordered.put(a, field.responseKey(), value);
+    }
+    var envelope: std.json.ObjectMap = .empty;
+    try envelope.put(a, "data", if (answered.nulled) .null else .{ .object = ordered });
+    var value: std.json.Value = .{ .object = envelope };
+    try addErrors(a, &value, answered.errors.items);
+    return respondEnvelope(reply, a, .ok, value);
 }
 
 fn refusalMessage(refusal: engine.controls.Controls.Refusal) []const u8 {
@@ -637,29 +621,10 @@ fn parseGetParameters(a: std.mem.Allocator, target: []const u8) !std.json.Object
     return parameters;
 }
 
-fn respondConnectionError(reply: Reply, allocator: std.mem.Allocator, err: anyerror) !void {
-    const message = try errMessage(allocator, "no database connection available", err);
-    return respondRequestError(reply, allocator, if (reply.media == .graphql) .service_unavailable else .ok, message);
-}
-
-fn errMessage(a: std.mem.Allocator, prefix: []const u8, err: anyerror) ![]const u8 {
-    if (err == error.TooManyValues) return std.fmt.allocPrint(a, "{s}: over {d} values in one statement, send it in parts", .{ prefix, routes.max_values });
-    return std.fmt.allocPrint(a, "{s}: {t}", .{ prefix, err });
-}
-
-fn readMessage(a: std.mem.Allocator, ctx: *const ServerContext, err: anyerror) ![]const u8 {
-    if (err != error.ResultTooLarge) return errMessage(a, "execution failed", err);
-    return std.fmt.allocPrint(a, "the result is over {d} rows, nested ones included, or {d} bytes: ask for a smaller page with limit", .{
-        ctx.pool.options.max_result_rows, ctx.pool.options.max_answer_bytes,
-    });
-}
-
-/// A read that failed whole.
-fn respondReadError(reply: Reply, a: std.mem.Allocator, ctx: *const ServerContext, err: anyerror) !void {
-    const message = try readMessage(a, ctx, err);
-    if (err == error.ResultTooLarge)
-        return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "result-too-large", message);
-    return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, message);
+fn respondConnectionError(reply: Reply, a: std.mem.Allocator, err: anyerror) !void {
+    std.log.warn("graphql request could not get a connection trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
+    const why = try engine.refusalOf(a, error.ConnectionFailed, null);
+    return refuse(reply, a, statusOf(why.code), why);
 }
 
 fn isIntrospectionField(field: pg_gql.graphql_parser.Field) bool {
@@ -697,7 +662,7 @@ fn takes(route: pg_gql.schema.metadata.Metadata.Route, session: ?Session) bool {
         return false;
     }
     for (route.session.map.keys(), route.session.map.values()) |name, wanted| {
-        const held = (session orelse return false).claims.rawValue(name) catch return false;
+        const held = (session orelse return false).claims.get(name) catch return false;
         if (held != .string or !std.mem.eql(u8, held.string, wanted)) return false;
     }
     return true;
@@ -726,11 +691,10 @@ fn handleStream(
     reply: Reply,
     subscribed: *Subscribed,
     asked: pg_gql.graphql_parser.Field,
-    unset: []const []const u8,
     parameters: std.json.ObjectMap,
 ) !void {
     const a = work.a;
-    var cursor = pg_gql.graphql_parser.streamCursor(asked) catch |err| return respondPlanError(reply, a, err);
+    var cursor = pg_gql.graphql_parser.streamCursor(asked) catch |err| return refuseFailed(reply, a, work.ctx, err, work.session);
     const start = if (subscribed.stream) |from| from.cursor else blk: {
         const value = try pg_gql.graphql_parser.toJson(a, cursor.after);
         break :blk try std.json.Stringify.valueAlloc(a, value, .{});
@@ -753,7 +717,7 @@ fn handleStream(
     try others.append(a, try pg_gql.graphql_parser.cursorArgument(a, cursor));
     field.arguments = others.items;
     field.selection_set = try std.mem.concat(a, pg_gql.graphql_parser.Field, &.{ asked.selection_set, &.{.{ .name = cursor.column, .alias = cursor_key }} });
-    try handleQueryOperation(a, work.io, reply, work.ctx, .subscription, &.{field}, unset, work.session, work.deadline);
+    try handleQueryOperation(a, work.io, reply, work.ctx, .subscription, &.{field}, work.session, work.deadline);
 
     var stream: Subscribed.Stream = .{ .asks = asks, .cursor = start };
     defer subscribed.stream = stream;
@@ -778,12 +742,11 @@ fn handleQueryOperation(
     /// Of a subscription: its fields are all rows of the database.
     operation: pg_gql.graphql_parser.OperationType,
     selected: []const pg_gql.graphql_parser.Field,
-    unset: []const []const u8,
     session: ?Session,
     deadline: i64,
 ) !void {
     var reply = given;
-    const root_fields = try joining(a, io, &reply, ctx, operation, selected, unset, session, deadline, false);
+    const root_fields = try joining(a, io, &reply, ctx, operation, selected, session, deadline, false);
     var remote_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var data_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
     var introspection_fields: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
@@ -813,30 +776,18 @@ fn handleQueryOperation(
     for (page_fields.items, paged) |field, *out| {
         const name = engine.pages.table(ctx.pages, field.name).?;
         const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
-        out.* = engine.planPage(a, ctx.schema_model, inputs, name, field, session, codec) catch |err| {
-            const code: []const u8 = switch (err) {
-                error.InvalidPage => "invalid-page",
-                error.InvalidCursor => "invalid-cursor",
-                error.ExpiredCursor => "expired-cursor",
-                else => return respondPlanError(reply, a, err),
-            };
-            return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, code, try errMessage(a, "request rejected", err));
-        };
+        out.* = engine.planPage(a, ctx.schema_model, inputs, name, field, session, codec) catch |err| return refuseFailed(reply, a, ctx, err, session);
     }
 
     const queries = try a.alloc(pg_gql.ndc_ir.Query, data_fields.items.len);
     for (data_fields.items, queries) |field, *query| {
-        query.* = engine.planRead(a, ctx.schema_model, operation, field, session) catch |err| {
-            return respondPlanError(reply, a, err);
-        };
+        query.* = engine.planRead(a, ctx.schema_model, operation, field, session) catch |err| return refuseFailed(reply, a, ctx, err, session);
     }
 
     const objects = try a.alloc(pg_gql.ndc_ir.Query, object_fields.items.len);
     for (object_fields.items, objects) |field, *out| {
-        out.* = engine.planObject(a, ctx.schema_model, engine.identity.table(ctx.schema_model, field.name).?, field, session) catch |err| {
-            if (err != error.InvalidGlobalId) return respondPlanError(reply, a, err);
-            return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-global-id", try errMessage(a, "request rejected", err));
-        };
+        out.* = engine.planObject(a, ctx.schema_model, engine.identity.table(ctx.schema_model, field.name).?, field, session) catch |err|
+            return refuseFailed(reply, a, ctx, err, session);
     }
     const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
     // Every representation is planned before any row is read.
@@ -846,9 +797,9 @@ fn handleQueryOperation(
     for (federation_fields.items, federated) |field, *out| {
         out.* = .{ .field = field };
         if (!std.mem.eql(u8, field.name, engine.federation.entities_field)) continue;
-        out.rows = planEntities(a, ctx, types, field, session, &budget) catch |err| return respondPlanError(reply, a, err);
+        out.rows = planEntities(a, ctx, types, field, session, &budget) catch |err| return refuseFailed(reply, a, ctx, err, session);
         for (out.rows) |row| switch (row) {
-            .refused => |why| return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "validation-failed", why),
+            .refused => |why| return refuse(reply, a, .unprocessable_entity, .{ .message = why }),
             .read => lookups += 1,
             .absent => {},
         };
@@ -857,8 +808,8 @@ fn handleQueryOperation(
     const remote: remote_forward.Answered = if (remote_fields.items.len == 0)
         .{}
     else
-        remote_forward.run(a, io, ctx.environment, &ctx.remotes, .query, remote_fields.items, unset, types, session, deadline) catch |err| switch (err) {
-            error.MissingSessionClaim, error.InvalidSessionClaim => return respondPlanError(reply, a, err),
+        remote_forward.run(a, io, ctx.environment, &ctx.remotes, .query, remote_fields.items, types, session, deadline) catch |err| switch (err) {
+            error.MissingSessionClaim, error.InvalidSessionClaim => return refuseFailed(reply, a, ctx, err, session),
             else => return err,
         };
     var lease: ?pg_gql.pg_wire.Pool.Lease = null;
@@ -883,7 +834,7 @@ fn handleQueryOperation(
 
     var outcomes: std.ArrayListUnmanaged(pg_gql.graphql_schema.FieldOutcome) = .empty;
     // One per failed field, in the order of the envelope's errors.
-    var codes: std.ArrayListUnmanaged(?[]const u8) = .empty;
+    var codes: std.ArrayListUnmanaged([]const u8) = .empty;
     var non_null_failed = false;
     const visible = if (session) |scoped| &scoped.role.schema_model else ctx.schema_model;
     // Rows that go straight to a client need not be read into a tree.
@@ -913,9 +864,10 @@ fn handleQueryOperation(
                     lease.?.markBrokenUnless(err);
                 }
             }
-            try codes.append(a, databaseCode(err));
+            const why = try reason(a, ctx, err, session);
+            try codes.append(a, why.code);
             non_null_failed = non_null_failed or isNonNullRoot(types, if (operation == .subscription) types.subscription_type_name.? else types.query_type_name, field.name);
-            break :blk pg_gql.graphql_schema.FieldOutcome{ .err = try readMessage(a, ctx, err) };
+            break :blk pg_gql.graphql_schema.FieldOutcome{ .err = why.message };
         };
         try outcomes.append(a, outcome);
         if (watched) |by| if (outcome == .ok) if (try pg_gql.executor.probe.of(a, query, ctx.schema_model, digest)) |read| {
@@ -926,7 +878,7 @@ fn handleQueryOperation(
     var envelope_value = try pg_gql.graphql_schema.buildQueryEnvelope(a, visible, data_fields.items, outcomes.items);
 
     if (envelope_value.object.get("errors")) |errors| {
-        for (errors.array.items, codes.items) |*item, code| if (code) |found| try setCode(a, item, found);
+        for (errors.array.items, codes.items) |*item, code| try setReason(a, item, "$", code);
     }
 
     var remote_data = remote.data.iterator();
@@ -936,22 +888,18 @@ fn handleQueryOperation(
 
     for (paged, page_fields.items) |*planned, field| {
         const value = runPage(a, ctx, lease.?.conn, planned, field, codec, visible, &parsed_results) catch |err| {
-            // The order chosen puts a value in the cursor that is too long for one.
-            if (err == error.CursorTooLarge)
-                return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-page", try errMessage(a, "request rejected", err));
-            if (lease) |*connection| connection.markBrokenUnless(err);
-            return respondReadError(reply, a, ctx, err);
+            lease.?.markBrokenUnless(err);
+            return refuseFailed(reply, a, ctx, err, session);
         };
         try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
     }
 
     for (objects, object_fields.items) |*query, field| {
         const value = runObject(a, ctx, lease.?.conn, query, engine.identity.table(ctx.schema_model, field.name).?, field, visible, &parsed_results) catch |err| {
+            lease.?.markBrokenUnless(err);
+            const why = try reason(a, ctx, err, session);
             // A key of the wrong kind for its column, in an ID made by hand.
-            if (databaseCode(err)) |code| if (std.mem.eql(u8, code, "data-exception"))
-                return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, "invalid-global-id", "request rejected: InvalidGlobalId");
-            if (lease) |*connection| connection.markBrokenUnless(err);
-            return respondReadError(reply, a, ctx, err);
+            return refuseFailed(reply, a, ctx, if (std.mem.eql(u8, why.code, "data-exception")) error.InvalidGlobalId else err, session);
         };
         try envelope_value.object.getPtr("data").?.object.put(a, field.responseKey(), value);
     }
@@ -974,11 +922,8 @@ fn handleQueryOperation(
                 .read => |*read| {
                     const found = seen.get(read.key) orelse blk: {
                         const answered = runObject(a, ctx, lease.?.conn, &read.query, read.table, read.field, visible, &parsed_results) catch |err| {
-                            if (lease) |*connection| connection.markBrokenUnless(err);
-                            // A key of the wrong kind for its column.
-                            if (err != error.ResultTooLarge) if (databaseCode(err)) |code|
-                                return respondCodedError(reply, a, if (reply.media == .legacy) .ok else .unprocessable_entity, code, try errMessage(a, "request rejected", err));
-                            return respondReadError(reply, a, ctx, err);
+                            lease.?.markBrokenUnless(err);
+                            return refuseFailed(reply, a, ctx, err, session);
                         };
                         try seen.put(a, read.key, answered);
                         break :blk answered;
@@ -994,9 +939,7 @@ fn handleQueryOperation(
     }
 
     if (introspection_fields.items.len > 0) {
-        const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, types, introspection_fields.items) catch |err| {
-            return respondRequestError(reply, a, if (reply.media != .legacy) .internal_server_error else .ok, try errMessage(a, "introspection failed", err));
-        };
+        const introspection_data = pg_gql.graphql_schema.executeIntrospection(a, types, introspection_fields.items) catch |err| return refuseFailed(reply, a, ctx, err, session);
         var it = introspection_data.object.iterator();
         while (it.next()) |entry| try envelope_value.object.getPtr("data").?.object.put(a, entry.key_ptr.*, entry.value_ptr.*);
     }
@@ -1245,27 +1188,19 @@ fn allColumns(a: std.mem.Allocator, columns: *std.ArrayListUnmanaged(u8), types:
 
 /// A document's refusal as a problem document.
 fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, errors: std.json.Value) !void {
-    const extensions = errors.array.items[0].object.get("extensions");
-    const code = if (extensions) |found| found.object.get("code").?.string else "unavailable";
-    const status: std.http.Status = if (std.mem.eql(u8, code, "access-denied") or std.mem.eql(u8, code, "permission-error"))
-        .forbidden
-    else if (std.mem.eql(u8, code, "constraint-violation"))
-        .conflict
-    else if (std.mem.eql(u8, code, "rate-limit-exceeded"))
-        .too_many_requests
-    else if (std.mem.startsWith(u8, code, "invalid-") or std.mem.eql(u8, code, "expired-cursor") or std.mem.eql(u8, code, "validation-failed") or
-        // PostgreSQL's class 22: a value the caller sent does not parse.
-        std.mem.eql(u8, code, "data-exception") or std.mem.eql(u8, code, "result-too-large"))
-        .bad_request
-    else if (extensions == null)
-        .service_unavailable
-    else
-        .internal_server_error;
+    const first = errors.array.items[0].object;
+    // Another service's error may have none, or no code among them.
+    const extensions: std.json.ObjectMap = if (first.get("extensions")) |found| found.object else .empty;
+    const given: std.json.Value = extensions.get("code") orelse .{ .string = "postgres-error" };
+    // v2 calls a broken CHECK a permission error. Here it is a constraint like any other.
+    const broken = if (pg_gql.pg_wire.trace.sqlstate()) |state| std.mem.startsWith(u8, &state, "23") else false;
+    const code = if (broken) "constraint-violation" else if (given == .string) given.string else "unexpected";
+    const status = statusOf(code);
     // A write that ran must never look like one to try again.
-    const committed = if (extensions) |found| found.object.get("committed") != null else false;
-    const stable = if (committed) try std.mem.concat(a, u8, &.{ "committed-", code }) else try a.dupe(u8, code);
-    std.mem.replaceScalar(u8, stable, '-', '_');
-    return rest_route.problem(request, status, stable);
+    const stable = try std.mem.concat(a, u8, &.{
+        if (extensions.contains("committed")) "committed-" else "", if (std.mem.eql(u8, code, "postgres-error")) "unavailable" else code,
+    });
+    return rest_route.explained(a, request, if (status == .unprocessable_entity) .bad_request else status, try rest_route.codeOf(a, stable), first.get("message").?.string, null);
 }
 
 fn isName(text: []const u8) bool {
@@ -1346,31 +1281,11 @@ fn isNonNullRoot(types: *const pg_gql.graphql_schema.TypeSystem, root_name: []co
 const max_document = 64 * 1024;
 const document_too_long = "\"query\" is over 64 KiB, all of a batch counted: send its values as variables";
 
-/// Hasura v2's code for a database refusal. The message never quotes a row.
-fn databaseCode(err: anyerror) ?[]const u8 {
-    if (err == error.ResultTooLarge) return "result-too-large";
-    if (err != error.ServerError) return null;
-    const state = pg_gql.pg_wire.trace.sqlstate() orelse return null;
-    if (std.mem.eql(u8, state[0..2], "23")) return "constraint-violation";
-    if (std.mem.eql(u8, state[0..2], "22")) return "data-exception";
-    if (std.mem.eql(u8, &state, "42501")) return "permission-error";
-    return null;
-}
-
-fn setCode(a: std.mem.Allocator, item: *std.json.Value, code: []const u8) !void {
+fn setReason(a: std.mem.Allocator, item: *std.json.Value, path: []const u8, code: []const u8) !void {
     var extensions: std.json.ObjectMap = .empty;
+    try extensions.put(a, "path", .{ .string = path });
     try extensions.put(a, "code", .{ .string = code });
     try item.object.put(a, "extensions", .{ .object = extensions });
-}
-
-/// Policy denials are 403; anything else wrong with the request is 422.
-fn planStatus(media: Media, err: anyerror) std.http.Status {
-    if (media == .legacy) return .ok;
-    return switch (err) {
-        error.SelectDenied, error.ColumnDenied, error.AggregateDenied, error.MissingSessionClaim, error.InvalidSessionClaim => .forbidden,
-        error.InsertDenied, error.InsertColumnDenied, error.UpdateDenied, error.UpdateColumnDenied, error.DeleteDenied => .forbidden,
-        else => .unprocessable_entity,
-    };
 }
 
 fn executeDataField(
@@ -1528,7 +1443,7 @@ fn respondActed(reply: Reply, a: std.mem.Allocator, data: ?std.json.ObjectMap, m
     }
     var envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
     const item = &envelope.object.get("errors").?.array.items[0];
-    if (extensions) |found| try item.object.put(a, "extensions", found) else try setCode(a, item, "unexpected");
+    if (extensions) |found| try item.object.put(a, "extensions", found) else try setReason(a, item, "$", "unexpected");
     if (reply.media != .legacy) try envelope.object.put(a, "data", .null);
     return respondEnvelope(reply, a, .ok, envelope);
 }
@@ -1544,7 +1459,13 @@ fn handleMutationOperation(
     read_only: bool,
 ) !void {
     var reply = given;
-    const root_fields = try joining(a, io, &reply, ctx, .mutation, selected, &.{}, session, deadline, !read_only);
+    const asked = try joining(a, io, &reply, ctx, .mutation, selected, session, deadline, !read_only);
+    var run: std.ArrayListUnmanaged(pg_gql.graphql_parser.Field) = .empty;
+    for (asked) |field| if (!std.mem.eql(u8, field.name, "__typename")) try run.append(a, field);
+    const root_fields = run.items;
+    const types = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
+    const own_name = if (read_only) types.query_type_name else types.mutation_type_name.?;
+    if (root_fields.len == 0) return respondMutation(a, reply, ctx, own_name, asked, &.{}, &.{});
     if (!read_only) routes.observed.write = true;
     // Every mutation root field in one GraphQL document becomes one NDC
     // MutationOperation in one MutationRequest -- the same all-or-nothing
@@ -1558,9 +1479,7 @@ fn handleMutationOperation(
             engine.planCommand(a, published, field, session)
         else
             engine.planWrite(a, ctx.schema_model, field, session);
-        out.* = planned catch |err| {
-            return respondPlanError(reply, a, err);
-        };
+        out.* = planned catch |err| return refuseFailed(reply, a, ctx, err, session);
     }
 
     // Every write is authorized above and none has started: ask each hook now,
@@ -1576,7 +1495,7 @@ fn handleMutationOperation(
                     // It answered with neither verdict, or not at all.
                     .failed => |answered| .{ .bad_gateway, "unexpected", if (answered) "internal error when validating input data" else "http exception when validating input data" },
                 };
-                return respondHookError(reply, a, status, code, message);
+                return refuse(reply, a, status, .{ .message = message, .code = code });
             }
         }
     };
@@ -1588,10 +1507,10 @@ fn handleMutationOperation(
 
     var invocation: engine.Invocation = .{};
     if (!read_only) {
-        if (routes.invalid_key) return respondRequestError(reply, a, .bad_request, "invalid Idempotency-Key");
+        if (routes.invalid_key) return refuseMalformed(reply, a, .{ .message = "invalid Idempotency-Key" });
         if (routes.idempotency_key) |key| {
             if (root_fields.len != 1 or ctx.commands.field(root_fields[0].name) == null)
-                return respondRequestError(reply, a, .bad_request, "an Idempotency-Key covers one command");
+                return refuseMalformed(reply, a, .{ .message = "an Idempotency-Key covers one command" });
             invocation.idempotency = .{ .key = key, .seconds = ctx.receipt_seconds };
         }
     }
@@ -1607,24 +1526,15 @@ fn handleMutationOperation(
         pg_gql.executor.runMutationWith(a, lease.conn, &mutation_request, ctx.schema_model, procedures);
     var result = executed_result catch |err| {
         lease.markBrokenUnless(err);
-        const message = if (invocation.rejection) |code|
-            try std.fmt.allocPrint(a, "command rejected: {s}", .{code})
-        else if (err == error.CommitUnknown)
-            "mutation outcome unknown: the commit was not confirmed; verify before retrying"
-        else if (read_only)
-            try readMessage(a, ctx, err)
-        else if (err == error.ResultTooLarge)
-            try std.fmt.allocPrint(a, "nothing was written: the mutation is over {d} rows written, or {d} rows or {d} bytes returned", .{
-                ctx.pool.options.max_written_rows, ctx.pool.options.max_result_rows, ctx.pool.options.max_answer_bytes,
-            })
+        var why: Refusal = if (invocation.rejection) |code|
+            .{ .message = try std.fmt.allocPrint(a, "command rejected: {s}", .{code}), .code = code }
         else
-            try errMessage(a, "mutation failed", err);
-        const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
-        // A resource answer takes its status from the code, and a write that
-        // ran must never look like one to try again.
-        const code: ?[]const u8 = invocation.rejection orelse databaseCode(err) orelse
-            if (err == error.WriteCheckFailed) @as(?[]const u8, "permission-error") else if (reply.resource and err == error.CommitUnknown) @as(?[]const u8, "commit-unknown") else if (reply.resource) @as(?[]const u8, "unexpected") else null;
-        if (code) |found| try setCode(a, &envelope.object.get("errors").?.array.items[0], found);
+            try reason(a, ctx, err, session);
+        if (err == error.ResultTooLarge and !read_only) why.message = try std.fmt.allocPrint(a, "nothing was written: the mutation is over {d} rows written, or {d} rows or {d} bytes returned", .{
+            ctx.pool.options.max_written_rows, ctx.pool.options.max_result_rows, ctx.pool.options.max_answer_bytes,
+        });
+        const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, why.message);
+        try setReason(a, &envelope.object.get("errors").?.array.items[0], try insertedAt(a, root_fields), why.code);
         if (reply.media != .legacy) {
             var executed = envelope;
             try executed.object.put(a, "data", .null);
@@ -1637,23 +1547,42 @@ fn handleMutationOperation(
     lease.release(io);
     // The writes are durable from here on; a failure below must not look like
     // a rejected mutation in diagnostics.
-    respondMutation(a, reply, ctx, root_fields, operations, result.value) catch |err| {
+    respondMutation(a, reply, ctx, own_name, asked, operations, result.value.object.get("operation_results").?.array.items) catch |err| {
         std.log.err("mutation committed but its response failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
         return err;
     };
+}
+
+/// v2 puts the failure of an insert at the rows it was given. Of several writes in
+/// one transaction it is not known here which one failed.
+fn insertedAt(a: std.mem.Allocator, root_fields: []const pg_gql.graphql_parser.Field) ![]const u8 {
+    if (root_fields.len == 1) for (root_fields[0].arguments) |argument| {
+        if (std.mem.eql(u8, argument.name, "object") or std.mem.eql(u8, argument.name, "objects"))
+            return std.fmt.allocPrint(a, "$.selectionSet.{s}.args.{s}", .{ root_fields[0].name, argument.name });
+    };
+    return "$";
 }
 
 fn respondMutation(
     a: std.mem.Allocator,
     reply: Reply,
     ctx: *const ServerContext,
+    /// What `__typename` answers beside the writes.
+    own_name: []const u8,
     root_fields: []const pg_gql.graphql_parser.Field,
     operations: []const pg_gql.ndc_ir.MutationOperation,
-    result: std.json.Value,
+    results: []const std.json.Value,
 ) !void {
-    const operation_results = result.object.get("operation_results").?.array;
     var data: std.json.ObjectMap = .empty;
-    for (root_fields, operations, operation_results.items) |field, operation, op_result| {
+    var next: usize = 0;
+    for (root_fields) |field| {
+        if (std.mem.eql(u8, field.name, "__typename")) {
+            try data.put(a, field.responseKey(), .{ .string = own_name });
+            continue;
+        }
+        const operation = operations[next];
+        const op_result = results[next];
+        next += 1;
         if (ctx.commands.field(operation.name) != null) {
             // The executor already projected the selection.
             const shaped = try pg_gql.graphql_schema.inSelectionOrder(a, field.selection_set, op_result, try std.fmt.allocPrint(a, "{s}_result", .{field.name}));
@@ -1861,7 +1790,10 @@ pub fn handleEndpoint(
         // Never dropped in silence.
         if (!request.head.method.requestHasBody()) return rest_route.problem(request, .bad_request, "invalid_body");
         if (!hasJsonContentType(request)) return rest_route.problem(request, .unsupported_media_type, "unsupported_media_type");
-        const parsed = try routes.readJsonBody(a, request, ctx.max_request_bytes) orelse return;
+        const parsed = routes.parseJsonBody(a, request, ctx.max_request_bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => |fault| return rest_route.unread(a, request, fault),
+        };
         if (parsed.value != .object) return rest_route.problem(request, .bad_request, "invalid_body");
         body = parsed.value.object;
     }
@@ -1870,17 +1802,13 @@ pub fn handleEndpoint(
         else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
     };
 
-    if (pg_gql.graphql_parser.selectOperation(&endpoint.document, null)) |operation| {
-        routes.operation_name = operation.name orelse "";
-    } else |_| {}
+    // A saved document has one operation.
+    routes.operation_name = endpoint.document.operations[0].name orelse "";
     const inputs = if (session) |scoped| &scoped.role.type_system else ctx.type_system;
-    const coerced = pg_gql.graphql_schema.resolveOperation(a, &endpoint.document, null, .{ .object = variables }, inputs) catch |err| switch (err) {
+    var why: Refusal = .{};
+    const resolved = pg_gql.graphql_schema.prepare(a, &endpoint.document, null, .{ .object = variables }, inputs, &why) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
-    };
-    const resolved = pg_gql.graphql_schema.validateArguments(a, coerced, inputs) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return rest_route.problem(request, .bad_request, "invalid_parameters"),
+        else => return rest_route.explained(a, request, .bad_request, "invalid_parameters", try std.fmt.allocPrint(a, "{f}", .{why}), null),
     };
     if (session) |scoped| if (scoped.role.controls.check(resolved.root_fields)) |_|
         return rest_route.problem(request, .bad_request, "query_over_limit");
@@ -1892,14 +1820,17 @@ pub fn handleEndpoint(
     const data = switch (try runActions(a, io, ctx, resolved, endpoint.query, session, deadline)) {
         .mixed => unreachable, // A saved operation has one root.
         .data => |answered| answered.get(root.responseKey()).?,
-        .refused => |refused| return rest_route.refusedByHandler(a, request, refused.message, refused.extensions),
+        .refused => |refused| return rest_route.explained(a, request, .bad_request, "action_refused", refused.message, refused.extensions),
         .failed => return rest_route.problem(request, .internal_server_error, "action_failed"),
         .none => blk: {
             var envelope: std.json.Value = .null;
-            const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope, .resource = true };
-            if (endpoint.mutation) {
+            const reply: Reply = .{ .request = request, .media = .graphql, .slot = &envelope };
+            if (!endpoint.mutation)
+                try handleQueryOperation(a, io, reply, ctx, .query, resolved.root_fields, session, deadline)
+            else if (ctx.remotes.find(.mutation, root.name) != null)
+                try handleRemoteMutation(a, io, reply, ctx, resolved.root_fields, session, deadline)
+            else
                 try handleMutationOperation(a, io, reply, ctx, resolved.root_fields, session, deadline, false);
-            } else try handleQueryOperation(a, io, reply, ctx, .query, resolved.root_fields, resolved.unset_variables, session, deadline);
             if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
             break :blk envelope.object.get("data").?.object.get(root.responseKey()).?;
         },
@@ -1911,30 +1842,74 @@ pub fn handleEndpoint(
     return rest_route.problem(request, .not_found, "not_found");
 }
 
-fn respondCodedError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, code: []const u8, message: []const u8) !void {
-    const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
-    try setCode(a, &envelope.object.get("errors").?.array.items[0], code);
+/// An error about the HTTP request and not the GraphQL one in it, where no answer's form is agreed.
+pub fn unanswerable(comptime message: []const u8, comptime code: []const u8) []const u8 {
+    return "{\"errors\":[{\"message\":\"" ++ message ++ "\",\"extensions\":{\"path\":\"$\",\"code\":\"" ++ code ++ "\"}}]}";
+}
+
+/// Answers with an error as v2 does: what is wrong, where in the request, and a
+/// code. A client that asked for v2's media type reads the code under a 200.
+fn refuse(reply: Reply, a: std.mem.Allocator, status: std.http.Status, why: Refusal) !void {
+    return respondRefusal(reply, a, if (reply.media == .legacy) .ok else status, why);
+}
+
+/// One that is no GraphQL request at all, which has a 400 for every client.
+fn refuseMalformed(reply: Reply, a: std.mem.Allocator, why: Refusal) !void {
+    return respondRefusal(reply, a, .bad_request, why);
+}
+
+fn respondRefusal(reply: Reply, a: std.mem.Allocator, status: std.http.Status, why: Refusal) !void {
+    const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, why.message);
+    try setReason(a, &envelope.object.get("errors").?.array.items[0], why.path, why.code);
     return respondEnvelope(reply, a, status, envelope);
 }
 
-/// As v2 words a hook's refusal: about the request, at path `$`.
-fn respondHookError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, code: []const u8, message: []const u8) !void {
-    const envelope = try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message);
-    const item = &envelope.object.get("errors").?.array.items[0];
-    var extensions: std.json.ObjectMap = .empty;
-    try extensions.put(a, "path", .{ .string = "$" });
-    try extensions.put(a, "code", .{ .string = code });
-    try item.object.put(a, "extensions", .{ .object = extensions });
-    return respondEnvelope(reply, a, if (reply.media == .legacy) .ok else status, envelope);
+/// A document that does not parse, or that the caller's schema does not allow.
+fn refuseDocument(reply: Reply, a: std.mem.Allocator, err: anyerror, why: Refusal) !void {
+    return refuse(reply, a, switch (err) {
+        error.OutOfMemory => return err,
+        // GraphQL over HTTP: what cannot be read, and which operation is meant.
+        error.UnexpectedCharacter, error.UnterminatedString, error.InvalidEscape, error.InvalidNumber => .bad_request,
+        error.UnexpectedToken, error.DocumentTooDeep => .bad_request,
+        error.UnknownOperation, error.AmbiguousOperation, error.DuplicateOperation, error.InvalidVariableValue => .bad_request,
+        else => .unprocessable_entity,
+    }, why);
 }
 
-fn respondPlanError(reply: Reply, a: std.mem.Allocator, err: anyerror) !void {
-    const status = planStatus(reply.media, err);
-    const message = try errMessage(a, "request rejected", err);
-    const denied = planStatus(.graphql, err) == .forbidden;
-    return respondCodedError(reply, a, status, if (denied) "access-denied" else "validation-failed", message);
+/// An operation that fits the schema and still fails, with nothing done.
+fn refuseFailed(reply: Reply, a: std.mem.Allocator, ctx: *const ServerContext, err: anyerror, session: ?Session) !void {
+    const why = try reason(a, ctx, err, session);
+    return refuse(reply, a, statusOf(why.code), why);
 }
 
-fn respondRequestError(reply: Reply, a: std.mem.Allocator, status: std.http.Status, message: []const u8) !void {
-    return respondEnvelope(reply, a, status, try pg_gql.graphql_schema.buildRequestErrorEnvelope(a, message));
+fn reason(a: std.mem.Allocator, ctx: *const ServerContext, err: anyerror, session: ?Session) !Refusal {
+    if (err != error.ResultTooLarge) return engine.refusalOf(a, err, session);
+    return .{ .code = "result-too-large", .message = try std.fmt.allocPrint(a, "the result is over {d} rows, nested ones included, or {d} bytes: ask for a smaller page with limit", .{
+        ctx.pool.options.max_result_rows, ctx.pool.options.max_answer_bytes,
+    }) };
+}
+
+/// The HTTP status of a code. One that is not ours is a service's failure.
+fn statusOf(code: []const u8) std.http.Status {
+    const statuses = std.StaticStringMap(std.http.Status).initComptime(.{
+        .{ "validation-failed", .unprocessable_entity },
+        .{ "data-exception", .unprocessable_entity },
+        .{ "bad-request", .unprocessable_entity },
+        .{ "not-supported", .unprocessable_entity },
+        .{ "result-too-large", .unprocessable_entity },
+        .{ "invalid-page", .unprocessable_entity },
+        .{ "invalid-cursor", .unprocessable_entity },
+        .{ "expired-cursor", .unprocessable_entity },
+        .{ "invalid-global-id", .unprocessable_entity },
+        .{ "access-denied", .forbidden },
+        .{ "permission-error", .forbidden },
+        .{ "constraint-violation", .conflict },
+        .{ "concurrent-update", .conflict },
+        .{ "rate-limit-exceeded", .too_many_requests },
+        .{ "rate-limit-unavailable", .service_unavailable },
+        .{ "postgres-error", .service_unavailable },
+        .{ "deadline-exceeded", .service_unavailable },
+        .{ "tenant-unavailable", .service_unavailable },
+    });
+    return statuses.get(code) orelse .internal_server_error;
 }

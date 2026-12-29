@@ -1023,7 +1023,7 @@ pub const Live = struct {
         const ctx = @import("server.zig").forTenant(&served, &tenancy, watch.caller.tenant);
         const parameters = (try pg_gql.ndc_ir.numbers.parse(a, watch.asked.parameters)).object;
         const access = watch.caller.access(&ctx) catch {
-            try self.end(io, watch, "[{\"message\":\"requested role is unavailable\"}]");
+            try self.end(io, watch, "[{\"message\":\"requested role is unavailable\",\"extensions\":{\"path\":\"$\",\"code\":\"access-denied\"}}]");
             return false;
         };
         var subscribed: graphql_route.Subscribed = .{};

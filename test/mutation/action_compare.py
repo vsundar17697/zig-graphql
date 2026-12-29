@@ -128,6 +128,8 @@ CASES = [
     case("scalar variable", "mutation($e: Money) { sign_in(user: \"g\", extra: $e) { label } }", "guest", e={"cents": 1}),
     case("explicit null", 'mutation { sign_in(user: "g", extra: null) { label } }', "guest"),
     case("unset variable", "mutation($e: Money) { sign_in(user: \"g\", extra: $e) { label } }", "guest"),
+    case("unset variable inside", 'mutation($n: [NoteInput!]) { place_order(order: {sku: "u", qty: 1, notes: $n}) { id } }'),
+    case("unset variable in a list", 'mutation($n: NoteInput) { place_order(order: {sku: "u", qty: 1, notes: [$n]}) { id } }'),
     case("one for a list", 'mutation { place_order(order: {sku: "l", qty: 1, notes: {text: "one"}}) { id } }'),
 ]
 # Both refuse with no data and make the same calls; only the wording differs.

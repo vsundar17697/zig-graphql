@@ -373,8 +373,15 @@ def main():
                 assert "errors" in found and time.monotonic() < deadline, found
             sql("INSERT INTO item VALUES (3, 'u1', 'c')")
             held.next("s")
-            # Stopping says so to those still there.
+            # Stopping says so to those still there, and to one being answered just then.
+            holding = subprocess.Popen(["docker", "exec", db, "psql", "-qAt", "-U", "pggql", "-c", "BEGIN; LOCK large; SELECT pg_sleep(3); COMMIT"], stdout=subprocess.DEVNULL)
+            locks = "SELECT count(*) FROM pg_locks WHERE relation = 'large'::regclass AND "
+            wait(lambda: sql(locks + "granted AND mode = 'AccessExclusiveLock'") == "1", "the lock")
+            idle[1].subscribe("s", "subscription { large { id } }")
+            wait(lambda: sql(locks + "NOT granted") == "1", "the read to wait for it")
             metric.process.terminate()
+            assert len(idle[1].next("s")["data"]["large"]) == 4
+            holding.wait()
             for held in idle:
                 held.closes(1001)
             metric.process.wait(timeout=20)

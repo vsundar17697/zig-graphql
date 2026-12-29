@@ -1,31 +1,14 @@
 const std = @import("std");
+const ndc_ir = @import("ndc_ir");
+const schema = @import("schema");
 
-/// A bindable scalar value. Never interpolated into SQL text directly — render.zig
-/// always emits these as `$N` placeholders (see docs/architecture.md's SQL-injection
-/// safety note), so this is a pure data carrier, not a rendering concern.
-///
-/// `variable_ref` slots into a `$N` placeholder exactly like every other
-/// variant (render.zig needs no special handling for it -- see
-/// docs/decisions/0009-query-variables.md); it just names a variable whose
-/// concrete value isn't known until `executor` resolves it against one
-/// `VariableSet` at execution time, after SQL has already been rendered once.
+/// What a parameter is bound to. Never written into SQL text: render.zig emits
+/// each as a `$N` placeholder (see docs/architecture.md on SQL injection).
 pub const Value = union(enum) {
     null_,
-    boolean: bool,
-    integer: i64,
-    float: f64,
+    /// As PostgreSQL reads it, whatever its type.
     text: []const u8,
-    variable_ref: []const u8,
-    typed_variable_ref: struct {
-        name: []const u8,
-        encoding: enum { jsonb, jsonb_array, text, text_array },
-    },
-    /// A named query variable bound in *array* position (the right-hand side
-    /// of `= ANY($N)`, see `AnyExpr`). Distinct from `variable_ref` so the
-    /// executor knows to demand a JSON array and encode it as one Postgres
-    /// array-literal parameter rather than a scalar -- see
-    /// executor/pg_array.zig.
-    array_variable_ref: []const u8,
+    variable: *const Variable,
     /// The rows a mutation returned, as JSON text, bound when it has run.
     written_rows,
     /// A GeoJSON value `inner` binds, which `ST_GeomFromGeoJSON` reads. Only
@@ -33,57 +16,36 @@ pub const Value = union(enum) {
     geo: struct { inner: *const Value, geography: bool },
 };
 
+/// A query variable, encoded as a `type` once each variable set says what it
+/// is (see docs/decisions/0009-query-variables.md).
+pub const Variable = struct { name: []const u8, type: schema.ObjectField };
+
 pub const ColumnRef = struct {
     table_alias: []const u8,
     column: []const u8,
-    as_text: bool = false,
-    /// Read as this type: a `geometry` as a `geography`, or the reverse.
-    as_type: []const u8 = "",
+    /// The scalar it is read as in place of its own, as `_cast` asks.
+    read_as: []const u8 = "",
     /// What a value compared with it is cast to.
     cast: []const u8 = "",
     /// Not a column but this function of the aliased row, where no source
     /// computes it: the table a mutation writes.
     call: ?struct { schema: []const u8, name: []const u8 } = null,
     /// Likewise, the row's global ID.
-    identity: ?*const @import("schema").Identity = null,
+    identity: ?*const schema.Identity = null,
 };
 
-pub const BinaryOp = enum { eq, neq, gt, gte, lt, lte, like, nlike, ilike, nilike, regex, nregex, iregex, niregex, similar, nsimilar, contains, contained_in, has_key, has_keys_any, has_keys_all, jsonb_path_exists, jsonb_path_match, ancestor, ancestor_any, descendant, descendant_any, matches, matches_any, matches_fulltext, st_contains, st_crosses, st_equals, st_intersects, st_overlaps, st_touches, st_within, st_d_within, st_3d_d_within, st_3d_intersects };
-
-/// A binary comparison's right-hand side is either a bindable value (the common
-/// case: a WHERE-clause literal from GraphQL/query-builder input) or another
-/// column (needed for relationship join conditions, which compare two columns
-/// and carry no user-supplied value at all).
+/// What a column is compared with: one value, the rest of a function's
+/// arguments after the column, or another column, as a join has it.
 pub const BinaryRhs = union(enum) {
-    text_array: []const Value,
-    /// The rest of a spatial function's arguments, after the column.
-    arguments: []const Value,
     value: Value,
+    arguments: []const Value,
     column: ColumnRef,
 };
 
 pub const BinaryExpr = struct {
     column: ColumnRef,
-    op: BinaryOp,
+    op: ndc_ir.BinaryOperator,
     rhs: BinaryRhs,
-};
-
-pub const InExpr = struct {
-    column: ColumnRef,
-    values: []const Value,
-    negated: bool = false,
-};
-
-/// Rendered as `col = ANY($N)` with the whole array bound as one parameter --
-/// the variable-driven counterpart of `in_`, for when the element count isn't
-/// known at render time (NDC variable batching re-binds `$N` per variable set
-/// against SQL that was rendered exactly once).
-pub const AnyExpr = struct {
-    column: ColumnRef,
-    /// Always `.array_variable_ref` today; typed as `Value` (not a bare name)
-    /// so a literal-array binding can reuse this node later without reshaping.
-    param: Value,
-    negated: bool = false,
 };
 
 pub const SqlExpr = union(enum) {
@@ -91,8 +53,6 @@ pub const SqlExpr = union(enum) {
     or_: []const SqlExpr,
     not_: *const SqlExpr,
     binary: BinaryExpr,
-    in_: InExpr,
-    any_: AnyExpr,
     is_null: ColumnRef,
     holds: Measured,
     compared: Compared,
@@ -119,14 +79,12 @@ pub const AggregateExists = struct {
 
 pub const aggregate_alias = "pg_gql_aggregate";
 
-pub const OrderDirection = enum { asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, desc_nulls_last };
-
 pub const OrderValue = union(enum) {
     column: ColumnRef,
     measured: Measured,
     related: *const RelatedOrder,
     aggregate: struct {
-        function: @import("ndc_ir").OrderAggregate,
+        function: ndc_ir.OrderAggregate,
         column: ?ColumnRef,
         distinct: bool = false,
     },
@@ -141,7 +99,7 @@ pub const RelatedOrder = struct {
 
 pub const OrderByItem = struct {
     value: OrderValue,
-    direction: OrderDirection,
+    direction: ndc_ir.OrderDirection,
 };
 
 pub const TableRef = struct {
@@ -149,18 +107,18 @@ pub const TableRef = struct {
     table: []const u8,
     alias: []const u8,
     /// Set for a table with renamed columns: reads see the API names.
-    columns: []const @import("schema").ColumnName = &.{},
+    columns: []const schema.ColumnName = &.{},
     /// Read `Value.written_rows` as rows of this table, not the table itself.
     written: bool = false,
     /// `table` is a function returning rows, called with these arguments.
     function: ?[]const FunctionArgument = null,
     /// A native query: this SQL is the source and `function` its arguments.
-    template: ?[]const @import("ndc_ir").TemplatePart = null,
+    template: ?[]const ndc_ir.TemplatePart = null,
     /// The function's first argument, when it computes from a parent row.
     function_row: ?ColumnRef = null,
     /// The table's computed fields: the source then offers each one that reads
     /// like a column, and the whole row as `row_column` for the others.
-    computed: []const @import("schema").ComputedField = &.{},
+    computed: []const schema.ComputedField = &.{},
     /// Index into the statement's masks, narrowing what this source shows.
     mask: ?u32 = null,
 };
@@ -186,14 +144,14 @@ pub const FunctionArgument = struct { name: []const u8, value: Value };
 /// `column <operator> value` or `function(column, value)`, of an extension.
 pub const Measured = struct {
     column: ColumnRef,
-    call: @import("schema").extension.Call,
+    call: schema.extension.Call,
     value: Value,
 };
 
 /// A measure beside a number, or with none, whether it is null.
 pub const Compared = struct {
     measured: Measured,
-    op: BinaryOp = .eq,
+    op: ndc_ir.BinaryOperator = .eq,
     value: ?Value,
 };
 
@@ -203,7 +161,7 @@ pub const ColumnItem = struct {
     stringify: bool = false,
     /// `geometry` or `geography`, read as GeoJSON.
     geojson: bool = false,
-    shape: @import("ndc_ir").Shape = .{},
+    shape: ndc_ir.Shape = .{},
     /// `stringify` applies to each element of an array.
     array: bool = false,
     /// Read from within a `jsonb` column, bound as parameters.
@@ -223,6 +181,8 @@ pub const RelationshipItem = struct {
     alias: []const u8,
     subquery: *const RowSetQuery,
     single_row: bool,
+    /// The rows, or the single row or null, without a row set around them.
+    bare: bool = false,
 };
 
 pub const SelectItem = union(enum) {
@@ -243,7 +203,7 @@ pub const Select = struct {
     offset: ?u32 = null,
 };
 
-pub const AggregateFunction = @import("ndc_ir").AggregateFunction;
+pub const AggregateFunction = ndc_ir.AggregateFunction;
 
 /// Every aggregate is computed against the row-set wrapper render.zig builds
 /// around `Select` (the alias it calls "t"), never against the base table
@@ -264,6 +224,27 @@ pub const AggregateItem = struct {
     expr: AggregateExpr,
 };
 
+/// One key of an answered row, and the column of the row it shows.
+pub const RowField = struct {
+    key: []const u8,
+    column: []const u8,
+
+    /// PostgreSQL keeps 63 bytes of a name, and takes no empty one.
+    pub fn isName(key: []const u8) bool {
+        return key.len != 0 and key.len <= 63;
+    }
+
+    pub fn of(allocator: std.mem.Allocator, key: []const u8, index: usize) std.mem.Allocator.Error!RowField {
+        return .{ .key = key, .column = if (isName(key)) key else try std.fmt.allocPrint(allocator, "__pg_gql_key_{d}", .{index}) };
+    }
+
+    /// Null where the names of the columns are the keys already.
+    pub fn unlessNamed(fields: []const RowField) ?[]const RowField {
+        for (fields) |field| if (!isName(field.key)) return fields;
+        return if (fields.len == 0) fields else null;
+    }
+};
+
 /// The unit sql_gen renders as one NDC RowSet JSON object
 /// (`{"rows": [...], "aggregates": {...}}`, either key optional -- see
 /// docs/decisions/0008-aggregate-rendering.md). Every top-level query and
@@ -273,12 +254,9 @@ pub const RowSetQuery = struct {
     /// Set when the aggregates cover more rows than are returned: the limit
     /// they use instead. Everything else about their scan is `select`'s.
     aggregate_window: ?struct { limit: ?u32 } = null,
-    /// Non-null only when `select.items` contains columns added solely to
-    /// support `aggregates` and not requested as display fields -- lists the
-    /// aliases (a subset of `select.items`'s column aliases) to actually
-    /// expose under 'rows'. Null (the common case, no such extra columns)
-    /// skips the re-projection this would otherwise require entirely.
-    row_field_aliases: ?[]const []const u8 = null,
+    /// What a row shows, where that is not simply every item under its alias:
+    /// some items are there for `aggregates` alone, or a key is no SQL name.
+    row_fields: ?[]const RowField = null,
     include_empty_rows: bool = false,
     aggregates: []const AggregateItem = &.{},
 };
@@ -311,8 +289,8 @@ pub const ConflictAssignment = struct {
 
 pub const UpdateAssignment = struct {
     column: []const u8,
-    rhs: BinaryRhs,
-    operator: @import("ndc_ir").UpdateOperator = ._set,
+    value: Value,
+    operator: ndc_ir.UpdateOperator = ._set,
 };
 
 pub const UpdateStatement = struct {
@@ -349,6 +327,8 @@ pub const MutationOp = union(enum) {
 pub const MutationStatement = struct {
     op: MutationOp,
     returning: ?[]const ColumnItem = null,
+    /// As `RowSetQuery.row_fields`, for `returning`.
+    returning_fields: ?[]const RowField = null,
     post_check: ?SqlExpr = null,
     /// Replaces `post_check` for the rows an upsert updated.
     conflict_check: ?SqlExpr = null,

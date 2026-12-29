@@ -4,13 +4,14 @@
 
 const std = @import("std");
 const schema = @import("schema");
+const executor = @import("executor");
 const request_template = @import("request_template");
 const graphql_parser = @import("graphql_parser");
 
-const Grant = schema.metadata.SelectGrant;
+const Declared = schema.metadata.SelectGrant;
 const Validation = schema.metadata.Validation;
 const Value = std.json.Value;
-pub const Grants = std.StringHashMapUnmanaged(Grant);
+const Grants = executor.Grants;
 
 pub const max_timeout_seconds = 60;
 
@@ -18,7 +19,7 @@ pub const secureUrl = request_template.secureUrl;
 pub const soundHeaders = request_template.soundHeaders;
 
 /// A hook belongs to a write the grant gives, and says where and how to ask.
-pub fn check(grant: Grant) error{InvalidGrant}!void {
+pub fn check(grant: Declared) error{InvalidGrant}!void {
     if (grant.insert_validation != null and grant.insert_columns == null) return error.InvalidGrant;
     if (grant.update_validation != null and grant.update_columns == null) return error.InvalidGrant;
     if (grant.delete_validation != null and !grant.allow_delete) return error.InvalidGrant;
@@ -49,7 +50,7 @@ pub fn calls(arena: std.mem.Allocator, model: *const schema.SchemaModel, grants:
             try inserted(arena, model, grants, procedure.collection, try list(arena, rows), &out, &seen);
         },
         .update_where, .update_by_pk, .update_many => {
-            const hook = (grants.get(procedure.collection) orelse return out.items).update_validation orelse return out.items;
+            const hook = hookOf(grants, procedure.collection, "update") orelse return out.items;
             const input = if (procedure.kind == .update_many)
                 try list(arena, argument(field, "updates") orelse return out.items)
             else
@@ -57,7 +58,7 @@ pub fn calls(arena: std.mem.Allocator, model: *const schema.SchemaModel, grants:
             try out.append(arena, .{ .hook = hook, .input = input });
         },
         .delete_where, .delete_by_pk => {
-            const hook = (grants.get(procedure.collection) orelse return out.items).delete_validation orelse return out.items;
+            const hook = hookOf(grants, procedure.collection, "delete") orelse return out.items;
             var input = try arguments(arena, field.arguments);
             if (procedure.kind == .delete_by_pk) {
                 var wrapped: std.json.ObjectMap = .empty;
@@ -74,12 +75,16 @@ pub fn calls(arena: std.mem.Allocator, model: *const schema.SchemaModel, grants:
 /// hook. A write made where no hook can be asked must then be refused.
 pub fn guards(model: *const schema.SchemaModel, grants: *const Grants, operation: []const u8) bool {
     const procedure = schema.resolveProcedure(model, operation) catch return false;
-    const grant = grants.get(procedure.collection) orelse return false;
     return null != switch (procedure.kind) {
-        .insert => grant.insert_validation,
-        .update_where, .update_by_pk, .update_many => grant.update_validation,
-        .delete_where, .delete_by_pk => grant.delete_validation,
+        .insert => hookOf(grants, procedure.collection, "insert"),
+        .update_where, .update_by_pk, .update_many => hookOf(grants, procedure.collection, "update"),
+        .delete_where, .delete_by_pk => hookOf(grants, procedure.collection, "delete"),
     };
+}
+
+fn hookOf(grants: *const Grants, collection: []const u8, comptime write: []const u8) ?Validation {
+    const grant = grants.getPtr(collection) orelse return null;
+    return if (@field(grant, write)) |allowed| allowed.validation else null;
 }
 
 /// A table's rows, then the rows they carry for related tables.
@@ -95,9 +100,7 @@ fn inserted(
     // Planning has already bounded the depth and the number of rows.
     seen.* += 1;
     if (seen.* > 10_000) return error.UnsupportedArgumentValue;
-    if (grants.get(collection)) |grant| {
-        if (grant.insert_validation) |hook| try out.append(arena, .{ .hook = hook, .input = rows });
-    }
+    if (hookOf(grants, collection, "insert")) |hook| try out.append(arena, .{ .hook = hook, .input = rows });
     const relationships = model.relationships.get(collection) orelse return;
     var iterator = relationships.iterator();
     while (iterator.next()) |entry| {
@@ -175,7 +178,7 @@ test "an answer is allowed, refused in the service's words, or a failure" {
 test "a hook needs its write, a safe address and well-formed headers" {
     const hook: Validation = .{ .url = "https://check.example/v" };
     try check(.{ .collection = "t", .columns = &.{}, .insert_columns = &.{}, .insert_validation = hook });
-    const refused = [_]Grant{
+    const refused = [_]Declared{
         .{ .collection = "t", .columns = &.{}, .insert_validation = hook },
         .{ .collection = "t", .columns = &.{}, .update_validation = hook },
         .{ .collection = "t", .columns = &.{}, .delete_validation = hook },
@@ -211,12 +214,12 @@ test "hooks follow the write into composed roles and are refused inside a comman
         \\  "insert_validation":{"url":"https://check.example/item"}}]}],
         \\ "inherited_roles":[{"name":"both","roles":["editor"]}]}
     );
-    const project = try engine.compileProject(arena, rows, null, metadata);
+    const project = try engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null);
     const role = project.roles.getPtr("both").?;
     const document = try graphql_parser.parse(arena,
         \\mutation { insert_list_one(object: {id: 1, item_by_list_id: {data: [{id: 2}, {id: 3}]}}) { id } }
     );
-    const resolved = try @import("graphql_schema").resolveOperation(arena, &document, null, null, &project.types);
+    const resolved = try @import("graphql_schema").prepare(arena, &document, null, null, &project.types, null);
     const nested = resolved.root_fields[0];
     const found = try calls(arena, &project.model, &role.grants, nested);
     try std.testing.expectEqual(@as(usize, 2), found.len);

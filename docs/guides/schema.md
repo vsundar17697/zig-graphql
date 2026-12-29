@@ -70,6 +70,25 @@ authentication and role-based access before serving application users.
   `select`, `select_by_pk`, `select_aggregate`, `select_stream`, `insert`, `insert_one`,
   `update`, `update_by_pk`, `delete`, `delete_by_pk`.
 
+## Filters
+
+`where` takes conditions on a row's columns and on its related rows, joined by `_and`,
+`_or` and `_not`. The operators of a column follow from its type, as in v2:
+
+| Column | Operators |
+|---|---|
+| Any | `_eq`, `_neq`, `_gt`, `_gte`, `_lt`, `_lte`, `_in`, `_nin`, `_is_null` |
+| `text`, `varchar`, `char`, `citext` | and `_like`, `_ilike`, `_similar`, `_regex`, `_iregex`, and each with `n` for its opposite, such as `_nlike` |
+| `jsonb` | and `_contains`, `_contained_in`, `_has_key`, `_has_keys_any`, `_has_keys_all`, `_jsonb_path_exists`, `_jsonb_path_match`, and as text by `_cast: {String: {…}}` |
+| An array | and `_contains`, `_contained_in` |
+| `ltree` | and `_ancestor`, `_ancestor_any`, `_descendant`, `_descendant_any`, `_matches`, `_matches_any`, `_matches_fulltext` |
+| `geometry`, `geography` | and those of [their type](#column-types) |
+| An enum table's key | `_eq`, `_neq`, `_in`, `_nin`, `_is_null` |
+
+[Extensions](extensions.md) add others. The same operators, with a few more, make a role's
+[rules](permissions.md#rules). PostgreSQL does the comparing, so a filter fails
+where a type has no such comparison: `json` has none, and `hstore` no order.
+
 ## Related rows and aggregates
 
 An array relationship `books` also gives `books_aggregate`, both as a field and
@@ -112,9 +131,8 @@ A variable may send an `Int`, `smallint`, `bigint` or `Boolean` as text (`"42"`,
 `"true"`).
 
 Any other type, extension and range types among them, is a scalar of its own
-name, as v2 publishes it: it reads as PostgreSQL writes it to JSON, is written
-and compared as the type's text (`"(1,2)"`), and takes `_eq`, `_neq`, `_gt`,
-`_gte`, `_lt`, `_lte`, `_in`, `_nin` and `_is_null`. A composite column is
+name, as v2 publishes it: it reads as PostgreSQL writes it to JSON, and is written
+and compared as the type's text (`"(1,2)"`). A composite column is
 `<type>_scalar`. None has `max` or `min`, which v2 offers for composite ones.
 PostGIS `geometry` and `geography` are read and written as GeoJSON, with the
 CRS and 15 decimal digits, as v2 does. They take `_eq`, `_in`, `_nin` and
@@ -124,8 +142,7 @@ CRS and 15 decimal digits, as v2 does. They take `_eq`, `_in`, `_nin` and
 `_st_within`, `_st_d_within`, `_st_3d_d_within` and `_st_3d_intersects` on
 `geometry`, `_st_intersects` and `_st_d_within` on `geography`, and `_cast` from
 one to the other. PostGIS `raster` is not supported: tracking such a column
-fails at startup and names it. Row filters can only test an array column for null, and session variables filter
-integer, text, `uuid`, boolean and enum columns.
+fails at startup and names it.
 
 ### PostgreSQL bigint and numeric
 

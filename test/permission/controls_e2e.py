@@ -200,7 +200,7 @@ def controls():
             runs(url, "blind", "{ __typename }")
             # A role's time limit stops the statement; the next request is served.
             status, body = asked(url, "hurried", {"query": SLOW})
-            assert body["data"] is None and "DeadlineExceeded" in body["errors"][0]["message"], (status, body)
+            assert body["data"] is None and body["errors"][0]["extensions"]["code"] == "deadline-exceeded", (status, body)
             runs(url, "hurried", PLAIN)
             runs(url, "open", SLOW)
             runs(url, "patient", SLOW)

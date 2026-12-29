@@ -1,6 +1,6 @@
 //! Derives a GraphQL type system from `schema.SchemaModel` + the procedure
 //! registry, and provides pure consumers of it: SDL text rendering,
-//! `__schema`/`__type` introspection execution, and (M4.6) NDC-response ->
+//! `__schema`/`__type` introspection execution, and NDC-response ->
 //! GraphQL-envelope reshaping. Deliberately outside `http_server` -- see
 //! docs/decisions/0013-graphql-type-system.md and
 //! docs/decisions/0014-graphql-post-endpoint.md.
@@ -29,10 +29,10 @@ pub const buildScopedTypeSystem = type_system.buildScoped;
 pub const ScopedWrites = type_system.ScopedWrites;
 pub const Error = type_system.Error;
 
+pub const scalarOf = type_system.scalarOf;
 pub const prepare = graphql_types.prepare;
-pub const resolveOperation = graphql_types.resolveOperation;
+pub const PrepareError = graphql_types.PrepareError;
 pub const coerceValue = graphql_types.coerceValue;
-pub const validateArguments = graphql_types.validateArguments;
 
 pub const renderSdl = graphql_types.renderSdl;
 pub const renderFederatedSdl = graphql_types.renderFederatedSdl;

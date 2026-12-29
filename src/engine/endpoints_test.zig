@@ -26,7 +26,7 @@ fn compile(arena: std.mem.Allocator, declarations: []const endpoints.Declaration
         \\ {"name":"counter","select":[{"collection":"todo","columns":["id"]}]}]}
     );
     metadata.endpoints = declarations;
-    return engine.compileProject(arena, rows, null, metadata);
+    return engine.compileProject(arena, .{ .rows = rows, .metadata = metadata }, null);
 }
 
 fn one(method: []const u8, path: []const u8, query: []const u8) endpoints.Declaration {

@@ -74,7 +74,7 @@ fn boxed(arena: std.mem.Allocator, ref: TypeRef) !*TypeRef {
 
 fn add(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *TypeSystem, entities: Entities) !void {
     for ([_][]const u8{ service_type, entity_type, any_scalar }) |name| if (types.get(name) != null) return error.SchemaCollision;
-    if (!types.types.contains("String")) try types.register(arena, "String", .{ .scalar = "String" });
+    if (!types.types.contains("String")) try types.register(arena, "String", graphql_schema.scalarOf("String"));
     var members: std.ArrayListUnmanaged([]const u8) = .empty;
     for (entities.keys()) |name| if (readsKey(types, name, model.collections.get(name).?)) try members.append(arena, name);
 
@@ -85,8 +85,7 @@ fn add(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *TypeS
     var added: std.ArrayListUnmanaged(graphql_schema.ObjectField) = .empty;
     try added.append(arena, .{ .name = service_field, .type = .{ .non_null = try boxed(arena, .{ .named = service_type }) } });
     if (members.items.len != 0) {
-        try types.register(arena, any_scalar, .{ .scalar = any_scalar });
-        try types.open_scalars.put(arena, any_scalar, {});
+        try types.register(arena, any_scalar, .{ .scalar = .any });
         try types.register(arena, entity_type, .{ .union_ = .{ .name = entity_type, .members = members.items } });
         const each: TypeRef = .{ .non_null = try boxed(arena, .{ .named = any_scalar }) };
         const rows: TypeRef = .{ .list = try boxed(arena, .{ .named = entity_type }) };

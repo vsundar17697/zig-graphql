@@ -130,9 +130,7 @@ const conflict_constraints_query =
     \\ORDER BY relation.relname, con.conname
 ;
 
-/// Runs milestone 1's introspection SQL (single `public` schema, tables/views
-/// only, FK-derived relationships -- see docs/archive/roadmap.md) against a live
-/// connection and builds a SchemaModel via schema.buildSchemaModel's pure
+/// Reads the catalog of the `public` schema and builds a SchemaModel via schema.buildSchemaModel's pure
 /// row-based builder. `allocator` is expected to be an arena the caller owns
 /// for the SchemaModel's whole lifetime (same convention as `buildSchemaModel`
 /// itself) -- each intermediate QueryResult is freed before this returns, so

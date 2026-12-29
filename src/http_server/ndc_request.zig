@@ -347,9 +347,7 @@ fn parseMutationOperation(allocator: std.mem.Allocator, op_val: std.json.Value) 
                 const field_alias = entry.key_ptr.*;
                 const field_obj = try asObj(entry.value_ptr.*);
                 const field_type = try asStr(try field(field_obj, "type"));
-                // Only column fields are supported in RETURNING for milestone
-                // 3 (see docs/archive/roadmap.md) -- a relationship field here is a
-                // client error, not silently dropped.
+                // A relationship is refused here, not silently dropped.
                 if (!std.mem.eql(u8, field_type, "column")) return Error.UnsupportedFeature;
                 const column_name = try asStr(try field(field_obj, "column"));
                 try f.put(allocator, field_alias, .{ .column = .{ .column = column_name } });
@@ -657,7 +655,7 @@ test "parseMutationRequest rejects a relationship field inside returning" {
     try std.testing.expectError(Error.UnsupportedFeature, parseMutationRequest(allocator, parsed.value));
 }
 
-// Coverage-guided fuzz target (docs/archive/roadmap-v1.md milestone 5): these decoders sit
+// Coverage-guided fuzz target: these decoders sit
 // on the untrusted-input boundary (`POST /query` / `POST /mutation` hand them
 // client-controlled JSON), so arbitrary bytes must produce an IR value or an
 // Error -- never a crash, hang, or leak. std.json filters syntax; what this

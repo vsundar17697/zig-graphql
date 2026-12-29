@@ -124,10 +124,10 @@ request. `If-Match: *` accepts any version. GraphQL calls carry no
 precondition: publish a versioned write with `.graphql = false` unless its
 arguments carry their own version.
 
-Errors are `application/problem+json` with `status`, a stable `code` and
-`requestId`: 400, 401 with `WWW-Authenticate`, 403, 404, 406, 408, 409 for
-`reject` or a reused key, 411, 412, 413, 415, 422, 428, 429, 500 and 503 with
-`Retry-After`. `ctx.reject("not_found")` answers 404; use it for a missing row
+Errors are `application/problem+json` with `status`, a stable `code`,
+`requestId`, and `detail` where there is more to say: 400, 401 with
+`WWW-Authenticate`, 403, 404, 406, 408, 409 for `reject` or a reused key, 411,
+412, 413, 415, 422, 428, 429, 500 and 503 with `Retry-After`. `ctx.reject("not_found")` answers 404; use it for a missing row
 and a hidden one alike. From Zig, `engine.call` runs an operation with a session
 and an argument map.
 

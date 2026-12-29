@@ -88,7 +88,7 @@ fn call(a: std.mem.Allocator, conn: *Connection, project: *const engine.Project,
     var claims: std.json.ObjectMap = .empty;
     try claims.put(a, "x-hasura-user-id", .{ .string = "7" });
     const session: engine.Session = .{ .role = project.roles.getPtr("writer").?, .claims = .{ .signed = claims } };
-    const request = try engine.planProjectMutation(a, project, document, session);
+    const request = try engine.planProjectMutation(a, project, document, session, null);
     var invocation: engine.Invocation = .{};
     const procedures = try invocation.bind(a, &project.commands, request.operations, session, engine.surface(&project.model, &project.types));
     const result = try pg_gql.executor.runMutationWith(a, conn, &request, &project.model, procedures);
@@ -121,7 +121,7 @@ test "commands: grants apply to their CRUD, and no failure leaves a write" {
     defer conn.close();
     const metadata = try pg_gql.schema.metadata.parse(a, metadata_json);
     const rows = try pg_gql.executor.introspectRowsWithScope(a, conn, true);
-    var project = try engine.compileProject(a, rows, null, metadata);
+    var project = try engine.compileProject(a, .{ .rows = rows, .metadata = metadata }, null);
     try project.publishCommands(a, &.{module});
 
     const ok = try call(a, conn, &project, "mutation{mine: scoped{count: seen}}");

@@ -43,6 +43,9 @@ def ran():
     text = "\n".join((ROOT / ".github/workflows" / name).read_text() for name in ("ci.yml", "performance.yml"))
     text += "".join((ROOT / path).read_text() for path in set(re.findall(r"scripts/[\w-]+\.sh", text)))
     found = set(re.findall(r"test/[\w/]+\.py", text))
+    for folders in re.findall(r"^ +- ((?:[a-z]+ ?)+)$", text.partition("        folders:\n")[2].partition("    steps:")[0], re.M):
+        listed = subprocess.check_output([sys.executable, "scripts/run-suites.py", "--list", *folders.split()], cwd=ROOT, text=True)
+        found |= {f"test/{name}" for name in listed.split()}
     if "test/perf/compare.py" in found:
         found |= {f"test/perf/{name}.py" for name in re.findall(r"^import (\w+)", (ROOT / "test/perf/compare.py").read_text(), re.M)}
     return found

@@ -9,16 +9,13 @@ pub const Pool = PoolOf(connection_mod.Connection);
 /// valid no matter how the idle list reallocates. See
 /// docs/decisions/0015-connection-pool.md.
 ///
-/// Staleness policy (milestone 6, narrowing ADR 0015's lazy-invalidation
-/// known cost): a connection idle past `validate_after_idle_ms` gets one
+/// A connection idle past `validate_after_idle_ms` gets one
 /// cheap ping on acquire, and one older than `max_lifetime_ms` is recycled
 /// outright -- both failures cost the caller nothing but the fresh dial that
 /// replaces the connection. Recently-used connections still skip the ping
 /// entirely (the ping-per-checkout tax ADR 0015 declines to pay).
 ///
-/// Locking uses `std.Io.Mutex`/`std.Io.Condition` (Zig 0.16's cooperative-I/O
-/// synchronization primitives, not `std.Thread`'s -- that no longer exists)
-/// which take an explicit `Io` on every call; `pg-gql-server` runs one OS
+/// Locking uses `std.Io.Mutex` and `std.Io.Condition`, which take an explicit `Io` on every call; `pg-gql-server` runs one OS
 /// thread per accepted connection, each with its own `std.Io.Threaded`
 /// instance, so every `acquire`/lease-`release` call passes whichever `io`
 /// belongs to the calling thread. The underlying futex-based state is shared
@@ -35,9 +32,7 @@ pub fn PoolOf(comptime Conn: type) type {
         options: Conn.Options,
         max: usize,
         /// Recycle a connection older than this on acquire, regardless of
-        /// health -- bounds the blast radius of server-side per-connection state
-        /// (and, before milestone 6's TLS work is complete, of anything a
-        /// long-lived session accumulates). Overridable after `init`.
+        /// health, which bounds what a long session accumulates. Overridable after `init`.
         max_lifetime_ms: i64 = 30 * std.time.ms_per_min,
         /// Ping a connection on acquire only if it has sat idle longer than
         /// this; fresher connections are handed out unpinged. Overridable

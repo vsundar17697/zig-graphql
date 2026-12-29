@@ -438,14 +438,14 @@
      "row_filter": {},
      "predicate": {},
      "insert_check": {},
-     "insert_predicate": {
+     "update_predicate": {
       "id": {
        "_eq": {
         "session": "x-hasura-user-id"
        }
       }
      },
-     "update_predicate": {
+     "insert_scope": {
       "id": {
        "_eq": {
         "session": "x-hasura-user-id"

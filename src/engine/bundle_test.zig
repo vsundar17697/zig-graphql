@@ -38,7 +38,7 @@ const reordered =
 
 fn manifest(arena: std.mem.Allocator, catalog: schema.IntrospectionRows, metadata: []const u8) !bundle.Manifest {
     const compiled = try arena.create(engine.Project);
-    compiled.* = try engine.compileProject(arena, catalog, null, try schema.metadata.parse(arena, metadata));
+    compiled.* = try engine.compileProject(arena, .{ .rows = catalog, .metadata = try schema.metadata.parse(arena, metadata) }, null);
     return bundle.manifest(arena, compiled, catalog);
 }
 
@@ -66,7 +66,7 @@ test "order of maps, sets and catalog rows does not change the bundle" {
     try std.testing.expectEqualStrings(golden, &first.bundle);
 }
 
-const golden = "517ea81c8e5b3ee12deddfd601c159ab76d0f905290987c36b5fb9b96ddfa629";
+const golden = "7c58fcbbfc13b9a6d201768e12400ebe69a41d396ea277bb6fe5261046ff12f5";
 
 test "a change of meaning changes exactly the digests it touches" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -95,6 +95,14 @@ test "a change of meaning changes exactly the digests it touches" {
     const after = try manifest(arena, keyless, rejoined);
     try std.testing.expectEqualStrings(&before.roles[1].sdl, &after.roles[1].sdl);
     try std.testing.expect(!std.mem.eql(u8, &before.roles[1].policy, &after.roles[1].policy));
+
+    // As does one that a rule follows from a row it looks for elsewhere.
+    const alone = "\"name\":\"auditor\",\"select\":[{\"collection\":\"account\",";
+    const looking = alone ++ "\"predicate\":{\"_exists\":{\"_table\":\"todo\",\"_where\":{\"user\":{\"id\":{\"_eq\":1}}}}},";
+    const seen = try manifest(arena, keyless, try std.mem.replaceOwned(u8, arena, declared, alone, looking));
+    const reseen = try manifest(arena, keyless, try std.mem.replaceOwned(u8, arena, rejoined, alone, looking));
+    try std.testing.expectEqualDeep(before.roles[0], after.roles[0]);
+    try std.testing.expect(!std.mem.eql(u8, &seen.roles[0].policy, &reseen.roles[0].policy));
 
     // A join no role uses still changes what the operator reads.
     const trail =

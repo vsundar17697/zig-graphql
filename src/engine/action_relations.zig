@@ -18,7 +18,7 @@ const Relationship = schema.metadata.ActionType.Relationship;
 /// The collection the handler's rows are read as. No table can be named so.
 pub const answered = "$action";
 
-pub const Caller = struct { role: *const roles_mod.Role, claims: executor.select_policy.SessionClaims };
+pub const Caller = struct { role: *const roles_mod.Role, claims: executor.Claims };
 
 /// One selected relationship field, planned.
 pub const Join = struct {
@@ -127,15 +127,17 @@ pub fn plan(
             var grants = try bound.role.grants.clone(arena);
             const columns = try arena.alloc([]const u8, relationship.columns.len);
             for (relationship.columns, columns) |pair, *column| column.* = pair.target;
-            try grants.put(arena, answered, .{
+            const view: executor.View = .{
                 .collection = answered,
                 .columns = columns,
                 .relationships = try arena.dupe([]const u8, &.{relationship.name}),
-            });
+            };
+            try grants.put(arena, answered, .{ .read = view, .written = view });
             // The join's columns are the handler's values, so reading them needs
             // no grant of the table's own: the plan is over the whole model.
             query.* = try executor.select_policy.applyReturning(arena, query, full, grants, bound.claims);
         }
+        query.bareNested();
 
         const sent = try arena.alloc(Value, rows.items.len);
         const into = try arena.alloc(*Value, rows.items.len);

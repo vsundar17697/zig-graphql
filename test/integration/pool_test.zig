@@ -2,7 +2,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
-// M4.7 checkpoint: N threads x M requests against a small pool, asserting
+// N threads x M requests against a small pool, asserting
 // both correctness (every query gets the right answer) and that the pool
 // never opens more than `max` connections regardless of concurrent demand.
 test "pool: concurrent acquire/release from many threads never exceeds max open connections" {
@@ -96,7 +96,7 @@ test "pool: a connection killed mid-lease is discarded, not returned to the idle
     try std.testing.expectEqualStrings("1", result.rows[0].columns[0].?);
 }
 
-// Milestone 6 exit criterion, the "kill the database mid-query" test: the
+// The "kill the database mid-query" test: the
 // backend dies while a query is actually in flight (not between queries,
 // which the mid-lease test above covers). The blocked query must come back
 // as an error -- promptly, not by hanging until some timeout -- and the pool
@@ -156,7 +156,7 @@ test "pool: a backend killed mid-query fails the in-flight query and the pool re
     try std.testing.expectEqualStrings("1", result.rows[0].columns[0].?);
 }
 
-// Milestone 6 staleness policy: a connection past max_lifetime_ms is
+// A connection past max_lifetime_ms is
 // recycled on acquire even though it is perfectly healthy -- proven by the
 // backend PID changing across a release/acquire pair.
 test "pool: max-lifetime recycling dials a fresh connection on acquire" {
@@ -180,7 +180,7 @@ test "pool: max-lifetime recycling dials a fresh connection on acquire" {
     try std.testing.expect(pool.open_count <= 1);
 }
 
-// Milestone 6 staleness policy: an idle connection whose backend died is
+// An idle connection whose backend died is
 // caught by the validate-on-acquire ping and replaced transparently -- the
 // caller sees a working connection, never the dead one. (Contrast with the
 // mid-lease kill test above, where the *caller* owns the failure; here the

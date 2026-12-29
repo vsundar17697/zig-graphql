@@ -33,19 +33,14 @@ pub const Keep = struct {
 
 pub const Options = struct { ttl_ms: i64 = 60 * std.time.ms_per_s, refresh: bool = false };
 
-/// v2's arguments, written out: a variable would let a caller choose.
+/// What `@cached` asks for, or null for a time an answer is not kept.
 pub fn options(arguments: []const ast.Argument) ?Options {
     var found: Options = .{};
     for (arguments) |argument| {
         if (std.mem.eql(u8, argument.name, "ttl")) {
-            if (argument.value != .int) return null;
-            const seconds = std.math.cast(u16, argument.value.int) orelse return null;
-            if (seconds < 1 or seconds > 300) return null;
-            found.ttl_ms = @as(i64, seconds) * std.time.ms_per_s;
-        } else if (std.mem.eql(u8, argument.name, "refresh")) {
-            if (argument.value != .boolean) return null;
-            found.refresh = argument.value.boolean;
-        } else return null;
+            if (argument.value.int < 1 or argument.value.int > 300) return null;
+            found.ttl_ms = argument.value.int * std.time.ms_per_s;
+        } else found.refresh = argument.value.boolean;
     }
     return found;
 }

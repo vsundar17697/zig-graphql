@@ -2,12 +2,9 @@ const std = @import("std");
 const extension = @import("extension.zig");
 const ndc_ir = @import("ndc_ir");
 
-/// Milestone 1 hardcodes the same operator set for every scalar type rather
-/// than discovering per-type operators from pg_operator (see docs/archive/roadmap.md).
+/// What compares a value of it is in `operators.zig`.
 pub const ScalarType = struct {
     name: []const u8,
-    comparison_operators: []const ndc_ir.BinaryOperator,
-    supports_is_null: bool = true,
     /// A database enum: its values travel as text.
     text_enum: bool = false,
     /// A client may write it as a list. See `extension`.
@@ -226,9 +223,8 @@ pub const Collection = struct {
     tenant: ?[]const u8 = null,
     db_schema: []const u8,
     db_table: []const u8,
-    /// Key into SchemaModel.object_types. Always equal to the collection's own
-    /// name in milestone 1 (no renaming) — kept as a separate field so a later
-    /// milestone can introduce renaming without changing this type's shape.
+    /// Key into SchemaModel.object_types: a collection's own, or the one of the
+    /// logical model that a native query returns.
     object_type: []const u8,
     primary_key: []const []const u8 = &.{},
     conflict_constraints: std.StringHashMapUnmanaged(void) = .{},
