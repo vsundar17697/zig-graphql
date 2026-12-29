@@ -51,11 +51,11 @@ An em dash means there is no default.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `PG_GQL_HTTP_WORKERS` | `16` | Worker threads serving connections |
-| `PG_GQL_HTTP_QUEUE_CAPACITY` | `512` | Accepted connections waiting for a worker |
-| `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` | `10` | Keep-alive idle time before a connection closes |
+| `PG_GQL_HTTP_WORKERS` | `16` | Requests worked on at a time |
+| `PG_GQL_HTTP_QUEUE_CAPACITY` | `512` | Connections held besides those being served |
+| `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` | `75` | Keep-alive idle time before a connection closes |
 | `PG_GQL_HTTP_READ_TIMEOUT_SECONDS` | `10` | Time to read one request |
-| `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` | `10` | Time to write one response |
+| `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` | `10` | How long a client may take nothing of its answer |
 | `PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION` | `32` | Requests served on one keep-alive connection |
 | `PG_GQL_REQUEST_TIMEOUT_MS` | `30000` | End-to-end budget per request |
 | `PG_GQL_SUBSCRIPTION_INTERVAL_MS` | `1000` | How often a subscription's data is read again |

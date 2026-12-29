@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-14).
+Superseded by [0054](0054-who-waits-gives-up-its-place.md), which keeps the thread that
+watches all connections. Accepted 2026-12-14.
 
 ## Context
 

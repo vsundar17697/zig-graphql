@@ -16,31 +16,54 @@ requires `PG_GQL_DB_SSLMODE=verify-full` with `PG_GQL_DB_SSLROOTCERT`.
 
 ## Connections and timeouts
 
-The HTTP server uses a fixed worker pool, `PG_GQL_HTTP_WORKERS` (default 16).
-A worker is given a connection only once a request has arrived on it, so idle
-keep-alive clients and slow senders do not hold one. Besides those being served
-it holds `PG_GQL_HTTP_QUEUE_CAPACITY` more (default 512), fewer where the open
-file limit (`ulimit -n`) is lower, and closes connections beyond that. An idle
-connection is closed after `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` (default 10).
-`PG_GQL_HTTP_READ_TIMEOUT_SECONDS` (default 10) then bounds the time to read
-the request headers and body together. The server closes incomplete headers
-on timeout and sends HTTP 408 when a recognized request body stalls. A body
-over 16 KiB, or one sent after `Expect: 100-continue`, is read by a worker.
-HTTP keep-alive reuses connections for up to
-`PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION` requests (default 32). Early
-responses close connections with unread request bodies. A client that pools
-connections should retire idle ones sooner than the server does, so that no
-request is sent on a connection the server is closing.
+The server works on `PG_GQL_HTTP_WORKERS` requests at a time (default 16). A
+request takes one of these places once it has arrived, and gives it up for as
+long as it waits for somebody outside: a service it called, or a client that is
+still sending. What a client does not take of its answer at once is sent later,
+without a place. So slow services and slow clients do not hold up the others.
+Two things still can:
+
+- Queries that wait for PostgreSQL keep their places. Where a migration locks a
+  table for long, the requests that wait for it can take them all.
+- So do requests that wait outside once these hold 80 MB together
+  (`PG_GQL_HTTP_WORKERS` × `PG_GQL_MAX_RESULT_BYTES`).
+
+`/healthz` and `/readyz` have threads of their own and are answered all the same.
+
+| | Default | Setting |
+|---|---|---|
+| Connections held besides those being served | 512 | `PG_GQL_HTTP_QUEUE_CAPACITY` |
+| An idle connection is closed after | 75 s | `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` |
+| Headers and body together must arrive within | 10 s | `PG_GQL_HTTP_READ_TIMEOUT_SECONDS` |
+| A client may take nothing of its answer for | 10 s | `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` |
+| Requests on one connection | 32 | `PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION` |
+
+- When all connections are taken, the one that has been idle for longest makes
+  room for a new one. A new one is refused only when none is idle.
+- A connection may need two open files, its own and that of a service called for
+  it. The server raises its limit to the highest it may (`ulimit -Hn`) and holds
+  fewer connections, with a line in the log, where that is not enough.
+- What keeps connections to the server, a proxy or a client, must give up idle
+  ones before the server does. Otherwise a request can be sent on a connection
+  that is just being closed, which a proxy answers with 502. Load balancers of
+  [AWS](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html)
+  and nginx wait 60 seconds. Those of
+  [Google Cloud](https://docs.cloud.google.com/load-balancing/docs/https/request-distribution)
+  wait 600: behind one, set `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` to 620. More idle
+  connections do no harm, since they make room.
+- Headers that do not arrive in time end the connection; a body that does not is
+  answered 408. An answer sent before the body was read ends it too.
+- Answers that clients have yet to take may be 80 MB together. Over that, the
+  client that has taken nothing for longest is cut off.
+
+[Decision 0054](../decisions/0054-who-waits-gives-up-its-place.md) has the
+reasons, and what each kind of waiting costs in memory.
 
 A malformed request head is answered 400, or 431 when too large, and the
 connection closes. That includes heads another parser could frame differently,
 such as `Content-Length : 5` or a repeated length, so that a proxy and the
 server cannot disagree on where a request ends. `/metrics` counts them as
 `pg_gql_http_malformed_requests_total`.
-
-`PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` (default 10) bounds socket writes
-once the server starts sending a response. An expired response write
-closes the connection so its worker can serve another request.
 
 A project's metadata may be 16 MiB, in its file or sent to `/revision`, and so may a catalog
 snapshot.

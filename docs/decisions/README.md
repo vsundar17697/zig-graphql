@@ -29,7 +29,7 @@ names does not exist. What was measured on the way goes to the
 | [0014](0014-graphql-post-endpoint.md) | `/graphql` as a post-processing envelope over the existing NDC pipeline | `test/http/graphql_http_e2e.py` |
 | [0015](0015-connection-pool.md) | Connection pool: fixed-size, blocking acquire, lazy invalidation | `src/pg_wire/pool.zig`, `test/operations/pooler_e2e.py` |
 | [0016](0016-adopt-libpq.md) | Adopt libpq for Postgres communication (supersedes 0001) | Every end-to-end suite |
-| [0017](0017-connections-wait-off-workers.md) | Connections wait off the workers | `test/http/connections_e2e.py` |
+| [0017](0017-connections-wait-off-workers.md) | Connections wait off the workers | Superseded by 0054 |
 | [0018](0018-actions-are-declared-http-operations.md) | Actions are declared HTTP operations | `test/mutation/action_compare.py` |
 | [0019](0019-remote-schemas-are-pinned-snapshots.md) | Remote schemas are pinned snapshots | `test/remote/remote_schema_e2e.py` |
 | [0020](0020-remote-joins-run-after-the-rows.md) | Remote joins run after the rows | `test/remote/join_compare.py` |
@@ -66,3 +66,4 @@ names does not exist. What was measured on the way goes to the
 | [0051](0051-rows-in-rows-come-bare.md) | Rows in rows come bare, and any name may be asked for | `test/query/shape_compare.py`, `src/graphql_schema/shape.zig` |
 | [0052](0052-one-way-to-say-each-thing.md) | One way to say each thing | `test/cli/standard_e2e.py`, `test/integration/snapshot_e2e.py` |
 | [0053](0053-a-write-takes-two-trips.md) | A write takes two trips to PostgreSQL | `test/mutation/trips_e2e.py`, `test/integration/connection_test.zig` |
+| [0054](0054-who-waits-gives-up-its-place.md) | Who waits for somebody outside gives up its place | `test/http/connections_e2e.py`, `src/http_transport/crew.zig` |

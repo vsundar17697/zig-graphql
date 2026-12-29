@@ -8,6 +8,8 @@ server is the same call with nothing registered.
 a small Instagram, needs no executable of its own: the stock server and a browser.
 
 ```zig
+pub const std_options = server.std_options;
+
 pub fn main(init: std.process.Init.Minimal) u8 {
     return server.main(init, .{ .modules = &.{reservations.module} });
 }
@@ -17,6 +19,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 default), `--version`, and a one-line startup error with exit status 1.
 `server.run` is the same without them, for hosts that parse their own
 arguments.
+
+`server.std_options` exports the application's log lines with the server's
+([telemetry](../operations/telemetry.md)) and keeps threads small. Without it
+the server works the same and takes more memory where many requests wait for
+other services. To change an option, name its `logFn` and `signal_stack_size` in
+options of your own.
 
 ## Commands
 

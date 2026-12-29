@@ -51,10 +51,6 @@ fn readVec(reader: *std.Io.Reader, dest: [][]u8) std.Io.Reader.Error!usize {
     }
 
     while (true) {
-        deadline.wait(self.io, self.stream.socket.handle, std.posix.POLL.IN, self.expires_ms) catch |err| {
-            self.timed_out = err == error.Timeout;
-            return error.ReadFailed;
-        };
         const rc = std.posix.system.readv(self.stream.socket.handle, &vectors, @intCast(count));
         switch (std.posix.errno(rc)) {
             .SUCCESS => {
@@ -63,7 +59,11 @@ fn readVec(reader: *std.Io.Reader, dest: [][]u8) std.Io.Reader.Error!usize {
                 if (n > dest_size) reader.end += n - dest_size;
                 return @min(n, dest_size);
             },
-            .AGAIN, .INTR => continue,
+            .INTR => continue,
+            .AGAIN => self.expires_ms += deadline.wait(self.io, self.stream.socket.handle, std.posix.POLL.IN, self.expires_ms - deadline.nowMs(self.io)) catch |err| {
+                self.timed_out = err == error.Timeout;
+                return error.ReadFailed;
+            },
             else => return error.ReadFailed,
         }
     }
