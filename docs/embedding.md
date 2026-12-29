@@ -38,7 +38,8 @@ The C library loads only a database that `pg-gql setup` has bound to a project.
 Every connection has a 30 second statement timeout unless a Zig host asks for
 none. A C connection also has the server's default row
 and byte limits. It has no whole-call deadline: run a timer and cancel. Zig
-hosts may set `deadline_ms` on a leased connection.
+hosts may set `deadline_ms` on a leased connection. A thread that calls the C library needs
+256 KB of stack, however deep the values that it reads nest.
 
 Metadata that cannot be kept is refused whole. What is wrong with it and where, such as
 `'titel' is no column or relationship of 'todo' at $.roles.user.todo.predicate.titel`, is

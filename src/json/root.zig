@@ -43,8 +43,7 @@ pub fn parseInto(comptime T: type, arena: Allocator, source: []const u8, reading
 pub fn read(arena: Allocator, source: []const u8, reading: Reading) Error!Value {
     if (!std.unicode.utf8ValidateSlice(source)) return error.SyntaxError;
     var parser: Parser = .{ .arena = arena, .text = try arena.dupe(u8, source), .reading = reading };
-    var shape: Parser.Shape = .{};
-    const value = try parser.value(max_depth, &shape);
+    const value = try parser.value();
     parser.space();
     return if (parser.at == source.len) value else error.SyntaxError;
 }
@@ -123,78 +122,94 @@ const Parser = struct {
     at: usize = 0,
     reading: Reading,
 
-    /// How large the value before this one was, in the same place: the rows
-    /// of a result have the same keys, so each map is allocated once.
-    const Shape = struct { fields: usize = 0 };
+    /// The lists and objects being read, the outermost first. They are not kept
+    /// on the stack, of which a C caller's thread may have little.
+    open: std.ArrayListUnmanaged(Open) = .empty,
 
-    fn value(self: *Parser, depth: usize, shape: *Shape) Error!Value {
-        self.space();
-        return switch (self.peek()) {
-            '{' => if (depth == 0) self.unread() else self.object(depth, shape),
-            '[' => if (depth == 0) self.unread() else self.array(depth),
-            '"' => .{ .string = try self.string() },
-            't' => self.literal("true", .{ .bool = true }),
-            'f' => self.literal("false", .{ .bool = false }),
-            'n' => self.literal("null", .null),
-            '-', '0'...'9' => self.number(),
-            else => error.SyntaxError,
-        };
+    const Open = struct {
+        holds: union(enum) { object: std.json.ObjectMap, array: std.json.Array },
+        /// Where an object keeps the value that is read next.
+        slot: *Value = undefined,
+        /// How many keys the object before had in here: the rows of a result have
+        /// the same keys, so each map is allocated once.
+        keys: usize = 0,
+    };
+
+    fn value(self: *Parser) Error!Value {
+        while (true) {
+            self.space();
+            var whole: Value = switch (self.peek()) {
+                '{', '[' => try self.begin() orelse continue,
+                '"' => .{ .string = try self.string() },
+                't' => try self.literal("true", .{ .bool = true }),
+                'f' => try self.literal("false", .{ .bool = false }),
+                'n' => try self.literal("null", .null),
+                '-', '0'...'9' => try self.number(),
+                else => return error.SyntaxError,
+            };
+            // It goes into what is open, and closes what it is the last of.
+            while (self.open.items.len != 0) {
+                const around = &self.open.items[self.open.items.len - 1];
+                switch (around.holds) {
+                    .object => around.slot.* = whole,
+                    .array => |*items| try items.append(whole),
+                }
+                self.space();
+                const next = self.peek();
+                self.at += 1;
+                if (next == ',') {
+                    if (around.holds == .object) try self.key(around);
+                    break;
+                }
+                switch (around.holds) {
+                    .object => |map| {
+                        if (next != '}') return error.SyntaxError;
+                        whole = .{ .object = map };
+                        self.open.items.len -= 1;
+                        if (self.open.items.len != 0) self.open.items[self.open.items.len - 1].keys = map.count();
+                    },
+                    .array => |items| {
+                        if (next != ']') return error.SyntaxError;
+                        whole = .{ .array = items };
+                        self.open.items.len -= 1;
+                    },
+                }
+            } else return whole;
+        }
     }
 
-    fn object(self: *Parser, depth: usize, shape: *Shape) Error!Value {
+    /// Opens a list or an object, unless it is read at once: an empty one, or one
+    /// nested too deep for the tree.
+    fn begin(self: *Parser) Error!?Value {
+        if (self.open.items.len == max_depth) return try self.unread();
+        const is_list = self.peek() == '[';
         self.at += 1;
-        var map: std.json.ObjectMap = .empty;
         self.space();
-        if (self.peek() == '}') {
+        if (self.peek() == @as(u8, if (is_list) ']' else '}')) {
             self.at += 1;
-            return .{ .object = map };
+            return if (is_list) .{ .array = .init(self.arena) } else .{ .object = .empty };
         }
+        const keys = if (self.open.items.len == 0) 0 else self.open.items[self.open.items.len - 1].keys;
+        const opened = try self.open.addOne(self.arena);
+        opened.* = .{ .holds = if (is_list) .{ .array = .init(self.arena) } else .{ .object = .empty } };
+        if (is_list) return null;
         // Exactly: the usual growth would leave room for as many again. A large
         // map gains little by it.
-        if (shape.fields > 0 and shape.fields <= 8) try map.entries.setCapacity(self.arena, shape.fields);
-        var inner: Shape = .{};
-        while (true) {
-            self.space();
-            if (self.peek() != '"') return error.SyntaxError;
-            const entry = try map.getOrPut(self.arena, try self.string());
-            if (entry.found_existing and self.reading.repeated == .refused) return error.DuplicateField;
-            self.space();
-            if (self.peek() != ':') return error.SyntaxError;
-            self.at += 1;
-            // Parsed apart from the map, which does not move meanwhile.
-            entry.value_ptr.* = try self.value(depth - 1, &inner);
-            self.space();
-            switch (self.peek()) {
-                ',' => self.at += 1,
-                '}' => break,
-                else => return error.SyntaxError,
-            }
-        }
-        self.at += 1;
-        shape.fields = map.count();
-        return .{ .object = map };
+        if (keys > 0 and keys <= 8) try opened.holds.object.entries.setCapacity(self.arena, keys);
+        try self.key(opened);
+        return null;
     }
 
-    fn array(self: *Parser, depth: usize) Error!Value {
-        self.at += 1;
-        var items: std.json.Array = .init(self.arena);
+    /// Reads a key of `object`. The map does not move until the next one.
+    fn key(self: *Parser, object: *Open) Error!void {
         self.space();
-        if (self.peek() == ']') {
-            self.at += 1;
-            return .{ .array = items };
-        }
-        var shape: Shape = .{};
-        while (true) {
-            try items.append(try self.value(depth - 1, &shape));
-            self.space();
-            switch (self.peek()) {
-                ',' => self.at += 1,
-                ']' => break,
-                else => return error.SyntaxError,
-            }
-        }
+        if (self.peek() != '"') return error.SyntaxError;
+        const entry = try object.holds.object.getOrPut(self.arena, try self.string());
+        if (entry.found_existing and self.reading.repeated == .refused) return error.DuplicateField;
+        self.space();
+        if (self.peek() != ':') return error.SyntaxError;
         self.at += 1;
-        return .{ .array = items };
+        object.slot = entry.value_ptr;
     }
 
     /// A list or an object nested too deep for the tree, as its text without

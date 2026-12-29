@@ -2,6 +2,7 @@
 //! the same role, claims and documents (test/replay/expected.json), and are
 //! denied what HTTP denies.
 const std = @import("std");
+const builtin = @import("builtin");
 const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const c_abi = @import("c_abi");
@@ -211,9 +212,10 @@ test "session: a C caller's thread reads a value however deep it nests" {
     try conn.script("CREATE TABLE deep_probe AS SELECT (repeat('[', 3000) || repeat(']', 3000))::jsonb AS body");
     defer conn.script("DROP TABLE deep_probe") catch {};
 
-    // What macOS gives every thread but the first.
+    // The library that C callers link needs little. The calls of a debug build take far more.
+    const stack: usize = if (builtin.mode == .debug) 4 << 20 else 256 << 10;
     var read: ?usize = null;
-    (try std.Thread.spawn(.{ .stack_size = 512 << 10 }, struct {
+    (try std.Thread.spawn(.{ .stack_size = stack }, struct {
         fn run(found: *?usize) void {
             const options = fixture.options();
             var texts: [4][:0]const u8 = undefined;

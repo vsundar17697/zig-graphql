@@ -12,7 +12,7 @@ of a remote schema.
 
 Behind this lies a second trap. The standard library's parser builds a tree of any depth,
 and what walks a tree calls itself for each level until the stack is full. How soon depends
-on the thread: the server's have 16 MB, and a C caller's may have 512 KB.
+on the thread: the server's have 16 MB, and a C caller's may have far less.
 
 ## Decisions
 
@@ -22,7 +22,8 @@ its parser for a value of any kind. `docs/decisions/check.py` fails CI where the
 **A tree is at most 200 levels deep. What lies deeper stays text.** It is checked, and
 written again as it was read, without white space, so the value comes back whole. The engine
 never looks that far in: rows nest 64 deep at most, at three levels each. Code that walks a
-tree therefore needs no thought of its depth. Reading 200 levels takes 176 KB of stack.
+tree therefore needs no thought of its depth. The parser itself keeps its place on the heap,
+not on the stack, of which a C caller's thread may have little.
 
 **The writer has no limit of its own.** Trees are bounded where they are made.
 
@@ -56,5 +57,5 @@ about 14,000 levels by default. Past it that request alone fails, with `54001`.
 |---|---|
 | 3,000 levels read, compared, written, sent to services and answered by them, delivered as events, held open, and in a token; the server lives on and the value is whole | `test/http/deep_json_e2e.py` |
 | The same tree and the same text as the standard library makes, for any document that it reads; deeper parts as they were | `src/json/root.zig` |
-| A C caller's thread of 512 KB | `test/integration/session_test.zig` |
+| A C caller's thread with 256 KB of stack, in the optimized build | `test/integration/session_test.zig` |
 | A value too deep for where it stands is refused in words | `test/http/graphql_http_e2e.py` |
