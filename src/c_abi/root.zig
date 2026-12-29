@@ -22,6 +22,10 @@ const executor = @import("executor");
 const graphql_schema = @import("graphql_schema");
 const engine = @import("engine");
 
+/// Zig gives each thread 256 KB for the trace of a stack overflow. On Linux that comes out of
+/// the stack of every thread of the program, of those too that never call the library.
+pub const std_options: std.Options = .{ .signal_stack_size = null };
+
 /// Replaced only by allocation-failure tests.
 pub var handle_allocator: std.mem.Allocator = std.heap.c_allocator;
 

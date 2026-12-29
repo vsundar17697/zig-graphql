@@ -58,4 +58,5 @@ about 14,000 levels by default. Past it that request alone fails, with `54001`.
 | 3,000 levels read, compared, written, sent to services and answered by them, delivered as events, held open, and in a token; the server lives on and the value is whole | `test/http/deep_json_e2e.py` |
 | The same tree and the same text as the standard library makes, for any document that it reads; deeper parts as they were | `src/json/root.zig` |
 | A C caller's thread with 256 KB of stack, in the optimized build | `test/integration/session_test.zig` |
+| The library takes none of the stack of a program's threads | `test/embed/consumer.c` |
 | A value too deep for where it stands is refused in words | `test/http/graphql_http_e2e.py` |

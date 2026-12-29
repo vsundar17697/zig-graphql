@@ -209,11 +209,13 @@ test "session: a C caller's thread reads a value however deep it nests" {
     if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
     const conn = try fixture.connect(std.testing.allocator);
     defer conn.close();
-    try conn.script("CREATE TABLE deep_probe AS SELECT (repeat('[', 3000) || repeat(']', 3000))::jsonb AS body");
+    try conn.script("DROP TABLE IF EXISTS deep_probe; CREATE TABLE deep_probe AS SELECT (repeat('[', 3000) || repeat(']', 3000))::jsonb AS body");
     defer conn.script("DROP TABLE deep_probe") catch {};
 
-    // The library that C callers link needs little. The calls of a debug build take far more.
-    const stack: usize = if (builtin.mode == .debug) 4 << 20 else 256 << 10;
+    // The library that C callers link needs little. The calls of a debug build take far more,
+    // and a Zig program's own signal stack comes out of it on Linux.
+    const needed: usize = if (builtin.mode == .debug) 4 << 20 else 256 << 10;
+    const stack = needed + (std.options.signal_stack_size orelse 0);
     var read: ?usize = null;
     (try std.Thread.spawn(.{ .stack_size = stack }, struct {
         fn run(found: *?usize) void {

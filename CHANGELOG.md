@@ -18,6 +18,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   module `json_numbers` is now `json`. Write results with `pg_gql.json.text`:
   `std.json.Stringify` ends the process at such a value. See
   [decision 0055](docs/decisions/0055-no-json-is-too-deep.md).
+- **On Linux, the C library takes nothing from the threads of a program that links it.**
+  It took 256 KB from the stack of each, and as much memory, also of threads that never
+  call it. A thread with a smaller stack could not start at all.
 - **A subscription that selects a remote join is one caller's.** Two users of a
   role whose own rules read no claim shared one read, so one could be sent what
   the service had answered the other. Builds of 23 December 2026 only.
