@@ -182,10 +182,11 @@ jobs:
           path: ${{ runner.temp }}/console
           if-no-files-found: ignore
 
+  # Whole applications, on v2 and on this engine.
   replay:
-    name: differential replay against Hasura v2
+    name: applications replayed against Hasura v2
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -236,81 +237,38 @@ jobs:
       - run: python3 test/app/photos_test.py
         env: {CHANNEL: chrome, NODE_PATH: "${{ github.workspace }}/zig-out/playwright/node_modules"}
 
-      - run: python3 test/import/import_e2e.py
+  # Every suite of these folders, new ones too, whatever fails before it.
+  suites:
+    name: end to end (${{ matrix.folders }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        folders:
+          - cli import schema
+          - http federation remote
+          - query scalar types function permission
+          - mutation event
+          - operations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - run: python3 test/cli/cli_e2e.py
-      - run: python3 test/http/graphql_http_e2e.py
-      - run: python3 test/schema/schema_e2e.py
-      - run: python3 test/schema/large_e2e.py
-      - run: python3 test/schema/schema_compare.py
-      - run: python3 test/query/query_compare.py
-      - run: python3 test/query/query_calls.py
-      - run: python3 test/mutation/mutation_compare.py
-      - run: python3 test/mutation/surface_compare.py
-      - run: python3 test/scalar/scalar_compare.py
-      - run: python3 test/types/opaque_compare.py
-      - run: python3 test/types/spatial_compare.py
-      - run: python3 test/types/extensions_e2e.py
-      - run: python3 test/function/function_compare.py
-      - run: python3 test/import/database_logic_e2e.py
-      - run: python3 test/http/auth_e2e.py
-      - run: python3 test/http/providers_e2e.py
-      - run: python3 test/http/subscriptions_e2e.py
-      - run: python3 test/http/streams_e2e.py
-      - run: python3 test/http/stream_compare.py
-      - run: python3 test/http/telemetry_e2e.py
-      - run: python3 test/http/pages_e2e.py
-      - run: python3 test/http/global_ids_e2e.py
-      - run: python3 test/http/connections_e2e.py
-      - run: python3 test/http/relay_migration_e2e.py
-      - run: sudo apt-get update && sudo apt-get install -y pgbouncer
-      - run: python3 test/operations/pooler_e2e.py
-      - run: python3 test/cli/cutover_e2e.py
-      - run: python3 test/mutation/validation_compare.py
-      - run: python3 test/mutation/action_compare.py
-      - run: python3 test/mutation/action_delivery_e2e.py
-      - run: python3 test/mutation/transform_compare.py
-      - run: python3 test/mutation/relation_compare.py
-      - run: python3 test/mutation/kept_writes_e2e.py
-      - run: python3 test/cli/openapi_actions_e2e.py
-      - run: python3 test/remote/remote_schema_e2e.py
-      - run: python3 test/remote/remote_compare.py
-      - run: python3 test/remote/join_compare.py
-      - run: python3 test/event/capture_compare.py
-      - run: python3 test/event/capture_e2e.py
-      - run: python3 test/event/delivery_compare.py
-      - run: python3 test/event/delivery_e2e.py
-      - run: python3 test/event/tenant_effects_e2e.py
-      - run: python3 test/event/shared_effects_e2e.py
-      - run: python3 test/event/exit_e2e.py
-      - run: python3 test/operations/limits_e2e.py
-      - run: python3 test/operations/ready_e2e.py
-      - run: python3 test/operations/monitoring_e2e.py
-      - run: python3 test/operations/alerts_e2e.py
-      - run: python3 test/operations/cache_e2e.py
-      - run: python3 test/operations/shared_cache_e2e.py
-      - run: python3 test/operations/replica_e2e.py
-      - run: python3 test/operations/operators_e2e.py
-      - run: python3 test/operations/directory_e2e.py
-      - run: python3 test/operations/control_e2e.py
-      - run: python3 test/operations/sync_e2e.py
-      - run: python3 test/operations/release_e2e.py
-      - run: python3 test/federation/federation_compare.py
-      - run: python3 test/cli/openapi_e2e.py
-      - run: python3 test/permission/permission_compare.py
-      - run: python3 test/permission/controls_e2e.py
-      - run: python3 test/permission/hidden_e2e.py
-      - run: python3 test/cli/isolation_e2e.py
-      - run: python3 test/cli/tenant_isolation_e2e.py
-      - run: python3 test/cli/shared_rows_e2e.py
-      - run: python3 test/cli/recovery_e2e.py
-      - run: python3 test/cli/sql_e2e.py
-      - run: python3 test/cli/migrations_e2e.py
-      - run: python3 test/cli/standard_e2e.py
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
 
-      - run: python3 test/cli/scaffold_e2e.py
+      - name: Install libpq and pgbouncer
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev pgbouncer
 
-      - run: python3 test/cli/dev_e2e.py
+      # The console's sign-in code runs against the test's provider.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - run: zig build
+
+      - run: python3 scripts/run-suites.py ${{ matrix.folders }}
 
   # Milestone 6 TLS exit tests, per docs/archive/roadmap-v1.md: the whole integration
   # suite against (a) a TLS-required Postgres negotiating TLS 1.3 and (b) the
