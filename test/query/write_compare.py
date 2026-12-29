@@ -27,10 +27,12 @@ SEED = EXTENSIONS + "".join(
     + f"INSERT INTO own_{column} (id) VALUES (5);"
     for column, (kind, values) in TYPES.items())
 
+LONG = 12345678901234567890  # over 64 bits
 # What `_inc` adds: small ones, one that leaves the type, and one that is no number.
 # (A `real` that would leave its own is refused here, where v2 stores `Infinity`.)
-ADDED = {"i2": [1, -1, 40000, "1"], "i4": [1, -1, 2147483647], "i8": [1, "9007199254740993", 9.5], "f4": [0.5], "f8": [0.1, 1e308],
-         "n": ["0.000000000000000000001", 1, 0.5], "n2": [0.01, "9999999999.99"], "m": [1, 0.5], "dom": [1, -100], "tx": ["x"], "d": [1]}
+ADDED = {"i2": [1, -1, 40000, "1"], "i4": [1, -1, 2147483647], "i8": [1, "9007199254740993", 9.5, "x"],
+         "f4": [0.5, 0.30000000000000004, "0.5"], "f8": [0.1, 1e308, 0.30000000000000004, "0.5", LONG, "x", None],
+         "n": ["0.000000000000000000001", 1, 0.5, LONG], "n2": [0.01, "9999999999.99"], "m": [1, 0.5], "dom": [1, -100], "tx": ["x"], "d": [1]}
 DOCUMENTS = [("_append", {"z": 1}), ("_append", [9]), ("_append", "s"), ("_prepend", {"a": 0}), ("_prepend", [9]), ("_delete_key", "a"),
              ("_delete_elem", 0), ("_delete_elem", -1), ("_delete_at_path", ["b", "1", "c"]), ("_delete_at_path", [])]
 INTROSPECTION = """query($name: String!) { __type(name: $name) { inputFields { name type { name inputFields { name type
@@ -67,13 +69,15 @@ def lane(column, types):
             yield case(f"text variable {index}", "mutation($v: %s) { insert_%s_one(object: {id: %d, v: $v}) { v } }" % (typed, own, next(row)), v=value)
             yield case(f"text set {index}", "mutation { update_%s_by_pk(pk_columns: {id: 100}, _set: {v: %s}) { v } }" % (own, literal(value)))
     for index, value in enumerate(ADDED.get(column, [])):
-        yield case(f"_inc {index}", "mutation { update_%s(where: {id: {_lte: 5}}, _inc: {v: %s}) { affected_rows returning { id v } } }" % (own, literal(value)))
+        if not (kind == "real" and isinstance(value, str)):  # a `Float` may be text in a variable alone: `docs/importing.md`
+            yield case(f"_inc {index}", "mutation { update_%s(where: {id: {_lte: 5}}, _inc: {v: %s}) { affected_rows returning { id v } } }" % (own, literal(value)))
+        yield case(f"_inc variable {index}", "mutation($v: %s) { update_%s(where: {id: {_lte: 5}}, _inc: {v: $v}) { returning { id v } } }" % (typed, own), v=value)
     for index, (operator, value) in enumerate(DOCUMENTS if kind == "jsonb" else []):
         yield case(f"{operator} {index}", "mutation($v: %s_%s_input) { update_%s(where: {id: {_lte: 5}}, %s: $v) { affected_rows returning { id v } } }"
                    % (own, operator[1:], own, operator), v={"v": value})
     # What no type takes, and what each may read in its own way.
     # (A word without quotes is no string here, and is one to v2: `error_compare.py`.)
-    for index, value in enumerate(["?", True, 1.5, {"a": Name("b")}, [[1]], *([] if kind in ("text", "varchar(12)") else [Name("bare")])]):
+    for index, value in enumerate(["?", True, 1.5, LONG, {"a": Name("b")}, [[1]], *([] if kind in ("text", "varchar(12)") else [Name("bare")])]):
         yield case(f"odd {index}", "mutation { insert_%s_one(object: {id: %d, v: %s}) { v } }" % (own, next(row), literal(value)))
         yield case(f"odd filter {index}", "mutation { delete_%s(where: {v: {_eq: %s}}) { affected_rows } }" % (own, literal(value)))
     for operator, operand_kind in operators:
