@@ -50,10 +50,10 @@ export interface Rights {
 /** A grant in a few words for each thing it allows; null where it does not. */
 export function rightsOf(grant: Grant | undefined): Rights {
   if (!grant) return { read: null, insert: null, update: null, delete: null }
-  const filtered = isSet(grant.predicate) || isSet(grant.row_filter)
+  const filtered = isSet(grant.predicate)
   const owned = grant.owner !== undefined && grant.owner !== null
   const some = (rule: boolean) => (rule ? ", some rows" : ", all rows")
-  const own = filtered || isSet(grant.insert_check) || isSet(grant.insert_predicate) || isSet(grant.insert_scope) || owned
+  const own = filtered || isSet(grant.insert_predicate) || isSet(grant.insert_scope) || owned
   return {
     read: grant.columns.length ? columns(grant.columns.length) + some(filtered || owned) : null,
     insert: grant.insert_columns ? columns(grant.insert_columns.length) + (own ? ", checked" : ", any values") : null,

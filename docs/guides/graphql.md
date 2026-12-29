@@ -43,9 +43,7 @@ and UTF-8 encoding. Clients can request
 `Accept: application/graphql-response+json` for structured GraphQL responses
 with HTTP request-error statuses. The default is legacy `application/json`.
 Set
-`PG_GQL_ADMIN_SECRET` to protect the API routes. NDC routes require the
-`x-hasura-admin-secret` header with an implicit or explicit admin role.
-GraphQL also accepts scoped roles, by any way to [authenticate](authentication.md). An explicitly empty secret is a startup error. Keep the default
+`PG_GQL_ADMIN_SECRET` to protect the API routes. A caller may also be a role, by any way to [authenticate](authentication.md). An explicitly empty secret is a startup error. Keep the default
 loopback listener when deploying behind a TLS terminator on the same host.
 
 Each root field of a query is one statement, run after the one before it. What is nested in a

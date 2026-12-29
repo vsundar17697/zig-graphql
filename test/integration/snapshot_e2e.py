@@ -110,15 +110,14 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
                 raise RuntimeError(f"Server exited with code {process.returncode}")
             try:
                 request(port, "/healthz")
-                schema = request(management, "/schema", headers=ADMIN_HEADERS)
                 break
             except URLError as error:
                 if time.monotonic() >= deadline:
                     raise RuntimeError("Server did not become ready") from error
                 time.sleep(0.05)
-        assert {entry["name"] for entry in schema["collections"]} == {
-            "project", "task", "archive_task", "archived_tasks",
-        }, schema
+        schema = request(port, "/v1/graphql", {"query": "{ __schema { queryType { fields { name } } } }"}, ADMIN_HEADERS)
+        assert {"project", "task", "archive_task", "archived_tasks"} <= {
+            field["name"] for field in schema["data"]["__schema"]["queryType"]["fields"]}, schema
         assert request(port, "/healthz") == {"status": "ok"}
         if database_ready:
             assert request(port, "/readyz") == {"status": "ok"}
@@ -131,7 +130,6 @@ def serve(env, snapshot, verify_http=False, verify_workers=False, database_ready
             else:
                 raise AssertionError("Server reported ready with an unavailable database")
         if verify_http:
-            verify_ndc_access(management)
             verify_isolation(port, management)
             verify_origins(port)
             verify_limits(port)
@@ -216,7 +214,7 @@ def hold_worker_limit(address):
 def verify_read_deadline(port):
     address = ("127.0.0.1", port)
     with socket.create_connection(address, timeout=4) as stalled:
-        stalled.sendall(b"GET /schema HTTP/1.1\r\nHost:")
+        stalled.sendall(b"GET /healthz HTTP/1.1\r\nHost:")
         assert stalled.recv(1) == b"", "Incomplete request header stayed open"
     with socket.create_connection(address, timeout=4) as stalled:
         stalled.sendall((
@@ -484,35 +482,6 @@ def verify_response_media(port):
     assert legacy.get("errors"), legacy
 
 
-def verify_ndc_access(port):
-    payload = {
-        "collection": "task",
-        "arguments": {},
-        "collection_relationships": {},
-        "query": {"aggregates": {
-            "sample_deviation": {
-                "type": "single_column", "column": "priority", "function": "stddev_samp",
-            },
-        }},
-    }
-    result = request(port, "/query", payload, ADMIN_HEADERS)
-    deviation = result[0]["aggregates"]["sample_deviation"]
-    # As in v2, a statistic of an integer column is a `Float`, not a decimal.
-    assert not isinstance(deviation, str) and deviation == 0, result
-    for credentials, status in (
-        ({}, 401),
-        (member_headers(1), 403),
-        ({**ADMIN_HEADERS, "x-hasura-role": "member"}, 403),
-    ):
-        try:
-            request(port, "/query", payload, credentials)
-        except HTTPError as error:
-            with error:
-                assert error.code == status and json.load(error)["errors"], error
-        else:
-            raise AssertionError(f"NDC request succeeded, expected HTTP {status}")
-
-
 def status_of(port, path, headers=None, method=None, payload=None):
     body = None if payload is None else json.dumps(payload).encode()
     req = Request(f"http://127.0.0.1:{port}{path}", body,
@@ -526,14 +495,17 @@ def status_of(port, path, headers=None, method=None, payload=None):
 
 
 def verify_isolation(public, management):
-    for path, method in (("/schema", None), ("/capabilities", None), ("/metrics", None),
-                         ("/query", "POST"), ("/mutation", "POST")):
+    for path, method in (("/metrics", None), ("/revision", None), ("/explain", "POST")):
         status, _ = status_of(public, path, ADMIN_HEADERS, method, {} if method else None)
         assert status == 404, (path, status)
     probe = {"query": "{ __typename }"}
     assert status_of(management, "/v1/graphql", ADMIN_HEADERS, payload=probe)[0] == 404
     assert status_of(management, "/metrics")[0] == 200
-    assert status_of(management, "/schema")[0] == 401
+    assert status_of(management, "/revision")[0] == 401
+    # NDC was served here once.
+    for path, method in (("/schema", None), ("/capabilities", None), ("/query", "POST"), ("/mutation", "POST")):
+        for listener in (public, management):
+            assert status_of(listener, path, ADMIN_HEADERS, method, {} if method else None)[0] == 404, path
 
 
 def verify_origins(port):
@@ -611,7 +583,7 @@ def verify_dev_mode(env, snapshot):
         assert status_of(port, "/v1/graphql", {"Origin": "http://localhost:5173"}, payload=probe)[0] == 200
         assert status_of(port, "/v1/graphql", {"Origin": "https://evil.test"}, payload=probe)[0] == 403
         assert status_of(port, "/v1/graphql", {"Host": f"rebound.evil.test:{port}"}, payload=probe)[0] == 403
-        assert status_of(port, "/schema")[0] == 404
+        assert status_of(port, "/metrics")[0] == 404
     finally:
         process.terminate()
         process.wait(timeout=5)
@@ -1012,12 +984,12 @@ def main():
                 "update_columns": ["title", "editable"],
                 "update_presets": {"update_source": "member"},
                 "update_session_presets": {"updated_by": "x-hasura-actor-id"},
-                "insert_check": {"ready": True},
+                "insert_predicate": {"ready": {"_eq": True}},
                 "insert_presets": {"source": "member"},
                 "insert_session_presets": {"created_by": "x-hasura-actor-id"},
-                "update_check": {"editable": True},
-                "row_filter": {"visible": True, "archived_at": None},
+                "update_predicate": {"editable": {"_eq": True}},
                 "predicate": {"_and": [
+                    {"visible": {"_eq": True}, "archived_at": {"_is_null": True}},
                     {"project": {"is_open": {"_eq": True}}},
                     {"_not": {"title": {"_eq": "Retired"}}},
                     {"_or": [
@@ -1029,8 +1001,8 @@ def main():
                 "collection": "task", "columns": ["id"],
                 "owner": {"column": "project_id", "claim": "x-hasura-project-id"},
                 "allow_aggregates": True,
-                "row_filter": {"visible": True, "archived_at": None},
                 "predicate": {"_and": [
+                    {"visible": {"_eq": True}, "archived_at": {"_is_null": True}},
                     {"project": {"is_open": {"_eq": True}}},
                     {"_not": {"title": {"_eq": "Retired"}}},
                     {"_or": [

@@ -7,7 +7,7 @@ management listener:
 | Scope | Allows |
 |---|---|
 | `metrics` | `GET /metrics` |
-| `read` | `GET /revision`, `/inconsistencies`, `/operations`, `/openapi`, `/events`, `/audit`, `/schema`, `/capabilities` |
+| `read` | `GET /revision`, `/inconsistencies`, `/operations`, `/openapi`, `/events`, `/audit` |
 | `operate` | redelivering, invoking and pruning events |
 | `deploy` | `POST /revision`, `/revision/check` |
 

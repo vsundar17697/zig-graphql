@@ -208,7 +208,6 @@ pub fn share(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, rows:
             if (grant.update_columns) |left| if (left.len == 0) {
                 grant.update_columns = null;
                 grant.update_filter = null;
-                grant.update_check = .{};
                 grant.update_predicate = null;
                 grant.update_presets = .{};
                 grant.update_session_presets = .{};

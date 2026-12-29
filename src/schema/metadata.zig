@@ -10,8 +10,6 @@ const introspect = @import("introspect.zig");
 /// The longest declaration that anything here reads or writes.
 pub const max_bytes = @import("snapshot.zig").max_bytes;
 
-pub const FixedRowFilter = std.json.ArrayHashMap(std.json.Value);
-
 /// `type` names the table's objects in every ID; keep it through renames and
 /// list a replaced one under `aliases`.
 pub const GlobalId = struct { table: []const u8, type: []const u8, aliases: []const []const u8 = &.{} };
@@ -69,9 +67,7 @@ pub const SelectGrant = struct {
     update_columns: ?[]const []const u8 = null,
     allow_delete: bool = false,
     limit: ?u32 = null,
-    row_filter: FixedRowFilter = .{},
     predicate: ?std.json.Value = null,
-    insert_check: FixedRowFilter = .{},
     /// Conditions every written row must also satisfy, in `predicate` form.
     insert_predicate: ?std.json.Value = null,
     update_predicate: ?std.json.Value = null,
@@ -96,7 +92,6 @@ pub const SelectGrant = struct {
     subscription_root_fields: ?[]const QueryRoot = null,
     insert_presets: std.json.ArrayHashMap(std.json.Value) = .{},
     insert_session_presets: std.json.ArrayHashMap([]const u8) = .{},
-    update_check: FixedRowFilter = .{},
     update_presets: std.json.ArrayHashMap(std.json.Value) = .{},
     update_session_presets: std.json.ArrayHashMap([]const u8) = .{},
     owner: ?struct {
@@ -392,12 +387,23 @@ pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reason
     return metadata;
 }
 
+/// Keys that said what another says, and that other.
+const removed = [_]struct { []const u8, []const u8 }{
+    .{ "row_filter", "predicate" },
+    .{ "insert_check", "insert_predicate" },
+    .{ "update_check", "update_predicate" },
+};
+
 /// The entry is named by its path: the text may be a copy that its author never saw.
 fn unreadable(arena: std.mem.Allocator, json: []const u8, err: anytype, place: *const std.json.Diagnostics, reasons: Reasons) (@TypeOf(err) || std.mem.Allocator.Error) {
     if (reasons.into == null) return err;
     const at = try entryAt(arena, json, place.getByteOffset());
     return switch (err) {
-        error.UnknownField => reasons.refuse(err, at, "there is no such key", .{}),
+        error.UnknownField => {
+            if (at.step == .name) for (removed) |key| if (std.mem.eql(u8, at.step.name, key[0]))
+                return reasons.refuse(err, at, "it was removed: write {{\"column\": {{\"_eq\": value}}}} in '{s}' instead, or nothing if it is empty", .{key[1]});
+            return reasons.refuse(err, at, "there is no such key", .{});
+        },
         error.DuplicateField => reasons.refuse(err, at, "the key is given twice", .{}),
         error.SyntaxError, error.UnexpectedEndOfInput => reasons.refuse(err, &.{}, "this is not JSON, by line {d}, column {d}", .{ place.getLine(), place.getColumn() }),
         else => reasons.refuse(err, at, "this cannot be read: {t}", .{err}),

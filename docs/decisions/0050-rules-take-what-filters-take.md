@@ -12,7 +12,7 @@ the server with `InvalidGrant`, and nothing on which of a few hundred it was.
 ## Decisions
 
 **One table says what compares a column.** `src/schema/operators.zig` is read by the
-published types, the SQL generator, the rules and the `/schema` page. There were four such
+published types, the SQL generator and the rules. There were four such
 lists, and an operator added to one was missing from another.
 
 **Rules are compiled when the metadata is loaded,** by `src/engine/rules.zig`, into the
@@ -53,8 +53,6 @@ that a shorter form meant the same, and stopped where it could not.
 - A session variable cannot be the whole list of `_in` or `_nin` on an array, `geometry` or
   `geography` column. Name one variable for each.
 - As in v2, a rule cannot count or add up related rows. A view can.
-- `row_filter`, `insert_check` and `update_check` say nothing that `predicate` and its
-  like do not. They stay, for the projects that have them.
 - A rule is at most 32 levels deep.
 
 ## Tests

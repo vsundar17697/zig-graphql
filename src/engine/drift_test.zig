@@ -157,6 +157,7 @@ test "a refusal names the entry of the metadata and what is wrong with it" {
     for ([_]struct { []const u8, anyerror, []const u8, []const u8 }{
         .{ "\"tables\":[]", error.NoTrackedTables, "$.tables", "no table is listed" },
         .{ "\"tables\":[\"todo\"],\"tabels\":1", error.UnknownField, "$.tabels", "there is no such key" },
+        .{ "\"tables\":[\"todo\"],\"roles\":[{\"name\":\"a\",\"select\":[{\"collection\":\"todo\",\"columns\":[\"id\"],\"row_filter\":{}}]}]", error.UnknownField, "$.roles[0].select[0].row_filter", "it was removed: write {\"column\": {\"_eq\": value}} in 'predicate' instead, or nothing if it is empty" },
         .{ "\"tables\":[\"todo\"],\"roles\":[{\"name\":\"a\",\"select\":[]},{\"name\":\"b\",\"select\":[{\"collection\":\"todo\",\"columns\":[\"id\"],\"filter\":{}}]}]", error.UnknownField, "$.roles[1].select[0].filter", "there is no such key" },
         .{ "\"tables\":[\"todo\"],\"tables\":[]", error.DuplicateField, "$.tables", "the key is given twice" },
         .{ "\"tables\":[\"todo\",true]", error.UnexpectedToken, "$.tables[1]", "this cannot be read: UnexpectedToken" },

@@ -155,7 +155,7 @@ def main():
             return call("/revision", token, {"expected": revision(), "metadata": declared}, **how)
 
         invoke = {"trigger": "added", "payload": 1}
-        reads = ("/revision", "/events", "/operations", "/audit", "/schema", "/capabilities")
+        reads = ("/revision", "/events", "/operations", "/audit")
         # A service does what it was given: nothing includes anything else.
         assert call("/metrics", tokens["scraper"])[0] == 200
         assert call("/metrics")[0] == 401 and call("/metrics", tokens["viewer"])[0] == 403
@@ -174,7 +174,7 @@ def main():
         assert deploy(operate)[0] == 403 and call("/revision", operate)[0] == 403
         assert deploy(ship)[0] == 200
         assert call("/events/invoke", ship, invoke)[0] == 403
-        assert call("/query", ship, {"collection": "todo"})[0] == 403
+        assert call("/explain", ship, {"query": "{ todo { id } }"})[0] == 403
         for refused in (person("pggql:read", aud="another"), person("pggql:read", iss="https://else.test"),
                         person("pggql:read", exp=int(time.time()) - 1), person("pggql:read", signer=stranger),
                         person("pggql:read", signature=b""), person("pggql:read", sub="")):

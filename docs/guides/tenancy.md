@@ -4,8 +4,7 @@ Set `Config.tenancy`, or `PG_GQL_TENANCY_PATH` to a manifest, to require a
 member of one tenant for every application request. JWT is required, and the
 token needs `sub`. `x-hasura-tenant-id` in the signed Hasura claims selects a
 membership; request headers never do for a caller who is signed in. The directory is asked before the request
-is read or a connection is taken. Admin-secret callers are refused, as are
-`/query` and `/mutation` on the management listener. A caller with no
+is read or a connection is taken. Admin-secret callers are refused. A caller with no
 credentials is refused too, unless the operator set `PG_GQL_UNAUTHORIZED_ROLE`:
 then it is that role in the one tenant this server holds (or, where they
 [share tables](#tenants-that-share-tables), a public one it names), and nothing it sends

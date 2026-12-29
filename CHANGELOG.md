@@ -33,6 +33,14 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **Metadata that cannot be loaded says why,** with the entry and the place, such as
   `$.functions[2]` or a key that does not exist, in the log, in `pg-gql` and in the answer to `POST /revision`. It was the
   name of an error, such as `InvalidGrant`.
+- **`row_filter`, `insert_check` and `update_check` are gone from a grant.** Write
+  `{"column": {"_eq": value}}` in `predicate`, `insert_predicate` or `update_predicate`, and
+  `{"_is_null": true}` for null. A project from the importer has them empty: import it
+  again, or remove the empty ones alone with
+  `jq 'walk(if type == "object" then with_entries(select((.key | IN("row_filter", "insert_check", "update_check")) and .value == {} | not)) else . end)'`.
+  See [decision 0052](docs/decisions/0052-one-way-to-say-each-thing.md).
+- **`/query`, `/mutation`, `/schema` and `/capabilities` are gone from the management listener.** They
+  served NDC to administrators. Use `/v1/graphql`.
 - **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
   new one. The old one missed a relationship that a rule follows inside `_exists`: changing
   it changed no digest.

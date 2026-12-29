@@ -72,7 +72,6 @@ fn frontend(arena: std.mem.Allocator, declaration: Declaration) std.mem.Allocato
             grant.insert_columns = null;
             grant.allow_explicit_owner = false;
             grant.insert_scope = null;
-            grant.insert_check = .{};
             grant.insert_predicate = null;
             grant.insert_presets = .{};
             grant.insert_session_presets = .{};
@@ -81,7 +80,6 @@ fn frontend(arena: std.mem.Allocator, declaration: Declaration) std.mem.Allocato
         if (grant.update_backend_only) {
             grant.update_columns = null;
             grant.update_filter = null;
-            grant.update_check = .{};
             grant.update_predicate = null;
             grant.update_presets = .{};
             grant.update_session_presets = .{};
@@ -256,7 +254,7 @@ const Table = struct {
         }
 
         if (declared.update_columns) |columns| {
-            const checks = try self.rules.conditions(declared.collection, &.{ .{ "update_check", try fixed(arena, declared.update_check) }, .{ "update_predicate", declared.update_predicate } }, at);
+            const checks = try self.rules.conditions(declared.collection, &.{.{ "update_predicate", declared.update_predicate }}, at);
             const own = declared.update_filter != null;
             out.update = .{
                 .columns = columns,
@@ -269,7 +267,7 @@ const Table = struct {
             };
         }
         if (declared.insert_columns) |columns| {
-            const checks = try self.rules.conditions(declared.collection, &.{ .{ "insert_check", try fixed(arena, declared.insert_check) }, .{ "insert_predicate", declared.insert_predicate } }, at);
+            const checks = try self.rules.conditions(declared.collection, &.{.{ "insert_predicate", declared.insert_predicate }}, at);
             const own = declared.insert_scope != null;
             const rule = try both(arena, if (own) try self.rules.rows(declared.collection, &.{.{ "insert_scope", declared.insert_scope }}, at) else read, checks);
             out.insert = .{
@@ -282,7 +280,7 @@ const Table = struct {
                 .check = rule,
                 // A row that an upsert updated answers to the checks of the update alone. Where that
                 // has none it answers to the insert's, and stays among the rows that are read.
-                .conflict_check = if (declared.update_check.map.count() != 0 or declared.update_predicate != null)
+                .conflict_check = if (declared.update_predicate != null)
                     out.update.?.check orelse .{ .and_ = &.{} }
                 else if (own and declared.update_filter == null and read != null)
                     try both(arena, rule, read)
@@ -302,7 +300,7 @@ const Table = struct {
     fn reads(self: Table, declared: Declared, at: *const Place) !?ndc_ir.Expression {
         const arena = self.rules.arena;
         const owner = if (declared.owner) |owner| try rules.member(arena, owner.column, try rules.member(arena, "_eq", try rules.variable(arena, owner.claim))) else null;
-        return self.rules.rows(declared.collection, &.{ .{ "owner", owner }, .{ "row_filter", try fixed(arena, declared.row_filter) }, .{ "predicate", declared.predicate } }, at);
+        return self.rules.rows(declared.collection, &.{ .{ "owner", owner }, .{ "predicate", declared.predicate } }, at);
     }
 
     /// What says whose a new row is: its owner and its tenant, where it has them.
@@ -331,14 +329,12 @@ const Table = struct {
         if (self.collection.read_only and (inserts or updates or deletes)) return self.rules.refuse(at, "none of its columns can be written", .{});
 
         for ([_]struct { []const u8, bool, []const u8, bool }{
-            .{ "insert_check", declared.insert_check.map.count() != 0, "insert_columns", inserts },
             .{ "insert_predicate", declared.insert_predicate != null, "insert_columns", inserts },
             .{ "insert_scope", declared.insert_scope != null, "insert_columns", inserts },
             .{ "insert_presets", declared.insert_presets.map.count() != 0, "insert_columns", inserts },
             .{ "insert_session_presets", declared.insert_session_presets.map.count() != 0, "insert_columns", inserts },
             .{ "allow_explicit_owner", declared.allow_explicit_owner, "insert_columns", inserts },
             .{ "allow_explicit_owner", declared.allow_explicit_owner, "owner", declared.owner != null },
-            .{ "update_check", declared.update_check.map.count() != 0, "update_columns", updates },
             .{ "update_predicate", declared.update_predicate != null, "update_columns", updates },
             .{ "update_filter", declared.update_filter != null, "update_columns", updates },
             .{ "update_presets", declared.update_presets.map.count() != 0, "update_columns", updates },
@@ -347,11 +343,11 @@ const Table = struct {
         }) |part| if (part[1] and !part[3]) return self.rules.refuse(&at.field(part[0]), "it is of no use without '{s}'", .{part[2]});
         validation.check(declared) catch return self.rules.refuse(at, "a validation hook needs its write, an https address, 1 to {d} seconds and well-formed headers", .{validation.max_timeout_seconds});
 
-        const scoped = declared.owner != null or declared.predicate != null or declared.row_filter.map.count() != 0;
+        const scoped = declared.owner != null or declared.predicate != null;
         for ([_]struct { bool, []const u8 }{
             .{ updates and declared.update_filter == null, "update_filter" },
             .{ deletes and declared.delete_filter == null, "delete_filter" },
-            .{ inserts and declared.insert_scope == null and declared.insert_check.map.count() == 0, "insert_scope" },
+            .{ inserts and declared.insert_scope == null, "insert_scope" },
         }) |write| if (!scoped and write[0]) return self.rules.refuse(at, "nothing says which rows the role writes: add '{s}', or a 'predicate' for all it does, which may be {{}}", .{write[1]});
 
         const owner = declared.owner orelse return;
@@ -421,15 +417,6 @@ const Table = struct {
         return out;
     }
 };
-
-/// `{column: value}` as the rule it is short for.
-fn fixed(arena: std.mem.Allocator, filter: schema.metadata.FixedRowFilter) !?std.json.Value {
-    if (filter.map.count() == 0) return null;
-    var out: std.json.ObjectMap = .empty;
-    for (filter.map.keys(), filter.map.values()) |column, value|
-        try out.put(arena, column, if (value == .null) try rules.member(arena, "_is_null", .{ .bool = true }) else try rules.member(arena, "_eq", value));
-    return .{ .object = out };
-}
 
 fn both(arena: std.mem.Allocator, one: ?ndc_ir.Expression, other: ?ndc_ir.Expression) !?ndc_ir.Expression {
     return .{ .and_ = try arena.dupe(ndc_ir.Expression, &.{ one orelse return other, other orelse return one }) };
