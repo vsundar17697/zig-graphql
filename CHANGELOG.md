@@ -31,7 +31,7 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   integers, text, `uuid`, booleans and enums, and an import from v2 stopped at the rest.
   See [rules](docs/guides/permissions.md#rules).
 - **Metadata that cannot be loaded says why,** with the entry and the place, such as
-  `$.functions[2]`, in the log, in `pg-gql` and in the answer to `POST /revision`. It was the
+  `$.functions[2]` or a key that does not exist, in the log, in `pg-gql` and in the answer to `POST /revision`. It was the
   name of an error, such as `InvalidGrant`.
 - **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
   new one. The old one missed a relationship that a rule follows inside `_exists`: changing

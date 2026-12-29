@@ -30,17 +30,19 @@ def with_grant(**changes):
 
 # Each with the error's name, and what is wrong and where, where that is said.
 REFUSED = {
-    "unknown key": (json.dumps(dict(GOOD, allow_unscoped_writes=True)), "UnknownField"),
-    "unknown key in a grant": (with_grant(filter={}), "UnknownField"),
-    "duplicate key": ('{"version":1,"tables":["todo"],"roles":[],"roles":[]}', "DuplicateField"),
-    "another format": (json.dumps(dict(GOOD, version=2)), "UnsupportedMetadataVersion"),
+    "unknown key": (json.dumps(dict(GOOD, allow_unscoped_writes=True)), "UnknownField", "there is no such key", "$.allow_unscoped_writes"),
+    "unknown key in a grant": (with_grant(filter={}), "UnknownField", "there is no such key", "$.roles[0].select[0].filter"),
+    "duplicate key": ('{"version":1,"tables":["todo"],"roles":[],"roles":[]}', "DuplicateField", "the key is given twice", "$.roles"),
+    "another format": (json.dumps(dict(GOOD, version=2)), "UnsupportedMetadataVersion",
+                       "the version must be 1; `pg-gql import` turns metadata of Hasura into it", "$.version"),
     "wildcard grant": (with_grant(columns=["*"]), "InvalidGrant", "'todo' has no column '*'", "$.roles.user.todo.columns.*"),
     "write without a scope": (with_grant(update_columns=["title"]), "InvalidGrant",
                               "nothing says which rows the role writes: add 'update_filter', or a 'predicate' for all it does, which may be {}",
                               "$.roles.user.todo"),
     "an operator its column has not": (with_grant(predicate={"_or": [{"id": {"_gt": 1}}, {"id": {"_like": "1%"}}]}), "InvalidGrant",
                                        "'_like' does not compare Int", "$.roles.user.todo.predicate._or[1].id._like"),
-    "the server's own table": (json.dumps(dict(GOOD, tables=["pggql_control.project"], roles=[])), "ReservedSchema"),
+    "the server's own table": (json.dumps(dict(GOOD, tables=["pggql_control.project"], roles=[])), "ReservedSchema",
+                               "'pggql_control.project' is this engine's own", "$.tables"),
 }
 
 
@@ -118,9 +120,10 @@ def main():
             assert all(one in said for one in expected), ("C", name, said)
             current = json.loads(command("status", url)[1])["revision"]
             # Sent as text: a duplicate key must reach the server as written.
+            # There it is refused with the request, before the metadata is looked at.
             response = post_text(url + "/revision", '{"expected":"%s","metadata":%s}' % (current, declaration), key)
             answer = json.loads(response[1])
-            assert response[0] != 200 and [answer[key] for key in ("error", "message", "path") if key in answer] == expected, ("activation", name, response)
+            assert response[0] != 200 and [answer[key] for key in ("error", "message", "path") if key in answer] == (expected[:1] if name == "duplicate key" else expected), ("activation", name, response)
             assert json.loads(command("status", url)[1])["revision"] == current, name
 
         # The same good declaration is accepted by each.

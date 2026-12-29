@@ -364,7 +364,7 @@ pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reason
     var place: std.json.Diagnostics = .{};
     scanner.enableDiagnostics(&place);
     const metadata = std.json.parseFromTokenSourceLeaky(Metadata, arena, &scanner, .{ .allocate = .alloc_always }) catch |err|
-        return reasons.refuse(err, &top, "the metadata cannot be read, by line {d}, column {d}: {t}", .{ place.getLine(), place.getColumn(), err });
+        return unreadable(arena, json, err, &place, reasons);
     if (metadata.version != 1) return reasons.refuse(error.UnsupportedMetadataVersion, &top.field("version"), "the version must be 1; `pg-gql import` turns metadata of Hasura into it", .{});
     const listed = top.field("tables");
     if (metadata.tables.len == 0) return reasons.refuse(error.NoTrackedTables, &listed, "no table is listed", .{});
@@ -390,6 +390,65 @@ pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reason
         if (!tracks(metadata, table)) return reasons.refuse(error.UnknownTrackedTable, &enums.item(index), "table '{s}' is not in `tables`", .{table});
     }
     return metadata;
+}
+
+/// The entry is named by its path: the text may be a copy that its author never saw.
+fn unreadable(arena: std.mem.Allocator, json: []const u8, err: anytype, place: *const std.json.Diagnostics, reasons: Reasons) (@TypeOf(err) || std.mem.Allocator.Error) {
+    if (reasons.into == null) return err;
+    const at = try entryAt(arena, json, place.getByteOffset());
+    return switch (err) {
+        error.UnknownField => reasons.refuse(err, at, "there is no such key", .{}),
+        error.DuplicateField => reasons.refuse(err, at, "the key is given twice", .{}),
+        error.SyntaxError, error.UnexpectedEndOfInput => reasons.refuse(err, &.{}, "this is not JSON, by line {d}, column {d}", .{ place.getLine(), place.getColumn() }),
+        else => reasons.refuse(err, at, "this cannot be read: {t}", .{err}),
+    };
+}
+
+/// The entry of a JSON text that a reader had come to at `offset`.
+fn entryAt(arena: std.mem.Allocator, json: []const u8, offset: u64) std.mem.Allocator.Error!*const Place {
+    const Level = struct { step: ?Place = null, list: bool, items: usize = 0, key_next: bool = true };
+    var levels: std.ArrayListUnmanaged(Level) = .empty;
+    var scanner: std.json.Scanner = .initCompleteInput(arena, json);
+    while (scanner.cursor < offset) {
+        const token = scanner.nextAlloc(arena, .alloc_if_needed) catch break;
+        switch (token) {
+            .object_end, .array_end => {
+                _ = levels.pop();
+                continue;
+            },
+            .end_of_document => break,
+            else => {},
+        }
+        if (levels.items.len != 0) {
+            const level = &levels.items[levels.items.len - 1];
+            if (level.list) {
+                level.step = .{ .step = .{ .index = level.items } };
+                level.items += 1;
+            } else {
+                defer level.key_next = !level.key_next;
+                if (level.key_next) {
+                    level.step = .{ .step = .{ .name = switch (token) {
+                        inline .string, .allocated_string => |name| name,
+                        else => break,
+                    } } };
+                    continue;
+                }
+            }
+        }
+        switch (token) {
+            .object_begin, .array_begin => try levels.append(arena, .{ .list = token == .array_begin }),
+            else => {},
+        }
+    }
+    const path = try arena.alloc(Place, levels.items.len + 1);
+    path[0] = .{};
+    var last: usize = 0;
+    for (levels.items) |level| {
+        path[last + 1] = level.step orelse break;
+        path[last + 1].above = &path[last];
+        last += 1;
+    }
+    return &path[last];
 }
 
 fn tracks(metadata: Metadata, table: []const u8) bool {

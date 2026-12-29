@@ -156,7 +156,12 @@ test "a refusal names the entry of the metadata and what is wrong with it" {
     const a = arena.allocator();
     for ([_]struct { []const u8, anyerror, []const u8, []const u8 }{
         .{ "\"tables\":[]", error.NoTrackedTables, "$.tables", "no table is listed" },
-        .{ "\"tables\":[\"todo\"],\"tabels\":1", error.UnknownField, "$", "the metadata cannot be read, by line 1, column 40: UnknownField" },
+        .{ "\"tables\":[\"todo\"],\"tabels\":1", error.UnknownField, "$.tabels", "there is no such key" },
+        .{ "\"tables\":[\"todo\"],\"roles\":[{\"name\":\"a\",\"select\":[]},{\"name\":\"b\",\"select\":[{\"collection\":\"todo\",\"columns\":[\"id\"],\"filter\":{}}]}]", error.UnknownField, "$.roles[1].select[0].filter", "there is no such key" },
+        .{ "\"tables\":[\"todo\"],\"tables\":[]", error.DuplicateField, "$.tables", "the key is given twice" },
+        .{ "\"tables\":[\"todo\",true]", error.UnexpectedToken, "$.tables[1]", "this cannot be read: UnexpectedToken" },
+        .{ "\"tables\":[\"todo\"],\"roles\":[{\"select\":[]}]", error.MissingField, "$.roles[0]", "this cannot be read: MissingField" },
+        .{ "\"tables\":[?]", error.SyntaxError, "$", "this is not JSON, by line 1, column 24" },
         .{ "\"tables\":[\"todo\",\"absent\"]", error.UnknownTrackedTable, "$.tables[1]", "the database has no table 'absent'" },
         .{ "\"tables\":[\"todo\",\"todo\"]", error.DuplicateTrackedTable, "$.tables[1]", "table 'todo' is listed twice" },
         .{ "\"tables\":[\"todo\",\"audit\"],\"collection_names\":{\"todo\":\"audit\"}", error.DuplicateCollectionName, "$.tables", "'audit' is the name of two tables, public.audit for one" },

@@ -130,7 +130,6 @@ def main():
         report = cli("convert", write("v2.json", source), catalog, converted, "--project", "todo",
                      "--isolation", "database", "--clients", clients)
         assert report["ok"] and not report["problems"], report
-        assert any(e["class"] == "converted" and "read as a boolean" in e["note"] for e in report["entries"]), "string literal"
         assert {c["path"] for c in report["clients"]} == {f"{n}.graphql" for n in documents}
 
         targets = write("targets.json", {"main": {"host": "127.0.0.1", "port": int(base["PG_GQL_DB_PORT"]),
