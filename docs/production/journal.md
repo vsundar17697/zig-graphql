@@ -1,5 +1,23 @@
 # Project journal
 
+## 2026-12-30
+
+The faults on the way to 1.0, found by trying what no test had tried. Each figure is the build
+before against the build after, in turn on one machine.
+
+| Type | Finding | Lesson | Link | Work |
+|---|---|---|---|---|
+| Finding | **One request of 2 KB ended the server for everybody.** It carried a `jsonb` value with 257 objects inside each other. So did reading a row stored that deep, and an action or a remote schema that answered so. Now 3,000 levels pass every way in and out, and past about 14,000 PostgreSQL refuses that request alone. Speed is the same: 19,036 and 18,959 lookups a second | Zig's JSON writer ends the process past 256 levels. A limit where requests come in would have missed the rows and the answers | ../decisions/0055-no-json-is-too-deep.md | F8 |
+| Finding | On Linux the C library took 256 KB from the stack of every thread of a program that links it, also of threads that never call it. A thread with less did not start. Each took 267 KB of memory, now 12 | CI showed it, not a review: a test had started its first small thread | ../../test/embed/consumer.c | F8 |
+| Finding | Sixteen requests that waited for somebody outside stopped all others. A lookup by key beside 40 calls to a service that takes 4 s: 7.5 s, now 3 ms. Beside 40 clients that send 60 KB slowly: 19.3 s, now 4 ms. Beside 40 that do not read 3 MB: 19.5 s, now 3 ms. `/healthz` beside 30 queries on a locked table: 6.9 s, now 2 ms | Our own Kubernetes file gives `/healthz` 3 s, so a slow service elsewhere could have had every replica restarted | ../decisions/0054-who-waits-gives-up-its-place.md | F1 |
+| Finding | With all 528 connections idle, 200 new callers were all refused. Now all are answered, the last after 43 ms. Idle connections are kept 75 s, not 10: those of AWS and nginx keep theirs for 60, and met ones that were just closing. A client of HTTP/1.0 that asks to stay, such as `ab -k`, hung after each answer | A place that nobody uses is no reason to refuse somebody | ../../test/http/connections_e2e.py | F2, F3 |
+| Finding | Callers who waited for a database connection were not served in turn, so some gave up after 5 s while later ones were served. With a busy database a probe failed four times of four, and now passes four of four. The slowest in a hundred lookups over five connections took 5.9 ms, now 3.3 | A test that fails now and then on a busy machine was right | ../../src/pg_wire/pool.zig | F4 |
+| Finding | A table named `order-line` was published so, and GraphQL's own JavaScript library refused the whole schema. It refused four of the six schemas that were served in eleven awkward cases. Now metadata that lists one is refused with the key that names it, and what nobody asked for is left out and logged | v2 does the opposite: it takes a table out of service when somebody adds a column with such a name. Tried on v2.50.3 | ../decisions/0056-names-that-graphql-does-not-have.md | F5 |
+| Finding | Metadata was refused with an error's name, such as `MissingField`, at the file's top. Now with the key and its place: `'collection' is missing at $.roles[0].select[0]`. 276 refusals are held to their words by one test | With the compiler made to stop on a refusal without words, the tests found the last one: `todo` and `todo_by_pk` both give `update_todo_by_pk`, and one was left out without a word | ../decisions/0049-refusals-say-what-and-where.md | F6 |
+| Finding | The archive and the image passed on 34 packages, two fonts, copied components, and parts of Zig, musl and Go under our licence alone. Now each carries theirs, made at the build | | ../../THIRD_PARTY_NOTICES.md | F7 |
+| Finding | `_inc` refused `0.1 + 0.2` as JavaScript writes it (17 digits), and text in a variable. A whole number over 64 bits was malformed in a document and fine in a variable. Of 5,081 writes of every type 4,393 now give what v2 gives, and both refuse the rest | `_inc` had a list of its own of what a column takes. It takes what `_set` takes now | ../../test/query/write_compare.py | F9 |
+| Finding | A stop that a handler outlasts recorded its asynchronous call as failed for good. It ends as unknown now, or is sent again if the action is `idempotent`, as the guide had promised | Found while looking for why a unit test hung: who swallows a cancellation is worth a search through all code | ../../test/mutation/action_delivery_e2e.py | F10 |
+
 ## 2026-12-23
 
 | Type | Finding | Lesson | Link | Work |

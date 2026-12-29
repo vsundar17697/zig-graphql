@@ -5,8 +5,8 @@ that 1.0 would freeze, the release work and the proof. It is the only page that 
 next. Set 29 December 2026, after reading every setting, format and interface for what a release
 fixes in place, and trying what no test had tried.
 
-**In short.** No feature is missing for one PostgreSQL database. Left are seven faults, twelve
-decisions, and proof from outside. The faults need nobody. The decisions need the owner, and two
+**In short.** No feature is missing for one PostgreSQL database, and no fault is known. Left are
+twelve decisions, the release work, and proof from outside. The decisions need the owner, and two
 come first: [the metadata format](decisions/open.md#1-the-metadata-format) and
 [the settings](decisions/open.md#2-the-settings). After a release, a change to either breaks
 every project.
@@ -31,24 +31,20 @@ What somebody has built on it keeps working until 2.0. This list is itself
 
 | Release | Goes out when | It is for |
 |---|---|---|
-| `0.1.0-rc1` | The faults are fixed, and D5 is settled, since the image carries the name | Rehearsing a release, and having one to upgrade from. Not for use |
+| `0.1.0-rc1` | D5 is settled, since the image carries the name | Rehearsing a release, and having one to upgrade from. Not for use |
 | `0.1.0` | The decisions are made and built | The pilot |
 | `1.0.0-rc1` | The proof is there, and what it found is fixed | A last look. After it only faults are fixed |
 | `1.0.0` | Two weeks have found nothing that needs a change | |
 
 ## Faults
 
-Found on 29 December by trying them. Each is fixed with a test that fails without the fix.
+None is known. Ten were found on 29 and 30 December by trying what no test had tried. Each is
+fixed, with a test that fails without the fix. The [journal](production/journal.md#2026-12-30)
+says what they were and what was measured.
 
-| | What is wrong | Measured | Done when |
-|---|---|---|---|
-| F1 | **Slow neighbours stop the server.** A worker waits with a caller who reads slowly, and for the service behind an action, a remote schema or a webhook. With all sixteen waiting, nobody is served | Beside 40 calls to an action that takes 4 s, a lookup by key took 7.5 s instead of 1 ms. So did `/healthz`, which [our own Kubernetes file](../deploy/kubernetes.yaml) gives 3 s. A fault elsewhere can get this server restarted. Beside 16 callers that do not read their 3 MB: 9.4 s | Both take under 0.2 s |
-| F2 | **Idle connections shut out new callers.** With every place taken a new connection is closed, however long the others have been idle | Beside 528 idle ones, a new caller was first served after 9.0 s | The one idle longest makes room |
-| F3 | **Idle connections close too soon,** after 10 s. A load balancer that keeps them longer sends a request into one that is closing, and answers 502. AWS's keeps them 60 s, and [asks servers to keep them longer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html) | Of 20 requests sent after 10.0 s of quiet, none was answered | The default is above 60 s, which needs F2 |
-| F4 | **Callers waiting for a database connection are not served in turn.** A newcomer may take the one that was given back for whoever waits | With a build running beside it, `ready_e2e.py` failed three times of three: callers gave up after 5 s while later ones were served | First come, first served |
-| F5 | **One table can spoil the schema for every tool.** A table named `odd-name` is published so, which GraphQL does not allow. A column named so is left out without a word | GraphQL's own JavaScript library refuses the whole schema | Metadata that lists such a table without naming it is refused, with the key to set. Without metadata it is left out, and the log says so |
-| F6 | **Some refusals of metadata do not say what is missing** | `this cannot be read: MissingField`, with no key and no place | Each names the key and where |
-| F7 | **Other people's licences are not passed on.** The archive and the image hold the console, made from others' packages and two fonts, and Zig's library, with our licence alone. MIT, ISC, BSD and the OFL ask for theirs to go along | | Both carry the notices, made when they are built |
+One limit stays on purpose. While a migration holds a lock on a table, the queries that wait for
+it can take every place, and others wait as long. Health checks are answered all the same.
+[0054](decisions/0054-who-waits-gives-up-its-place.md) says what the other way cost.
 
 ## Decisions
 
@@ -104,7 +100,7 @@ Each has its background, the choices, what is recommended and why not the rest o
 
 | Choice | Why it stays |
 |---|---|
-| A thread for each request being answered | One that waits for PostgreSQL holds a connection of PostgreSQL's whatever the server does, so threads are not what runs out. F1 adds some only while others are slow |
+| A thread for each request being answered | One that waits for PostgreSQL holds a connection of PostgreSQL's whatever the server does, so threads are not what runs out. Who waits for somebody else [gives up its place](decisions/0054-who-waits-gives-up-its-place.md) to another |
 | [libpq](decisions/0016-adopt-libpq.md) | TLS and sign-in that others maintain. A client in Zig is worth its risk after 1.0, not before |
 | [PostgreSQL makes the JSON](decisions/0003-json-shaping-sql-in-generator.md) | One round trip, little memory, and it is what makes the engine fast |
 | [Subscriptions are read again each second](decisions/0034-subscriptions-are-queries-read-again.md) | One place for an access rule to be right. 200 subscribers cost PostgreSQL less than under v2 |
