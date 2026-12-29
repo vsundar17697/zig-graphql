@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const log = std.log.scoped(.executor);
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
@@ -6,7 +7,7 @@ const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
 
 pub const Error = sql_gen.MutationError || pg_wire.Error || std.mem.Allocator.Error ||
-    std.json.ParseError(std.json.Scanner) || error{
+    json.Error || error{
     UnexpectedResultShape,
     UnboundVariable,
     WriteCheckFailed,
@@ -177,7 +178,7 @@ pub fn runOverRows(
         param.* = if (value == .written_rows) .{ .text = rows } else try toQueryParam(value);
     var result = try connection.query(try sql_gen.bounded(a, rendered, connection.max_answer_bytes), params);
     defer result.deinit();
-    return ndc_ir.numbers.parseStored(a, try resultText(&result));
+    return json.parseStored(a, try resultText(&result));
 }
 
 /// Renders every operation before the transaction opens, so a request with one
@@ -215,7 +216,7 @@ fn resultText(result: *const pg_wire.QueryResult) Error![]const u8 {
 fn runWrite(a: std.mem.Allocator, connection: anytype, operation: *const ndc_ir.MutationOperation, write: Write) Error!std.json.Value {
     var result = try send(connection, write.kept, write.sql, write.params);
     defer result.deinit();
-    var decoded = try ndc_ir.numbers.parseStored(a, try resultText(&result));
+    var decoded = try json.parseStored(a, try resultText(&result));
     if (operation.post_check != null) {
         if (decoded != .object) return Error.UnexpectedResultShape;
         const checked = decoded.object.fetchOrderedRemove("policy_ok") orelse return Error.UnexpectedResultShape;
@@ -237,7 +238,7 @@ fn readWritten(a: std.mem.Allocator, connection: anytype, decoded: *std.json.Val
         for (read.rows) |position| params[position] = .{ .text = rows.value.string };
         var row_set = try send(connection, read.kept, read.sql, params);
         defer row_set.deinit();
-        try returned.put(a, read.key, try ndc_ir.numbers.parseStored(a, try resultText(&row_set)));
+        try returned.put(a, read.key, try json.parseStored(a, try resultText(&row_set)));
     }
     try decoded.object.put(a, "returned", .{ .object = returned });
 }
@@ -298,7 +299,7 @@ const Written = struct {
         const rows = result.object.get("rows") orelse return Error.UnexpectedResultShape;
         if (rows != .string) return Error.UnexpectedResultShape;
         // Numbers stay as text: a key may not fit a float.
-        const decoded = try std.json.parseFromSliceLeaky(std.json.Value, a, rows.string, .{ .allocate = .alloc_always, .parse_numbers = false });
+        const decoded = try json.read(a, rows.string, .{ .repeated = .last, .numbers = .text });
         if (decoded != .array or decoded.array.items.len > 1) return Error.UnexpectedResultShape;
         const written: ?std.json.ObjectMap = if (decoded.array.items.len == 1) decoded.array.items[0].object else null;
 
@@ -427,7 +428,7 @@ fn executeOperations(
             .call => |read| {
                 var row_set = try send(connection, read.kept, read.sql, read.params);
                 defer row_set.deinit();
-                try results.append(try ndc_ir.numbers.parseStored(ha, try resultText(&row_set)));
+                try results.append(try json.parseStored(ha, try resultText(&row_set)));
             },
             .procedure => |procedure| {
                 var transaction = transactionOn(@TypeOf(connection), connection);

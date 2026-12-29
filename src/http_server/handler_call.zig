@@ -2,6 +2,7 @@
 //! Action handlers. Made outside any database transaction.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const routes = @import("routes.zig");
@@ -95,12 +96,12 @@ pub fn payload(
     field: pg_gql.graphql_parser.Field,
     request_query: ?[]const u8,
 ) ![]const u8 {
-    return std.json.Stringify.valueAlloc(a, .{
+    return json.text(a, .{
         .action = .{ .name = declared.declared.name },
         .input = try engine.actions.input(a, field),
         .session_variables = try sessionVariables(a, session),
         .request_query = request_query,
-    }, .{});
+    });
 }
 
 /// Posts `body` to the action's handler and judges the answer against the
@@ -142,10 +143,10 @@ pub fn send(
             return .failed;
         };
         if (succeeded) return .{ .answered = rewritten };
-        text = try std.json.Stringify.valueAlloc(a, rewritten, .{});
+        text = try json.text(a, rewritten);
     }
     if (succeeded) {
-        return .{ .answered = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch |err| {
+        return .{ .answered = json.parse(a, text) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             std.log.warn("action {s} answered with no JSON trace={s}", .{ declared.name, trace });
             return .failed;
@@ -158,8 +159,8 @@ pub fn send(
 
 /// The handler's `answer` as the response template rewrites it.
 fn transformed(a: std.mem.Allocator, template: []const u8, url: []const u8, answer: []const u8, body: []const u8) !std.json.Value {
-    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, answer, .{});
-    const sent_to_handler = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+    const parsed = try json.parse(a, answer);
+    const sent_to_handler = try json.parse(a, body);
     return engine.transform.render(a, try engine.transform.parseJson(a, template), .{
         .body = parsed,
         .session_variables = sent_to_handler.object.get("session_variables") orelse .null,

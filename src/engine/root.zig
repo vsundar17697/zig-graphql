@@ -2,6 +2,7 @@
 //! a role sees the same schema, rows and denials through every entry point.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const sql_gen = @import("sql_gen");
@@ -317,7 +318,7 @@ pub fn sessionVariables(arena: std.mem.Allocator, session: ?Session) !std.json.V
 
 /// What a write's transaction publishes as `hasura.user`.
 pub fn sessionDocument(arena: std.mem.Allocator, session: ?Session) ![]const u8 {
-    return std.json.Stringify.valueAlloc(arena, try sessionVariables(arena, session), .{});
+    return json.text(arena, try sessionVariables(arena, session));
 }
 
 /// Fills a function's session argument, which no client can supply.

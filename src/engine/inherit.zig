@@ -5,6 +5,7 @@
 //! the rows of a parent that grants it. A role gets an insert, update or delete
 //! when every parent that has it states it alike, as in v2.
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const Grant = schema.metadata.SelectGrant;
 const Declaration = schema.metadata.Role;
@@ -63,7 +64,7 @@ fn collect(
 }
 
 fn text(arena: std.mem.Allocator, value: anytype) Error![]const u8 {
-    return std.json.Stringify.valueAlloc(arena, value, .{}) catch return error.OutOfMemory;
+    return json.text(arena, value) catch return error.OutOfMemory;
 }
 
 /// Which rows a grant reads.
@@ -264,7 +265,7 @@ test "grants on one row scope add up, and differing ones are read through" {
     const a = arena.allocator();
     const titles: Declaration = .{ .name = "titles", .select = &.{.{ .collection = "doc", .columns = &.{"title"}, .limit = 3 }} };
     const bodies: Declaration = .{ .name = "bodies", .select = &.{.{ .collection = "doc", .columns = &.{"body"} }} };
-    const scoped: Declaration = .{ .name = "scoped", .select = &.{.{ .collection = "doc", .columns = &.{"id"}, .predicate = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"open\":{\"_eq\":true}}", .{}) }} };
+    const scoped: Declaration = .{ .name = "scoped", .select = &.{.{ .collection = "doc", .columns = &.{"id"}, .predicate = try json.parse(a, "{\"open\":{\"_eq\":true}}") }} };
     const out = try expand(a, &.{ titles, bodies, scoped }, &.{
         .{ .name = "both", .roles = &.{ "titles", "bodies" } },
         .{ .name = "mixed", .roles = &.{ "both", "scoped" } },

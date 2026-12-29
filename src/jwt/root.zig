@@ -1,6 +1,7 @@
 //! Verification of signed tokens (RFC 7519) for one issuer and audience, by a
 //! shared HS256 key or the asymmetric keys of a JWK set, never both.
 const std = @import("std");
+const json = @import("json");
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
 const Decoder = std.base64.url_safe_no_pad.Decoder;
 pub const jwks = @import("jwks.zig");
@@ -121,7 +122,7 @@ fn decodeObject(arena: std.mem.Allocator, segment: []const u8) Error!std.json.Ob
     const len = Decoder.calcSizeForSlice(segment) catch return error.MalformedToken;
     const decoded = try arena.alloc(u8, len);
     Decoder.decode(decoded, segment) catch return error.MalformedToken;
-    const value = std.json.parseFromSliceLeaky(std.json.Value, arena, decoded, .{}) catch |err| switch (err) {
+    const value = json.parse(arena, decoded) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.MalformedToken,
     };

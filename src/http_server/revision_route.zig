@@ -6,6 +6,7 @@
 //! Activation names the revision it replaces, so two publishers cannot both win.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const admin_auth = @import("admin_auth.zig");
@@ -83,19 +84,19 @@ fn inconsistencies(server: *Server, io: std.Io, request: *std.http.Server.Reques
             } else try missing.append(a, .{ .type = .column, .name = try std.fmt.allocPrint(a, "{s}.{s}", .{ table, column }) });
         }
     }
-    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, .{
+    return routes.respondJson(request, try json.text(a, .{
         .consistent = found == null and missing.items.len == 0,
         .@"error" = if (found) |err| @as(?[]const u8, @errorName(err)) else null,
         .message = if (why.message.len != 0) why.message else null,
         .path = if (why.message.len != 0) why.path else null,
         .missing = missing.items,
-    }, .{}), .ok);
+    }), .ok);
 }
 
 fn reply(request: *std.http.Server.Request, status: std.http.Status, value: anytype) !void {
     var buffer: [2048]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buffer);
-    try std.json.Stringify.value(value, .{}, &out);
+    try json.write(&out, value, .{});
     return routes.respondJson(request, out.buffered(), status);
 }
 
@@ -155,7 +156,7 @@ fn operations(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
             .rest = if (command.rest) |rest| .{ .method = @tagName(rest.method), .path = rest.path, .status = @backingInt(rest.status), .location = rest.location, .validator = rest.validator } else null,
         };
     }
-    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, out, .{}), .ok);
+    return routes.respondJson(request, try json.text(a, out), .ok);
 }
 
 pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
@@ -260,7 +261,7 @@ fn check(server: *Server, io: std.Io, arena: std.mem.Allocator, request: *std.ht
         return routes.respondJson(request, try rejected(arena, err, why), .unprocessable_entity);
     defer candidate.destroy();
     const openapi_of = pg_gql.engine.openapi;
-    return routes.respondJson(request, try std.json.Stringify.valueAlloc(arena, .{
+    return routes.respondJson(request, try json.text(arena, .{
         .revision = candidate.manifest.bundle,
         .previous = active.manifest.bundle,
         .roles = try pg_gql.engine.bundle.changedRoles(arena, &active.manifest, &candidate.manifest),
@@ -270,11 +271,11 @@ fn check(server: *Server, io: std.Io, arena: std.mem.Allocator, request: *std.ht
             try openapi_of.document(arena, &candidate.project, null),
             try openapi_of.date(arena, std.Io.Clock.real.now(io).toSeconds()),
         ),
-    }, .{}), .ok);
+    }), .ok);
 }
 
 fn rejected(arena: std.mem.Allocator, err: anyerror, why: pg_gql.engine.Refusal) std.mem.Allocator.Error![]const u8 {
-    return std.json.Stringify.valueAlloc(arena, pg_gql.engine.Rejected{ .err = err, .why = why }, .{});
+    return json.text(arena, pg_gql.engine.Rejected{ .err = err, .why = why });
 }
 
 fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !void {
@@ -316,7 +317,7 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
     const body = reader.readAlloc(arena.allocator(), @intCast(length)) catch
         return routes.respondJson(request, "{\"error\":\"failed to read request body\"}", .bad_request);
     const Body = struct { expected: []const u8, metadata: ?std.json.Value = null, changes: ?[]const edit.Change = null, allow_breaking: bool = false };
-    const parsed = std.json.parseFromSliceLeaky(Body, arena.allocator(), body, .{}) catch |err| {
+    const parsed = json.parseInto(Body, arena.allocator(), body, .{ .numbers = .text }) catch |err| {
         // A declaration that says one thing twice is refused as it is elsewhere.
         if (err == error.DuplicateField) return reply(request, .bad_request, .{ .@"error" = @errorName(err) });
         return routes.respondJson(request, "{\"error\":\"expected {\\\"expected\\\":revision} with \\\"metadata\\\":{} or \\\"changes\\\":[]\"}", .bad_request);
@@ -325,18 +326,18 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
         return routes.respondJson(request, "{\"error\":\"metadata or changes, not both\"}", .bad_request);
     // Naming none reloads what is active against the database as it is now.
     const metadata = if (parsed.metadata) |given|
-        try std.json.Stringify.valueAlloc(arena.allocator(), given, .{ .whitespace = .indent_1 })
+        try json.textAs(arena.allocator(), given, .{ .indent = 1 })
     else if (parsed.changes) |changes| changed: {
         // Made to the revision named, so that repeating them finds them made.
         const text = try kept(server, io, arena.allocator(), parsed.expected) orelse
             return reply(request, .conflict, .{ .@"error" = "RevisionConflict", .revision = server.revisions.status(io).revision });
-        const document = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), text, .{ .parse_numbers = false });
+        const document = try json.read(arena.allocator(), text, .{ .numbers = .text });
         var failed: usize = 0;
         const edited = edit.apply(arena.allocator(), document, changes, &failed) catch |err| {
             if (err == error.OutOfMemory) return err;
             return reply(request, .unprocessable_entity, .{ .@"error" = @errorName(err), .change = failed });
         };
-        break :changed try std.json.Stringify.valueAlloc(arena.allocator(), edited, .{ .whitespace = .indent_1 });
+        break :changed try json.textAs(arena.allocator(), edited, .{ .indent = 1 });
     } else reload: {
         const active = server.revisions.pin(io);
         defer server.revisions.unpin(io, active);
@@ -348,10 +349,10 @@ fn dispatch(server: *Server, io: std.Io, request: *std.http.Server.Request) !voi
     var broken: []const []const u8 = &.{};
     var why: pg_gql.engine.Refusal = .{};
     const revision = server.activateReviewed(io, parsed.expected, metadata, parsed.allow_breaking, .{ .arena = arena.allocator(), .into = &why }, &broken) catch |err| switch (err) {
-        error.BreakingChange => return routes.respondJson(request, try std.json.Stringify.valueAlloc(arena.allocator(), .{
+        error.BreakingChange => return routes.respondJson(request, try json.text(arena.allocator(), .{
             .@"error" = @errorName(err),
             .breaking = broken,
-        }, .{}), .unprocessable_entity),
+        }), .unprocessable_entity),
         error.RevisionConflict, error.RevisionDraining, error.NotFileBacked => return reply(request, .conflict, .{
             .@"error" = @errorName(err),
             .revision = server.revisions.status(io).revision,

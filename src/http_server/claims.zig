@@ -2,6 +2,7 @@
 //! claim by claim. These are v2's `claims_namespace`, `claims_namespace_path`,
 //! `claims_format` and `claims_map`.
 const std = @import("std");
+const json = @import("json");
 
 pub const default_namespace = "https://hasura.io/jwt/claims";
 
@@ -31,7 +32,7 @@ const Mapped = struct {
 /// either with `"format": "stringified_json"`, or `{"map": {name: value or
 /// {"path": ..., "default": value, "as": "list"}}}`. The result borrows from `arena`.
 pub fn parse(arena: std.mem.Allocator, text: []const u8) (std.mem.Allocator.Error || error{InvalidClaimsConfiguration})!Layout {
-    const value = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch |err| switch (err) {
+    const value = json.parse(arena, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidClaimsConfiguration,
     };
@@ -136,7 +137,7 @@ pub fn session(arena: std.mem.Allocator, layout: Layout, payload: std.json.Objec
             var value = find(root, block.at) orelse return error.MissingClaims;
             if (block.stringified) {
                 if (value != .string) return error.InvalidClaims;
-                value = std.json.parseFromSliceLeaky(std.json.Value, arena, value.string, .{}) catch |err| switch (err) {
+                value = json.parse(arena, value.string) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return error.InvalidClaims,
                 };
@@ -182,9 +183,9 @@ test "claims: a value mapped as a list is one" {
     const layout = try parse(a,
         \\{"map":{"x-hasura-allowed-roles":{"path":"$.role","as":"list"},"x-hasura-default-role":{"path":"$.role"}}}
     );
-    const payload = try std.json.parseFromSliceLeaky(std.json.Value, a,
+    const payload = try json.parse(a,
         \\{"role":"member"}
-    , .{});
+    );
     const found = try session(a, layout, payload.object);
     try std.testing.expectEqualStrings("member", found.get("x-hasura-allowed-roles").?.array.items[0].string);
     try std.testing.expectEqualStrings("member", found.get("x-hasura-default-role").?.string);

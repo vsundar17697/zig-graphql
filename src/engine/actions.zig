@@ -4,6 +4,7 @@
 //! transaction. See docs/decisions/0018.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const executor = @import("executor");
 const graphql_schema = @import("graphql_schema");
@@ -506,7 +507,7 @@ pub const Refusal = struct {
 /// for the caller.
 pub fn refusal(arena: Allocator, status: u16, body: []const u8) Allocator.Error!?Refusal {
     if (status < 400 or status >= 500) return null;
-    const parsed = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch |err|
+    const parsed = json.parse(arena, body) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else null;
     if (parsed != .object) return null;
     const message = parsed.object.get("message") orelse return null;

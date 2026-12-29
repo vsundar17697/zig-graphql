@@ -4,6 +4,7 @@
 //! then grant exactly the same. Any difference blocks.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const engine = @import("engine");
 const load = @import("load.zig");
@@ -194,8 +195,8 @@ fn sortedStrings(arena: Allocator, strings: []const []const u8) Allocator.Error!
 }
 
 /// Drops the tenant's schema and fixes every order that v2 leaves free.
-fn logical(arena: Allocator, json: []const u8, tenant_schema: []const u8) !schema.metadata.Metadata {
-    var metadata = try schema.metadata.parse(arena, json);
+fn logical(arena: Allocator, declared: []const u8, tenant_schema: []const u8) !schema.metadata.Metadata {
+    var metadata = try schema.metadata.parse(arena, declared);
     const qualifier = try std.mem.concat(arena, u8, &.{ tenant_schema, "." });
     const tables = try arena.alloc([]const u8, metadata.tables.len);
     var names: std.json.ArrayHashMap([]const u8) = .{};
@@ -319,16 +320,16 @@ pub fn convert(arena: Allocator, bundle: load.Bundle, catalog: schema.Introspect
         });
         has_allowlist = has_allowlist or report.has_allowlist;
         for (report.environment) |name| try environment.put(arena, name, {});
-        const json = report.metadata orelse {
+        const converted_text = report.metadata orelse {
             rewrite.blocked = true;
             continue;
         };
-        const converted = logical(arena, json, tenant.schema) catch |err| {
+        const converted = logical(arena, converted_text, tenant.schema) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             try rewrite.block("tenant {s}", .{tenant.id}, "its project cannot be made logical");
             continue;
         };
-        const canonical = try std.json.Stringify.valueAlloc(arena, converted, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
+        const canonical = try json.textAs(arena, converted, .{ .indent = 1, .nulls = false });
         if (first == null) {
             first = converted;
             first_json = canonical;

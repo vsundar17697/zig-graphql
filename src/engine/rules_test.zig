@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
@@ -30,7 +31,7 @@ const Compiled = struct {
     fn of(arena: std.mem.Allocator, model: *const schema.SchemaModel, text: []const u8) !Compiled {
         var out: Compiled = .{ .rule = undefined, .why = .{}, .claims = .empty };
         const compiler: rules.Compiler = .{ .arena = arena, .model = model, .reasons = .{ .arena = arena, .into = &out.why }, .claims = &out.claims };
-        out.rule = compiler.conditions("note", &.{.{ "rule", try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) }}, &.{});
+        out.rule = compiler.conditions("note", &.{.{ "rule", try json.parse(arena, text) }}, &.{});
         return out;
     }
 };

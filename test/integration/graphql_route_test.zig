@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
@@ -48,9 +49,9 @@ test "/v1/graphql pipeline: __typename, object relationship reshaping, and multi
         // round-tripping through JSON text -- adequate for a test, not a
         // pattern the real route uses (see graphql_route.zig, which instead
         // keeps every `result` alive until the whole response is serialized).
-        const text = try std.json.Stringify.valueAlloc(allocator, result.value.array.items[0], .{});
+        const text = try json.text(allocator, result.value.array.items[0]);
         defer allocator.free(text);
-        const copied = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+        const copied = try json.parse(a, text);
         try outcomes.append(a, .{ .ok = copied });
     }
 
@@ -211,7 +212,7 @@ test "GraphQL by-primary-key returns one nested object or null" {
         \\  miss: album_by_pk(album_id: -1) { title }
         \\}
     );
-    const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\":1}", .{});
+    const variables = try json.parse(a, "{\"id\":1}");
     const resolved = try pg_gql.graphql_parser.resolveOperation(a, &document, null, variables);
     var results: [2]std.json.Parsed(std.json.Value) = undefined;
     var count: usize = 0;
@@ -423,7 +424,7 @@ test "distinct groups and empty conditional projections preserve response shapes
         var result = try pg_gql.executor.run(allocator, conn, &query, &model);
         defer result.deinit();
         const envelope = try pg_gql.graphql_schema.buildQueryEnvelope(a, &model, fields, &.{.{ .ok = result.value.array.items[0] }});
-        const actual = try std.json.Stringify.valueAlloc(a, envelope.object.get("data").?, .{});
+        const actual = try json.text(a, envelope.object.get("data").?);
         try std.testing.expectEqualStrings(case.expected, actual);
     }
 
@@ -452,7 +453,7 @@ test "ordering by a related object hides denied targets from the sort key" {
         \\  album(order_by:$order) { title }
         \\}
     );
-    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"order\":[{\"artist\":{\"artist_id\":\"desc_nulls_last\"}},{\"album_id\":\"asc\"}]}", .{});
+    const vars = try json.parse(a, "{\"order\":[{\"artist\":{\"artist_id\":\"desc_nulls_last\"}},{\"album_id\":\"asc\"}]}");
     const fields = (try pg_gql.graphql_parser.resolveOperation(a, &doc, null, vars)).root_fields;
     const query = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &model);
     var admin = try pg_gql.executor.run(allocator, conn, &query, &model);

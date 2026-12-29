@@ -4,6 +4,7 @@
 //! planned and authorized like any other operation of its caller.
 
 const std = @import("std");
+const json = @import("json");
 const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
@@ -345,7 +346,7 @@ fn typed(arena: Allocator, type_name: []const u8, text: []const u8) RequestError
     }
     // A place is GeoJSON, whose text can be nothing else.
     if (schema.isGeoScalar(name)) {
-        const value = std.json.parseFromSliceLeaky(Value, arena, text, .{}) catch return error.InvalidParameter;
+        const value = json.parse(arena, text) catch return error.InvalidParameter;
         return if (value == .object) value else error.InvalidParameter;
     }
     // Strings, ids, enums and the scalars that accept text.

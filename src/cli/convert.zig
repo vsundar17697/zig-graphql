@@ -3,6 +3,7 @@
 //! Nothing is written unless everything converted.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 
 const Allocator = std.mem.Allocator;
@@ -140,16 +141,16 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
         for (names.tenants) |tenant| try tenants.append(arena, .{ .id = tenant.id, .schema = tenant.schema });
     } else try tenants.append(arena, .{ .id = "main" });
     // The column is a guess to edit; a server refuses tables that lack it.
-    const declaration = if (request.isolation == .shared) try std.json.Stringify.valueAlloc(arena, .{
+    const declaration = if (request.isolation == .shared) try json.textAs(arena, .{
         .project = request.project,
         .isolation = request.isolation,
         .shared = .{ .target = "main", .epoch = 1, .column = "tenant_id" },
-    }, .{ .whitespace = .indent_1 }) else try std.json.Stringify.valueAlloc(arena, .{
+    }, .{ .indent = 1 }) else try json.textAs(arena, .{
         .project = request.project,
         .isolation = request.isolation,
         .contract = @as(?[]const u8, if (request.names != null) semantic else null),
         .tenants = tenants.items,
-    }, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
+    }, .{ .indent = 1, .nulls = false });
     // A server would refuse a declaration that does not read back.
     _ = try engine.tenancy.Manifest.decode(arena, declaration);
 
@@ -162,6 +163,6 @@ pub fn convert(arena: Allocator, io: Io, request: Request) !Report {
     try write(io, output, "project/tenancy.json", declaration);
     for (conversion.documents.items) |document|
         try write(io, output, try std.mem.concat(arena, u8, &.{ "clients/", document.path }), document.text);
-    try write(io, output, "report.json", try std.json.Stringify.valueAlloc(arena, report, .{ .whitespace = .indent_1 }));
+    try write(io, output, "report.json", try json.textAs(arena, report, .{ .indent = 1 }));
     return report;
 }

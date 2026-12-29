@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
@@ -339,7 +340,7 @@ test "conflict predicate evaluates against the stored row and preserves it on a 
         \\  }
         \\}
     );
-    const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"expected\":\"first\"}", .{});
+    const variables = try json.parse(a, "{\"expected\":\"first\"}");
     const mutation = try pg_gql.graphql_parser.lowerMutation(a, document, variables, null);
     var result = try pg_gql.executor.runMutation(allocator, conn, &mutation, &model);
     defer result.deinit();
@@ -539,7 +540,7 @@ test "atomic increments support filtered and primary-key updates with scoped per
     const shaped = try pg_gql.graphql_schema.projectMutationRow(a, fields[0], results[1], "counters");
     try std.testing.expectEqual(@as(i64, 39), shaped.object.get("total").?.integer);
     try std.testing.expectEqualStrings("counters", shaped.object.get("kind").?.string);
-    const missing = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"affected_rows\":0,\"returning\":[]}", .{});
+    const missing = try json.parse(a, "{\"affected_rows\":0,\"returning\":[]}");
     try std.testing.expect((try pg_gql.graphql_schema.projectMutationRow(a, fields[0], missing, "counters")) == .null);
 
     const denied = try pg_gql.graphql_parser.parseToMutationIr(a, "mutation { update_counters(where:{},_inc:{owner:1}) {affected_rows} }");
@@ -656,7 +657,7 @@ test "delete by primary key accepts direct and grouped compound keys without mix
         \\  c: delete_keyed_note_by_pk(where:"mine", sequence:$seq) { name:label }
         \\}
     );
-    const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"seq\":1}", .{});
+    const variables = try json.parse(a, "{\"seq\":1}");
     const fields = (try pg_gql.graphql_parser.resolveOperation(a, &document, null, variables)).root_fields;
     const request = try pg_gql.graphql_parser.lowerMutation(a, document, variables, null);
     var deleted = try pg_gql.executor.runMutation(allocator, conn, &request, &model);
@@ -738,7 +739,7 @@ test "relationship filters on updates and deletes enforce the related collection
         \\  delete_parent(where:{_not:{children:{marker:{_eq:$marker}}}}){returning{id}}
         \\}
     );
-    const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"marker\":\"match\"}", .{});
+    const variables = try json.parse(a, "{\"marker\":\"match\"}");
     const fields = (try pg_gql.graphql_parser.resolveOperation(a, &document, null, variables)).root_fields;
     const operations = try a.alloc(pg_gql.ndc_ir.MutationOperation, fields.len);
     const write_policy = pg_gql.executor.write_policy;
@@ -807,7 +808,7 @@ test "UUID primary keys and ownership claims bind through real PostgreSQL" {
         \\  insert_uuid_note(objects:{id:$id,owner:"AAAAAAAA-0000-4000-8000-000000000001",title:"kept"}){returning{id}}
         \\}
     );
-    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\":\"bbbbbbbb-0000-4000-8000-000000000001\"}", .{});
+    const vars = try json.parse(a, "{\"id\":\"bbbbbbbb-0000-4000-8000-000000000001\"}");
     const resolved = try pg_gql.graphql_schema.prepare(a, &document, null, vars, &types, null);
     const operation = try pg_gql.graphql_parser.lowerMutationField(a, resolved.root_fields[0], &model);
     const grants = try fixture.grants(a, &model, &.{.{

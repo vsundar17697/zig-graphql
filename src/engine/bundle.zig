@@ -3,6 +3,7 @@
 //! Nothing from the environment enters it: no connection, secret or OID.
 
 const std = @import("std");
+const json = @import("json");
 const openapi = @import("openapi.zig");
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
@@ -105,21 +106,21 @@ fn writeCanonical(arena: Allocator, out: *std.ArrayListUnmanaged(u8), value: Val
             }
             try out.append(arena, ']');
         },
-        else => try out.appendSlice(arena, try std.json.Stringify.valueAlloc(arena, value, .{})),
+        else => try out.appendSlice(arena, try json.text(arena, value)),
     }
 }
 
 fn canonical(arena: Allocator, data: anytype) ![]const u8 {
-    const text = try std.json.Stringify.valueAlloc(arena, data, .{});
+    const text = try json.text(arena, data);
     var out: std.ArrayListUnmanaged(u8) = .empty;
-    try writeCanonical(arena, &out, try std.json.parseFromSliceLeaky(Value, arena, text, .{}));
+    try writeCanonical(arena, &out, try json.read(arena, text, .{ .numbers = .text }));
     return out.items;
 }
 
 /// Of a JSON text, however it is spaced and its keys are ordered.
 pub fn textDigest(arena: Allocator, text: []const u8) !Digest {
     var out: std.ArrayListUnmanaged(u8) = .empty;
-    try writeCanonical(arena, &out, try std.json.parseFromSliceLeaky(Value, arena, text, .{ .parse_numbers = false }));
+    try writeCanonical(arena, &out, try json.read(arena, text, .{ .numbers = .text }));
     return digest(out.items);
 }
 
@@ -241,7 +242,7 @@ fn readingGrants(arena: Allocator, grant: Grant) ![]const Grant {
 
 /// These appear only where a grant states them, so other digests keep.
 fn grantText(arena: Allocator, grant: Grant) ![]const u8 {
-    var value = try std.json.parseFromSliceLeaky(Value, arena, try canonical(arena, grant), .{});
+    var value = try json.read(arena, try canonical(arena, grant), .{ .numbers = .text });
     inline for (.{ "reads", "insert_scope", "update_filter", "delete_filter", "query_root_fields", "subscription_root_fields", "insert_validation", "update_validation", "delete_validation" }) |name| {
         if (@field(grant, name) == null) _ = value.object.orderedRemove(name);
     }
@@ -408,7 +409,7 @@ pub fn manifest(arena: Allocator, project: *const engine.Project, rows: schema.I
     // never describes `/api/v1/` two ways. Only where there is something there.
     const described = try openapi.document(arena, project, null);
     if (described.object.get("paths").?.object.count() != 0) {
-        const pinned = digest(try std.json.Stringify.valueAlloc(arena, described, .{ .whitespace = .indent_1 }));
+        const pinned = digest(try json.textAs(arena, described, .{ .indent = 1 }));
         out.bundle = digest(try canonical(arena, .{ .base = out.bundle, .openapi = pinned }));
     }
     if (project.documents.count() != 0) {

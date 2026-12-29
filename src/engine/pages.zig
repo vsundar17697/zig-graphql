@@ -4,6 +4,7 @@
 //! order, bound to the caller, the filter and the order it came from.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
@@ -318,10 +319,10 @@ fn canonical(arena: std.mem.Allocator, value: Value, out: *std.ArrayListUnmanage
 /// Who is asking, what they filtered by and how they ordered it.
 fn scopeOf(arena: std.mem.Allocator, name: []const u8, session: ?commands.Session, where: ?Value, keys: []const Key) ![64]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
-    const who = if (session) |bound| try std.json.Stringify.valueAlloc(arena, .{
+    const who = if (session) |bound| try json.text(arena, .{
         if (bound.tenant) |pinned| pinned.id else null,
         try bound.claims.document(arena, bound.role.name),
-    }, .{}) else "operator";
+    }) else "operator";
     try out.print(arena, "{d}:{s}{d}:{s}", .{ name.len, name, who.len, who });
     if (where) |value| try canonical(arena, value, &out);
     for (keys) |key| {
@@ -336,14 +337,14 @@ fn scopeOf(arena: std.mem.Allocator, name: []const u8, session: ?commands.Sessio
 const Payload = struct { s: []const u8, e: i64, k: []const std.json.Value };
 
 fn seal(arena: std.mem.Allocator, codec: Codec, scope: []const u8, position: []const std.json.Value) ![]const u8 {
-    const json = try std.json.Stringify.valueAlloc(arena, Payload{ .s = scope, .e = codec.now + codec.lifetime_seconds, .k = position }, .{});
+    const signed = try json.text(arena, Payload{ .s = scope, .e = codec.now + codec.lifetime_seconds, .k = position });
     var mac: [Hmac.mac_length]u8 = undefined;
-    Hmac.create(&mac, json, codec.keys[0]);
+    Hmac.create(&mac, signed, codec.keys[0]);
     // Never hand out a cursor that would be refused.
-    if (base64.Encoder.calcSize(json.len) + 64 > max_cursor) return Error.CursorTooLarge;
-    const body = try arena.alloc(u8, base64.Encoder.calcSize(json.len));
+    if (base64.Encoder.calcSize(signed.len) + 64 > max_cursor) return Error.CursorTooLarge;
+    const body = try arena.alloc(u8, base64.Encoder.calcSize(signed.len));
     var tail: [base64.Encoder.calcSize(Hmac.mac_length)]u8 = undefined;
-    return std.fmt.allocPrint(arena, "v1.{s}.{s}", .{ base64.Encoder.encode(body, json), base64.Encoder.encode(&tail, &mac) });
+    return std.fmt.allocPrint(arena, "v1.{s}.{s}", .{ base64.Encoder.encode(body, signed), base64.Encoder.encode(&tail, &mac) });
 }
 
 fn open(arena: std.mem.Allocator, codec: Codec, scope: []const u8, columns: usize, cursor: []const u8) ![]const std.json.Value {
@@ -356,16 +357,15 @@ fn open(arena: std.mem.Allocator, codec: Codec, scope: []const u8, columns: usiz
     var given: [Hmac.mac_length]u8 = undefined;
     if ((base64.Decoder.calcSizeForSlice(tail) catch return Error.InvalidCursor) != given.len) return Error.InvalidCursor;
     base64.Decoder.decode(&given, tail) catch return Error.InvalidCursor;
-    const json = try arena.alloc(u8, base64.Decoder.calcSizeForSlice(body) catch return Error.InvalidCursor);
-    base64.Decoder.decode(json, body) catch return Error.InvalidCursor;
+    const signed = try arena.alloc(u8, base64.Decoder.calcSizeForSlice(body) catch return Error.InvalidCursor);
+    base64.Decoder.decode(signed, body) catch return Error.InvalidCursor;
     for (codec.keys) |key| {
         var mac: [Hmac.mac_length]u8 = undefined;
-        Hmac.create(&mac, json, key);
+        Hmac.create(&mac, signed, key);
         if (std.crypto.timing_safe.eql([Hmac.mac_length]u8, mac, given)) break;
     } else return Error.InvalidCursor;
     // Signed, so ours: now whether it is for this question, and still current.
-    var parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{ .parse_numbers = false }) catch return Error.InvalidCursor;
-    ndc_ir.numbers.restore(&parsed);
+    const parsed = json.parse(arena, signed) catch return Error.InvalidCursor;
     if (parsed != .object) return Error.InvalidCursor;
     const for_scope = parsed.object.get("s") orelse return Error.InvalidCursor;
     const expires = parsed.object.get("e") orelse return Error.InvalidCursor;

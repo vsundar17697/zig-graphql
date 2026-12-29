@@ -1,6 +1,7 @@
 //! Which actions compile, who sees them, and what an answer must look like.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
 const graphql_schema = @import("graphql_schema");
@@ -114,7 +115,7 @@ test "an asynchronous action is a mutation and a query of its name" {
     const pending = try actions.result(arena, &writer, project.actions.find("act").?, field.selection_set, .{ .id = "i", .created_at = "t", .output = null, .errors = null });
     try std.testing.expectEqualStrings(
         "{\"id\":\"i\",\"created_at\":\"t\",\"errors\":null,\"output\":null}",
-        try std.json.Stringify.valueAlloc(arena, pending.value, .{}),
+        try json.text(arena, pending.value),
     );
 
     var query = later;
@@ -186,9 +187,9 @@ test "an answer must have the declared type" {
         .{ .answer = "{\"id\":1,\"tags\":[null]}", .becomes = null },
         .{ .answer = "[{\"id\":1}]", .becomes = null },
     }) |case| {
-        const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, case.answer, .{});
+        const answer = try json.parse(arena, case.answer);
         switch (try actions.shape(arena, &project.types, output, field.selection_set, answer)) {
-            .value => |value| try std.testing.expectEqualStrings(case.becomes.?, try std.json.Stringify.valueAlloc(arena, value, .{})),
+            .value => |value| try std.testing.expectEqualStrings(case.becomes.?, try json.text(arena, value)),
             .invalid => try std.testing.expect(case.becomes == null),
         }
     }
@@ -199,9 +200,9 @@ test "only a handler's own words reach the caller" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const given = (try actions.refusal(arena, 400, "{\"message\":\"no\",\"extensions\":{\"code\":\"x\"}}")).?;
-    try std.testing.expectEqualStrings("{\"code\":\"x\"}", try std.json.Stringify.valueAlloc(arena, given.extensions, .{}));
+    try std.testing.expectEqualStrings("{\"code\":\"x\"}", try json.text(arena, given.extensions));
     const bare = (try actions.refusal(arena, 409, "{\"message\":\"no\",\"code\":\"stock\"}")).?;
-    try std.testing.expectEqualStrings("{\"path\":\"$\",\"code\":\"stock\"}", try std.json.Stringify.valueAlloc(arena, bare.extensions, .{}));
+    try std.testing.expectEqualStrings("{\"path\":\"$\",\"code\":\"stock\"}", try json.text(arena, bare.extensions));
     for ([_]struct { u16, []const u8 }{ .{ 500, "{\"message\":\"trace\"}" }, .{ 400, "trace" }, .{ 400, "{\"error\":1}" }, .{ 302, "{}" } }) |answer|
         try std.testing.expect(try actions.refusal(arena, answer[0], answer[1]) == null);
 }
@@ -230,9 +231,9 @@ test "an output relationship joins declared fields to a table the role reads" {
     const document = try graphql_parser.parse(arena, "mutation { act(in: {a: 1}) { todos { id } } }");
     const types = &project.types;
     const field = (try graphql_schema.prepare(arena, &document, null, null, types, null)).root_fields[0];
-    const answer = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"todo_id\":1}", .{});
+    const answer = try json.parse(arena, "{\"todo_id\":1}");
     const shaped = try actions.shape(arena, types, project.actions.find("act").?.output, field.selection_set, answer);
-    try std.testing.expectEqualStrings("{\"todos\":null}", try std.json.Stringify.valueAlloc(arena, shaped.value, .{}));
+    try std.testing.expectEqualStrings("{\"todos\":null}", try json.text(arena, shaped.value));
 
     var bad = sound_join;
     for ([_]struct { []const u8, []const u8, []const u8 }{
