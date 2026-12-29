@@ -83,17 +83,10 @@ pub const Remotes = struct {
     }
 };
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
-    if (!(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
-    for (name[1..]) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
-    return true;
-}
-
 fn renamed(arena: Allocator, renaming: Declaration.Renaming, name: []const u8) Error![]const u8 {
     const out = renaming.mapping.map.get(name) orelse
         try std.mem.concat(arena, u8, &.{ renaming.prefix, name, renaming.suffix });
-    if (!isName(out)) return error.InvalidRemoteSchema;
+    if (!schema.isName(out)) return error.InvalidRemoteSchema;
     return out;
 }
 
@@ -219,7 +212,7 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
     var composed: Remotes = .{};
     const items = try arena.alloc(Remote, declarations.len);
     for (declarations, items, 0..) |declared, *remote, index| {
-        if (declared.namespace.len != 0 and !isName(declared.namespace)) return error.InvalidRemoteSchema;
+        if (declared.namespace.len != 0 and !schema.isName(declared.namespace)) return error.InvalidRemoteSchema;
         if (declared.name.len == 0 or declared.timeout_seconds == 0 or declared.timeout_seconds > max_timeout_seconds)
             return error.InvalidRemoteSchema;
         for (declarations[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, declared.name)) return error.InvalidRemoteSchema;
@@ -241,7 +234,7 @@ pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaratio
                 declared.type_names.mapping.map.get(name) orelse name
             else
                 try renamed(arena, declared.type_names, name);
-            if (!isName(other)) return error.InvalidRemoteSchema;
+            if (!schema.isName(other)) return error.InvalidRemoteSchema;
             if (std.mem.eql(u8, other, name)) continue;
             try remote.published.put(arena, name, other);
             const back = try remote.original.getOrPut(arena, other);

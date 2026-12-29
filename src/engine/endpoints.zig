@@ -56,12 +56,6 @@ pub const Endpoint = struct {
     }
 };
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
-}
-
 fn isDate(text: []const u8) bool {
     if (text.len != 10) return false;
     for (text, 0..) |byte, index| {
@@ -92,7 +86,7 @@ fn checkPath(path: []const u8) Error!void {
     while (segments.next()) |segment| : (count += 1) {
         if (segment.len == 0 or std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.InvalidEndpointPath;
         if (segment[0] == ':') {
-            if (!isName(segment[1..])) return error.InvalidEndpointPath;
+            if (!schema.isName(segment[1..])) return error.InvalidEndpointPath;
             var earlier = std.mem.splitScalar(u8, path[prefix.len..], '/');
             for (0..count) |_| {
                 if (std.mem.eql(u8, earlier.next().?, segment)) return error.InvalidEndpointPath;

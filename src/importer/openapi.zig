@@ -51,12 +51,6 @@ fn truthy(value: ?Value) bool {
     return present == .bool and present.bool;
 }
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
-}
-
 /// `written` as a GraphQL name.
 fn sanitized(arena: Allocator, written: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
@@ -220,7 +214,7 @@ const Generator = struct {
             if (item == .null) continue;
             const written = text(item) orelse return null;
             for ([_][]const u8{ "true", "false", "null" }) |word| if (std.mem.eql(u8, written, word)) return null;
-            if (!isName(written)) return null;
+            if (!schema.isName(written)) return null;
             try values.append(self.arena, written);
         }
         if (values.items.len == 0) return null;
@@ -253,7 +247,7 @@ const Generator = struct {
         try self.properties(value, &found, 0);
         // A map, or any object: its keys are not fields.
         var usable: usize = 0;
-        for (found.all.keys()) |key| usable += @intFromBool(isName(key));
+        for (found.all.keys()) |key| usable += @intFromBool(schema.isName(key));
         if (usable == 0) return .{ .name = (try self.scalar("JSON")).name, .nullable = nullable };
 
         const wanted = if (position == .input and !std.mem.endsWith(u8, name, "Input"))
@@ -274,7 +268,7 @@ const Generator = struct {
                 if (position == .output and truthy(given.get("writeOnly"))) continue;
             }
             const required = found.required.contains(property);
-            if (!isName(property)) {
+            if (!schema.isName(property)) {
                 // The body is sent, and the answer read, under the names given.
                 if (required and position == .input) return self.refuse("the required property {s} is not a GraphQL name", .{property});
                 try self.note("the property {s} of {s} is not a GraphQL name and is left out", .{ property, claimed.name });

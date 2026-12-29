@@ -368,7 +368,7 @@ pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reason
     }
     const names = top.field("collection_names");
     for (metadata.collection_names.map.keys(), metadata.collection_names.map.values()) |table, name| {
-        if (!validGraphQLName(name)) return reasons.refuse(error.InvalidCollectionName, &names.field(table), "'{s}' is no GraphQL name", .{name});
+        if (!model.isName(name)) return reasons.refuse(error.InvalidCollectionName, &names.field(table), "'{s}' is no GraphQL name", .{name});
         if (!tracks(metadata, table)) return reasons.refuse(error.UnknownCollectionNameTarget, &names, "table '{s}' is not in `tables`", .{table});
     }
     for (metadata.column_names.map.keys()) |table| {
@@ -495,7 +495,7 @@ pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, me
             const operation = for (root_operations) |operation| {
                 if (std.mem.eql(u8, key, operation.key)) break operation;
             } else return reasons.refuse(error.UnknownRootOperation, &at, "'{s}' is no root field's key, such as `select` or `insert_one`", .{key});
-            if (!validGraphQLName(published)) return reasons.refuse(error.InvalidRootFieldName, &at.field(key), "'{s}' is no GraphQL name", .{published});
+            if (!model.isName(published)) return reasons.refuse(error.InvalidRootFieldName, &at.field(key), "'{s}' is no GraphQL name", .{published});
             const generated = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ operation.prefix, collection, operation.suffix });
             try schema.root_names.put(arena, generated, published);
         }
@@ -517,7 +517,7 @@ fn compileRelationship(arena: std.mem.Allocator, schema: *model.SchemaModel, dec
     const source = schema.object_types.get(source_collection.object_type) orelse return error.UnknownRelationshipSource;
     const target = schema.object_types.get(target_collection.object_type) orelse return error.UnknownRelationshipTarget;
 
-    if (!validGraphQLName(declaration.name)) return error.InvalidRelationshipName;
+    if (!model.isName(declaration.name)) return error.InvalidRelationshipName;
     const relationships = try schema.relationships.getOrPut(arena, declaration.source);
     if (!relationships.found_existing) relationships.value_ptr.* = .{};
     if (source.fields.contains(declaration.name) or relationships.value_ptr.contains(declaration.name)) {
@@ -567,15 +567,6 @@ fn stored(schema: *const model.SchemaModel, scalar: []const u8) []const u8 {
 fn comparable(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b) or (model.isNumberScalar(a) and model.isNumberScalar(b)) or
         (model.isTextScalar(a) and model.isTextScalar(b));
-}
-
-pub fn validGraphQLName(name: []const u8) bool {
-    if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
-    for (name, 0..) |byte, index| {
-        if (byte == '_' or std.ascii.isAlphabetic(byte)) continue;
-        if (index == 0 or !std.ascii.isDigit(byte)) return false;
-    }
-    return true;
 }
 
 test "metadata requires a supported version and explicit tracking" {

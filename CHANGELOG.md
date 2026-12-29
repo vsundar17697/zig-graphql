@@ -10,6 +10,11 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
   100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
   for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- **A table or a column that GraphQL cannot name no longer spoils the rest.** One such as
+  `order-line` or `__EFMigrationsHistory` was published as it was, and GraphQL's own tools
+  then refused the whole schema. Metadata that lists such a table, or grants such a column,
+  is now refused and says which key gives it a name. What nobody asked for is left out, and
+  the log says so. See [decision 0056](docs/decisions/0056-names-that-graphql-does-not-have.md).
 - **A subscription that selects a remote join is one caller's.** Two users of a
   role whose own rules read no claim shared one read, so one could be sent what
   the service had answered the other. Builds of 23 December 2026 only.
