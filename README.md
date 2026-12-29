@@ -16,6 +16,8 @@ metadata and clients of a Hasura v2 project.
 - **Extensible in Zig.** Put your own commands in the same process and transaction, or
   [use its modules alone](docs/modules.md).
 
+It runs on Linux, x86-64 and arm64, with glibc 2.35 or later, and on macOS to develop with.
+
 > [!WARNING]
 > **Not released yet.** No application has run on it in production.
 > The [way to 1.0](docs/roadmap.md) says what is left.

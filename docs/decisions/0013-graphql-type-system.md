@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted.
+Accepted. What clients see has since been made to agree with v2, which replaces parts of the
+naming below: an aggregate is `{aggregate {…} nodes {…}}` and not flat, `_is_null` stands with
+the other comparisons, every column of `<t>_insert_input` is optional, and `insert_<t>` takes
+many rows and answers `<t>_mutation_response`.
 
 ## Context
 

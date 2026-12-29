@@ -1,9 +1,5 @@
-//! `/v1/graphql`: the real-client-compatible surface, distinct from the
-//! NDC-native `/query`/`/mutation` (see docs/decisions/0014-graphql-post-endpoint.md).
-//! Reuses the existing parse -> resolve -> lower -> executor pipeline per
-//! root field and reshapes NDC's JSON into `{"data": ..., "errors": [...]}`
-//! via `graphql_schema/envelope.zig` -- a pure post-processing pass, so
-//! `/query`/`/mutation` stay byte-exact and untouched.
+//! `/v1/graphql`: reads a request, runs each of its root fields, and answers
+//! `{"data": ..., "errors": [...]}`. See docs/decisions/0014-graphql-post-endpoint.md.
 
 const std = @import("std");
 const json = @import("json");

@@ -1,5 +1,5 @@
-//! pg-gql-server: GraphQL on the public listener, the NDC connector routes and
-//! metrics on the management listener, and whatever routes an application adds.
+//! pg-gql-server: GraphQL on the public listener, operators' routes and metrics
+//! on the management listener, and whatever routes an application adds.
 //!
 //! A `Server` owns everything it needs, so one process can run several. Its
 //! schema is built once at start and shared read-only across requests;

@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted (milestone 1). Expected to be revisited in a later milestone.
+Accepted (milestone 1). What holds on 30 December 2026: no code is generated from a schema,
+and none is planned. Queries written in Zig name tables and columns as text, and
+`query_builder.validate` checks one against the schema when the program asks it to. Nothing is
+checked at the start, and the comptime descriptors below were never built.
 
 ## Context
 
