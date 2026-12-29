@@ -1233,11 +1233,10 @@ test "a client's headers join the upgrade's and cannot replace them" {
     defer socket.arena.deinit();
     socket.head = try carried(socket.arena.allocator(), "GET /v1/graphql HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nX-Edge-User: 7\r\nIdempotency-Key: once\r\n\r\n");
     try std.testing.expectEqualStrings("POST /v1/graphql HTTP/1.1\r\ncontent-length: 0\r\nHost: a\r\nX-Edge-User: 7\r\n\r\n", socket.head);
-    var payload = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
+    const payload = try json.parse(socket.arena.allocator(),
         \\{"headers":{"Authorization":"Bearer t","x-edge-user":"1","Origin":"https://a","X-Forwarded-For":"9.9.9.9","x-ip":"9.9.9.9"}}
-    , .{});
-    defer payload.deinit();
-    try add(&socket, "X-IP", payload.value);
+    );
+    try add(&socket, "X-IP", payload);
     try std.testing.expectEqualStrings("POST /v1/graphql HTTP/1.1\r\ncontent-length: 0\r\nHost: a\r\nX-Edge-User: 7\r\nAuthorization: Bearer t\r\n\r\n", socket.head);
     try std.testing.expect(!isHeader("a", "b\r\nx-hasura-role: admin"));
     try std.testing.expect(!isHeader("a: b\r\nc", "d"));

@@ -96,11 +96,14 @@ pub fn expiry(payload: std.json.ObjectMap) ?i64 {
 
 /// A time as RFC 7519 writes it: a number of seconds that may have a fraction.
 fn seconds(claim: std.json.Value) ?i64 {
-    return switch (claim) {
-        .integer => |whole| whole,
-        .float => |value| if (@abs(value) < 1 << 53) @floor(value) else null,
-        else => null,
+    const value = switch (claim) {
+        .integer => |whole| return whole,
+        .float => |value| value,
+        // Microseconds are a digit more than a double keeps for certain.
+        .number_string => |text| std.fmt.parseFloat(f64, text) catch return null,
+        else => return null,
     };
+    return if (@abs(value) < 1 << 53) @floor(value) else null;
 }
 
 fn matchesAudience(aud: std.json.Value, expected: []const u8) bool {
@@ -181,6 +184,7 @@ test "a token's times may have a fraction, and it must expire" {
     const config: Config = .{ .key = "fixture-key-for-test-000000000000", .issuer = "fixture", .audience = "zig" };
     for ([_]struct { []const u8, ?Error }{
         .{ "\"exp\":10.5,\"nbf\":9.5", null },
+        .{ "\"exp\":1735689600.123456,\"nbf\":9.12345678901234567", null },
         .{ "\"exp\":9.5", error.TokenExpired },
         .{ "\"exp\":20,\"nbf\":10.5", error.TokenNotYetValid },
         .{ "\"exp\":20,\"nbf\":\"9\"", error.MalformedToken },

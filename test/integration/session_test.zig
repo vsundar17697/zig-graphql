@@ -2,7 +2,7 @@
 //! the same role, claims and documents (test/replay/expected.json), and are
 //! denied what HTTP denies.
 const std = @import("std");
-const json = @import("json");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const c_abi = @import("c_abi");
 const fixture = @import("fixture.zig");
@@ -201,4 +201,33 @@ test "session: joins supplied by a caller are replaced by the server's" {
     defer result.deinit();
     const expected = try json.parse(a, @embedFile("replay_expected.json"));
     try expectRows(a, expected, allowed[1], try json.text(a, result.value));
+}
+
+test "session: a C caller's thread reads a value however deep it nests" {
+    try fixture.bind(std.testing.allocator);
+    if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
+    const conn = try fixture.connect(std.testing.allocator);
+    defer conn.close();
+    try conn.script("CREATE TABLE deep_probe AS SELECT (repeat('[', 3000) || repeat(']', 3000))::jsonb AS body");
+    defer conn.script("DROP TABLE deep_probe") catch {};
+
+    // What macOS gives every thread but the first.
+    var read: ?usize = null;
+    (try std.Thread.spawn(.{ .stack_size = 512 << 10 }, struct {
+        fn run(found: *?usize) void {
+            const options = fixture.options();
+            var texts: [4][:0]const u8 = undefined;
+            for (&texts, [_][]const u8{ options.host, options.user, options.password, options.database }) |*text, given|
+                text.* = std.heap.c_allocator.dupeSentinel(u8, given, 0) catch return;
+            defer for (texts) |text| std.heap.c_allocator.free(text);
+            const connection = c_abi.pg_gql_connect(texts[0], options.port, texts[1], texts[2], texts[3]) orelse return;
+            defer c_abi.pg_gql_close(connection);
+            const schema = c_abi.pg_gql_load_project(connection, "{\"version\":1,\"tables\":[\"deep_probe\"]}") orelse return;
+            defer c_abi.pg_gql_free_schema(schema);
+            const result = c_abi.pg_gql_query_graphql(connection, schema, "{ deep_probe { body } }") orelse return;
+            defer c_abi.pg_gql_free_result(result);
+            found.* = std.mem.count(u8, std.mem.span(c_abi.pg_gql_result_json(result) orelse return), &@as([3000]u8, @splat('[')));
+        }
+    }.run, .{&read})).join();
+    try std.testing.expectEqual(1, read);
 }

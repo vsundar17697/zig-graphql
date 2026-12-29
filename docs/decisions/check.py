@@ -85,8 +85,17 @@ def unlisted():
         yield from (f"docs/reference/{page}.md lists {name}, which does not exist" for name in sorted(said - real))
 
 
+def aside():
+    """Sources that JSON a caller nested deeply could end the process through (0055)."""
+    for path in sorted(path for folder in ("src", "examples") for path in (ROOT / folder).rglob("*.zig")):
+        if path.parent != ROOT / "src/json" and not {".zig-cache", "zig-pkg"} & set(path.parts):
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if re.search(r"json\.Stringify|parseFrom(Slice|TokenSource|Value)(Leaky)?\((std\.json\.)?Value\b", line):
+                    yield f"{path.relative_to(ROOT)}:{number} reads or writes JSON without the module json (0055)"
+
+
 def main():
-    wrong = [*(fault for page in pages() for fault in broken(page)), *uses(), *unlisted()]
+    wrong = [*(fault for page in pages() for fault in broken(page)), *uses(), *unlisted(), *aside()]
     listed = {name: tests for name, tests in re.findall(r"^\| \[\d{4}\]\((\S+?)\) \|.*\| (.*?) \|$", (HERE / "README.md").read_text(), re.M)}
     records = {path.name: path.read_text() for path in HERE.glob("[0-9]*.md")}
     wrong += [f"{name} has no line in README.md" for name in sorted(records.keys() - listed.keys())]

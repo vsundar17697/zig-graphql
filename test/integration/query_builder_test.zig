@@ -1,5 +1,5 @@
 const std = @import("std");
-const json = @import("json");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 

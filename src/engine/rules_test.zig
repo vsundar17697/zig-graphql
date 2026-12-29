@@ -87,6 +87,9 @@ test "a rule that cannot be kept says what is wrong, and where" {
 }
 
 test "a session variable is an object of that one key" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const name = "x-hasura-user-id";
     for ([_]struct { []const u8, ?[]const u8 }{
         .{ "{\"session\": \"x-hasura-user-id\"}", name },
@@ -95,9 +98,7 @@ test "a session variable is an object of that one key" {
         .{ "{\"session\": \"x-hasura-user-id\", \"other\": 1}", null },
         .{ "\"x-hasura-user-id\"", null },
     }) |case| {
-        const value = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case[0], .{});
-        defer value.deinit();
-        const found = rules.named(value.value);
+        const found = rules.named(try json.parse(arena, case[0]));
         if (case[1]) |expected| try std.testing.expectEqualStrings(expected, found.?) else try std.testing.expectEqual(null, found);
     }
 }

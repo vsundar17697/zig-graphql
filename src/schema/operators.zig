@@ -2,6 +2,7 @@
 //! published types, the SQL generator and permission rules all read this one
 //! table, so none of them can know an operator that another does not.
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
 
@@ -94,13 +95,13 @@ fn of(scalar: []const u8, array: bool) ObjectField {
 
 test "an operator belongs to a type, and says what it takes" {
     const text = of("String", false);
-    const json = of("jsonb", false);
+    const document = of("jsonb", false);
     try std.testing.expectEqual(null, operand(of("Int", false), .like));
     try std.testing.expectEqual(null, operand(text, .has_key));
     try std.testing.expectEqual(null, operand(of("String", true), .like));
-    try std.testing.expectEqualStrings("String", operand(json, .has_key).?.value.scalar_type);
-    try std.testing.expect(operand(json, .has_keys_any).?.value.array);
-    try std.testing.expectEqualStrings("jsonb", operand(json, .contains).?.value.scalar_type);
+    try std.testing.expectEqualStrings("String", operand(document, .has_key).?.value.scalar_type);
+    try std.testing.expect(operand(document, .has_keys_any).?.value.array);
+    try std.testing.expectEqualStrings("jsonb", operand(document, .contains).?.value.scalar_type);
     try std.testing.expect(operand(of("Int", true), .contains).?.value.array);
     try std.testing.expect(operand(of("Int", true), .in).?.any_of.array);
     try std.testing.expectEqualStrings("geometry", operand(of("geometry", false), .st_d_within).?.within.scalar_type);
@@ -114,6 +115,8 @@ test "only jsonb is read as text, and only a place as the other kind of place" {
 }
 
 test "a column takes JSON of its kind, and text is left for PostgreSQL to read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
     const Case = struct { []const u8, bool, []const u8, bool };
     for ([_]Case{
         .{ "Int", false, "5", true },           .{ "Int", false, "3000000000", false }, .{ "bigint", false, "3000000000", true },
@@ -124,10 +127,8 @@ test "a column takes JSON of its kind, and text is left for PostgreSQL to read" 
         .{ "Int", true, "[1, null]", true },    .{ "Int", true, "[1, true]", false },   .{ "Int", true, "\"{1,2}\"", true },
         .{ "Int", true, "1", false },           .{ "vector", false, "[1, 2]", true },   .{ "uuid", false, "[1]", false },
     }) |case| {
-        const scalar, const array, const json, const taken = case;
-        const value = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
-        defer value.deinit();
-        errdefer std.debug.print("{s} {s}\n", .{ scalar, json });
-        try std.testing.expectEqual(taken, takes(of(scalar, array), value.value));
+        const scalar, const array, const text, const taken = case;
+        errdefer std.debug.print("{s} {s}\n", .{ scalar, text });
+        try std.testing.expectEqual(taken, takes(of(scalar, array), try json.parse(arena.allocator(), text)));
     }
 }
