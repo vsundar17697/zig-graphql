@@ -95,7 +95,7 @@ for whoever cannot afford to be first.
 | PostgreSQL writes the JSON | One round trip, little memory | The engine must read the text again to rename and count | Keep. The copy is now in whole spans |
 | One statement for each root | Simple, and roots fail alone | Two roots may see two moments of the data | Keep, and say so |
 | The SQL is made once to check a request and again to run it | A bad request never takes a connection | Nothing that could be measured | Keep |
-| `numeric` as a string | No digit is lost | A client of v2 must parse it, and a cast for each value | Keep. It is the one difference every client meets |
+| `numeric` as a string | No digit is lost | A client of v2 must parse it, and a cast for each value | Keep, was said here. [Being decided again](../decisions/open.md#3-numeric): it is the one difference every client meets |
 | 5,000 rows and 5 MB for a read | One request cannot take the server's memory | Large exports need pages | Keep |
 | Rules compiled when metadata is loaded | A bad rule is found then, and requests only fill gaps | Loading does more | Keep |
 | A check that compares with null refuses the write | Nothing slips by a rule | v2 writes it, so an import must be read through | Keep. The importer names each |

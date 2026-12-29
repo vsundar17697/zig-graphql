@@ -10,7 +10,7 @@
 |---|---|
 | [Agent mission](../../MISSION.md) · [Execution handoff](handoff.md) | Execution loop, context resets and next action |
 | [Project dashboard](../../view.html) · [Phase checklist](phases.md) | Current work, acceptance tests, edge cases and learnings |
-| [Roadmap](next.md) | The iterations to the first release, in order, and what ends each |
+| [The way to 1.0](../roadmap.md) | **What comes next.** Where the pages below disagree with it, it holds |
 | [Workflow horizon](horizon.md) | Future state machines, functional testing and coverage. Separate from G0–G7 |
 | [Project standard](standards.md) | Required inputs, fixed conventions and one-time migration |
 | [Tenant routing](tenancy.md) | Stable client names, verified claims, fixed isolation and migration targets |

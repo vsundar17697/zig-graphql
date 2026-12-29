@@ -18,7 +18,7 @@ metadata and clients of a Hasura v2 project.
 
 > [!WARNING]
 > **Not released yet.** No application has run on it in production.
-> The [roadmap](docs/production/next.md) says what is left before 0.1.0.
+> The [way to 1.0](docs/roadmap.md) says what is left.
 
 ## Quickstart
 

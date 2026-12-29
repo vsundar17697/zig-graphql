@@ -14,7 +14,7 @@ Take this repository through G0–G7. Deliver a production-ready, self-hosted Zi
 ## Start or resume
 
 1. Work in `pg-gql/`, the Git repository containing this file. Treat sibling repositories as references. Inspect `git status --short` and relevant diffs. Preserve unrelated and untracked work.
-2. Read [handoff](docs/production/handoff.md), then only the current section of [phases](docs/production/phases.md). Reconcile stale notes with files, tests and evidence. Follow phase dependencies and stable task IDs.
+2. Read the [way to 1.0](docs/roadmap.md): it alone says what comes next. For the state of an older gate read [handoff](docs/production/handoff.md), then only its section of [phases](docs/production/phases.md). Reconcile stale notes with files, tests and evidence. Follow phase dependencies and stable task IDs.
 3. Consult the [spec index](docs/production/README.md) for relevant contracts. Use [standards](docs/production/standards.md) for invariants and [delivery](docs/production/delivery.md) for proof. The dashboard is generated. Earlier plans and historical tests provide context only.
 
 ## Execution loop
