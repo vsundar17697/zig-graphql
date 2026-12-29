@@ -64,7 +64,7 @@ test "session: HTTP, Zig and C agree on rows and denials for one role" {
     const conn = try fixture.connect(allocator);
     defer conn.close();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
+    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model, .none);
     const registry = try pg_gql.engine.compileRoles(a, &model, metadata.roles, .none);
     const role = registry.getPtr("artist").?;
 

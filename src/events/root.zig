@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const log = std.log.scoped(.events);
+const refusal = @import("refusal");
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
 const request_template = @import("request_template");
@@ -12,6 +13,8 @@ pub const store = @import("store.zig");
 
 const Allocator = std.mem.Allocator;
 const Declaration = schema.metadata.EventTrigger;
+const Place = refusal.Place;
+const Reasons = refusal.Reasons;
 
 pub const Error = Allocator.Error || error{InvalidEventTrigger};
 
@@ -51,10 +54,12 @@ pub fn isName(name: []const u8) bool {
     return true;
 }
 
-fn quoted(arena: Allocator, out: *std.ArrayListUnmanaged(u8), text: []const u8, mark: u8) Error!void {
-    // The body is quoted with `$pggql$`, which nothing within may end.
-    if (std.mem.indexOfScalar(u8, text, 0) != null or std.mem.indexOf(u8, text, "$pggql$") != null)
-        return error.InvalidEventTrigger;
+/// The body is quoted with `$pggql$`, which no name within may end.
+fn holdable(name: []const u8) bool {
+    return std.mem.indexOfScalar(u8, name, 0) == null and std.mem.indexOf(u8, name, "$pggql$") == null;
+}
+
+fn quoted(arena: Allocator, out: *std.ArrayListUnmanaged(u8), text: []const u8, mark: u8) Allocator.Error!void {
     try out.append(arena, mark);
     for (text) |c| {
         if (c == mark) try out.append(arena, mark);
@@ -63,26 +68,40 @@ fn quoted(arena: Allocator, out: *std.ArrayListUnmanaged(u8), text: []const u8, 
     try out.append(arena, mark);
 }
 
-fn databaseColumn(model: *const schema.SchemaModel, collection: schema.Collection, name: []const u8) Error![]const u8 {
-    const object = model.object_types.get(collection.object_type) orelse return error.InvalidEventTrigger;
-    if (!object.fields.contains(name)) return error.InvalidEventTrigger;
-    for (collection.columns) |column| if (std.mem.eql(u8, column.api, name)) return column.db;
-    return name;
+/// One operation of a declaration, and where it is declared.
+const Watched = struct {
+    model: *const schema.SchemaModel,
+    collection: schema.Collection,
+    declared: Declaration,
+    op: Op,
+    at: *const Place,
+    reasons: Reasons,
+};
+
+fn databaseColumn(watched: Watched, name: []const u8, at: *const Place) Error![]const u8 {
+    const object = watched.model.object_types.get(watched.collection.object_type).?;
+    if (!object.fields.contains(name))
+        return watched.reasons.refuse(error.InvalidEventTrigger, at, "'{s}' has no column '{s}'", .{ watched.declared.table, name });
+    const column = for (watched.collection.columns) |column| {
+        if (std.mem.eql(u8, column.api, name)) break column.db;
+    } else name;
+    if (!holdable(column)) return watched.reasons.refuse(error.InvalidEventTrigger, at, "no trigger can name '{s}'", .{column});
+    return column;
 }
 
 /// `old` or `new` as the event keeps it: the whole row, or the named columns.
 fn payload(
     arena: Allocator,
     out: *std.ArrayListUnmanaged(u8),
-    model: *const schema.SchemaModel,
-    collection: schema.Collection,
+    watched: Watched,
     row: []const u8,
     columns: ?[]const []const u8,
 ) Error!void {
     const listed = columns orelse return out.print(arena, "pg_catalog.to_jsonb({s})", .{row});
     try out.appendSlice(arena, "'{}'::pg_catalog.jsonb");
-    for (listed) |name| {
-        const column = try databaseColumn(model, collection, name);
+    const at = watched.at.field("payload");
+    for (listed, 0..) |name, index| {
+        const column = try databaseColumn(watched, name, &at.item(index));
         try out.appendSlice(arena, " || pg_catalog.jsonb_build_object(");
         try quoted(arena, out, column, '\'');
         try out.print(arena, ", {s}.", .{row});
@@ -91,25 +110,24 @@ fn payload(
     }
 }
 
-fn source(
-    arena: Allocator,
-    model: *const schema.SchemaModel,
-    collection: schema.Collection,
-    declared: Declaration,
-    op: Op,
-    operation: Declaration.Operation,
-) Error![]const u8 {
+fn source(arena: Allocator, watched: Watched, operation: Declaration.Operation) Error![]const u8 {
+    const collection = watched.collection;
+    const declared = watched.declared;
+    const op = watched.op;
+    const narrowed = watched.at.field("columns");
     var out: std.ArrayListUnmanaged(u8) = .empty;
     try out.print(arena, "\n-- pg-gql event {s}, {t}\nBEGIN\n  IF ", .{ declared.name, op });
     if (op != .update) {
-        if (operation.columns != null) return error.InvalidEventTrigger;
+        if (operation.columns != null)
+            return watched.reasons.refuse(error.InvalidEventTrigger, &narrowed, "only an update is narrowed by the columns that change", .{});
         try out.appendSlice(arena, "true");
     } else if (operation.columns) |columns| {
         // As v2: a number rewritten with another scale is the same, and `json`,
         // which keeps its text, is not.
-        if (columns.len == 0) return error.InvalidEventTrigger;
+        if (columns.len == 0)
+            return watched.reasons.refuse(error.InvalidEventTrigger, &narrowed, "expected at least one column, or no such key for any of them", .{});
         for (columns, 0..) |name, at| {
-            const column = try databaseColumn(model, collection, name);
+            const column = try databaseColumn(watched, name, &narrowed.item(at));
             var sides: [2][]const u8 = undefined;
             for (&sides, [_][]const u8{ "OLD", "NEW" }) |*side, row| {
                 var reference: std.ArrayListUnmanaged(u8) = .empty;
@@ -135,9 +153,9 @@ fn source(
     try out.append(arena, ' ');
     try quoted(arena, &out, collection.db_table, '\'');
     try out.appendSlice(arena, ", TG_OP,\n      ");
-    if (op == .insert) try out.appendSlice(arena, "NULL") else try payload(arena, &out, model, collection, "OLD", operation.payload);
+    if (op == .insert) try out.appendSlice(arena, "NULL") else try payload(arena, &out, watched, "OLD", operation.payload);
     try out.appendSlice(arena, ",\n      ");
-    if (op == .delete) try out.appendSlice(arena, "NULL") else try payload(arena, &out, model, collection, "NEW", operation.payload);
+    if (op == .delete) try out.appendSlice(arena, "NULL") else try payload(arena, &out, watched, "NEW", operation.payload);
     // Set by pg-gql for its own writes. Anyone's other value is not a session.
     try out.appendSlice(arena,
         \\,
@@ -147,7 +165,7 @@ fn source(
     // Where tenants share the table the row says whose the event is, whoever wrote it.
     if (collection.tenant) |name| {
         try out.print(arena, ",\n      {s}.", .{if (op == .delete) "OLD" else "NEW"});
-        try quoted(arena, &out, try databaseColumn(model, collection, name), '"');
+        try quoted(arena, &out, try databaseColumn(watched, name, watched.at), '"');
         try out.appendSlice(arena, "::pg_catalog.text");
     }
     try out.appendSlice(arena,
@@ -160,38 +178,48 @@ fn source(
     return out.items;
 }
 
-/// Every trigger the declarations ask for, or an error naming none of them
-/// installable.
-pub fn plan(arena: Allocator, model: *const schema.SchemaModel, declarations: []const Declaration) Error![]const Trigger {
+/// Every trigger the declarations ask for.
+pub fn plan(arena: Allocator, model: *const schema.SchemaModel, declarations: []const Declaration, reasons: Reasons) Error![]const Trigger {
     var out: std.ArrayListUnmanaged(Trigger) = .empty;
     var names: std.StringHashMapUnmanaged(void) = .empty;
-    for (declarations) |declared| {
-        errdefer log.warn("event trigger {s} on {s} is invalid", .{ declared.name, declared.table });
-        if (!isName(declared.name) or (try names.getOrPut(arena, declared.name)).found_existing) return error.InvalidEventTrigger;
-        const collection = model.collections.get(declared.table) orelse return error.InvalidEventTrigger;
-        if (collection.logical) return error.InvalidEventTrigger;
-        try checkDelivery(arena, declared);
-        var any = false;
-        for ([_]struct { Op, ?Declaration.Operation }{ .{ .insert, declared.insert }, .{ .update, declared.update }, .{ .delete, declared.delete } }) |entry| {
-            const operation = entry[1] orelse continue;
-            any = true;
+    const top: Place = .{};
+    const listed = top.field("event_triggers");
+    const wrong = error.InvalidEventTrigger;
+    for (declarations, 0..) |declared, index| {
+        const at = listed.item(index);
+        if (!isName(declared.name))
+            return reasons.refuse(wrong, &at.field("name"), "expected 1 to {d} letters, digits, '_' and '-', and no '-' at its start", .{max_name});
+        if ((try names.getOrPut(arena, declared.name)).found_existing)
+            return reasons.refuse(wrong, &at.field("name"), "'{s}' is declared twice", .{declared.name});
+        const collection = model.collections.get(declared.table) orelse
+            return reasons.refuse(wrong, &at.field("table"), "'{s}' is no tracked table", .{declared.table});
+        if (collection.logical)
+            return reasons.refuse(wrong, &at.field("table"), "'{s}' is what a query answers, and no table", .{declared.table});
+        for ([_][]const u8{ collection.db_schema, collection.db_table }) |name| if (!holdable(name))
+            return reasons.refuse(wrong, &at.field("table"), "no trigger can name '{s}'", .{name});
+        try checkDelivery(arena, declared, &at, reasons);
+        const before = out.items.len;
+        for ([_]Op{ .insert, .update, .delete }, [_]?Declaration.Operation{ declared.insert, declared.update, declared.delete }) |op, given| {
+            const operation = given orelse continue;
+            const here = at.field(@tagName(op));
             try out.append(arena, .{
                 .schema = collection.db_schema,
                 .table = collection.db_table,
-                .name = try std.fmt.allocPrint(arena, "{s}{s}_{t}", .{ prefix, declared.name, entry[0] }),
-                .op = entry[0],
-                .body = try source(arena, model, collection, declared, entry[0], operation),
+                .name = try std.fmt.allocPrint(arena, "{s}{s}_{t}", .{ prefix, declared.name, op }),
+                .op = op,
+                .body = try source(arena, .{ .model = model, .collection = collection, .declared = declared, .op = op, .at = &here, .reasons = reasons }, operation),
             });
         }
         // One only the operator invokes needs no database trigger.
-        if (!any and !declared.manual) return error.InvalidEventTrigger;
+        if (out.items.len == before and !declared.manual)
+            return reasons.refuse(wrong, &at, "it records nothing: say 'insert', 'update' or 'delete', or that it is 'manual'", .{});
     }
     return out.items;
 }
 
 /// `public` is left to the search path, so that one script serves every tenant
 /// schema of a schema-isolated project.
-fn qualified(arena: Allocator, out: *std.ArrayListUnmanaged(u8), namespace: []const u8, name: []const u8) Error!void {
+fn qualified(arena: Allocator, out: *std.ArrayListUnmanaged(u8), namespace: []const u8, name: []const u8) Allocator.Error!void {
     if (!std.mem.eql(u8, namespace, "public")) {
         try quoted(arena, out, namespace, '"');
         try out.append(arena, '.');
@@ -201,7 +229,7 @@ fn qualified(arena: Allocator, out: *std.ArrayListUnmanaged(u8), namespace: []co
 
 /// The script that leaves exactly `wanted` installed. `others` are the triggers
 /// it replaces, whose schemas are cleared too.
-pub fn script(arena: Allocator, wanted: []const Trigger, others: []const Trigger) Error![]const u8 {
+pub fn script(arena: Allocator, wanted: []const Trigger, others: []const Trigger) Allocator.Error![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     try out.appendSlice(arena,
         \\-- Generated by `pg-gql event-triggers`. Do not edit: the server compares what is installed.
@@ -270,10 +298,10 @@ pub const Published = struct {
 };
 
 /// What `plan` accepted, with what delivery needs to find its events.
-pub fn published(arena: Allocator, model: *const schema.SchemaModel, declarations: []const Declaration) Error![]const Published {
+pub fn published(arena: Allocator, model: *const schema.SchemaModel, declarations: []const Declaration) Allocator.Error![]const Published {
     const out = try arena.alloc(Published, declarations.len);
     for (declarations, out) |declared, *found| {
-        const collection = model.collections.get(declared.table) orelse return error.InvalidEventTrigger;
+        const collection = model.collections.get(declared.table).?;
         var relation: std.ArrayListUnmanaged(u8) = .empty;
         try qualified(arena, &relation, collection.db_schema, collection.db_table);
         found.* = .{
@@ -287,19 +315,22 @@ pub fn published(arena: Allocator, model: *const schema.SchemaModel, declaration
 }
 
 /// Refuses settings no delivery could follow.
-fn checkDelivery(arena: Allocator, declared: Declaration) Error!void {
-    if (declared.retention_hours) |hours| if (hours == 0) return error.InvalidEventTrigger;
-    if (declared.retries > 100 or declared.retry_interval_seconds > 86_400 or
-        declared.timeout_seconds == 0 or declared.timeout_seconds > 3_600) return error.InvalidEventTrigger;
+fn checkDelivery(arena: Allocator, declared: Declaration, at: *const Place, reasons: Reasons) Error!void {
+    const wrong = error.InvalidEventTrigger;
+    if (declared.retention_hours == 0) return reasons.refuse(wrong, &at.field("retention_hours"), "expected at least 1", .{});
+    inline for (.{ .{ "retries", 0, 100 }, .{ "retry_interval_seconds", 0, 86_400 }, .{ "timeout_seconds", 1, 3_600 } }) |bounded| {
+        const given = @field(declared, bounded[0]);
+        if (given < bounded[1] or given > bounded[2])
+            return reasons.refuse(wrong, &at.field(bounded[0]), "expected {d} to {d}", .{ bounded[1], bounded[2] });
+    }
     const url = declared.url orelse {
-        if (declared.headers.len != 0 or declared.request_transform != null) return error.InvalidEventTrigger;
+        if (declared.headers.len != 0) return reasons.refuse(wrong, &at.field("headers"), "it is of no use without 'url'", .{});
+        if (declared.request_transform != null) return reasons.refuse(wrong, &at.field("request_transform"), "it is of no use without 'url'", .{});
         return;
     };
-    if (!request_template.secureUrl(url) or !request_template.soundHeaders(declared.headers)) return error.InvalidEventTrigger;
-    if (declared.request_transform) |request| {
-        if (request.url != null and std.mem.indexOfScalar(u8, url, '?') != null) return error.InvalidEventTrigger;
-        request_template.check(arena, request) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEventTrigger;
-    }
+    try request_template.checkCall(.{ .url = url, .headers = declared.headers, .timeout_seconds = declared.timeout_seconds }, 3_600, wrong, at, reasons);
+    if (declared.request_transform) |request| request_template.check(arena, request, url, &at.field("request_transform"), reasons) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else wrong;
 }
 
 pub const Refusal = error{ EventTriggerMissing, EventTriggerDisabled, EventTriggerStale };

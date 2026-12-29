@@ -8,9 +8,10 @@ const executor = @import("executor");
 const request_template = @import("request_template");
 const graphql_parser = @import("graphql_parser");
 
-const Declared = schema.metadata.SelectGrant;
 const Validation = schema.metadata.Validation;
 const Value = std.json.Value;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Grants = executor.Grants;
 
 pub const max_timeout_seconds = 60;
@@ -18,16 +19,9 @@ pub const max_timeout_seconds = 60;
 pub const secureUrl = request_template.secureUrl;
 pub const soundHeaders = request_template.soundHeaders;
 
-/// A hook belongs to a write the grant gives, and says where and how to ask.
-pub fn check(grant: Declared) error{InvalidGrant}!void {
-    if (grant.insert_validation != null and grant.insert_columns == null) return error.InvalidGrant;
-    if (grant.update_validation != null and grant.update_columns == null) return error.InvalidGrant;
-    if (grant.delete_validation != null and !grant.allow_delete) return error.InvalidGrant;
-    for ([_]?Validation{ grant.insert_validation, grant.update_validation, grant.delete_validation }) |declared| {
-        const hook = declared orelse continue;
-        if (!secureUrl(hook.url) or hook.timeout_seconds == 0 or hook.timeout_seconds > max_timeout_seconds) return error.InvalidGrant;
-        if (!soundHeaders(hook.headers)) return error.InvalidGrant;
-    }
+/// Refuses a hook that cannot be asked.
+pub fn check(hook: Validation, at: *const Place, reasons: Reasons) error{ InvalidGrant, OutOfMemory }!void {
+    return request_template.checkCall(hook, max_timeout_seconds, error.InvalidGrant, at, reasons);
 }
 
 pub const Call = struct {
@@ -173,22 +167,6 @@ test "an answer is allowed, refused in the service's words, or a failure" {
     try std.testing.expect(verdict(arena, 400, "{}") == .invalid);
     try std.testing.expect(verdict(arena, 204, "") == .failed);
     try std.testing.expect(verdict(arena, 500, "{\"message\":\"no\"}") == .failed);
-}
-
-test "a hook needs its write, a safe address and well-formed headers" {
-    const hook: Validation = .{ .url = "https://check.example/v" };
-    try check(.{ .collection = "t", .columns = &.{}, .insert_columns = &.{}, .insert_validation = hook });
-    const refused = [_]Declared{
-        .{ .collection = "t", .columns = &.{}, .insert_validation = hook },
-        .{ .collection = "t", .columns = &.{}, .update_validation = hook },
-        .{ .collection = "t", .columns = &.{}, .delete_validation = hook },
-        .{ .collection = "t", .columns = &.{}, .allow_delete = true, .delete_validation = .{ .url = "http://check.example/v" } },
-        .{ .collection = "t", .columns = &.{}, .allow_delete = true, .delete_validation = .{ .url = "https://a", .timeout_seconds = 61 } },
-        .{ .collection = "t", .columns = &.{}, .allow_delete = true, .delete_validation = .{ .url = "https://a", .headers = &.{.{ .name = "x" }} } },
-        .{ .collection = "t", .columns = &.{}, .allow_delete = true, .delete_validation = .{ .url = "https://a", .headers = &.{.{ .name = "x", .value_from_env = "PG_GQL_DB_PASSWORD" }} } },
-        .{ .collection = "t", .columns = &.{}, .allow_delete = true, .delete_validation = .{ .url = "https://a", .headers = &.{.{ .name = "a b", .value = "v" }} } },
-    };
-    for (refused) |grant| try std.testing.expectError(error.InvalidGrant, check(grant));
 }
 
 test "hooks follow the write into composed roles and are refused inside a command" {

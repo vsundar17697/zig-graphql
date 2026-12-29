@@ -6,22 +6,39 @@
 //! when every parent that has it states it alike, as in v2.
 const std = @import("std");
 const schema = @import("schema");
+const graphql_parser = @import("graphql_parser");
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Grant = schema.metadata.SelectGrant;
 const Declaration = schema.metadata.Role;
 const Inherited = schema.metadata.InheritedRole;
 
 pub const Error = std.mem.Allocator.Error || error{ InvalidRole, DuplicateRole, InvalidGrant };
 
+/// Of roles that inherit from roles that inherit.
+const max_depth = 16;
+
 /// `declared` followed by one declaration per inherited role.
-pub fn expand(arena: std.mem.Allocator, declared: []const Declaration, inherited: []const Inherited) Error![]const Declaration {
+pub fn expand(arena: std.mem.Allocator, declared: []const Declaration, inherited: []const Inherited, reasons: Reasons) Error![]const Declaration {
+    const top: Place = .{};
+    const roles = top.field("roles");
     // Only composition may state what a role reads through its parents.
-    for (declared) |role| for (role.select) |grant| if (grant.reads != null) return error.InvalidGrant;
+    for (declared) |role| for (role.select) |grant| if (grant.reads != null) {
+        const at = roles.field(role.name);
+        const here = at.field(grant.collection);
+        return reasons.refuse(error.InvalidGrant, &here.field("reads"), "there is no such key", .{});
+    };
     if (inherited.len == 0) return declared;
     var out: std.ArrayListUnmanaged(Declaration) = .empty;
     try out.appendSlice(arena, declared);
-    for (inherited) |role| {
+    const listed = top.field("inherited_roles");
+    for (inherited, 0..) |role, index| {
+        for (inherited[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, role.name)) {
+            const at = listed.item(index);
+            return reasons.refuse(error.DuplicateRole, &at.field("name"), "'{s}' is declared twice", .{role.name});
+        };
         var leaves: std.StringArrayHashMapUnmanaged(Declaration) = .empty;
-        try collect(arena, &leaves, declared, inherited, role, 0);
+        try collect(arena, &leaves, declared, inherited, index, 0, reasons);
         var tables: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(Grant)) = .empty;
         var functions: std.StringArrayHashMapUnmanaged(void) = .empty;
         for (leaves.values()) |leaf| {
@@ -44,21 +61,29 @@ fn collect(
     leaves: *std.StringArrayHashMapUnmanaged(Declaration),
     declared: []const Declaration,
     inherited: []const Inherited,
-    role: Inherited,
+    index: usize,
     depth: usize,
+    reasons: Reasons,
 ) Error!void {
-    if (depth > 16 or role.roles.len == 0) return error.InvalidRole;
-    for (declared) |other| if (std.mem.eql(u8, other.name, role.name)) return error.DuplicateRole;
+    const role = inherited[index];
+    const top: Place = .{};
+    const listed = top.field("inherited_roles");
+    const at = listed.item(index);
+    const parents = at.field("roles");
+    if (role.roles.len == 0) return reasons.refuse(error.InvalidRole, &parents, "expected at least one role", .{});
+    if (depth > max_depth) return reasons.refuse(error.InvalidRole, &parents, "they lead back to '{s}', or through more than {d} others", .{ role.name, max_depth });
+    for (declared) |other| if (std.mem.eql(u8, other.name, role.name))
+        return reasons.refuse(error.DuplicateRole, &at.field("name"), "'{s}' is declared in 'roles' too", .{role.name});
     next: for (role.roles) |parent| {
         for (declared) |other| if (std.mem.eql(u8, other.name, parent)) {
             try leaves.put(arena, parent, other);
             continue :next;
         };
-        for (inherited) |other| if (std.mem.eql(u8, other.name, parent)) {
-            try collect(arena, leaves, declared, inherited, other, depth + 1);
+        for (inherited, 0..) |other, position| if (std.mem.eql(u8, other.name, parent)) {
+            try collect(arena, leaves, declared, inherited, position, depth + 1, reasons);
             continue :next;
         };
-        return error.InvalidRole;
+        return reasons.refuse(error.InvalidRole, &parents, "'{s}' is no role", .{parent});
     }
 }
 
@@ -268,14 +293,14 @@ test "grants on one row scope add up, and differing ones are read through" {
     const out = try expand(a, &.{ titles, bodies, scoped }, &.{
         .{ .name = "both", .roles = &.{ "titles", "bodies" } },
         .{ .name = "mixed", .roles = &.{ "both", "scoped" } },
-    });
+    }, .none);
     const both = out[3].select[0];
     try std.testing.expect(both.reads == null and both.columns.len == 2 and both.limit.? == 3);
     const mixed = out[4].select[0];
     try std.testing.expect(mixed.reads.?.len == 3 and mixed.columns.len == 0);
-    try std.testing.expectError(error.InvalidRole, expand(a, &.{titles}, &.{.{ .name = "loop", .roles = &.{"loop"} }}));
-    try std.testing.expectError(error.InvalidRole, expand(a, &.{titles}, &.{.{ .name = "x", .roles = &.{"missing"} }}));
-    try std.testing.expectError(error.DuplicateRole, expand(a, &.{titles}, &.{.{ .name = "titles", .roles = &.{"titles"} }}));
+    try std.testing.expectError(error.InvalidRole, expand(a, &.{titles}, &.{.{ .name = "loop", .roles = &.{"loop"} }}, .none));
+    try std.testing.expectError(error.InvalidRole, expand(a, &.{titles}, &.{.{ .name = "x", .roles = &.{"missing"} }}, .none));
+    try std.testing.expectError(error.DuplicateRole, expand(a, &.{titles}, &.{.{ .name = "titles", .roles = &.{"titles"} }}, .none));
 }
 
 test "each write comes from the parents that have it, only if they agree" {
@@ -289,7 +314,7 @@ test "each write comes from the parents that have it, only if they agree" {
     const out = try expand(a, &.{ titles, bodies, editors }, &.{
         .{ .name = "split", .roles = &.{ "titles", "bodies" } },
         .{ .name = "torn", .roles = &.{ "titles", "editors", "bodies" } },
-    });
+    }, .none);
     const split = out[3].select[0];
     try std.testing.expect(split.columns.len == 2 and split.update_columns.?.len == 1 and split.allow_delete);
     const torn = out[4].select[0];

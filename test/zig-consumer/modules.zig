@@ -97,7 +97,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
     var held: [4]Dispatcher.Conn = undefined;
-    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl), .io = io, .gpa = init.gpa, .queue = .init(&held) };
+    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl, &.{}, .none), .io = io, .gpa = init.gpa, .queue = .init(&held) };
     service.dispatcher = try .init(init.gpa, &service.queue, held.len, 5000, 5000, .{
         .active = &service.active,
         .read_timeouts = &service.timeouts,

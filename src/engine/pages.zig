@@ -13,6 +13,8 @@ const roles_mod = @import("roles.zig");
 
 const Field = graphql_parser.Field;
 const Value = graphql_parser.Value;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Argument = graphql_parser.ast.Argument;
 const ObjectField = graphql_parser.ast.ObjectField;
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
@@ -34,21 +36,25 @@ pub fn table(pages: []const []const u8, name: []const u8) ?[]const u8 {
 
 /// Adds `<table>_page` to the operator's schema and to each role that can read
 /// the table and its whole primary key.
-pub fn publish(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *graphql_schema.TypeSystem, registry: *roles_mod.Registry, pages: []const []const u8) !void {
-    for (pages) |name| {
-        const collection = model.collections.get(name) orelse return error.UnpageableTable;
-        if (collection.primary_key.len == 0) return error.UnpageableTable;
-        if (!try add(arena, types, name, collection.primary_key)) return error.UnpageableTable;
+pub fn publish(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *graphql_schema.TypeSystem, registry: *roles_mod.Registry, pages: []const []const u8, reasons: Reasons) !void {
+    const top: Place = .{};
+    const listed = top.field("pages");
+    for (pages, 0..) |name, index| {
+        const at = listed.item(index);
+        const collection = model.collections.get(name) orelse return reasons.refuse(error.UnpageableTable, &at, "'{s}' is no tracked table", .{name});
+        const key = collection.primary_key;
+        if (key.len == 0) return reasons.refuse(error.UnpageableTable, &at, "'{s}' has no primary key to order its pages by", .{name});
+        if (!try add(arena, types, name, key, &at, reasons)) return reasons.refuse(error.UnpageableTable, &at, "the schema does not show the whole primary key of '{s}'", .{name});
         var roles = registry.iterator();
         while (roles.next()) |entry| {
-            _ = try add(arena, &entry.value_ptr.type_system, name, collection.primary_key);
+            _ = try add(arena, &entry.value_ptr.type_system, name, key, &at, reasons);
             // Allocated by `roles.compile` for this project alone, and not yet served.
-            if (entry.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, name, collection.primary_key);
+            if (entry.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, name, key, &at, reasons);
         }
     }
 }
 
-fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []const u8, key: []const []const u8) !bool {
+fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []const u8, key: []const []const u8, at: *const Place, reasons: Reasons) !bool {
     const root = types.get(types.query_type_name) orelse return false;
     const list = for (root.object.fields) |field| {
         if (std.mem.eql(u8, field.name, name)) break field;
@@ -60,8 +66,9 @@ fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []cons
         } else return false;
     }
     const page = try std.fmt.allocPrint(arena, "{s}" ++ suffix, .{name});
-    for (root.object.fields) |field| if (std.mem.eql(u8, field.name, page)) return error.SchemaCollision;
-    if (types.types.contains(page)) return error.SchemaCollision;
+    if (types.types.contains(page) or for (root.object.fields) |field| {
+        if (std.mem.eql(u8, field.name, page)) break true;
+    } else false) return reasons.refuse(error.SchemaCollision, at, "the schema has a '{s}' already", .{page});
     for ([_][]const u8{ "Int", "String" }) |scalar|
         if (!types.types.contains(scalar)) try types.types.put(arena, scalar, graphql_schema.scalarOf(scalar));
 

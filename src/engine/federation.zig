@@ -13,6 +13,8 @@ const pages = @import("pages.zig");
 const Field = graphql_parser.Field;
 const Argument = graphql_parser.ast.Argument;
 const Value = graphql_parser.ast.Value;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const TypeSystem = graphql_schema.TypeSystem;
 const TypeRef = graphql_schema.TypeRef;
 
@@ -31,20 +33,25 @@ pub fn publish(
     types: *TypeSystem,
     registry: *roles_mod.Registry,
     entries: []const []const u8,
+    reasons: Reasons,
 ) !Entities {
     var entities: Entities = .empty;
     if (entries.len == 0) return entities;
-    for (entries) |name| {
-        const collection = model.collections.get(name) orelse return error.UnfederatableTable;
-        if (collection.primary_key.len == 0 or !readsKey(types, name, collection)) return error.UnfederatableTable;
-        if ((try entities.getOrPut(arena, name)).found_existing) return error.UnfederatableTable;
+    const top: Place = .{};
+    const listed = top.field("entities");
+    for (entries, 0..) |name, index| {
+        const at = listed.item(index);
+        const collection = model.collections.get(name) orelse return reasons.refuse(error.UnfederatableTable, &at, "'{s}' is no tracked table", .{name});
+        if (collection.primary_key.len == 0) return reasons.refuse(error.UnfederatableTable, &at, "'{s}' has no primary key to be found by", .{name});
+        if (!readsKey(types, name, collection)) return reasons.refuse(error.UnfederatableTable, &at, "the schema does not show the whole primary key of '{s}'", .{name});
+        if ((try entities.getOrPut(arena, name)).found_existing) return reasons.refuse(error.UnfederatableTable, &at, "'{s}' is listed twice", .{name});
     }
-    try add(arena, model, types, entities);
+    try add(arena, model, types, entities, &listed, reasons);
     var roles = registry.iterator();
     while (roles.next()) |role| {
-        try add(arena, model, &role.value_ptr.type_system, entities);
+        try add(arena, model, &role.value_ptr.type_system, entities, &listed, reasons);
         // Allocated by `roles.compile` for this project alone, and not yet served.
-        if (role.value_ptr.backend) |backend| try add(arena, model, &@constCast(backend).type_system, entities);
+        if (role.value_ptr.backend) |backend| try add(arena, model, &@constCast(backend).type_system, entities, &listed, reasons);
     }
     return entities;
 }
@@ -72,8 +79,9 @@ fn boxed(arena: std.mem.Allocator, ref: TypeRef) !*TypeRef {
     return out;
 }
 
-fn add(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *TypeSystem, entities: Entities) !void {
-    for ([_][]const u8{ service_type, entity_type, any_scalar }) |name| if (types.get(name) != null) return error.SchemaCollision;
+fn add(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *TypeSystem, entities: Entities, at: *const Place, reasons: Reasons) !void {
+    for ([_][]const u8{ service_type, entity_type, any_scalar }) |name| if (types.get(name) != null)
+        return reasons.refuse(error.SchemaCollision, at, "the schema has a '{s}' already", .{name});
     if (!types.types.contains("String")) try types.register(arena, "String", graphql_schema.scalarOf("String"));
     var members: std.ArrayListUnmanaged([]const u8) = .empty;
     for (entities.keys()) |name| if (readsKey(types, name, model.collections.get(name).?)) try members.append(arena, name);
@@ -98,7 +106,8 @@ fn add(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *TypeS
         });
     }
     const root = types.types.getPtr(types.query_type_name) orelse return;
-    for (added.items) |field| if (named(root.object.fields, field.name)) return error.SchemaCollision;
+    for (added.items) |field| if (named(root.object.fields, field.name))
+        return reasons.refuse(error.SchemaCollision, at, "the schema has a '{s}' already", .{field.name});
     root.object.fields = try std.mem.concat(arena, graphql_schema.ObjectField, &.{ root.object.fields, added.items });
 }
 

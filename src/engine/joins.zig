@@ -4,7 +4,6 @@
 //! distinct key.
 
 const std = @import("std");
-const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
@@ -19,6 +18,8 @@ const Field = graphql_parser.Field;
 const Value = graphql_parser.ast.Value;
 const Argument = graphql_parser.ast.Argument;
 const Declaration = schema.metadata.RemoteRelationship;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 
 pub const Error = error{ InvalidRemoteRelationship, DuplicateGraphQLFieldName };
 
@@ -78,35 +79,35 @@ fn columnOf(value: Value) ?[]const u8 {
     return value.string[1..];
 }
 
-/// Every column a template names, each once, all of them the table's.
-fn referenced(arena: Allocator, object: schema.ObjectType, value: Value, out: *std.StringArrayHashMapUnmanaged(void)) !void {
-    if (columnOf(value)) |column| {
-        if (!object.fields.contains(column)) return error.InvalidRemoteRelationship;
-        return out.put(arena, column, {});
-    }
+/// Every column a template names, each once.
+fn referenced(arena: Allocator, value: Value, out: *std.StringArrayHashMapUnmanaged(void)) !void {
+    if (columnOf(value)) |column| return out.put(arena, column, {});
     switch (value) {
-        .list => |items| for (items) |item| try referenced(arena, object, item, out),
-        .object => |fields| for (fields) |field| try referenced(arena, object, field.value, out),
+        .list => |items| for (items) |item| try referenced(arena, item, out),
+        .object => |fields| for (fields) |field| try referenced(arena, field.value, out),
         else => {},
     }
 }
 
 const Declared = struct { path: []const []const u8, arguments: []const []const Argument };
 
-/// The path as declared, in the service's own names.
-fn parsePath(arena: Allocator, given: std.json.Value) !Declared {
+const max_steps = 8;
+
+/// The path as declared at `at`, in the service's own names.
+fn parsePath(arena: Allocator, given: std.json.Value, at: *const Place, reasons: Reasons) !Declared {
+    const wrong = error.InvalidRemoteRelationship;
     var names: std.ArrayListUnmanaged([]const u8) = .empty;
     var arguments: std.ArrayListUnmanaged([]const Argument) = .empty;
     var next: ?std.json.Value = given;
     while (next) |current| {
-        if (current != .object or current.object.count() != 1 or names.items.len == 8) return error.InvalidRemoteRelationship;
+        if (names.items.len == max_steps) return reasons.refuse(wrong, at, "expected at most {d} fields, one in the other", .{max_steps});
+        const body = if (current == .object and current.object.count() == 1) current.object.values()[0] else std.json.Value.null;
+        if (body != .object) return reasons.refuse(wrong, at, "expected one field of the service in each place, with an object that holds its 'arguments' and the next 'field'", .{});
         const name = current.object.keys()[0];
-        const body = current.object.values()[0];
-        if (body != .object) return error.InvalidRemoteRelationship;
         for (body.object.keys()) |key| if (!std.mem.eql(u8, key, "arguments") and !std.mem.eql(u8, key, "field"))
-            return error.InvalidRemoteRelationship;
+            return reasons.refuse(wrong, at, "'{s}' holds '{s}', which is neither 'arguments' nor 'field'", .{ name, key });
         const bound = body.object.get("arguments") orelse std.json.Value{ .object = .empty };
-        if (bound != .object) return error.InvalidRemoteRelationship;
+        if (bound != .object) return reasons.refuse(wrong, at, "expected an object as the 'arguments' of '{s}'", .{name});
         const out = try arena.alloc(Argument, bound.object.count());
         for (bound.object.keys(), bound.object.values(), out) |argument, value, *into|
             into.* = .{ .name = argument, .value = try graphql_parser.fromJson(arena, value) };
@@ -148,14 +149,12 @@ pub fn publish(
     types: *Types,
     registry: *roles_mod.Registry,
     declarations: []const Declaration,
+    reasons: Reasons,
 ) !Joins {
+    const top: Place = .{};
+    const listed = top.field("remote_relationships");
     var joins: Joins = .empty;
-    for (declarations) |declared| {
-        declare(arena, model, composed, types, registry, declared, &joins) catch |err| {
-            log.warn("remote relationship {s}.{s}: {t}", .{ declared.source, declared.name, err });
-            return err;
-        };
-    }
+    for (declarations, 0..) |declared, index| try declare(arena, model, composed, types, registry, declared, &joins, &listed.item(index), reasons);
     return joins;
 }
 
@@ -167,38 +166,51 @@ fn declare(
     registry: *roles_mod.Registry,
     declared: Declaration,
     joins: *Joins,
+    at: *const Place,
+    reasons: Reasons,
 ) !void {
-    const collection = model.collections.get(declared.source) orelse return error.InvalidRemoteRelationship;
-    const object = model.object_types.get(collection.object_type) orelse return error.InvalidRemoteRelationship;
-    const index = for (composed.items, 0..) |remote, at| {
-        if (std.mem.eql(u8, remote.declared.name, declared.remote_schema)) break at;
-    } else return error.InvalidRemoteRelationship;
-    const parsed = try parsePath(arena, declared.field);
+    const wrong = error.InvalidRemoteRelationship;
+    const collection = model.collections.get(declared.source) orelse return reasons.refuse(wrong, &at.field("source"), "'{s}' is no tracked table", .{declared.source});
+    const object = model.object_types.get(collection.object_type).?;
+    if (!schema.isName(declared.name)) return reasons.refuse(wrong, &at.field("name"), "'{s}' is no GraphQL name", .{declared.name});
+    if (declared.max_keys == 0) return reasons.refuse(wrong, &at.field("max_keys"), "expected at least 1", .{});
+    const index = for (composed.items, 0..) |remote, position| {
+        if (std.mem.eql(u8, remote.declared.name, declared.remote_schema)) break position;
+    } else return reasons.refuse(wrong, &at.field("remote_schema"), "'{s}' is no remote schema", .{declared.remote_schema});
+    const field_at = at.field("field");
+    const parsed = try parsePath(arena, declared.field, &field_at, reasons);
     const names = try published(arena, &composed.items[index], parsed.path);
     const steps = try arena.alloc(Step, names.len);
     var columns: std.StringArrayHashMapUnmanaged(void) = .empty;
     for (steps, names, parsed.arguments) |*step, name, arguments| {
         step.* = .{ .name = name, .arguments = arguments };
-        for (arguments) |argument| try referenced(arena, object, argument.value, &columns);
+        for (arguments) |argument| try referenced(arena, argument.value, &columns);
     }
-    // With no column bound there would be nothing to read a row's answer by.
-    if (declared.max_keys == 0 or columns.count() == 0 or !schema.isName(declared.name)) return error.InvalidRemoteRelationship;
+    for (columns.keys()) |column| if (!object.fields.contains(column))
+        return reasons.refuse(wrong, &field_at, "'{s}' has no column '{s}'", .{ declared.source, column });
+    // There would be nothing to read a row's answer by.
+    if (columns.count() == 0) return reasons.refuse(wrong, &field_at, "expected a column of '{s}' in an argument, as in \"$id\"", .{declared.source});
     const join: Join = .{ .source = declared.source, .name = declared.name, .remote = index, .path = steps, .columns = columns.keys(), .max_keys = declared.max_keys };
     const key = try std.fmt.allocPrint(arena, "{s}.{s}", .{ declared.source, declared.name });
-    if ((try joins.getOrPut(arena, key)).found_existing) return error.DuplicateGraphQLFieldName;
-    joins.getPtr(key).?.* = join;
-
     const namespace = composed.items[index].declared.namespace;
     // The operator's schema must hold what is declared.
-    if (!try add(arena, types, namespace, join)) return error.InvalidRemoteRelationship;
+    try add(arena, types, namespace, join, at, reasons);
+    try joins.put(arena, key, join);
     var roles = registry.iterator();
     while (roles.next()) |role| {
-        if (try add(arena, &role.value_ptr.type_system, namespace, join)) role.value_ptr.joins_remotes = true;
+        role.value_ptr.joins_remotes = try offered(arena, &role.value_ptr.type_system, namespace, join) or role.value_ptr.joins_remotes;
         // Allocated by `roles.compile` for this project alone, and not yet served.
-        if (role.value_ptr.backend) |backend| {
-            if (try add(arena, &@constCast(backend).type_system, namespace, join)) @constCast(backend).joins_remotes = true;
-        }
+        if (role.value_ptr.backend) |backend|
+            @constCast(backend).joins_remotes = try offered(arena, &@constCast(backend).type_system, namespace, join) or backend.joins_remotes;
     }
+}
+
+/// Whether the join is on its table's type in a role's schema now: the role may
+/// lack a part of what it needs.
+fn offered(arena: Allocator, types: *Types, namespace: []const u8, join: Join) !bool {
+    add(arena, types, namespace, join, &.{}, .none) catch |err|
+        return if (err == error.InvalidRemoteRelationship) false else err;
+    return true;
 }
 
 fn argumentNamed(arguments: []const graphql_schema.FieldArgument, name: []const u8) ?graphql_schema.FieldArgument {
@@ -207,21 +219,18 @@ fn argumentNamed(arguments: []const graphql_schema.FieldArgument, name: []const 
 }
 
 /// The input type `ref` without what `bound` fills, and null where nothing of it
-/// is left to the caller. False in `ok` where a bound member is not there.
-fn without(arena: Allocator, types: *Types, ref: TypeRef, bound: Value, suffix: []const u8, ok: *bool) !?TypeRef {
+/// is left to the caller.
+fn without(arena: Allocator, types: *Types, ref: TypeRef, bound: Value, suffix: []const u8, at: *const Place, reasons: Reasons) !?TypeRef {
     if (bound != .object or columnOf(bound) != null) return null;
     const name = namedType(ref);
-    const definition = types.get(name) orelse {
-        ok.* = false;
-        return null;
-    };
+    const definition = types.get(name) orelse return reasons.refuse(error.InvalidRemoteRelationship, at, "the schema has no type '{s}'", .{name});
     // A value of a custom scalar, such as JSON, is bound whole.
     if (definition != .input_object) return null;
     var kept: std.ArrayListUnmanaged(graphql_schema.InputField) = .empty;
     for (bound.object) |member| {
         for (definition.input_object.fields) |field| {
             if (std.mem.eql(u8, field.name, member.name)) break;
-        } else ok.* = false;
+        } else return reasons.refuse(error.InvalidRemoteRelationship, at, "'{s}' has no field '{s}'", .{ name, member.name });
     }
     for (definition.input_object.fields) |field| {
         const taken = for (bound.object) |member| {
@@ -230,7 +239,7 @@ fn without(arena: Allocator, types: *Types, ref: TypeRef, bound: Value, suffix: 
             try kept.append(arena, field);
             continue;
         };
-        if (try without(arena, types, field.type, taken, suffix, ok)) |rest| {
+        if (try without(arena, types, field.type, taken, suffix, at, reasons)) |rest| {
             var copy = field;
             copy.type = rest;
             try kept.append(arena, copy);
@@ -249,37 +258,38 @@ fn without(arena: Allocator, types: *Types, ref: TypeRef, bound: Value, suffix: 
 /// Puts the join on its table's type, where this schema has the whole path and
 /// every bound argument. An argument preset for a role is not in its schema, so
 /// the role has no join that would override it.
-fn add(arena: Allocator, types: *Types, namespace: []const u8, join: Join) !bool {
-    const row = types.get(join.source) orelse return false;
-    if (row != .object) return false;
-    if (fieldNamed(types, join.source, join.name) != null) return error.DuplicateGraphQLFieldName;
+fn add(arena: Allocator, types: *Types, namespace: []const u8, join: Join, at: *const Place, reasons: Reasons) !void {
+    const wrong = error.InvalidRemoteRelationship;
+    const row = types.get(join.source);
+    if (row == null or row.? != .object) return reasons.refuse(wrong, &at.field("source"), "the schema has no type '{s}'", .{join.source});
+    if (fieldNamed(types, join.source, join.name) != null)
+        return reasons.refuse(error.DuplicateGraphQLFieldName, &at.field("name"), "'{s}' has a field '{s}' already", .{ join.source, join.name });
 
+    const path_at = at.field("field");
     var parent: []const u8 = types.query_type_name;
-    if (namespace.len != 0) parent = namedType((fieldNamed(types, parent, namespace) orelse return false).type);
+    if (namespace.len != 0) parent = namedType((fieldNamed(types, parent, namespace) orelse
+        return reasons.refuse(wrong, &path_at, "'{s}' has no field '{s}'", .{ parent, namespace })).type);
     var leaf: ObjectField = undefined;
-    for (join.path, 0..) |step, at| {
-        leaf = fieldNamed(types, parent, step.name) orelse return false;
-        for (step.arguments) |argument| if (argumentNamed(leaf.arguments, argument.name) == null) return false;
-        if (at + 1 == join.path.len) break;
+    for (join.path, 0..) |step, index| {
+        leaf = fieldNamed(types, parent, step.name) orelse return reasons.refuse(wrong, &path_at, "'{s}' has no field '{s}'", .{ parent, step.name });
+        for (step.arguments) |argument| if (argumentNamed(leaf.arguments, argument.name) == null)
+            return reasons.refuse(wrong, &path_at, "'{s}' takes no argument '{s}'", .{ step.name, argument.name });
+        if (index + 1 == join.path.len) break;
         // Only the last field takes arguments from a caller, and only an object
         // leads on to another.
         for (leaf.arguments) |argument| if (argument.type == .non_null and argument.default_value == null) {
             for (step.arguments) |given| {
                 if (std.mem.eql(u8, given.name, argument.name)) break;
-            } else return false;
+            } else return reasons.refuse(wrong, &path_at, "'{s}' needs the argument '{s}', and only the last field takes one from a caller", .{ step.name, argument.name });
         };
-        const inside = switch (leaf.type) {
-            .named => |name| name,
-            .non_null => |inner| if (inner.* == .named) inner.named else return false,
-            .list => return false,
-        };
-        parent = inside;
+        const inside = if (leaf.type == .non_null) leaf.type.non_null.* else leaf.type;
+        if (inside != .named) return reasons.refuse(wrong, &path_at, "'{s}' is a list, and leads to no further field", .{step.name});
+        parent = inside.named;
     }
 
     const step = join.path[join.path.len - 1];
     const suffix = try std.fmt.allocPrint(arena, "_remote_rel_{s}{s}", .{ join.source, join.name });
     var exposed: std.ArrayListUnmanaged(graphql_schema.FieldArgument) = .empty;
-    var ok = true;
     for (leaf.arguments) |argument| {
         const bound = for (step.arguments) |given| {
             if (std.mem.eql(u8, given.name, argument.name)) break given.value;
@@ -287,13 +297,12 @@ fn add(arena: Allocator, types: *Types, namespace: []const u8, join: Join) !bool
             try exposed.append(arena, argument);
             continue;
         };
-        if (try without(arena, types, argument.type, bound, suffix, &ok)) |rest| {
+        if (try without(arena, types, argument.type, bound, suffix, &path_at, reasons)) |rest| {
             var copy = argument;
             copy.type = rest;
             try exposed.append(arena, copy);
         }
     }
-    if (!ok) return false;
 
     // Nullable: a failing service takes this field and nothing else.
     const value: TypeRef = if (leaf.type == .non_null) leaf.type.non_null.* else leaf.type;
@@ -301,7 +310,6 @@ fn add(arena: Allocator, types: *Types, namespace: []const u8, join: Join) !bool
     definition.object.fields = try std.mem.concat(arena, ObjectField, &.{ definition.object.fields, &.{
         .{ .name = join.name, .type = value, .arguments = exposed.items },
     } });
-    return true;
 }
 
 /// One join field of one operation.

@@ -177,7 +177,7 @@ def main():
         assert url is None and "DuplicateCollectionName" in log.read_text(), log.read_text()
         # An enum and a table that would take one GraphQL name.
         url, log = start(dict(METADATA, tables=METADATA["tables"] + ["tagged"]))
-        assert url is None and "DuplicateGraphQLTypeName" in log.read_text(), log.read_text()
+        assert url is None and "the schema would have two types 'flight': give a table another name in `collection_names` at $.tables" in log.read_text(), log.read_text()
         # An export reads enum rows only from the tables it is told about, and
         # the server then starts from it alone.
         for index, (extra, expected) in enumerate((({}, []), ({"PG_GQL_EXPORT_ENUM_TABLES": "colour"}, ["blue", "red"]))):

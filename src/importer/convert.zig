@@ -682,9 +682,10 @@ const Converter = struct {
         declared.namespace = given.root_fields_namespace orelse "";
         if (given.type_names) |typed| declared.type_names = .{ .prefix = typed.prefix orelse "", .suffix = typed.suffix orelse "", .mapping = typed.mapping orelse .{} };
         if (given.field_names) |entries| {
-            const roots = engine.remotes.rootNames(self.arena, declared.sdl) catch |err| {
+            var why: engine.Refusal = .{};
+            const roots = engine.remotes.rootNames(self.arena, declared.sdl, .{ .arena = self.arena, .into = &why }) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                return self.mark(path, .blocked, "the service's schema cannot be read");
+                return self.mark(path, .blocked, try self.print("the service's schema cannot be read: {s}", .{why.message}));
             };
             var query: ?schema.metadata.RemoteSchema.Renaming = null;
             var mutation: ?schema.metadata.RemoteSchema.Renaming = null;
@@ -841,8 +842,7 @@ const Converter = struct {
             return null;
         };
         var out: schema.metadata.RequestTransform = .{ .method = declared.method, .url = declared.url, .query_params = declared.query_params };
-        var complete = declared.version == 2 and std.mem.eql(u8, declared.template_engine, "Kriti") and
-            (declared.url == null or std.mem.indexOfScalar(u8, handler, '?') == null);
+        var complete = declared.version == 2 and std.mem.eql(u8, declared.template_engine, "Kriti");
         // v2 sends no query written into the URL template.
         if (declared.url) |template| out.url = withoutQuery(template);
         if (declared.request_headers) |headers| {
@@ -860,11 +860,12 @@ const Converter = struct {
                 complete = complete and body.form_template != null;
             },
         };
-        const sound = if (engine.transform.check(self.arena, out)) |_| complete else |err| blk: {
+        var why: engine.Refusal = .{ .message = "only version 2, in Kriti, with a template for each body that is changed, is read" };
+        const sound = if (engine.transform.check(self.arena, out, handler, &.{}, .{ .arena = self.arena, .into = &why })) |_| complete else |err| blk: {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             break :blk false;
         };
-        try self.mark(path, if (sound) .converted else .blocked, if (sound) "" else "only substitution is read, a URL must start with {{$base_url}}, and GET and DELETE send no body");
+        try self.mark(path, if (sound) .converted else .blocked, if (sound) "" else try self.print("{f}", .{why}));
         return if (sound) out else null;
     }
 
@@ -2106,8 +2107,7 @@ const Converter = struct {
         for (hook.headers) |header| if (header.value_from_env) |name| {
             if (std.mem.startsWith(u8, name, "PG")) return error.ReservedName;
         };
-        // The engine's own rules, on a grant that has every write.
-        engine.validation.check(.{ .collection = "", .columns = &.{}, .insert_columns = &.{}, .insert_validation = hook }) catch return error.Unsupported;
+        engine.validation.check(hook, &.{}, .none) catch return error.Unsupported;
         return hook;
     }
 
@@ -2472,11 +2472,11 @@ const Converter = struct {
         const declarations = try self.arena.alloc(schema.metadata.Endpoint, self.endpoints.items.len);
         for (self.endpoints.items, declarations) |endpoint, *out| {
             const path, out.* = endpoint;
-            if (engine.endpoints.check(self.arena, &project.model, &project.types, &project.roles, out.*)) |_| {
+            if (engine.endpoints.check(self.arena, &project.model, &project.types, &project.roles, out.*, &.{}, .{ .arena = self.arena, .into = &why })) |_| {
                 try self.mark(path, .converted, "errors are answered as problem documents");
             } else |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                try self.mark(path, .blocked, try self.print("the engine rejects the endpoint: {t}", .{err}));
+                try self.mark(path, .blocked, try self.print("the engine rejects the endpoint: {f}", .{why}));
             }
         }
         metadata.endpoints = declarations;
@@ -2484,7 +2484,7 @@ const Converter = struct {
 
         const json = try std.json.Stringify.valueAlloc(self.arena, metadata, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
         // The engine has the last word, so nothing is written that would not start.
-        const parsed = schema.metadata.parse(self.arena, json) catch |err| return self.rejected(err, .{});
+        const parsed = schema.metadata.parseReasoned(self.arena, json, .{ .arena = self.arena, .into = &why }) catch |err| return self.rejected(err, why);
         _ = engine.compileProject(self.arena, .{ .rows = catalog, .metadata = parsed }, &why) catch |err| return self.rejected(err, why);
         return json;
     }

@@ -338,15 +338,19 @@ const Table = struct {
             .{ "insert_scope", declared.insert_scope != null, "insert_columns", inserts },
             .{ "insert_presets", declared.insert_presets.map.count() != 0, "insert_columns", inserts },
             .{ "insert_session_presets", declared.insert_session_presets.map.count() != 0, "insert_columns", inserts },
+            .{ "insert_validation", declared.insert_validation != null, "insert_columns", inserts },
             .{ "allow_explicit_owner", declared.allow_explicit_owner, "insert_columns", inserts },
             .{ "allow_explicit_owner", declared.allow_explicit_owner, "owner", declared.owner != null },
             .{ "update_predicate", declared.update_predicate != null, "update_columns", updates },
             .{ "update_filter", declared.update_filter != null, "update_columns", updates },
             .{ "update_presets", declared.update_presets.map.count() != 0, "update_columns", updates },
             .{ "update_session_presets", declared.update_session_presets.map.count() != 0, "update_columns", updates },
+            .{ "update_validation", declared.update_validation != null, "update_columns", updates },
             .{ "delete_filter", declared.delete_filter != null, "allow_delete", deletes },
+            .{ "delete_validation", declared.delete_validation != null, "allow_delete", deletes },
         }) |part| if (part[1] and !part[3]) return self.rules.refuse(&at.field(part[0]), "it is of no use without '{s}'", .{part[2]});
-        validation.check(declared) catch return self.rules.refuse(at, "a validation hook needs its write, an https address, 1 to {d} seconds and well-formed headers", .{validation.max_timeout_seconds});
+        inline for (.{ "insert_validation", "update_validation", "delete_validation" }) |key|
+            if (@field(declared, key)) |hook| try validation.check(hook, &at.field(key), self.rules.reasons);
 
         const scoped = declared.owner != null or declared.predicate != null;
         for ([_]struct { bool, []const u8 }{

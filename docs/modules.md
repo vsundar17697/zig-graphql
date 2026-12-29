@@ -32,14 +32,14 @@ package of its own.
 | Module | Gives | Imports |
 |---|---|---|
 | `ndc_ir` | A query or mutation as data | `json_numbers` |
-| `schema` | Tables, types and relationships as data; project metadata | `ndc_ir` |
+| `schema` | Tables, types and relationships as data; project metadata | `ndc_ir`, `refusal` |
 | `sql_gen` | A query as SQL and parameters. No I/O | `ndc_ir`, `schema` |
 | `query_builder` | Queries written in Zig | `ndc_ir`, `schema` |
 | `graphql_parser` | GraphQL operations as queries | `graphql`, `ndc_ir`, `schema` |
 | `graphql_schema` | The GraphQL types of a database, and its rows as an answer | `graphql_types`, `graphql_parser`, `ndc_ir`, `schema` |
-| `request_template` | Request bodies, URLs and headers with `{{$path}}` in them | `schema` |
-| `events` | Triggers that record changes with the change, and their delivery | `schema`, `pg_wire`, `request_template` |
-| `tenancy` | Who belongs to which tenant, isolation of a database, migrations | `schema`, `pg_wire` |
+| `request_template` | Request bodies, URLs and headers with `{{$path}}` in them | `refusal`, `schema` |
+| `events` | Triggers that record changes with the change, and their delivery | `refusal`, `schema`, `pg_wire`, `request_template` |
+| `tenancy` | Who belongs to which tenant, isolation of a database, migrations | `refusal`, `schema`, `pg_wire` |
 | `executor` | Runs queries and mutations | `sql_gen`, `pg_wire`, `ndc_ir`, `schema` |
 | `engine` | A project compiled: roles, commands, endpoints, actions, remote schemas | all of these but `query_builder` |
 | `importer` | Hasura v2 metadata as a project | `engine` and what it reads |

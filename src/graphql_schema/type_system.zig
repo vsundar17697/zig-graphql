@@ -12,6 +12,8 @@ const FieldArgument = graphql_types.FieldArgument;
 const ObjectField = graphql_types.ObjectField;
 const InputField = graphql_types.InputField;
 const TypeSystem = graphql_types.TypeSystem;
+const Reasons = @import("graphql").Reasons;
+const Place = @import("graphql").Place;
 
 fn named(name: []const u8) TypeRef {
     return .{ .named = name };
@@ -849,8 +851,23 @@ fn linkNestedInserts(allocator: std.mem.Allocator, ts: *TypeSystem, model: *cons
 /// Builds the full derived GraphQL type system from `schema_model` +
 /// the auto-derived procedure registry, once, for the whole server's
 /// lifetime -- see the `TypeSystem` doc comment.
-pub fn build(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel) Error!TypeSystem {
-    return published(allocator, schema_model, try buildInternal(allocator, &try schema_model.named(allocator), null, .{}));
+pub fn build(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, reasons: Reasons) Error!TypeSystem {
+    const top: Place = .{};
+    var ts: TypeSystem = .{};
+    compose(allocator, &ts, &try schema_model.named(allocator), null, .{}) catch |err| {
+        const at = top.field("tables");
+        const otherwise = ": give a table another name in `collection_names`";
+        return switch (err) {
+            error.DuplicateGraphQLTypeName => reasons.refuse(err, &at, "the schema would have two types '{s}'" ++ otherwise, .{ts.refused.type}),
+            error.DuplicateGraphQLFieldName => reasons.refuse(err, &at, "'{s}' would have two fields '{s}'" ++ otherwise, .{ ts.refused.type, ts.refused.field }),
+            else => err,
+        };
+    };
+    publish(allocator, &ts, schema_model) catch |err| return switch (err) {
+        error.DuplicateGraphQLFieldName => reasons.refuse(err, &top.field("root_fields"), "'{s}' would have two fields '{s}'", .{ ts.refused.type, ts.refused.field }),
+        else => err,
+    };
+    return ts;
 }
 
 pub const ScopedWrites = std.StringHashMapUnmanaged(struct {
@@ -866,19 +883,22 @@ fn readable(writes: ScopedWrites, collection: []const u8) bool {
     return grant.readable;
 }
 
+/// The schema of a role: a part of the whole one, in which each name was found free.
 pub fn buildScoped(
     allocator: std.mem.Allocator,
     schema_model: *const schema.SchemaModel,
     aggregate_collections: []const []const u8,
     writes: ScopedWrites,
 ) Error!TypeSystem {
-    return published(allocator, schema_model, try buildInternal(allocator, schema_model, aggregate_collections, writes));
+    var ts: TypeSystem = .{};
+    try compose(allocator, &ts, schema_model, aggregate_collections, writes);
+    try publish(allocator, &ts, schema_model);
+    return ts;
 }
 
 /// Gives renamed root fields their published names.
-fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, built: TypeSystem) Error!TypeSystem {
-    var ts = built;
-    if (schema_model.root_names.count() == 0) return ts;
+fn publish(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: *const schema.SchemaModel) Error!void {
+    if (schema_model.root_names.count() == 0) return;
     for ([_]?[]const u8{ ts.query_type_name, ts.mutation_type_name, ts.subscription_type_name }) |root| {
         const definition = ts.types.getPtr(root orelse continue) orelse continue;
         const fields = try allocator.dupe(ObjectField, definition.object.fields);
@@ -887,10 +907,8 @@ fn published(allocator: std.mem.Allocator, schema_model: *const schema.SchemaMod
             try ts.root_names.put(allocator, renamed, field.name);
             field.name = renamed;
         }
-        try graphql_types.distinct(allocator, fields);
-        definition.object.fields = fields;
+        try ts.refit(allocator, root.?, fields);
     }
-    return ts;
 }
 
 fn renamedRef(allocator: std.mem.Allocator, ref: TypeRef, old: []const u8, new: []const u8) Error!TypeRef {
@@ -986,9 +1004,7 @@ fn aggregatesAllowed(scoped: ?[]const []const u8, collection: []const u8) bool {
     return false;
 }
 
-fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, scoped: ?[]const []const u8, writes: ScopedWrites) Error!TypeSystem {
-    var ts = TypeSystem{};
-
+fn compose(allocator: std.mem.Allocator, ts: *TypeSystem, schema_model: *const schema.SchemaModel, scoped: ?[]const []const u8, writes: ScopedWrites) Error!void {
     var scalars = schema_model.scalar_types.iterator();
     while (scalars.next()) |entry| {
         const name = entry.key_ptr.*;
@@ -1006,33 +1022,33 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object = schema_model.object_types.get(collection.object_type) orelse continue;
-        for (object.fields.values()) |field| try ensureComparisonExpType(allocator, &ts, field);
+        for (object.fields.values()) |field| try ensureComparisonExpType(allocator, ts, field);
     }
 
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object = schema_model.object_types.get(collection.object_type) orelse continue;
-        if (readable(writes, collection_name)) try buildSelectColumnEnum(allocator, &ts, collection_name, object);
+        if (readable(writes, collection_name)) try buildSelectColumnEnum(allocator, ts, collection_name, object);
     }
 
     for (collection_names) |collection_name| {
         const collection = schema_model.collections.get(collection_name).?;
         const object_type = schema_model.object_types.get(collection.object_type) orelse schema.ObjectType{};
 
-        if (readable(writes, collection_name)) try buildObjectType(allocator, &ts, schema_model, collection_name, object_type, scoped);
-        try buildBoolExp(allocator, &ts, schema_model, collection_name, object_type, scoped);
-        if (aggregatesAllowed(scoped, collection_name)) try buildAggregateBoolExp(allocator, &ts, collection_name, object_type);
-        try buildOrderBy(allocator, &ts, schema_model, collection_name, object_type, scoped);
+        if (readable(writes, collection_name)) try buildObjectType(allocator, ts, schema_model, collection_name, object_type, scoped);
+        try buildBoolExp(allocator, ts, schema_model, collection_name, object_type, scoped);
+        if (aggregatesAllowed(scoped, collection_name)) try buildAggregateBoolExp(allocator, ts, collection_name, object_type);
+        try buildOrderBy(allocator, ts, schema_model, collection_name, object_type, scoped);
         if (scoped == null and !collection.read_only) {
-            try buildMutationInputs(allocator, &ts, collection_name, object_type);
-            try buildConflictInput(allocator, &ts, collection_name, collection, object_type);
-            try buildMutationResponse(allocator, &ts, collection_name, true);
-            if (collection.hasVisiblePrimaryKey(object_type)) try buildPkColumnsInput(allocator, &ts, collection_name, collection, object_type);
+            try buildMutationInputs(allocator, ts, collection_name, object_type);
+            try buildConflictInput(allocator, ts, collection_name, collection, object_type);
+            try buildMutationResponse(allocator, ts, collection_name, true);
+            if (collection.hasVisiblePrimaryKey(object_type)) try buildPkColumnsInput(allocator, ts, collection_name, collection, object_type);
         }
         if (aggregatesAllowed(scoped, collection_name)) {
             if (!schema_model.collections.get(collection_name).?.logical) {
-                try buildAggregateTypes(allocator, &ts, collection_name, object_type);
-                try buildAggregateOrderBy(allocator, &ts, collection_name, object_type);
+                try buildAggregateTypes(allocator, ts, collection_name, object_type);
+                try buildAggregateOrderBy(allocator, ts, collection_name, object_type);
             }
         }
     }
@@ -1045,14 +1061,14 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         const rows: ObjectField = .{
             .name = collection_name,
             .type = try nonNull(allocator, try listOf(allocator, try nonNull(allocator, named(collection_name)))),
-            .arguments = try collectionArguments(allocator, &ts, collection_name),
+            .arguments = try collectionArguments(allocator, ts, collection_name),
         };
         if (collection.roots.select) try query_fields.append(allocator, rows);
         if (collection.live_roots.select) try live_fields.append(allocator, rows);
         const stream = try concatName(allocator, "{s}" ++ schema.stream_suffix, .{collection_name});
         // A table or function of that name keeps it.
         if (collection.live_roots.stream and !schema_model.collections.contains(stream) and schema_model.functionRoot(stream) == null)
-            try live_fields.append(allocator, .{ .name = stream, .type = rows.type, .arguments = try streamArguments(allocator, &ts, schema_model, collection_name) });
+            try live_fields.append(allocator, .{ .name = stream, .type = rows.type, .arguments = try streamArguments(allocator, ts, schema_model, collection_name) });
         if (aggregatesAllowed(scoped, collection_name)) {
             const name = try concatName(allocator, "{s}_aggregate", .{collection_name});
             const aggregate: ObjectField = .{ .name = name, .type = try nonNull(allocator, named(name)), .arguments = rows.arguments };
@@ -1073,7 +1089,7 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         }
     }
     const tables = query_fields.items.len;
-    try appendFunctions(allocator, &query_fields, &ts, schema_model, false, scoped);
+    try appendFunctions(allocator, &query_fields, ts, schema_model, false, scoped);
     try live_fields.appendSlice(allocator, query_fields.items[tables..]);
     if (live_fields.items.len != 0) {
         ts.subscription_type_name = "subscription_root";
@@ -1086,14 +1102,13 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
 
     for (collection_names) |collection_name| {
         if (!schema_model.collections.get(collection_name).?.logical) continue;
-        try renameType(allocator, &ts, try concatName(allocator, "{s}_bool_exp", .{collection_name}), try concatName(allocator, "{s}_bool_exp_bool_exp", .{collection_name}));
-        try renameType(allocator, &ts, try concatName(allocator, "{s}_select_column", .{collection_name}), try concatName(allocator, "{s}_enum_name", .{collection_name}));
+        try renameType(allocator, ts, try concatName(allocator, "{s}_bool_exp", .{collection_name}), try concatName(allocator, "{s}_bool_exp_bool_exp", .{collection_name}));
+        try renameType(allocator, ts, try concatName(allocator, "{s}_select_column", .{collection_name}), try concatName(allocator, "{s}_enum_name", .{collection_name}));
     }
 
     if (scoped != null) {
-        try buildScopedMutationFields(allocator, &ts, writes, schema_model, collection_names);
-        try linkNestedInserts(allocator, &ts, schema_model, collection_names);
-        return ts;
+        try buildScopedMutationFields(allocator, ts, writes, schema_model, collection_names);
+        return linkNestedInserts(allocator, ts, schema_model, collection_names);
     }
 
     const procedure_names = try schema.listProcedureNames(allocator, schema_model);
@@ -1103,28 +1118,23 @@ fn buildInternal(allocator: std.mem.Allocator, schema_model: *const schema.Schem
         var mutation_fields: std.ArrayListUnmanaged(ObjectField) = .empty;
         for (procedure_names) |procedure_name| {
             const procedure = try schema.resolveProcedure(schema_model, procedure_name);
-            try mutation_fields.append(allocator, try buildProcedureField(allocator, &ts, procedure_name, procedure));
+            try mutation_fields.append(allocator, try buildProcedureField(allocator, ts, procedure_name, procedure));
             if (procedure.kind == .insert)
-                try appendInsertOne(allocator, &mutation_fields, &ts, schema_model, procedure.collection);
+                try appendInsertOne(allocator, &mutation_fields, ts, schema_model, procedure.collection);
         }
         for (collection_names) |collection_name| {
             if (schema_model.collections.get(collection_name).?.read_only) continue;
-            for ([_][]const u8{ "update", "delete" }) |prefix| {
-                const name = try concatName(allocator, "{s}_{s}", .{ prefix, collection_name });
-                const procedure = try schema.resolveProcedure(schema_model, name);
-                if (procedure.kind != .update_where and procedure.kind != .delete_where) continue;
-                try mutation_fields.append(allocator, try buildProcedureField(allocator, &ts, name, procedure));
-                if (procedure.kind == .update_where)
-                    try appendUpdateMany(allocator, &mutation_fields, &ts, schema_model, collection_name);
-            }
+            const update = try concatName(allocator, "update_{s}", .{collection_name});
+            try mutation_fields.append(allocator, try buildProcedureField(allocator, ts, update, .{ .kind = .update_where, .collection = collection_name }));
+            try appendUpdateMany(allocator, &mutation_fields, ts, schema_model, collection_name);
+            const delete = try concatName(allocator, "delete_{s}", .{collection_name});
+            try mutation_fields.append(allocator, try buildProcedureField(allocator, ts, delete, .{ .kind = .delete_where, .collection = collection_name }));
         }
-        try appendFunctions(allocator, &mutation_fields, &ts, schema_model, true, scoped);
+        try appendFunctions(allocator, &mutation_fields, ts, schema_model, true, scoped);
         ts.mutation_type_name = "mutation_root";
         try ts.register(allocator, "mutation_root", .{ .object = .{ .name = "mutation_root", .fields = try mutation_fields.toOwnedSlice(allocator) } });
-        try linkNestedInserts(allocator, &ts, schema_model, collection_names);
+        try linkNestedInserts(allocator, ts, schema_model, collection_names);
     }
-
-    return ts;
 }
 
 fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
@@ -1158,7 +1168,7 @@ test "build derives an object type with column and relationship fields" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try build(allocator, &schema_model);
+    const ts = try build(allocator, &schema_model, .none);
 
     const album = ts.get("album").?.object;
     var found_title = false;
@@ -1194,7 +1204,7 @@ test "build derives bool_exp, order_by, and mutation input types" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try build(allocator, &schema_model);
+    const ts = try build(allocator, &schema_model, .none);
 
     try std.testing.expect(ts.get("album_bool_exp") != null);
     try std.testing.expect(ts.get("album_order_by") != null);
@@ -1217,7 +1227,7 @@ test "build derives aggregate field types with one nullable field per column" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try build(allocator, &schema_model);
+    const ts = try build(allocator, &schema_model, .none);
 
     const aggregate_fields = ts.get("album_aggregate_fields").?.object;
     var has_count = false;
@@ -1246,7 +1256,7 @@ test "build derives query_root and mutation_root" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try build(allocator, &schema_model);
+    const ts = try build(allocator, &schema_model, .none);
 
     const query_root = ts.get(ts.query_type_name).?.object;
     var has_album_field = false;

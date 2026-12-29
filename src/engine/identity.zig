@@ -12,6 +12,8 @@ const commands = @import("commands.zig");
 const roles_mod = @import("roles.zig");
 const pages = @import("pages.zig");
 
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Field = graphql_parser.Field;
 const Argument = graphql_parser.ast.Argument;
 const base64 = std.base64.url_safe_no_pad;
@@ -30,21 +32,32 @@ fn validType(name: []const u8) bool {
 }
 
 /// Adds `globalId` to each listed table of the model.
-pub fn apply(arena: std.mem.Allocator, model: *schema.SchemaModel, entries: []const schema.metadata.GlobalId, reasons: graphql_parser.Reasons) !void {
+pub fn apply(arena: std.mem.Allocator, model: *schema.SchemaModel, entries: []const schema.metadata.GlobalId, reasons: Reasons) !void {
     var taken: std.StringHashMapUnmanaged(void) = .empty;
-    const top: graphql_parser.Place = .{};
+    const top: Place = .{};
     const listed = top.field("global_ids");
-    for (entries, 0..) |entry, index| identify(arena, model, entry, &taken) catch |err|
-        return reasons.refuse(err, &listed.item(index), "'{s}': {s}", .{ entry.table, schema.because(err) });
+    for (entries, 0..) |entry, index| {
+        const at = listed.item(index);
+        const aliases = at.field("aliases");
+        for (entry.aliases, 0..) |name, number| try claim(arena, &taken, name, &aliases.item(number), reasons);
+        try claim(arena, &taken, entry.type, &at.field("type"), reasons);
+        try identify(arena, model, entry, &at.field("table"), reasons);
+    }
 }
 
-fn identify(arena: std.mem.Allocator, model: *schema.SchemaModel, entry: schema.metadata.GlobalId, taken: *std.StringHashMapUnmanaged(void)) !void {
-    const collection = model.collections.getPtr(entry.table) orelse return error.UnidentifiableTable;
-    if (collection.primary_key.len == 0) return error.UnidentifiableTable;
-    const object = model.object_types.getPtr(collection.object_type) orelse return error.UnidentifiableTable;
-    if (object.fields.contains(column) or collection.computedField(column) != null) return error.DuplicateColumnName;
-    for (entry.aliases) |name| if (!validType(name) or (try taken.getOrPut(arena, name)).found_existing) return error.InvalidIdentity;
-    if (!validType(entry.type) or (try taken.getOrPut(arena, entry.type)).found_existing) return error.InvalidIdentity;
+/// A type is a part of each ID of its table, and leads to no other.
+fn claim(arena: std.mem.Allocator, taken: *std.StringHashMapUnmanaged(void), name: []const u8, at: *const Place, reasons: Reasons) !void {
+    if (!validType(name)) return reasons.refuse(error.InvalidIdentity, at, "expected 1 to 64 letters, digits, '_', '-' and '.', and not '{s}'", .{name});
+    if ((try taken.getOrPut(arena, name)).found_existing) return reasons.refuse(error.InvalidIdentity, at, "'{s}' is declared twice", .{name});
+}
+
+fn identify(arena: std.mem.Allocator, model: *schema.SchemaModel, entry: schema.metadata.GlobalId, at: *const Place, reasons: Reasons) !void {
+    const collection = model.collections.getPtr(entry.table) orelse
+        return reasons.refuse(error.UnidentifiableTable, at, "'{s}' is no tracked table", .{entry.table});
+    if (collection.primary_key.len == 0) return reasons.refuse(error.UnidentifiableTable, at, "'{s}' has no primary key to be found by", .{entry.table});
+    const object = model.object_types.getPtr(collection.object_type).?;
+    if (object.fields.contains(column) or collection.computedField(column) != null)
+        return reasons.refuse(error.DuplicateColumnName, at, "'{s}' has a field '" ++ column ++ "' already", .{entry.table});
 
     const key = try arena.alloc([]const u8, collection.primary_key.len);
     for (collection.primary_key, key) |name, *database| database.* = collection.dbColumn(name);
@@ -64,20 +77,24 @@ fn holds(names: []const []const u8, wanted: []const u8) bool {
 
 /// A role that reads a whole key reads the ID made of it. Added to the
 /// declarations, so composed roles mask it as they do any other column.
-pub fn grant(arena: std.mem.Allocator, model: *const schema.SchemaModel, declared: anytype) ![]const std.meta.Elem(@TypeOf(declared)) {
+pub fn grant(arena: std.mem.Allocator, model: *const schema.SchemaModel, declared: anytype, reasons: Reasons) ![]const std.meta.Elem(@TypeOf(declared)) {
     const Role = std.meta.Elem(@TypeOf(declared));
     const out = try arena.dupe(Role, declared);
+    const top: Place = .{};
+    const listed = top.field("roles");
     for (out) |*role| {
         const select = try arena.dupe(std.meta.Elem(@TypeOf(role.select)), role.select);
         for (select) |*entry| {
             const collection = model.collections.get(entry.collection) orelse continue;
             if (identityOf(collection) == null) continue;
-            const whole = for (collection.primary_key) |name| {
-                if (!holds(entry.columns, name)) break false;
-            } else true;
+            const unread = for (collection.primary_key) |name| {
+                if (!holds(entry.columns, name)) break name;
+            } else null;
             if (holds(entry.columns, column)) {
-                if (!whole) return error.InvalidGrant;
-            } else if (whole) {
+                const at = listed.field(role.name);
+                const here = at.field(entry.collection);
+                if (unread) |name| return reasons.refuse(error.InvalidGrant, &here.field("columns"), "'" ++ column ++ "' is made of the primary key, of which the role does not read '{s}'", .{name});
+            } else if (unread == null) {
                 entry.columns = try std.mem.concat(arena, []const u8, &.{ entry.columns, &.{column} });
             }
         }
@@ -118,19 +135,22 @@ pub fn tableOfType(model: *const schema.SchemaModel, type_name: []const u8) ?[]c
 
 /// Adds the lookup root to the operator's schema and to each role that can
 /// read a row of the table by its key.
-pub fn publish(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, registry: *roles_mod.Registry, entries: []const schema.metadata.GlobalId) !void {
-    for (entries) |entry| {
-        if (!try add(arena, types, entry.table)) return error.UnidentifiableTable;
+pub fn publish(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, registry: *roles_mod.Registry, entries: []const schema.metadata.GlobalId, reasons: Reasons) !void {
+    const top: Place = .{};
+    const listed = top.field("global_ids");
+    for (entries, 0..) |entry, index| {
+        const at = listed.item(index);
+        if (!try add(arena, types, entry.table, &at, reasons)) return reasons.refuse(error.UnidentifiableTable, &at, "the schema does not show the whole primary key of '{s}'", .{entry.table});
         var roles = registry.iterator();
         while (roles.next()) |role| {
-            _ = try add(arena, &role.value_ptr.type_system, entry.table);
+            _ = try add(arena, &role.value_ptr.type_system, entry.table, &at, reasons);
             // Allocated by `roles.compile` for this project alone, and not yet served.
-            if (role.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, entry.table);
+            if (role.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, entry.table, &at, reasons);
         }
     }
 }
 
-fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []const u8) !bool {
+fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []const u8, at: *const Place, reasons: Reasons) !bool {
     const root = types.get(types.query_type_name) orelse return false;
     var by_key: [256]u8 = undefined;
     const by_pk = std.fmt.bufPrint(&by_key, "{s}" ++ schema.by_pk_suffix, .{name}) catch return false;
@@ -142,7 +162,8 @@ fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []cons
         if (std.mem.eql(u8, field.name, column)) break;
     } else return false;
     const lookup = try std.fmt.allocPrint(arena, "{s}" ++ suffix, .{name});
-    for (root.object.fields) |field| if (std.mem.eql(u8, field.name, lookup)) return error.SchemaCollision;
+    for (root.object.fields) |field| if (std.mem.eql(u8, field.name, lookup))
+        return reasons.refuse(error.SchemaCollision, at, "the schema has a '{s}' already", .{lookup});
     if (!types.types.contains("String")) try types.types.put(arena, "String", graphql_schema.scalarOf("String"));
 
     const string = try arena.create(graphql_schema.TypeRef);

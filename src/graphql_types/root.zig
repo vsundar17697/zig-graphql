@@ -21,7 +21,6 @@ pub const UnionTypeDef = types.UnionTypeDef;
 pub const Takes = types.Takes;
 pub const Rule = types.Rule;
 
-pub const distinct = types.distinct;
 pub const readSdl = @import("sdl_read.zig").read;
 pub const readPermissionSdl = @import("sdl_read.zig").readPermission;
 pub const introspected = @import("sdl_introspected.zig");

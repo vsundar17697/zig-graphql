@@ -22,8 +22,6 @@ pub fn because(err: anyerror) []const u8 {
         error.InvalidLogicalModel => "it needs a GraphQL name, and fields of different names whose types are known",
         error.InvalidNativeQuery => "it needs a GraphQL name, a logical model to return, and an argument of a known type for each {{placeholder}}",
         error.NativeQueryColumnMismatch => "what its SQL returns is not what its logical model declares",
-        error.UnidentifiableTable => "the table is not tracked, or has no primary key",
-        error.InvalidIdentity => "a type is up to 64 letters, digits, '_', '-' and '.', and names one table only",
         error.UnknownRelationshipSource => "its source is not tracked",
         error.UnknownRelationshipTarget => "its target is not tracked",
         error.InvalidRelationshipName => "its name is no GraphQL name",

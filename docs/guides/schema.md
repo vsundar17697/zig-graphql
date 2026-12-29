@@ -61,8 +61,9 @@ authentication and role-based access before serving application users.
   takes effect on reload, and is part of the bundle digest. A table that is
   empty, or whose keys are not GraphQL names, stops startup.
 - Names follow the database: a table outside `public` is `schema_table`, and
-  `collection_names` renames a tracked table. Two tables or types that would
-  take one name stop startup.
+  `collection_names` renames a tracked table. Two tables, types or root fields that
+  would take one name stop startup: `update_todo_by_pk` is the update by key of `todo`,
+  and that of a table `todo_by_pk`.
 - A GraphQL name has letters, digits and `_`, and starts neither with a digit nor with
   `__`. A tracked table of another name, such as `order-line`, stops startup until
   `collection_names` names it, and so does a role's grant on such a column until

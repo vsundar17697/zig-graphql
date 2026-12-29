@@ -28,6 +28,7 @@ pub const FragmentDefinition = ast.FragmentDefinition;
 pub const VariableDefinition = ast.VariableDefinition;
 pub const parse = parser.parse;
 pub const read = parser.read;
+pub const readAt = parser.readAt;
 pub const Refusal = @import("graphql").Refusal;
 pub const Reasons = @import("graphql").Reasons;
 pub const Place = @import("graphql").Place;

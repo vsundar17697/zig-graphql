@@ -11,6 +11,8 @@
 
 const std = @import("std");
 const schema = @import("schema");
+const Place = @import("refusal").Place;
+const Reasons = @import("refusal").Reasons;
 pub const isolation = @import("isolation.zig");
 const Model = isolation.Model;
 
@@ -181,29 +183,36 @@ pub const ShareError = error{
 
 /// The metadata without the tenant column among what a role may write: the
 /// engine sets it. `sharing` then holds the compiled project to it.
-pub fn share(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, rows: Rows) ShareError!schema.metadata.Metadata {
-    if (metadata.native_queries.len != 0) return error.TenantNativeQuery;
+pub fn share(arena: std.mem.Allocator, metadata: schema.metadata.Metadata, rows: Rows, reasons: Reasons) ShareError!schema.metadata.Metadata {
+    const top: Place = .{};
+    const all = top.field("roles");
+    if (metadata.native_queries.len != 0)
+        return reasons.refuse(error.TenantNativeQuery, &top.field("native_queries"), "nothing holds the SQL of '{s}' to one tenant: track a view that has the tenant's column", .{metadata.native_queries[0].name});
     const roles = try arena.dupe(schema.metadata.Role, metadata.roles);
     for (roles) |*role| {
         const grants = try arena.dupe(schema.metadata.SelectGrant, role.select);
+        const role_at = all.field(role.name);
         for (grants) |*grant| {
+            const at = role_at.field(grant.collection);
             // One that names no table is refused when the project is compiled.
             const table = try tableOf(arena, metadata, grant.collection) orelse continue;
             if (rows.isGlobal(table)) {
-                if (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete) return error.GlobalTableWritten;
+                if (grant.insert_columns != null or grant.update_columns != null or grant.allow_delete)
+                    return reasons.refuse(error.GlobalTableWritten, &at, "every tenant reads '{s}', so no role writes it: change it by a migration", .{table});
                 continue;
             }
             const stored = rows.columns.map.get(table) orelse rows.column;
             const column = if (metadata.column_names.map.get(table) orelse metadata.column_names.map.get(try std.fmt.allocPrint(arena, "public.{s}", .{table}))) |renamed| renamed.map.get(stored) orelse stored else stored;
             grant.insert_columns = try without(arena, grant.insert_columns, column);
             grant.update_columns = try without(arena, grant.update_columns, column);
-            for ([_]*std.json.ArrayHashMap([]const u8){ &grant.insert_session_presets, &grant.update_session_presets }) |presets| {
-                const claim = presets.map.get(column) orelse continue;
-                if (!std.ascii.eqlIgnoreCase(claim, claim_name)) return error.TenantPreset;
-                presets.map = try presets.map.clone(arena);
-                _ = presets.map.orderedRemove(column);
-            }
-            if (grant.insert_presets.map.contains(column) or grant.update_presets.map.contains(column)) return error.TenantPreset;
+            const preset = "'{s}' is the tenant, which the server sets";
+            inline for (.{ "insert_session_presets", "update_session_presets" }) |key| if (@field(grant, key).map.get(column)) |claim| {
+                if (!std.ascii.eqlIgnoreCase(claim, claim_name)) return reasons.refuse(error.TenantPreset, &at.field(key), preset, .{column});
+                @field(grant, key).map = try @field(grant, key).map.clone(arena);
+                _ = @field(grant, key).map.orderedRemove(column);
+            };
+            inline for (.{ "insert_presets", "update_presets" }) |key| if (@field(grant, key).map.contains(column))
+                return reasons.refuse(error.TenantPreset, &at.field(key), preset, .{column});
             // With nothing left to set there is nothing to update.
             if (grant.update_columns) |left| if (left.len == 0) {
                 grant.update_columns = null;

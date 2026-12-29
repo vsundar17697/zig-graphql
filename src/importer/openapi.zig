@@ -409,7 +409,7 @@ const Generator = struct {
                 request.remove_body = false;
             } else if (required) return self.refuse("the request body is not JSON", .{}) else try self.note("the optional body is not JSON and is left out", .{});
         }
-        engine.transform.check(self.arena, request) catch |err| {
+        engine.transform.check(self.arena, request, base_url, &.{}, .none) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             return self.refuse("the path {s} cannot be written as a template", .{path});
         };
