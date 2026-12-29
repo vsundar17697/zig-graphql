@@ -48,6 +48,10 @@ Set
 GraphQL also accepts scoped roles, by any way to [authenticate](authentication.md). An explicitly empty secret is a startup error. Keep the default
 loopback listener when deploying behind a TLS terminator on the same host.
 
+Each root field of a query is one statement, run after the one before it. What is nested in a
+root is of one moment. Two roots may not be: a write between them shows in the second only.
+All fields of a mutation are one transaction.
+
 ## Errors
 
 An error has v2's `message`, and in `extensions` its `code` and the `path` to what is wrong,

@@ -64,7 +64,7 @@ def main():
             v2, ours = both.ask(query)
             assert "errors" in v2 and ours == {"data": expected}, (name, str(v2)[:200], str(ours)[:400])
         cases = [dict(name=name, query=query) for name, query in CASES.items()]
-        # The engines share the database: nothing is read while it is written.
+        # Nothing is read while it is written.
         differ = both.compare(cases) + both.compare([dict(name=name, query=query, lane="write") for name, query in WRITES.items()])
         assert not differ, [case["name"] for case, _, _ in differ]
         refused = [case["name"] for case in cases if "errors" in both.ask(case["query"])[1]]

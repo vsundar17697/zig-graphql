@@ -37,7 +37,7 @@ once the tools are installed.
 
 - [Importing a project](importing.md), its clients and the cutover
 - [The market, feature by feature](feature-comparison.md)
-- [Performance against Hasura v2](../BRAG.md)
+- [Performance against Hasura v2](../BRAG.md), and [an assessment of both](production/assessment.md)
 
 ## Understand and contribute
 
