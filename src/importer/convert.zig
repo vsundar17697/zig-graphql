@@ -4,6 +4,7 @@
 //! project could grant more than the source did.
 
 const std = @import("std");
+const json = @import("json");
 const graphql_parser = @import("graphql_parser");
 const schema = @import("schema");
 const ndc_ir = @import("ndc_ir");
@@ -2480,11 +2481,11 @@ const Converter = struct {
         metadata.endpoints = declarations;
         if (self.blocked != 0) return null;
 
-        const json = try std.json.Stringify.valueAlloc(self.arena, metadata, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
+        const written = try json.textAs(self.arena, metadata, .{ .indent = 1, .nulls = false });
         // The engine has the last word, so nothing is written that would not start.
-        const parsed = schema.metadata.parse(self.arena, json) catch |err| return self.rejected(err, .{});
+        const parsed = schema.metadata.parse(self.arena, written) catch |err| return self.rejected(err, .{});
         _ = engine.compileProject(self.arena, .{ .rows = catalog, .metadata = parsed }, &why) catch |err| return self.rejected(err, why);
-        return json;
+        return written;
     }
 
     fn rejected(self: *Converter, err: anyerror, why: engine.Refusal) Allocator.Error!?[]const u8 {

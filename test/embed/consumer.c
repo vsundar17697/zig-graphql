@@ -88,6 +88,11 @@ static void *call(void *argument) {
     return NULL;
 }
 
+static void *call_little(void *argument) {
+    *(const char **)argument = pg_gql_last_error();
+    return NULL;
+}
+
 struct slow {
     PgGqlConnection *conn;
     PgGqlSchema *schema;
@@ -112,6 +117,14 @@ int main(int argc, char **argv) {
     require(!pg_gql_connect_verified("127.0.0.1", (uint16_t)atoi(env_or("PGGQL_TEST_PORT", "15432")),
                                      "pggql", "pggql", "pggql", argv[1]),
             "unverified connection accepted");
+    /* The library leaves the stacks of the program's threads alone. */
+    pthread_attr_t small;
+    pthread_t little;
+    const char *said = NULL;
+    require(pthread_attr_init(&small) == 0 && pthread_attr_setstacksize(&small, 256 * 1024) == 0, "small stack");
+    require(pthread_create(&little, &small, call_little, &said) == 0, "a thread of 256 KB");
+    pthread_join(little, NULL);
+    require(said != NULL, "called from a thread of 256 KB");
     PgGqlConnection *conn = connect_fixture();
     /* Two engines: the same role name means different things in each. */
     PgGqlSchema *owner = pg_gql_load_project(conn, read_file(argv[1]));

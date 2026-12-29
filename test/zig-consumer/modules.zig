@@ -5,7 +5,7 @@ const graphql = @import("graphql");
 const graphql_types = @import("graphql_types");
 const http_client = @import("http_client");
 const http_transport = @import("http_transport");
-const json_numbers = @import("json_numbers");
+const json = @import("json");
 const jwt = @import("jwt");
 
 const Crew = http_transport.Crew;
@@ -73,7 +73,7 @@ const Service = struct {
         if (std.mem.eql(u8, field.name, "whoami"))
             try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), jwt.stringField(claims, "sub").? })
         else
-            try std.json.Stringify.value(try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{}, &out.writer);
+            try json.write(&out.writer, try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{});
         try request.respond(out.written(), .{});
         return true;
     }
@@ -152,6 +152,6 @@ pub fn main(init: std.process.Init) !void {
             return error.WrongAnswer;
         }
     }
-    if (json_numbers.fitsDouble("0.12345678901234567890")) return error.WrongAnswer;
+    if (json.fitsDouble("0.12345678901234567890")) return error.WrongAnswer;
     std.debug.print("modules: ok\n", .{});
 }

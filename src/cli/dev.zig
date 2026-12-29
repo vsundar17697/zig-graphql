@@ -3,6 +3,7 @@
 //! is an error, never silently skipped. `ops` and `call` use the running app.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const scaffold = @import("scaffold.zig");
 const setup = @import("setup.zig");
@@ -152,7 +153,7 @@ pub fn run(arena: Allocator, io: Io, environment: *const std.process.Environ.Map
     try directory.createDirPath(io, ".pg-gql");
     var file = try directory.createFileAtomic(io, state_path, .{ .replace = true, .permissions = .fromMode(0o600) });
     defer file.deinit(io);
-    try file.file.writeStreamingAll(io, try std.json.Stringify.valueAlloc(arena, state, .{}));
+    try file.file.writeStreamingAll(io, try json.text(arena, state));
     try file.replace(io);
 
     if (!existing.ok) {
@@ -202,11 +203,11 @@ pub fn run(arena: Allocator, io: Io, environment: *const std.process.Environ.Map
         .{ "PG_GQL_MANAGEMENT_PORT", try std.fmt.allocPrint(arena, "{d}", .{state.management_port}) },
     }) |setting| try served.put(setting[0], setting[1]);
 
-    try std.json.Stringify.value(.{
+    try json.write(out, .{
         .url = try state.url(arena, state.port),
         .management = try state.url(arena, state.management_port),
         .state = state_path,
-    }, .{}, out);
+    }, .{});
     try out.writeByte('\n');
     try out.flush();
     return std.process.replace(io, .{ .argv = &.{executable}, .cwd = .{ .path = absolute }, .environ_map = &served });
@@ -263,7 +264,7 @@ fn document(arena: Allocator, operation: Operation, arguments: Value) ![]const u
         };
         if (!fits) return error.InvalidArguments;
         if (index != 0) try out.append(arena, ',');
-        try out.print(arena, "{s}:{s}", .{ argument.name, try std.json.Stringify.valueAlloc(arena, value, .{}) });
+        try out.print(arena, "{s}:{s}", .{ argument.name, try json.text(arena, value) });
     }
     if (operation.arguments.len != 0) try out.append(arena, ')');
     if (arguments.object.count() != operation.arguments.len) return error.UnknownArgument;
@@ -281,7 +282,7 @@ pub fn call(arena: Allocator, io: Io, state: State, id: []const u8, caller: Call
     const operation = for (listing) |candidate| {
         if (std.mem.eql(u8, candidate.id, id)) break candidate;
     } else return error.UnknownOperation;
-    const query = try document(arena, operation, try std.json.parseFromSliceLeaky(Value, arena, caller.arguments, .{}));
+    const query = try document(arena, operation, try json.parse(arena, caller.arguments));
 
     var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
     try headers.append(arena, .{ .name = "content-type", .value = "application/json" });
@@ -295,8 +296,8 @@ pub fn call(arena: Allocator, io: Io, state: State, id: []const u8, caller: Call
         for (value) |byte| if (byte < 0x20 or byte == 0x7f) return error.InvalidSession;
         try headers.append(arena, .{ .name = name, .value = value });
     }
-    const response = try send(arena, io, try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/v1/graphql", .{state.port}), headers.items, try std.json.Stringify.valueAlloc(arena, .{ .query = query }, .{}));
-    const parsed = std.json.parseFromSliceLeaky(Value, arena, response.body, .{}) catch return .{ .ok = false, .body = response.body };
+    const response = try send(arena, io, try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/v1/graphql", .{state.port}), headers.items, try json.text(arena, .{ .query = query }));
+    const parsed = json.parse(arena, response.body) catch return .{ .ok = false, .body = response.body };
     const ok = response.status == .ok and parsed == .object and !parsed.object.contains("errors");
     return .{ .ok = ok, .body = response.body };
 }

@@ -4,6 +4,7 @@
 //! record to merge by hand.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 
 const Allocator = std.mem.Allocator;
@@ -76,7 +77,7 @@ fn write(io: Io, directory: Io.Dir, path: []const u8, content: []const u8) !void
 }
 
 fn save(arena: Allocator, io: Io, directory: Io.Dir, record: Record) !void {
-    try write(io, directory, record_path, try std.json.Stringify.valueAlloc(arena, record, .{ .whitespace = .indent_1 }));
+    try write(io, directory, record_path, try json.textAs(arena, record, .{ .indent = 1 }));
 }
 
 /// The path from the app to the engine checkout, as build.zig.zon wants it.
@@ -102,7 +103,7 @@ fn packageFile(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
     const start = std.mem.indexOf(u8, template, marker).? + marker.len;
     const end = std.mem.indexOfScalarPos(u8, template, start, ',').?;
     const numbered = try std.fmt.allocPrint(arena, "{s}0x{x}{s}", .{ template[0..start], fingerprint, template[end..] });
-    const quoted = try std.json.Stringify.valueAlloc(arena, path, .{});
+    const quoted = try json.text(arena, path);
     return std.mem.replaceOwned(u8, arena, numbered, ".path = \"../..\"", try std.fmt.allocPrint(arena, ".path = {s}", .{quoted}));
 }
 
@@ -126,15 +127,15 @@ pub fn create(arena: Allocator, io: Io, destination: []const u8, engine: []const
     var path_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const absolute = path_buffer[0..try directory.realPath(io, &path_buffer)];
     const name = std.fs.path.basename(absolute);
-    try write(io, directory, declaration, if (model == .shared) try std.json.Stringify.valueAlloc(arena, .{
+    try write(io, directory, declaration, if (model == .shared) try json.textAs(arena, .{
         .project = name,
         .isolation = model,
         .shared = .{ .target = "main", .epoch = 1, .column = "tenant_id" },
-    }, .{ .whitespace = .indent_1 }) else try std.json.Stringify.valueAlloc(arena, .{
+    }, .{ .indent = 1 }) else try json.textAs(arena, .{
         .project = name,
         .isolation = model,
         .tenants = &.{.{ .id = "main", .target = "main", .epoch = 1, .schema = if (model == .schema) "main" else "" }},
-    }, .{ .whitespace = .indent_1 }));
+    }, .{ .indent = 1 }));
     try report.append(arena, .{ .path = declaration, .status = .created });
     try save(arena, io, directory, record);
     return .{ .files = report.items, .conflicts = 0 };
@@ -159,9 +160,9 @@ pub fn upgrade(arena: Allocator, io: Io, destination: []const u8, engine: ?[]con
         const path = try pin(arena, io, directory, target);
         if (!std.mem.eql(u8, path, record.pin)) {
             const current = try readOptional(arena, io, directory, package) orelse return error.EnginePinNotFound;
-            const before = try std.fmt.allocPrint(arena, ".path = {s}", .{try std.json.Stringify.valueAlloc(arena, record.pin, .{})});
+            const before = try std.fmt.allocPrint(arena, ".path = {s}", .{try json.text(arena, record.pin)});
             if (std.mem.count(u8, current, before) != 1) return error.EnginePinNotFound;
-            const after = try std.fmt.allocPrint(arena, ".path = {s}", .{try std.json.Stringify.valueAlloc(arena, path, .{})});
+            const after = try std.fmt.allocPrint(arena, ".path = {s}", .{try json.text(arena, path)});
             repinned = try std.mem.replaceOwned(u8, arena, current, before, after);
             record.pin = path;
         }

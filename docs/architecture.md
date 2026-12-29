@@ -26,7 +26,8 @@ role. Requests use the compiled revision. A request finishes under the one it st
 ## Modules
 
 `build.zig` gives each module the list of what it may import; anything else does not
-compile. An arrow means "imports". Some arrows that another path implies are left out.
+compile. An arrow means "imports". Some arrows that another path implies are left out, and
+so is `json`, which most of them import.
 
 ```mermaid
 flowchart TD
@@ -46,8 +47,7 @@ flowchart TD
     request_template --> schema
     sql_gen --> schema
     schema --> ndc_ir & refusal
-    ndc_ir --> json_numbers
-    graphql --> json_numbers & refusal
+    graphql --> refusal
     graphql_types --> graphql
 ```
 
@@ -55,7 +55,7 @@ flowchart TD
 
 ## Why the boundaries are there
 
-- **`ndc_ir` is the hub, and depends only on `json_numbers`.** It has no I/O and does not
+- **`ndc_ir` is the hub, and depends on nothing.** It has no I/O and does not
   know what produced a `Query`. `graphql_parser` and `query_builder` do not import each
   other, and both must produce the same `ndc_ir.Query` for the same question.
   [Decision 0004](decisions/0004-schema-reconciliation-runtime-validation.md) says how both

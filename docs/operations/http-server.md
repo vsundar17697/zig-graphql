@@ -76,7 +76,7 @@ Over one of these, a request fails. An answer is never cut short in silence.
 | Limit | Default | Setting |
 |---|---|---|
 | Request body | 1 MiB | `PG_GQL_MAX_REQUEST_BYTES` |
-| Values and nesting in a body | 65,535 values, 500 levels | |
+| Values in a body | 65,535 | |
 | GraphQL text in a body | 64 KiB. Send data in variables | |
 | Variable values, counted where they are used | 262,140 | |
 | A document | 64 levels, 5,000 selections, 64 root fields | |

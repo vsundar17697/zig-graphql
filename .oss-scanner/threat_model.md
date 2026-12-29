@@ -35,7 +35,7 @@ Row values are not trusted: users wrote them.
    never be read as SQL.
 3. **Who is asking**: `src/jwt`, `src/http_server/` `claims.zig`, `jwt_session.zig`, `session_headers.zig`,
    `auth_hook.zig`, `admin_auth.zig`, `operators.zig`.
-4. **Bytes from outside**: `src/http_transport`, `src/graphql`, `src/json_numbers`, `src/graphql_schema/shape.zig`,
+4. **Bytes from outside**: `src/http_transport`, `src/graphql`, `src/json`, `src/graphql_schema/shape.zig`,
    and WebSocket framing: memory safety, requests framed two ways, unbounded work.
 5. **Calls out**: `src/http_client`, `src/request_template`, `src/http_server/remote_forward.zig`: a caller choosing
    the address, or a secret sent to the wrong place.

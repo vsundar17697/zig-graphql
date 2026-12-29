@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const startup_policy = @import("startup_policy.zig");
@@ -301,7 +302,7 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt_ses
         .jwks_url = if (single[4]) |url| if (url.len != 0) url else null else null,
     };
     if (single[8]) |claim| written.audience_claim = claim;
-    if (single[5]) |claims| written.claims = std.json.parseFromSliceLeaky(std.json.Value, arena, claims, .{}) catch |err| switch (err) {
+    if (single[5]) |claims| written.claims = json.parse(arena, claims) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidClaimsConfiguration,
     };
@@ -568,8 +569,8 @@ pub const Server = struct {
         self.snapshot_path = snapshot_path;
         if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
         const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
-            const json = try readNamed(a, io, "PG_GQL_TENANCY_PATH", path, 1024 * 1024);
-            break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);
+            const text = try readNamed(a, io, "PG_GQL_TENANCY_PATH", path, 1024 * 1024);
+            break :blk try pg_gql.engine.tenancy.Manifest.parse(a, text);
         } else null;
         if (tenancy) |value| {
             if (jwt.len == 0) return error.TenancyRequiresJwt;
@@ -650,10 +651,10 @@ pub const Server = struct {
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
             const rows = try self.catalog(io, a, true, try self.configured(a, metadata, .none));
-            const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
+            const text = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
-            try file.file.writeStreamingAll(io, json);
+            try file.file.writeStreamingAll(io, text);
             try file.replace(io);
             std.log.info("exported schema snapshot to {s}", .{export_path});
             self.pool.deinit();
@@ -822,8 +823,8 @@ pub const Server = struct {
 
     pub fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, config: ?pg_gql.schema.metadata.Metadata) !pg_gql.schema.IntrospectionRows {
         if (self.snapshot_path.len != 0) {
-            const json = try readNamed(arena, io, "PG_GQL_SCHEMA_FILE", self.snapshot_path, pg_gql.schema.snapshot.max_bytes);
-            var rows = try pg_gql.schema.snapshot.parse(arena, json);
+            const text = try readNamed(arena, io, "PG_GQL_SCHEMA_FILE", self.snapshot_path, pg_gql.schema.snapshot.max_bytes);
+            var rows = try pg_gql.schema.snapshot.parse(arena, text);
             // It may hold every schema. Without a list only `public` is served, as from the database.
             if (!tracked) {
                 var kept: std.ArrayListUnmanaged(pg_gql.schema.TableRow) = .empty;
@@ -1421,7 +1422,7 @@ pub const Server = struct {
                 },
                 .source = try jwt.Source.parse(given.header),
             };
-            if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try std.json.Stringify.valueAlloc(a, claims, .{}));
+            if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try json.text(a, claims));
             if (given.hs256_key != null) continue;
             const store = try self.openKeys(a, if (given.jwks_url) |url|
                 .{ .url = url }
@@ -1796,7 +1797,7 @@ fn audit(event: *const Event) void {
     if (event.route == .health) return;
     var buffer: [1024]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    std.json.Stringify.value(.{
+    json.write(&writer, .{
         .trace_id = @as([]const u8, &event.trace_id),
         .route = event.route,
         .operation = event.operation,
@@ -1808,7 +1809,7 @@ fn audit(event: *const Event) void {
         .errors = event.errors,
         .sqlstate = if (event.sqlstate) |*state| @as([]const u8, state) else null,
         .duration_ms = event.duration_ms,
-    }, .{}, &writer) catch return;
+    }, .{}) catch return;
     std.log.info("audit {s}", .{writer.buffered()});
 }
 

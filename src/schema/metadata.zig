@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const refusal = @import("refusal");
 const because = @import("because.zig").because;
 const Place = refusal.Place;
@@ -348,18 +349,21 @@ pub const Metadata = struct {
 
 /// Parse into the arena that will own the resulting schema. Copy strings so
 /// callers can release the file buffer before compiling the schema.
-pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
-    return parseReasoned(arena, json, .none);
+pub fn parse(arena: std.mem.Allocator, text: []const u8) !Metadata {
+    return parseReasoned(arena, text, .none);
 }
 
 /// `parse`, saying what is wrong with what it refuses.
-pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reasons) !Metadata {
+pub fn parseReasoned(arena: std.mem.Allocator, text: []const u8, reasons: Reasons) !Metadata {
     const top: Place = .{};
-    var scanner: std.json.Scanner = .initCompleteInput(arena, json);
+    // What reads a rule calls itself for each of its levels.
+    if (json.measure(text).depth > json.max_depth)
+        return reasons.refuse(error.MetadataTooDeep, &top, "it nests lists and objects over {d} deep", .{json.max_depth});
+    var scanner: std.json.Scanner = .initCompleteInput(arena, text);
     var place: std.json.Diagnostics = .{};
     scanner.enableDiagnostics(&place);
     const metadata = std.json.parseFromTokenSourceLeaky(Metadata, arena, &scanner, .{ .allocate = .alloc_always }) catch |err|
-        return unreadable(arena, json, err, &place, reasons);
+        return unreadable(arena, text, err, &place, reasons);
     if (metadata.version != 1) return reasons.refuse(error.UnsupportedMetadataVersion, &top.field("version"), "the version must be 1; `pg-gql import` turns metadata of Hasura into it", .{});
     const listed = top.field("tables");
     if (metadata.tables.len == 0) return reasons.refuse(error.NoTrackedTables, &listed, "no table is listed", .{});
@@ -395,9 +399,9 @@ const removed = [_]struct { []const u8, []const u8 }{
 };
 
 /// The entry is named by its path: the text may be a copy that its author never saw.
-fn unreadable(arena: std.mem.Allocator, json: []const u8, err: anytype, place: *const std.json.Diagnostics, reasons: Reasons) (@TypeOf(err) || std.mem.Allocator.Error) {
+fn unreadable(arena: std.mem.Allocator, text: []const u8, err: anytype, place: *const std.json.Diagnostics, reasons: Reasons) (@TypeOf(err) || std.mem.Allocator.Error) {
     if (reasons.into == null) return err;
-    const at = try entryAt(arena, json, place.getByteOffset());
+    const at = try entryAt(arena, text, place.getByteOffset());
     return switch (err) {
         error.UnknownField => {
             if (at.step == .name) for (removed) |key| if (std.mem.eql(u8, at.step.name, key[0]))
@@ -411,10 +415,10 @@ fn unreadable(arena: std.mem.Allocator, json: []const u8, err: anytype, place: *
 }
 
 /// The entry of a JSON text that a reader had come to at `offset`.
-fn entryAt(arena: std.mem.Allocator, json: []const u8, offset: u64) std.mem.Allocator.Error!*const Place {
+fn entryAt(arena: std.mem.Allocator, text: []const u8, offset: u64) std.mem.Allocator.Error!*const Place {
     const Level = struct { step: ?Place = null, list: bool, items: usize = 0, key_next: bool = true };
     var levels: std.ArrayListUnmanaged(Level) = .empty;
-    var scanner: std.json.Scanner = .initCompleteInput(arena, json);
+    var scanner: std.json.Scanner = .initCompleteInput(arena, text);
     while (scanner.cursor < offset) {
         const token = scanner.nextAlloc(arena, .alloc_if_needed) catch break;
         switch (token) {

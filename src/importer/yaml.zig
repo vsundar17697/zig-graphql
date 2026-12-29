@@ -4,6 +4,7 @@
 //! errors, never guesses.
 
 const std = @import("std");
+const json = @import("json");
 const Value = std.json.Value;
 
 pub const Error = std.mem.Allocator.Error || error{InvalidYaml};
@@ -374,7 +375,7 @@ fn expectJson(yaml: []const u8, expected: []const u8) !void {
         std.debug.print("line {d}: {s}\n", .{ diagnostic.line, diagnostic.reason });
         return err;
     };
-    const actual = try std.json.Stringify.valueAlloc(arena.allocator(), value, .{});
+    const actual = try json.text(arena.allocator(), value);
     try std.testing.expectEqualStrings(expected, actual);
 }
 

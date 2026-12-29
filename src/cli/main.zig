@@ -43,6 +43,7 @@
 //! failed case. 1: bad usage or unreadable input.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const importer = pg_gql.importer;
 const edit = pg_gql.schema.edit;
@@ -140,7 +141,7 @@ const Cli = struct {
     }
 
     fn print(self: Cli, value: anytype) !void {
-        try std.json.Stringify.value(value, .{ .whitespace = .indent_1 }, self.out);
+        try json.write(self.out, value, .{ .indent = 1 });
         try self.out.writeByte('\n');
     }
 
@@ -159,7 +160,7 @@ const Cli = struct {
 
     /// Metadata as it is written, its numbers digit for digit.
     fn document(self: Cli, text: []const u8) !std.json.Value {
-        return std.json.parseFromSliceLeaky(std.json.Value, self.arena, text, .{ .parse_numbers = false });
+        return json.read(self.arena, text, .{ .numbers = .text });
     }
 
     fn changeList(self: Cli, path: []const u8) ![]const edit.Change {
@@ -179,7 +180,7 @@ const Cli = struct {
         var names = std.mem.tokenizeScalar(u8, named orelse "", ',');
         while (names.next()) |name| try wanted.append(self.arena, name);
         const result = try importer.openapi.actions(self.arena, try self.read(source), base_url, wanted.items);
-        const written = try std.json.Stringify.valueAlloc(self.arena, .{ .action_types = result.action_types, .actions = result.actions }, .{ .whitespace = .indent_1, .emit_null_optional_fields = false });
+        const written = try json.textAs(self.arena, .{ .action_types = result.action_types, .actions = result.actions }, .{ .indent = 1, .nulls = false });
         try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = target, .data = written });
         try self.print(.{ .actions = result.actions.len, .types = result.action_types.len, .notes = result.notes, .skipped = result.skipped, .missing = result.missing });
         const short = result.actions.len == 0 or result.missing.len != 0 or (wanted.items.len != 0 and result.skipped.len != 0);
@@ -426,7 +427,7 @@ const Cli = struct {
         const expected = options.get("expect");
         if (eql(u8, command, "reload") and args.len == 1 and expected != null) {
             const server = try self.remote(args[0]);
-            const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected.?, .allow_breaking = options.contains("allow-breaking") }, .{});
+            const payload = try json.text(self.arena, .{ .expected = expected.?, .allow_breaking = options.contains("allow-breaking") });
             return self.answer(try server.send("/revision", payload));
         }
         if (eql(u8, command, "apply") and args.len == 2 and expected != null)
@@ -451,7 +452,7 @@ const Cli = struct {
 
     /// Adds one route to the expected revision, or replaces the one so named.
     fn route(self: Cli, server: Remote, expected: []const u8, declaration: []const u8, allow_breaking: bool) !u8 {
-        const added = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, declaration, .{});
+        const added = try json.parse(self.arena, declaration);
         const name = (if (added == .object) added.object.get("name") else null) orelse return error.InvalidRoute;
         if (name != .string) return error.InvalidRoute;
         return self.change(server, expected, &.{.{ .set = &.{ "endpoints", name.string }, .value = added }}, allow_breaking, false);
@@ -459,7 +460,7 @@ const Cli = struct {
 
     /// Changes made to the expected revision, or what they would do.
     fn change(self: Cli, server: Remote, expected: []const u8, changes: []const edit.Change, allow_breaking: bool, only_check: bool) !u8 {
-        const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected, .changes = changes, .allow_breaking = allow_breaking }, .{ .emit_null_optional_fields = false });
+        const payload = try json.textAs(self.arena, .{ .expected = expected, .changes = changes, .allow_breaking = allow_breaking }, .{ .nulls = false });
         return self.answer(try server.send(if (only_check) "/revision/check" else "/revision", payload));
     }
 
@@ -475,8 +476,8 @@ const Cli = struct {
         const api = pg_gql.engine.openapi;
         const broken = try api.breaking(
             self.arena,
-            try std.json.parseFromSliceLeaky(std.json.Value, self.arena, try self.read(baseline), .{}),
-            try std.json.parseFromSliceLeaky(std.json.Value, self.arena, current.body, .{}),
+            try json.parse(self.arena, try self.read(baseline)),
+            try json.parse(self.arena, current.body),
             try api.date(self.arena, std.Io.Clock.real.now(self.io).toSeconds()),
         );
         try self.print(.{ .breaking = broken });
@@ -562,7 +563,7 @@ const Cli = struct {
         const response = try client.fetch(.{
             .location = .{ .url = url },
             .method = .POST,
-            .payload = try std.json.Stringify.valueAlloc(self.arena, .{ .query = graphql_schema.introspected.query }, .{}),
+            .payload = try json.text(self.arena, .{ .query = graphql_schema.introspected.query }),
             .response_writer = &body.writer,
             .keep_alive = false,
             // A redirect could carry a credential elsewhere.
@@ -570,7 +571,7 @@ const Cli = struct {
             .extra_headers = headers.items,
         });
         if (response.status != .ok) return error.IntrospectionRefused;
-        const answered = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, body.written(), .{});
+        const answered = try json.parse(self.arena, body.written());
         if (answered != .object) return error.InvalidIntrospection;
         return graphql_schema.introspected.fromIntrospection(self.arena, answered.object.get("data") orelse .null);
     }

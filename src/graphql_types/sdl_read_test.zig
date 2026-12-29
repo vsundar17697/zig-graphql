@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const graphql_parser = @import("graphql");
 const type_system = @import("types.zig");
 const prepare = @import("validate.zig").prepare;
@@ -135,7 +136,7 @@ test "introspection names interfaces, unions and what each may be" {
         \\  o: __type(name: "Dog") { interfaces { kind name } fields { name args { name defaultValue } } } }
     );
     const data = try introspection.execute(a, &types, (try prepare(a, &document, null, null, &types, null)).root_fields);
-    const text = try std.json.Stringify.valueAlloc(a, data, .{});
+    const text = try json.text(a, data);
     for ([_][]const u8{
         \\"u":{"kind":"UNION","possibleTypes":[{"name":"Dog"},{"name":"Cat"}],"interfaces":null,"fields":null}
         ,

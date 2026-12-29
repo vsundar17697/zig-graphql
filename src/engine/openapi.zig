@@ -4,6 +4,7 @@
 //! documents, which is what holds a version still.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
@@ -19,7 +20,7 @@ pub const version = "v1";
 
 /// A JSON value written as a Zig literal.
 fn literal(arena: Allocator, anything: anytype) !Value {
-    return std.json.parseFromSliceLeaky(Value, arena, try std.json.Stringify.valueAlloc(arena, anything, .{}), .{ .allocate = .alloc_always });
+    return json.parse(arena, try json.text(arena, anything));
 }
 
 fn object(arena: Allocator, entries: []const struct { []const u8, Value }) !Value {
@@ -176,7 +177,7 @@ fn jsonContent(arena: Allocator, kind: Value) !Value {
     return object(arena, &.{.{ "application/json", try object(arena, &.{ .{ "schema", kind }, .{ "example", try sample(arena, kind) } }) }});
 }
 
-fn json(arena: Allocator, description: []const u8, kind: Value) !Value {
+fn jsonResponse(arena: Allocator, description: []const u8, kind: Value) !Value {
     return object(arena, &.{
         .{ "description", .{ .string = description } },
         .{ "content", try jsonContent(arena, kind) },
@@ -256,7 +257,7 @@ fn command(arena: Allocator, types: *const Types, declared: *const engine.Comman
     var success: Object = if (status == 204)
         (try literal(arena, .{ .description = "Done" })).object
     else
-        (try json(arena, "Done", try object(arena, &.{
+        (try jsonResponse(arena, "Done", try object(arena, &.{
             .{ "type", .{ .string = "object" } },
             .{ "properties", .{ .object = result } },
             .{ "required", .{ .array = keys } },
@@ -368,7 +369,7 @@ fn stored(arena: Allocator, types: *const Types, endpoint: *const engine.endpoin
         })) },
     });
     // A missing row is a 404, so the answer itself is never null.
-    const success = try json(arena, if (endpoint.mutation) "Done" else "The resource", try required(arena, types, kind, field.selection_set));
+    const success = try jsonResponse(arena, if (endpoint.mutation) "Done" else "The resource", try required(arena, types, kind, field.selection_set));
     var answers = try responses(arena, 200, success, if (endpoint.mutation) &.{ "400", "401", "403", "404", "409" } else &.{ "400", "401", "403", "404" });
     if (endpoint.mutation and std.mem.startsWith(u8, field.name, "insert_"))
         try answers.object.put(arena, "204", try literal(arena, .{ .description = "The conflict clause wrote nothing" }));
@@ -401,7 +402,7 @@ fn page(arena: Allocator, types: *const Types, table: []const u8) !Operation {
     return .{
         .path = try std.fmt.allocPrint(arena, "/api/v1/pages/{s}", .{table}),
         .method = "get",
-        .value = try operation(arena, try std.fmt.allocPrint(arena, "list_{s}_page", .{table}), parameters, null, try responses(arena, 200, try json(arena, "A page", answer), &.{ "400", "401", "403" }), ""),
+        .value = try operation(arena, try std.fmt.allocPrint(arena, "list_{s}_page", .{table}), parameters, null, try responses(arena, 200, try jsonResponse(arena, "A page", answer), &.{ "400", "401", "403" }), ""),
     };
 }
 
@@ -412,7 +413,7 @@ fn objects(arena: Allocator, types: *const Types, tables: []const []const u8) !O
     const string = try literal(arena, .{ .type = "string" });
     try parameters.append(try parameter(arena, engine.identity.column, "path", true, string));
     try parameters.append(try parameter(arena, "fields", "query", false, string));
-    const success = try json(arena, "The object", try object(arena, &.{.{ "oneOf", .{ .array = alternatives } }}));
+    const success = try jsonResponse(arena, "The object", try object(arena, &.{.{ "oneOf", .{ .array = alternatives } }}));
     return .{
         .path = "/api/v1/objects/{globalId}",
         .method = "get",
@@ -486,7 +487,7 @@ pub fn document(arena: Allocator, project: *const engine.Project, role: ?[]const
         .{ "openapi", .{ .string = "3.1.1" } },
         .{ "info", try literal(arena, .{ .title = "pg-gql application", .version = version, .@"x-role" = role orelse "admin" }) },
         .{ "paths", .{ .object = paths } },
-        .{ "security", try std.json.parseFromSliceLeaky(Value, arena, "[{\"bearerAuth\":[]},{\"adminSecret\":[]}]", .{}) },
+        .{ "security", try json.parse(arena, "[{\"bearerAuth\":[]},{\"adminSecret\":[]}]") },
         .{ "components", try literal(arena, .{
             .securitySchemes = .{
                 .bearerAuth = .{ .type = "http", .scheme = "bearer", .bearerFormat = "JWT" },
@@ -516,7 +517,7 @@ pub fn document(arena: Allocator, project: *const engine.Project, role: ?[]const
 }
 
 pub fn text(arena: Allocator, project: *const engine.Project, role: ?[]const u8) ![]const u8 {
-    return std.json.Stringify.valueAlloc(arena, try document(arena, project, role), .{ .whitespace = .indent_1 });
+    return json.textAs(arena, try document(arena, project, role), .{ .indent = 1 });
 }
 
 fn get(value: Value, key: []const u8) ?Value {
@@ -524,7 +525,7 @@ fn get(value: Value, key: []const u8) ?Value {
 }
 
 fn same(arena: Allocator, a: Value, b: Value) !bool {
-    return std.mem.eql(u8, try std.json.Stringify.valueAlloc(arena, a, .{}), try std.json.Stringify.valueAlloc(arena, b, .{}));
+    return std.mem.eql(u8, try json.text(arena, a), try json.text(arena, b));
 }
 
 /// The type names a schema allows; empty for any.
@@ -664,7 +665,7 @@ test "openapi: what an old client relies on" {
     ;
     const parse = struct {
         fn call(gpa: Allocator, source: []const u8) !Value {
-            return std.json.parseFromSliceLeaky(Value, gpa, source, .{});
+            return json.parse(gpa, source);
         }
     }.call;
     const changed = struct {

@@ -13,6 +13,7 @@
 //! message describing the most recent failure on the calling thread.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
@@ -20,6 +21,10 @@ const graphql_parser = @import("graphql_parser");
 const executor = @import("executor");
 const graphql_schema = @import("graphql_schema");
 const engine = @import("engine");
+
+/// Zig gives each thread 256 KB for the trace of a stack overflow. On Linux that comes out of
+/// the stack of every thread of the program, of those too that never call the library.
+pub const std_options: std.Options = .{ .signal_stack_size = null };
 
 /// Replaced only by allocation-failure tests.
 pub var handle_allocator: std.mem.Allocator = std.heap.c_allocator;
@@ -167,10 +172,10 @@ pub export fn pg_gql_load_project(handle: *PgGqlConnection, metadata_json: [*:0]
     return schema_handle;
 }
 
-fn loadProject(schema_handle: *PgGqlSchema, handle: *PgGqlConnection, json: []const u8, why: *engine.Refusal) !void {
+fn loadProject(schema_handle: *PgGqlSchema, handle: *PgGqlConnection, metadata: []const u8, why: *engine.Refusal) !void {
     const a = schema_handle.arena.allocator();
     const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
-    const config = try schema.metadata.parseReasoned(a, json, .{ .arena = a, .into = why });
+    const config = try schema.metadata.parseReasoned(a, metadata, .{ .arena = a, .into = why });
     const rows = try executor.introspectRowsWithScope(a, handle.conn, true);
     const project = try engine.compileProject(a, .{ .rows = rows, .metadata = config }, why);
     schema_handle.model = project.model;
@@ -194,8 +199,8 @@ pub export fn pg_gql_require_tenancy(schema_handle: *PgGqlSchema, manifest_json:
     return 0;
 }
 
-fn loadTenancy(handle: *PgGqlSchema, json: []const u8) !engine.Tenancy {
-    const tenancy = try engine.tenancy.Manifest.parse(handle.arena.allocator(), json);
+fn loadTenancy(handle: *PgGqlSchema, manifest: []const u8) !engine.Tenancy {
+    const tenancy = try engine.tenancy.Manifest.parse(handle.arena.allocator(), manifest);
     // This library does not bind metadata to a tenant's schema.
     if (tenancy.schema.len != 0 or tenancy.rows != null) return error.UnsupportedIsolation;
     try engine.isolation.admit(handle.record, &tenancy);
@@ -261,7 +266,7 @@ fn answer(conn_handle: *PgGqlConnection, schema_handle: *PgGqlSchema, operation:
 
 fn bindSession(a: std.mem.Allocator, schema_handle: *PgGqlSchema, role_name: []const u8, claims_json: []const u8) !engine.Session {
     const role = schema_handle.roles.getPtr(role_name) orelse return error.UnknownRole;
-    const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
+    const claims = try json.parse(a, claims_json);
     if (claims != .object) return error.InvalidClaims;
     const session: engine.Session = .{ .role = role, .claims = .{ .signed = claims.object } };
     const tenancy = if (schema_handle.tenancy) |*value| value else return session;
@@ -301,7 +306,7 @@ fn run(a: std.mem.Allocator, conn_handle: *PgGqlConnection, schema_handle: *PgGq
 pub export fn pg_gql_result_json(handle: *PgGqlQueryResult) ?[*:0]const u8 {
     if (handle.json_text == null) {
         const allocator = handle_allocator;
-        const text = std.json.Stringify.valueAlloc(allocator, handle.parsed.value, .{}) catch |err| {
+        const text = json.text(allocator, handle.parsed.value) catch |err| {
             setLastError("failed to serialize result: {t}", .{err});
             return null;
         };

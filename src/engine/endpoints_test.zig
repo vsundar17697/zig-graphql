@@ -2,6 +2,7 @@
 //! variables.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const engine = @import("root.zig");
 const endpoints = engine.endpoints;
@@ -108,7 +109,7 @@ test "a stored write is served under /api/v1 by its method and path" {
     try std.testing.expect(endpoints.find(project.endpoints, .DELETE, "/api/v1/todo/4") == &project.endpoints[0]);
 
     const described = try engine.openapi.text(arena, &project, null);
-    const document = try std.json.parseFromSliceLeaky(std.json.Value, arena, described, .{});
+    const document = try json.parse(arena, described);
     const path = document.object.get("paths").?.object.get("/api/v1/todo/{id}").?.object;
     try std.testing.expect(path.get("get") != null);
     try std.testing.expect(path.get("delete").?.object.get("responses").?.object.get("409") != null);

@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const graphql = @import("graphql");
 const schema = @import("types.zig");
 const prepare = @import("validate.zig").prepare;
@@ -45,10 +46,6 @@ fn types(a: Allocator) !schema.TypeSystem {
     roots[0].arguments = arguments;
     out.types.getPtr("query_root").?.object.fields = roots;
     return out;
-}
-
-fn json(a: Allocator, text: []const u8) !std.json.Value {
-    return std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
 }
 
 /// A value as GraphQL writes it, to compare by.
@@ -146,13 +143,13 @@ test "a refusal says what does not fit, and where" {
     }) |case| {
         const document = try graphql.parse(a, case[0]);
         var why: graphql.Refusal = .{};
-        const refused = prepare(a, &document, null, try json(a, case[1]), &known, &why);
+        const refused = prepare(a, &document, null, try json.parse(a, case[1]), &known, &why);
         errdefer std.debug.print("{s} {s}\n", .{ case[0], case[1] });
         try std.testing.expectError(case[2], refused);
         try std.testing.expectEqualStrings(case[4], why.message);
         try std.testing.expectEqualStrings(case[3], why.path);
         // One who asks for no reason is refused all the same.
-        try std.testing.expectError(case[2], prepare(a, &document, null, try json(a, case[1]), &known, null));
+        try std.testing.expectError(case[2], prepare(a, &document, null, try json.parse(a, case[1]), &known, null));
     }
 }
 
@@ -196,7 +193,7 @@ test "a value ends in the form its place takes" {
         errdefer std.debug.print("{s} {s}\n", .{ case[0], case[1] });
         const document = try graphql.parse(a, case[0]);
         var why: graphql.Refusal = .{};
-        const operation = prepare(a, &document, null, try json(a, case[1]), &known, &why) catch |err| {
+        const operation = prepare(a, &document, null, try json.parse(a, case[1]), &known, &why) catch |err| {
             std.debug.print("{t}: {s} at {s}\n", .{ err, why.message, why.path });
             return err;
         };

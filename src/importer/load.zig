@@ -3,6 +3,7 @@
 //! outside the directory is read and no environment variable is resolved.
 
 const std = @import("std");
+const json = @import("json");
 const yaml = @import("yaml.zig");
 const Value = std.json.Value;
 
@@ -126,7 +127,7 @@ pub fn assemble(arena: std.mem.Allocator, files: *const Files, failure: *Failure
 }
 
 pub fn parseJson(arena: std.mem.Allocator, text: []const u8, failure: *Failure) Error!Bundle {
-    var value = std.json.parseFromSliceLeaky(Value, arena, text, .{ .allocate = .alloc_always }) catch |err| switch (err) {
+    var value = json.parse(arena, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             failure.* = .{ .reason = "invalid JSON or duplicate key" };
@@ -196,7 +197,7 @@ test "includes resolve inside the bundle and nowhere else" {
     const bundle = try testAssemble(arena, &.{ .{ "stray.txt", "x" }, .{ "cron_triggers.yaml", "[]\n" } }, &failure);
     try std.testing.expectEqualStrings(
         "{\"version\":3,\"sources\":[{\"name\":\"default\",\"tables\":[{\"table\":{\"name\":\"a\"}}]}],\"cron_triggers\":[]}",
-        try std.json.Stringify.valueAlloc(arena, bundle.metadata, .{}),
+        try json.text(arena, bundle.metadata),
     );
     try std.testing.expectEqual(@as(usize, 1), bundle.unread.len);
     try std.testing.expectEqualStrings("stray.txt", bundle.unread[0]);

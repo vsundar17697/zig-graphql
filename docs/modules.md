@@ -18,20 +18,22 @@ package of its own.
 
 | Module | Gives | Imports |
 |---|---|---|
-| `graphql` | GraphQL text to a syntax tree, and to one operation ready to run: variables, fragments, `@skip` and `@include`. No schema | `json_numbers`, `refusal` |
-| `graphql_types` | A GraphQL schema from any source: read and write SDL, answer `__schema`, check what a request sends | `graphql` |
-| `json_numbers` | JSON numbers that keep every digit | |
+| `graphql` | GraphQL text to a syntax tree, and to one operation ready to run: variables, fragments, `@skip` and `@include`. No schema | `json`, `refusal` |
+| `graphql_types` | A GraphQL schema from any source: read and write SDL, answer `__schema`, check what a request sends | `graphql`, `json` |
+| `json` | Reads and writes JSON: numbers keep every digit, and no nesting ends the process | |
 | `refusal` | What is wrong and where: a message, a path and a code | |
-| `jwt` | Verifies a token's signature, issuer, audience and times, by a shared key or a JWK set that refreshes | `http_client` |
+| `jwt` | Verifies a token's signature, issuer, audience and times, by a shared key or a JWK set that refreshes | `http_client`, `json` |
 | `http_client` | One HTTP call, bounded in time and size | `http_transport` |
 | `http_transport` | What `std.http.Server` lacks: clients and services that are slow without holding up the others, deadlines on reads and writes, strict request heads | libc |
 | `pg_wire` | PostgreSQL through libpq: connections, parameters, a pool, cancel | libpq |
 
 ## The engine's
 
+All but `ndc_ir`, `query_builder`, `graphql_parser` and `events` import `json` too.
+
 | Module | Gives | Imports |
 |---|---|---|
-| `ndc_ir` | A query or mutation as data | `json_numbers` |
+| `ndc_ir` | A query or mutation as data | |
 | `schema` | Tables, types and relationships as data; project metadata | `ndc_ir` |
 | `sql_gen` | A query as SQL and parameters. No I/O | `ndc_ir`, `schema` |
 | `query_builder` | Queries written in Zig | `ndc_ir`, `schema` |
@@ -53,6 +55,9 @@ package of its own.
   module of the package.
 - A module is given its allocator, `std.Io` and settings. It reads no environment
   variable and picks no allocator. The server, the CLI and the C ABI do that.
+- Write JSON with `json`, and read with it what may hold any value. The writer of
+  `std.json` ends the process past 256 levels, and its parser knows no limit
+  ([0055](decisions/0055-no-json-is-too-deep.md)). `check.py` finds what does otherwise.
 - Log lines carry the module's name as their scope, so `std_options` can filter them.
 - One state is not passed in: `pg_wire.trace` holds the current request's id for its
   thread, so that no call has to carry it. Leave it unset and it does nothing.
@@ -66,7 +71,7 @@ A folder with files is the default. A part becomes a module only when one of the
 is true today, not some day:
 
 - A program without the rest of the engine would want it: `jwt`, `graphql_types`.
-- Two modules need it, and neither should import the other: `json_numbers`.
+- Two modules need it, and neither should import the other: `json`.
 - It keeps a dependency out of the rest: `pg_wire` and libpq.
 
 Otherwise it stays a file. One user and a hundred lines is a file. So is a part

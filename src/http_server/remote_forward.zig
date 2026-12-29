@@ -3,6 +3,7 @@
 //! Made outside any database transaction.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const outbound = @import("http_client");
@@ -142,7 +143,7 @@ fn answerInto(operated: *Operated, index: usize, parent: []const u8, fields: []c
 fn sessionHeaders(a: std.mem.Allocator, variables: Value) ![]const std.http.Header {
     var out: std.ArrayListUnmanaged(std.http.Header) = .empty;
     for (variables.object.keys(), variables.object.values()) |name, given| {
-        const value = if (given == .string) given.string else try std.json.Stringify.valueAlloc(a, given, .{});
+        const value = if (given == .string) given.string else try json.text(a, given);
         // A claim is not to write headers of its own.
         for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidSessionClaim;
         for (value) |c| if (c == '\r' or c == '\n' or c == 0) return error.InvalidSessionClaim;
@@ -177,7 +178,7 @@ fn ask(operated: *Operated, index: usize, fields: []const Field) !?std.json.Obje
     const answer = outbound.fetch(io, a, .{
         .url = declared.url,
         .headers = headers,
-        .payload = try std.json.Stringify.valueAlloc(a, .{ .query = call.query, .variables = call.variables }, .{}),
+        .payload = try json.text(a, .{ .query = call.query, .variables = call.variables }),
         .max_body = max_answer,
         .deadline_seconds = @min(declared.timeout_seconds, @divFloor(remaining + 999, 1000)),
     }) catch |err| {
@@ -186,7 +187,7 @@ fn ask(operated: *Operated, index: usize, fields: []const Field) !?std.json.Obje
         return null;
     };
     const status: u16 = @backingInt(answer.status);
-    const body = pg_gql.ndc_ir.numbers.parse(a, answer.body) catch |err| {
+    const body = json.parse(a, answer.body) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         std.log.warn("remote schema {s} answered {d} with no JSON trace={s}", .{ declared.name, status, trace });
         return null;
@@ -296,7 +297,7 @@ fn joinOne(operated: *Operated, use: engine.joins.Use, data: *Value, committed: 
             if (value == .null) break true;
         } else false;
         if (!null_key) {
-            const entry = try keys.getOrPut(a, try std.json.Stringify.valueAlloc(a, values, .{}));
+            const entry = try keys.getOrPut(a, try json.text(a, values));
             if (!entry.found_existing) entry.value_ptr.* = values;
             copy.key = entry.index;
         }
