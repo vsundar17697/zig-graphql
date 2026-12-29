@@ -6,6 +6,9 @@ operations with its own permissions, as many people.
 Each engine has a database of its own, so writes do not meet. Read as baseline.py
 is: latency from when each request was due, on an otherwise idle machine. The
 load comes from the same machine.
+
+PostgreSQL does not wait for its disk here. That wait is the same for both
+engines, and on a shared runner a pause in it hid what they cost themselves.
 """
 import json
 import multiprocessing
@@ -184,7 +187,9 @@ def main():
     def configure(_, admin):
         admin({"type": "replace_metadata", "version": 2, "args": {"allow_inconsistent_metadata": False, "metadata": source}})
 
-    def observe(urls, key, _):
+    def observe(urls, key, psql):
+        for setting in ("ALTER SYSTEM SET fsync = off", "SELECT pg_reload_conf()"):
+            psql("pggql", setting)
         ports = {engine: url.rsplit(":", 1)[1] for engine, url in urls.items()}
         headers = {"Content-Type": "application/json", "x-hasura-admin-secret": key, "x-hasura-role": "user", "x-hasura-user-id": "p1"}
         database = baseline.docker("ps", "-q", "--filter", "ancestor=" + replay.POSTGRES)

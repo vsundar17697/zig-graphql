@@ -216,7 +216,11 @@ for the large tenant, on the plan PostgreSQL keeps for all tenants; see
   stay on the run's page.
 - **Every release** is compared so with the one before, and is not published if slower.
 - **Every Monday** main runs beside Hasura v2 (`benchmark.yml`), and fails if p95
-  is more than 10% behind on anything, location included.
+  is more than 10% behind on anything, location included. The application's writes
+  do not wait for the disk (`fsync` off), unlike in the tables above. On 28 December
+  pauses of the runner's disk made p95 of a comment 64 ms for v2 and 122 for pg-gql,
+  while one refused before it was kept took 3.1 and 1.7. With the same pauses made on
+  purpose for both, on another machine, the two were level: 89 and 88.
 
 On your own machine, with a built checkout of each:
 `python3 test/perf/compare.py BASE HEAD`.

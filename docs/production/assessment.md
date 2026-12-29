@@ -58,9 +58,9 @@ port. Hosted machines give other figures, so compare within a row.
 - **An answer of 800 KB is a draw:** 22.8 ms and 21.9 ms, with 5.4 and 6.6 ms of the engine's CPU.
   PostgreSQL does the work there, and nothing in either engine will change that much.
 - **Memory** after `baseline.py`: 177 MB and 41 MB.
-- **The weekly run on GitHub has v2 ahead on writes at p95** (a like 19 against 59 ms, 28 December). That
-  was not seen here, where pg-gql was ahead. A shared disk is the likely reason, and is not
-  proven: watch the next runs.
+- **The weekly run on GitHub had v2 ahead on writes at p95** (a like 19 against 59 ms, 28 December).
+  Only what commits was slow, in both engines, and the same pauses of the disk made on purpose cost both the
+  same. That run no longer waits for its disk: [how speed is kept](performance.md).
 
 ### Features
 
@@ -104,8 +104,7 @@ for whoever cannot afford to be first.
 ## What I would do next, in order
 
 1. **Run a pilot with real traffic,** and an outside security review. Neither can be had from tests.
-2. **Find out about the weekly run's writes.** Record how long the disk takes to flush beside them.
-3. **Split `importer/convert.zig`** (2,600 lines) and `http_server/server.zig` (2,100) when they are next changed,
+2. **Split `importer/convert.zig`** (2,600 lines) and `http_server/server.zig` (2,100) when they are next changed,
    not for its own sake.
 
 `/query`, `/mutation` and the short forms of a rule stood here too. They are gone:
