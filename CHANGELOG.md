@@ -10,6 +10,14 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
   100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
   for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- **Deeply nested JSON no longer ends the server.** One request of 2 KB could: a value
+  for a `jsonb` column with 257 objects or lists inside each other. So did reading a
+  stored one, or an action or a remote schema that answered with one. Any earlier build:
+  take this one if callers whom you do not trust can reach the server. JSON may now nest
+  as deep as PostgreSQL stores it; the limit of 500 levels in a body is gone. In Zig the
+  module `json_numbers` is now `json`. Write results with `pg_gql.json.text`:
+  `std.json.Stringify` ends the process at such a value. See
+  [decision 0055](docs/decisions/0055-no-json-is-too-deep.md).
 - **A subscription that selects a remote join is one caller's.** Two users of a
   role whose own rules read no claim shared one read, so one could be sent what
   the service had answered the other. Builds of 23 December 2026 only.
@@ -176,7 +184,7 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `"subscription_root_fields": []` in a grant takes it away. The importer carries
   v2's setting over, and allow-listed subscriptions.
 - A request body may hold 1 MB, and `PG_GQL_MAX_REQUEST_BYTES` sets it. It was 64 KB,
-  fixed. It may hold 65,535 values, 500 deep. More values in one statement than
-  PostgreSQL takes now say so; they were reported as a lost connection.
+  fixed. It may hold 65,535 values. More values in one statement than PostgreSQL
+  takes now say so; they were reported as a lost connection.
 - Memory taken by large answers is given back within seconds. A server that idled
   at 18 MB stayed at 212 after them.

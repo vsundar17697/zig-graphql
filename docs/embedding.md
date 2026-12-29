@@ -26,6 +26,9 @@ For a database on another host use `pg_gql_connect_verified`, or in Zig set
 | Strings from `pg_gql_result_json` | Owned by the result | As the result |
 | `pg_gql_last_error` | Per thread, overwritten by that thread's next failure | Per thread |
 
+In Zig, write a result with `pg_gql.json.text`. `std.json.Stringify` ends the process where
+a stored value nests past 256 levels.
+
 Arguments are copied or used only during the call. Two schemas in one process
 are independent engines, even when they name the same role differently.
 
