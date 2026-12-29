@@ -1,6 +1,6 @@
 const std = @import("std");
 const ast = @import("ast.zig");
-const refusal = @import("refusal.zig");
+const refusal = @import("refusal");
 
 const Place = refusal.Place;
 const Reasons = refusal.Reasons;

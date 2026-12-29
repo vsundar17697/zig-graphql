@@ -2,7 +2,7 @@ const std = @import("std");
 const json_numbers = @import("json_numbers");
 const lexer_mod = @import("lexer.zig");
 const ast = @import("ast.zig");
-const refusal = @import("refusal.zig");
+const refusal = @import("refusal");
 
 const Lexer = lexer_mod.Lexer;
 const Token = lexer_mod.Token;
@@ -549,8 +549,7 @@ test "parses inline fragments" {
     try std.testing.expect(fields[1].inline_fragment.type_condition == null);
 }
 
-// Coverage-guided fuzz target (docs/archive/roadmap-v1.md milestone 5): the parser sits on
-// the untrusted-input boundary (`POST /graphql` hands it raw client bytes),
+// Coverage-guided fuzz target: the parser is handed raw client bytes,
 // so arbitrary input must produce a Document or an Error -- never a crash,
 // hang, or leak. Runs once as a plain test; runs coverage-guided under
 // `zig build test --fuzz`.

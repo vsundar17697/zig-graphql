@@ -75,8 +75,19 @@ pub fn runInTransaction(
 
 /// Charges every returned row, at every nesting level, against one budget.
 fn countRows(query: *const ndc_ir.Query, row_set: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
-    const rows = switch (row_set.object.get("rows") orelse return) {
+    return chargeRows(query, row_set.object.get("rows") orelse return, budget);
+}
+
+fn chargeNested(query: *const ndc_ir.Query, bare: bool, answered: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
+    if (bare) return chargeRows(query, answered, budget);
+    if (answered == .object) try countRows(query, answered, budget);
+}
+
+/// `answered` is a list of rows, or one.
+fn chargeRows(query: *const ndc_ir.Query, answered: std.json.Value, budget: *usize) error{ResultTooLarge}!void {
+    const rows: []const std.json.Value = switch (answered) {
         .array => |array| array.items,
+        .object => &.{answered},
         else => return,
     };
     if (rows.len > budget.*) return error.ResultTooLarge;
@@ -85,11 +96,11 @@ fn countRows(query: *const ndc_ir.Query, row_set: std.json.Value, budget: *usize
     while (fields.next()) |field| switch (field.value_ptr.*) {
         .relationship => |relationship| for (rows) |row| {
             const child = row.object.get(field.key_ptr.*) orelse continue;
-            if (child == .object) try countRows(relationship.query, child, budget);
+            try chargeNested(relationship.query, relationship.bare, child, budget);
         },
         .computed => |computed| if (computed.query) |nested| for (rows) |row| {
             const child = row.object.get(field.key_ptr.*) orelse continue;
-            if (child == .object) try countRows(nested, child, budget);
+            try chargeNested(nested, computed.bare, child, budget);
         },
         else => {},
     };

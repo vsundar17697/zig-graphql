@@ -101,8 +101,7 @@ test "graphql_parser and query_builder produce equivalent queries: identical ren
     }
 }
 
-// Extends the flagship "one IR, two producers" proof to milestone 3's write
-// path: graphql_parser's mutation lowering and query_builder.MutationBuilder
+// The same for writes: graphql_parser's mutation lowering and query_builder.MutationBuilder
 // must produce equivalent MutationOperation values for an equivalent
 // mutation, proven the same way as the read-path test above -- through the
 // real SQL-generation consumer (sql_gen.generateMutation), not a raw

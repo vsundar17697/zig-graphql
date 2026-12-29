@@ -188,8 +188,8 @@ fn reshapeSummary(
 
 /// Reshapes one NDC RowSet (`{"rows": [...]}`) into the GraphQL value a
 /// client expects at `collection`: an array of rows if `is_array`, else the
-/// single row object or `null`. Recurses into every nested relationship
-/// field's own RowSet the same way, and injects `__typename` (the
+/// single row object or `null`. What a relationship nests comes `bare`, as
+/// that value already; its rows are reshaped the same way. Injects `__typename` (the
 /// collection name -- object type names equal collection names in this
 /// engine's type system, see docs/decisions/0013) wherever a selection asks
 /// for it. Mutates the already-decoded row objects in place (they live in
@@ -202,14 +202,21 @@ fn reshapeRowSet(
     row_set: std.json.Value,
     is_array: bool,
 ) Error!std.json.Value {
-    const rows: []std.json.Value = if (row_set.object.get("rows")) |r| r.array.items else &.{};
+    const rows = row_set.object.get("rows") orelse return if (is_array) .{ .array = .init(allocator) } else .null;
+    const reshaped = try reshapeRows(allocator, schema_model, collection, selection_set, rows);
+    if (is_array) return reshaped;
+    return if (reshaped.array.items.len > 0) reshaped.array.items[0] else .null;
+}
 
-    for (rows) |*row| {
-        try reshapeRow(allocator, schema_model, collection, selection_set, row);
+/// A list of rows, one row, or null for none.
+fn reshapeRows(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel, collection: []const u8, selection_set: []const ast.Field, bare: std.json.Value) Error!std.json.Value {
+    var out = bare;
+    switch (out) {
+        .array => |rows| for (rows.items) |*row| try reshapeRow(allocator, schema_model, collection, selection_set, row),
+        .object => try reshapeRow(allocator, schema_model, collection, selection_set, &out),
+        else => {},
     }
-
-    if (is_array) return .{ .array = if (row_set.object.get("rows")) |found| found.array else .init(allocator) };
-    return if (rows.len > 0) rows[0] else .null;
+    return out;
 }
 
 fn reshapeRow(
@@ -258,10 +265,10 @@ fn reshapeNested(
     value: std.json.Value,
 ) Error!std.json.Value {
     const computed = if (schema_model.collections.get(collection)) |found| found.computedField(field.name) else null;
-    if (computed) |entry| return reshapeRowSet(allocator, schema_model, entry.rows.?, field.selection_set, value, true);
+    if (computed) |entry| return reshapeRows(allocator, schema_model, entry.rows.?, field.selection_set, value);
     const relationships = schema_model.relationships.get(collection) orelse return value;
     if (relationships.get(field.name)) |rel|
-        return reshapeRowSet(allocator, schema_model, rel.target_collection, field.selection_set, value, rel.relationship_type == .array);
+        return reshapeRows(allocator, schema_model, rel.target_collection, field.selection_set, value);
     if (std.mem.endsWith(u8, field.name, aggregate_suffix)) {
         if (relationships.get(field.name[0 .. field.name.len - aggregate_suffix.len])) |rel|
             return reshapeAggregate(allocator, schema_model, rel.target_collection, field, value);
@@ -318,9 +325,9 @@ test "keys answer as selected, whichever order the row had" {
     const a = arena.allocator();
     const schema_model = try testSchema(a);
     for ([_][]const u8{
-        \\{"rows": [{"title": "T", "artist": {"rows": [{"name": "A"}]}}]}
+        \\{"rows": [{"title": "T", "artist": {"name": "A"}}]}
         ,
-        \\{"rows": [{"artist": {"rows": [{"name": "A"}]}, "title": "T"}]}
+        \\{"rows": [{"artist": {"name": "A"}, "title": "T"}]}
         ,
     }) |text| {
         const row_set = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
@@ -332,7 +339,7 @@ test "keys answer as selected, whichever order the row had" {
     }
 }
 
-test "reshapes a nested object relationship RowSet to a single object, not an array" {
+test "a nested object relationship stays a single object" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -341,7 +348,7 @@ test "reshapes a nested object relationship RowSet to a single object, not an ar
     const field = try resolvedField(allocator, "{ album { title artist { name } } }");
 
     const row_set = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
-        \\{"rows": [{"title": "Highway to Hell", "artist": {"rows": [{"name": "AC/DC"}]}}]}
+        \\{"rows": [{"title": "Highway to Hell", "artist": {"name": "AC/DC"}}]}
     , .{});
     const envelope = try buildQueryEnvelope(allocator, &schema_model, &.{field}, &.{.{ .ok = row_set }});
 

@@ -42,7 +42,7 @@ test "GraphQL query with where/order_by/relationship returns the correct nested 
     try std.testing.expectEqualStrings("AC/DC", artist_rows.items[0].object.get("name").?.string);
 }
 
-// Confirms the array-relationship claim from docs/decisions/0006 and the milestone 2
+// Confirms the array-relationship claim from docs/decisions/0006 and the
 // design: the reverse (array) relationship derived by schema/introspect.zig requires
 // zero changes anywhere else in the pipeline (sql_gen, pg_wire, executor, this
 // producer) to work correctly end to end -- it returns *all* matching child rows,

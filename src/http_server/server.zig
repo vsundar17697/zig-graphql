@@ -641,7 +641,7 @@ pub const Server = struct {
         std.log.info("pg-gql {s}", .{pg_gql.version});
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
-            const rows = try self.catalog(io, a, true, try self.configured(a, metadata));
+            const rows = try self.catalog(io, a, true, try self.configured(a, metadata, .none));
             const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
@@ -942,8 +942,8 @@ pub const Server = struct {
     }
 
     /// The stored metadata stays logical; this tenant's tables are bound here.
-    pub fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8) !?pg_gql.schema.metadata.Metadata {
-        const config = if (metadata) |text| try pg_gql.schema.metadata.parse(arena, text) else null;
+    pub fn configured(self: *Server, arena: std.mem.Allocator, metadata: ?[]const u8, reasons: Reasons) !?pg_gql.schema.metadata.Metadata {
+        const config = if (metadata) |text| try pg_gql.schema.metadata.parseReasoned(arena, text, reasons) else null;
         if (!self.has_tenancy or self.tenancy.schema.len == 0) return config;
         return try pg_gql.engine.tenancy.place(arena, config orelse return error.TenantSchemaRequiresMetadata, self.tenancy.schema);
     }
@@ -960,7 +960,7 @@ pub const Server = struct {
         const arena = generation.arena.allocator();
         generation.metadata = if (metadata) |text| try arena.dupe(u8, text) else null;
         generation.results.max_bytes = self.cache_bytes;
-        const config = try self.configured(arena, generation.metadata);
+        const config = try self.configured(arena, generation.metadata, reasons);
         const rows = try self.catalog(io, arena, config != null or self.tracked_tables != null or self.exports_catalog, config);
         var why: pg_gql.engine.Refusal = .{};
         generation.project = pg_gql.engine.compileProject(arena, .{

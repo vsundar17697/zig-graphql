@@ -89,6 +89,7 @@ def main():
         partial = dict(declared, tables=["todo", "note", "absent"])
         status, refused = call("/revision", {"expected": first, "metadata": partial})
         assert status == 422 and refused["error"] == "UnknownTrackedTable", refused
+        assert refused["message"] == "the database has no table 'absent'" and refused["path"] == "$.tables[2]", refused
         assert call("/revision")[1]["revision"] == first
         assert call("/v1/graphql", {"query": "{ note { id } }"}, port=public)[1].get("errors")
         # Two writers from the same revision: one wins.
@@ -123,7 +124,7 @@ def main():
         assert call("/inconsistencies") == (200, {"consistent": True, "error": None, "message": None, "path": None, "missing": []})
         psql("ALTER TABLE todo DROP COLUMN title; DROP TABLE note")
         found = cli("inconsistencies", url)
-        assert not found["consistent"] and found["error"] == "UnknownTrackedTable", found
+        assert not found["consistent"] and found["error"] == "UnknownTrackedTable" and "'note'" in found["message"], found
         assert sorted((m["type"], m["name"]) for m in found["missing"]) == [
             ("column", "public.todo.title"), ("table", "public.note")], found
         # Reloading what no longer compiles is refused and keeps what is served.

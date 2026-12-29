@@ -5,15 +5,9 @@ fn emptyObject() std.json.Value {
     return .{ .object = std.json.ObjectMap.empty };
 }
 
-/// Serializes a SchemaModel into the NDC SchemaResponse JSON shape (see the
-/// approved plan for the documented field names). This is a deliberately
-/// simplified rendering -- e.g. every comparison operator is emitted as an
-/// empty placeholder object rather than the full operatorKind/argumentType
-/// detail the real NDC spec carries -- since /schema's job for milestone 1 is
-/// to prove the shape and the introspection data are right end-to-end, not to
-/// byte-match every field of the full spec (the hard, risky part of this
-/// project is query execution correctness, already covered by the executor
-/// and integration tests).
+/// Serializes a SchemaModel into the NDC SchemaResponse JSON shape in
+/// outline: a comparison operator is an empty object, without the kind and the
+/// argument's type that the specification gives it.
 pub fn toJson(allocator: std.mem.Allocator, schema_model: *const schema.SchemaModel) !std.json.Value {
     var scalar_types: std.json.ObjectMap = .empty;
     var st_it = schema_model.scalar_types.iterator();

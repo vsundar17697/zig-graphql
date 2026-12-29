@@ -30,26 +30,31 @@ fn validType(name: []const u8) bool {
 }
 
 /// Adds `globalId` to each listed table of the model.
-pub fn apply(arena: std.mem.Allocator, model: *schema.SchemaModel, entries: []const schema.metadata.GlobalId) !void {
+pub fn apply(arena: std.mem.Allocator, model: *schema.SchemaModel, entries: []const schema.metadata.GlobalId, reasons: graphql_parser.Reasons) !void {
     var taken: std.StringHashMapUnmanaged(void) = .empty;
-    for (entries) |entry| {
-        const collection = model.collections.getPtr(entry.table) orelse return error.UnidentifiableTable;
-        if (collection.primary_key.len == 0) return error.UnidentifiableTable;
-        const object = model.object_types.getPtr(collection.object_type) orelse return error.UnidentifiableTable;
-        if (object.fields.contains(column) or collection.computedField(column) != null) return error.DuplicateColumnName;
-        for (entry.aliases) |name| if (!validType(name) or (try taken.getOrPut(arena, name)).found_existing) return error.InvalidIdentity;
-        if (!validType(entry.type) or (try taken.getOrPut(arena, entry.type)).found_existing) return error.InvalidIdentity;
+    const top: graphql_parser.Place = .{};
+    const listed = top.field("global_ids");
+    for (entries, 0..) |entry, index| identify(arena, model, entry, &taken) catch |err|
+        return reasons.refuse(err, &listed.item(index), "'{s}': {s}", .{ entry.table, schema.because(err) });
+}
 
-        const key = try arena.alloc([]const u8, collection.primary_key.len);
-        for (collection.primary_key, key) |name, *database| database.* = collection.dbColumn(name);
-        const identity = try arena.create(schema.Identity);
-        identity.* = .{ .type = entry.type, .aliases = entry.aliases, .key = key };
-        const computed = try arena.alloc(schema.ComputedField, collection.computed.len + 1);
-        @memcpy(computed[0..collection.computed.len], collection.computed);
-        computed[collection.computed.len] = .{ .name = column, .db_schema = "", .db_name = "", .scalar_type = "String", .identity = identity };
-        collection.computed = computed;
-        try object.fields.put(arena, column, .{ .scalar_type = "String", .nullable = true, .is_generated = true, .computed = true });
-    }
+fn identify(arena: std.mem.Allocator, model: *schema.SchemaModel, entry: schema.metadata.GlobalId, taken: *std.StringHashMapUnmanaged(void)) !void {
+    const collection = model.collections.getPtr(entry.table) orelse return error.UnidentifiableTable;
+    if (collection.primary_key.len == 0) return error.UnidentifiableTable;
+    const object = model.object_types.getPtr(collection.object_type) orelse return error.UnidentifiableTable;
+    if (object.fields.contains(column) or collection.computedField(column) != null) return error.DuplicateColumnName;
+    for (entry.aliases) |name| if (!validType(name) or (try taken.getOrPut(arena, name)).found_existing) return error.InvalidIdentity;
+    if (!validType(entry.type) or (try taken.getOrPut(arena, entry.type)).found_existing) return error.InvalidIdentity;
+
+    const key = try arena.alloc([]const u8, collection.primary_key.len);
+    for (collection.primary_key, key) |name, *database| database.* = collection.dbColumn(name);
+    const identity = try arena.create(schema.Identity);
+    identity.* = .{ .type = entry.type, .aliases = entry.aliases, .key = key };
+    const computed = try arena.alloc(schema.ComputedField, collection.computed.len + 1);
+    @memcpy(computed[0..collection.computed.len], collection.computed);
+    computed[collection.computed.len] = .{ .name = column, .db_schema = "", .db_name = "", .scalar_type = "String", .identity = identity };
+    collection.computed = computed;
+    try object.fields.put(arena, column, .{ .scalar_type = "String", .nullable = true, .is_generated = true, .computed = true });
 }
 
 fn holds(names: []const []const u8, wanted: []const u8) bool {

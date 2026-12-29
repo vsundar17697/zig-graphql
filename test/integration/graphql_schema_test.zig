@@ -2,7 +2,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
-// M4.4 checkpoint: a golden SDL snapshot against the real fixture schema.
+// A golden SDL snapshot against the real fixture schema.
 // Asserted as a set of exact substrings rather than one full byte-exact
 // document -- a full snapshot would be hundreds of lines and re-break on
 // every unrelated schema change this session, while these substrings pin
@@ -67,7 +67,7 @@ test "SDL rendered from the live fixture schema has the expected shapes" {
     try std.testing.expect(std.mem.indexOf(u8, text, "scalar String\n") == null);
 }
 
-// M4.5 checkpoint: the actual fragment-heavy introspection document real
+// The actual fragment-heavy introspection document real
 // clients (GraphiQL, Apollo, urql) send, executed against the live fixture
 // schema -- proves fragment expansion (request.zig) and introspection
 // execution compose correctly end to end, not just against a hand-built

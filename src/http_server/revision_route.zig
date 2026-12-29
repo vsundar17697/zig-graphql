@@ -58,7 +58,7 @@ fn inconsistencies(server: *Server, io: std.Io, request: *std.http.Server.Reques
         candidate.destroy();
         break :none null;
     } else |err| err;
-    const rows = try server.catalog(io, a, true, try server.configured(a, active.metadata));
+    const rows = try server.catalog(io, a, true, try server.configured(a, active.metadata, .none));
     var missing: std.ArrayListUnmanaged(Missing) = .empty;
     const model = &active.project.model;
     var collections = model.collections.iterator();

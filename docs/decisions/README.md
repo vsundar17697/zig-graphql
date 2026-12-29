@@ -63,3 +63,4 @@ names does not exist. What was measured on the way goes to the
 | [0048](0048-public-tenants-are-named-by-the-visitor.md) | Public tenants are named by the visitor and listed by the application | `test/cli/shared_rows_e2e.py` |
 | [0049](0049-refusals-say-what-and-where.md) | A refusal says what is wrong and where, in v2's words | `test/query/error_compare.py`, `test/http/auth_e2e.py`, `src/graphql_types/validate_test.zig` |
 | [0050](0050-rules-take-what-filters-take.md) | A rule takes what a filter takes, and is read once | `test/permission/rule_compare.py`, `src/engine/rules_test.zig`, `src/importer/convert_test.zig` |
+| [0051](0051-rows-in-rows-come-bare.md) | Rows in rows come bare, and any name may be asked for | `test/query/shape_compare.py`, `src/graphql_schema/shape.zig` |

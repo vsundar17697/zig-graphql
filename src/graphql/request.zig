@@ -6,7 +6,7 @@ const std = @import("std");
 const ast = @import("ast.zig");
 const field_merge = @import("field_merge.zig");
 const isNumber = @import("lexer.zig").isNumber;
-const refusal = @import("refusal.zig");
+const refusal = @import("refusal");
 
 const Place = refusal.Place;
 const Reasons = refusal.Reasons;

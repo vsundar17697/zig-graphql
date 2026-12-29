@@ -435,7 +435,7 @@ fn resolveRelationship(query: *const ndc_ir.Query, schema_model: *const schema.S
 /// whatever alias it's available under in `items`. Reuses an existing display
 /// field's alias if one already selects the same column (no point adding a
 /// duplicate); otherwise appends a new item under an available alias and
-/// flags `added_extra.*` so the caller knows to re-project 'rows' down to only
+/// flags `added_extra.*` so the caller knows to show only
 /// the originally-requested aliases (see docs/decisions/0008-aggregate-rendering.md).
 fn ensureColumnAvailable(
     items: *std.ArrayListUnmanaged(ast.SelectItem),
@@ -494,8 +494,11 @@ fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schem
     const object = schema_model.object_types.get(collection.object_type) orelse schema.ObjectType{};
     var items = try std.ArrayListUnmanaged(ast.SelectItem).initCapacity(allocator, query.fields.count());
     var field_it = query.fields.iterator();
+    const row_fields = try allocator.alloc(ast.RowField, query.fields.count());
     while (field_it.next()) |entry| {
-        const field_alias = entry.key_ptr.*;
+        const index = field_it.index - 1;
+        row_fields[index] = try .of(allocator, entry.key_ptr.*, index);
+        const field_alias = row_fields[index].column;
         switch (entry.value_ptr.*) {
             .column => |c| {
                 if (c.measured) |given| {
@@ -546,6 +549,7 @@ fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schem
                     .alias = field_alias,
                     .subquery = joined_rsq_ptr,
                     .single_row = rel.relationship_type == .object,
+                    .bare = r.bare,
                 } });
             },
             .computed => |computed| {
@@ -577,22 +581,10 @@ fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schem
                     .alias = field_alias,
                     .subquery = joined,
                     .single_row = false,
+                    .bare = computed.bare,
                 } });
             },
         }
-    }
-
-    // Snapshot the display-field aliases (both column and relationship items)
-    // before the aggregate loop below might append aggregate-support-only
-    // columns -- these are exactly the aliases 'rows' should expose if a
-    // re-projection turns out to be needed.
-    const display_aliases = try allocator.alloc([]const u8, items.items.len);
-    for (items.items, display_aliases) |item, *out| {
-        out.* = switch (item) {
-            .column => |c| c.alias,
-            .relationship => |r| r.alias,
-            .call => |c| c.alias,
-        };
     }
 
     var aggregate_items: std.ArrayListUnmanaged(ast.AggregateItem) = .empty;
@@ -665,7 +657,7 @@ fn translateRows(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schem
     rsq.* = .{
         .aggregate_window = if (query.aggregate_window) |window| .{ .limit = window.limit } else null,
         .select = select,
-        .row_field_aliases = if (added_extra_column) display_aliases else null,
+        .row_fields = if (added_extra_column) row_fields else ast.RowField.unlessNamed(row_fields),
         .include_empty_rows = query.include_empty_rows,
         .aggregates = try aggregate_items.toOwnedSlice(allocator),
     };
@@ -688,7 +680,7 @@ test "translates a scalar-only query against a schema fixture" {
     try std.testing.expectEqualStrings("album", rsq.select.from.table);
     try std.testing.expectEqual(@as(usize, 1), rsq.select.items.len);
     try std.testing.expectEqualStrings("AlbumId", rsq.select.items[0].column.alias);
-    try std.testing.expect(rsq.row_field_aliases == null);
+    try std.testing.expect(rsq.row_fields == null);
     try std.testing.expectEqual(@as(usize, 0), rsq.aggregates.len);
 }
 
@@ -932,7 +924,7 @@ test "translates aggregates that only reference already-selected display columns
     const rsq = try translate(allocator, &query, &schema_model);
 
     try std.testing.expectEqual(@as(usize, 1), rsq.select.items.len); // AlbumId reused, not duplicated
-    try std.testing.expect(rsq.row_field_aliases == null); // no extra column added
+    try std.testing.expect(rsq.row_fields == null); // no extra column added
     try std.testing.expectEqual(@as(usize, 2), rsq.aggregates.len);
     try std.testing.expectEqual(ast.AggregateExpr.star_count, rsq.aggregates[0].expr);
     try std.testing.expectEqualStrings("AlbumId", rsq.aggregates[1].expr.single_column.column_alias);
@@ -959,13 +951,13 @@ test "translates an aggregate referencing a column not otherwise selected, trigg
     try std.testing.expectEqualStrings("Title", rsq.select.items[0].column.alias);
     try std.testing.expectEqualStrings("AlbumId", rsq.select.items[1].column.alias);
 
-    // row_field_aliases is set to exactly the original display aliases (Title only).
-    try std.testing.expect(rsq.row_field_aliases != null);
-    try std.testing.expectEqual(@as(usize, 1), rsq.row_field_aliases.?.len);
-    try std.testing.expectEqualStrings("Title", rsq.row_field_aliases.?[0]);
+    // row_fields is set to exactly the original display aliases (Title only).
+    try std.testing.expect(rsq.row_fields != null);
+    try std.testing.expectEqual(@as(usize, 1), rsq.row_fields.?.len);
+    try std.testing.expectEqualStrings("Title", rsq.row_fields.?[0].key);
 }
 
-test "a pure-aggregate query (no display fields) sets row_field_aliases to an empty, non-null slice" {
+test "a pure-aggregate query (no display fields) sets row_fields to an empty, non-null slice" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -979,8 +971,8 @@ test "a pure-aggregate query (no display fields) sets row_field_aliases to an em
     const rsq = try translate(allocator, &query, &schema_model);
 
     try std.testing.expectEqual(@as(usize, 1), rsq.select.items.len); // just the aggregate-support column
-    try std.testing.expect(rsq.row_field_aliases != null);
-    try std.testing.expectEqual(@as(usize, 0), rsq.row_field_aliases.?.len);
+    try std.testing.expect(rsq.row_fields != null);
+    try std.testing.expectEqual(@as(usize, 0), rsq.row_fields.?.len);
     try std.testing.expect(!rsq.aggregates[0].expr.column_count.distinct);
 }
 

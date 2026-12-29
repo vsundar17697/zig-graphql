@@ -7,6 +7,7 @@ const introspect = @import("introspect.zig");
 const procedures = @import("procedures.zig");
 pub const snapshot = @import("snapshot.zig");
 pub const metadata = @import("metadata.zig");
+pub const because = @import("because.zig").because;
 pub const edit = @import("edit.zig");
 pub const extension = @import("extension.zig");
 const operators_mod = @import("operators.zig");

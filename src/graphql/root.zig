@@ -31,7 +31,7 @@ pub const ResolvedOperation = request.ResolvedOperation;
 pub const resolveOperation = request.resolveOperation;
 pub const fromJson = request.fromJson;
 
-const refusal = @import("refusal.zig");
+const refusal = @import("refusal");
 pub const Refusal = refusal.Refusal;
 pub const Reasons = refusal.Reasons;
 pub const Place = refusal.Place;

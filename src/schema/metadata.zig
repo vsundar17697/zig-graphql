@@ -1,4 +1,8 @@
 const std = @import("std");
+const refusal = @import("refusal");
+const because = @import("because.zig").because;
+const Place = refusal.Place;
+const Reasons = refusal.Reasons;
 const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
 const introspect = @import("introspect.zig");
@@ -350,37 +354,47 @@ pub const Metadata = struct {
 /// Parse into the arena that will own the resulting schema. Copy strings so
 /// callers can release the file buffer before compiling the schema.
 pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
-    const metadata = try std.json.parseFromSliceLeaky(Metadata, arena, json, .{ .allocate = .alloc_always });
-    if (metadata.version != 1) return error.UnsupportedMetadataVersion;
-    if (metadata.tables.len == 0) return error.NoTrackedTables;
-    for (metadata.tables) |table| {
-        if (table.len == 0) return error.EmptyTrackedTable;
+    return parseReasoned(arena, json, .none);
+}
+
+/// `parse`, saying what is wrong with what it refuses.
+pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reasons) !Metadata {
+    const top: Place = .{};
+    var scanner: std.json.Scanner = .initCompleteInput(arena, json);
+    var place: std.json.Diagnostics = .{};
+    scanner.enableDiagnostics(&place);
+    const metadata = std.json.parseFromTokenSourceLeaky(Metadata, arena, &scanner, .{ .allocate = .alloc_always }) catch |err|
+        return reasons.refuse(err, &top, "the metadata cannot be read, by line {d}, column {d}: {t}", .{ place.getLine(), place.getColumn(), err });
+    if (metadata.version != 1) return reasons.refuse(error.UnsupportedMetadataVersion, &top.field("version"), "the version must be 1; `pg-gql import` turns metadata of Hasura into it", .{});
+    const listed = top.field("tables");
+    if (metadata.tables.len == 0) return reasons.refuse(error.NoTrackedTables, &listed, "no table is listed", .{});
+    for (metadata.tables, 0..) |table, index| {
+        if (table.len == 0) return reasons.refuse(error.EmptyTrackedTable, &listed.item(index), "a table has no name", .{});
     }
+    const names = top.field("collection_names");
     for (metadata.collection_names.map.keys(), metadata.collection_names.map.values()) |table, name| {
-        if (!validGraphQLName(name)) return error.InvalidCollectionName;
-        for (metadata.tables) |tracked| {
-            if (std.mem.eql(u8, table, tracked)) break;
-        } else return error.UnknownCollectionNameTarget;
+        if (!validGraphQLName(name)) return reasons.refuse(error.InvalidCollectionName, &names.field(table), "'{s}' is no GraphQL name", .{name});
+        if (!tracks(metadata, table)) return reasons.refuse(error.UnknownCollectionNameTarget, &names, "table '{s}' is not in `tables`", .{table});
     }
     for (metadata.column_names.map.keys()) |table| {
-        for (metadata.tables) |tracked| {
-            if (std.mem.eql(u8, table, tracked)) break;
-        } else return error.UnknownTrackedTable;
+        if (!tracks(metadata, table)) return reasons.refuse(error.UnknownTrackedTable, &top.field("column_names"), "table '{s}' is not in `tables`", .{table});
     }
     for (metadata.root_fields.map.keys()) |table| {
-        for (metadata.tables) |tracked| {
-            if (std.mem.eql(u8, table, tracked)) break;
-        } else return error.UnknownTrackedTable;
+        if (!tracks(metadata, table)) return reasons.refuse(error.UnknownTrackedTable, &top.field("root_fields"), "table '{s}' is not in `tables`", .{table});
     }
+    const enums = top.field("enum_tables");
     for (metadata.enum_tables, 0..) |table, index| {
         for (metadata.enum_tables[0..index]) |previous| {
-            if (std.mem.eql(u8, table, previous)) return error.DuplicateTrackedTable;
+            if (std.mem.eql(u8, table, previous)) return reasons.refuse(error.DuplicateTrackedTable, &enums.item(index), "table '{s}' is listed twice", .{table});
         }
-        for (metadata.tables) |tracked| {
-            if (std.mem.eql(u8, table, tracked)) break;
-        } else return error.UnknownTrackedTable;
+        if (!tracks(metadata, table)) return reasons.refuse(error.UnknownTrackedTable, &enums.item(index), "table '{s}' is not in `tables`", .{table});
     }
     return metadata;
+}
+
+fn tracks(metadata: Metadata, table: []const u8) bool {
+    for (metadata.tables) |tracked| if (std.mem.eql(u8, table, tracked)) return true;
+    return false;
 }
 
 /// The operations a table's root fields can be renamed by, and the name each
@@ -400,7 +414,9 @@ pub const root_operations = [_]struct { key: []const u8, prefix: []const u8, suf
 };
 
 /// Publishes renamed root fields. Relationships and tables keep their names.
-pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, metadata: Metadata) !void {
+pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, metadata: Metadata, reasons: Reasons) !void {
+    const top: Place = .{};
+    const listed = top.field("root_fields");
     for (metadata.root_fields.map.keys(), metadata.root_fields.map.values()) |table, names| {
         var found: ?[]const u8 = null;
         var collections = schema.collections.iterator();
@@ -408,12 +424,13 @@ pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, me
             const row: introspect.TableRow = .{ .schema_name = entry.value_ptr.db_schema, .table_name = entry.value_ptr.db_table };
             if (introspect.matchesTracking(table, row)) found = entry.key_ptr.*;
         }
-        const collection = found orelse return error.UnknownTrackedTable;
+        const at = listed.field(table);
+        const collection = found orelse return reasons.refuse(error.UnknownTrackedTable, &at, "table '{s}' is not tracked", .{table});
         for (names.map.keys(), names.map.values()) |key, published| {
             const operation = for (root_operations) |operation| {
                 if (std.mem.eql(u8, key, operation.key)) break operation;
-            } else return error.UnknownRootOperation;
-            if (!validGraphQLName(published)) return error.InvalidRootFieldName;
+            } else return reasons.refuse(error.UnknownRootOperation, &at, "'{s}' is no root field's key, such as `select` or `insert_one`", .{key});
+            if (!validGraphQLName(published)) return reasons.refuse(error.InvalidRootFieldName, &at.field(key), "'{s}' is no GraphQL name", .{published});
             const generated = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ operation.prefix, collection, operation.suffix });
             try schema.root_names.put(arena, generated, published);
         }
@@ -422,37 +439,42 @@ pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, me
 
 /// Add validated relationship declarations to a candidate schema before it is
 /// published. If compilation fails, discard the candidate's owning arena.
-pub fn compileRelationships(arena: std.mem.Allocator, schema: *model.SchemaModel, metadata: Metadata) !void {
-    for (metadata.relationships) |declaration| {
-        const source_collection = schema.collections.get(declaration.source) orelse return error.UnknownRelationshipSource;
-        const target_collection = schema.collections.get(declaration.target) orelse return error.UnknownRelationshipTarget;
-        const source = schema.object_types.get(source_collection.object_type) orelse return error.UnknownRelationshipSource;
-        const target = schema.object_types.get(target_collection.object_type) orelse return error.UnknownRelationshipTarget;
+pub fn compileRelationships(arena: std.mem.Allocator, schema: *model.SchemaModel, metadata: Metadata, reasons: Reasons) !void {
+    const top: Place = .{};
+    const listed = top.field("relationships");
+    for (metadata.relationships, 0..) |declaration, index| compileRelationship(arena, schema, declaration) catch |err|
+        return reasons.refuse(err, &listed.item(index), "relationship '{s}' of '{s}': {s}", .{ declaration.name, declaration.source, because(err) });
+}
 
-        if (!validGraphQLName(declaration.name)) return error.InvalidRelationshipName;
-        const relationships = try schema.relationships.getOrPut(arena, declaration.source);
-        if (!relationships.found_existing) relationships.value_ptr.* = .{};
-        if (source.fields.contains(declaration.name) or relationships.value_ptr.contains(declaration.name)) {
-            return error.DuplicateRelationshipName;
-        }
-        if (declaration.columns.len == 0) return error.EmptyRelationshipMapping;
+fn compileRelationship(arena: std.mem.Allocator, schema: *model.SchemaModel, declaration: Metadata.Relationship) !void {
+    const source_collection = schema.collections.get(declaration.source) orelse return error.UnknownRelationshipSource;
+    const target_collection = schema.collections.get(declaration.target) orelse return error.UnknownRelationshipTarget;
+    const source = schema.object_types.get(source_collection.object_type) orelse return error.UnknownRelationshipSource;
+    const target = schema.object_types.get(target_collection.object_type) orelse return error.UnknownRelationshipTarget;
 
-        var relationship: ndc_ir.Relationship = .{
-            .target_collection = declaration.target,
-            .relationship_type = declaration.kind,
-        };
-        for (declaration.columns) |pair| {
-            const from = source.fields.get(pair.source) orelse return error.UnknownRelationshipColumn;
-            const to = target.fields.get(pair.target) orelse return error.UnknownRelationshipColumn;
-            if (from.array != to.array or !comparable(stored(schema, from.scalar_type), stored(schema, to.scalar_type)))
-                return error.IncompatibleRelationshipColumns;
-            const mapping = try relationship.column_mapping.getOrPut(arena, pair.source);
-            if (mapping.found_existing) return error.DuplicateRelationshipColumn;
-            mapping.value_ptr.* = pair.target;
-        }
-        relationship.declared = !backedByForeignKey(relationships.value_ptr, relationship);
-        try relationships.value_ptr.put(arena, declaration.name, relationship);
+    if (!validGraphQLName(declaration.name)) return error.InvalidRelationshipName;
+    const relationships = try schema.relationships.getOrPut(arena, declaration.source);
+    if (!relationships.found_existing) relationships.value_ptr.* = .{};
+    if (source.fields.contains(declaration.name) or relationships.value_ptr.contains(declaration.name)) {
+        return error.DuplicateRelationshipName;
     }
+    if (declaration.columns.len == 0) return error.EmptyRelationshipMapping;
+
+    var relationship: ndc_ir.Relationship = .{
+        .target_collection = declaration.target,
+        .relationship_type = declaration.kind,
+    };
+    for (declaration.columns) |pair| {
+        const from = source.fields.get(pair.source) orelse return error.UnknownRelationshipColumn;
+        const to = target.fields.get(pair.target) orelse return error.UnknownRelationshipColumn;
+        if (from.array != to.array or !comparable(stored(schema, from.scalar_type), stored(schema, to.scalar_type)))
+            return error.IncompatibleRelationshipColumns;
+        const mapping = try relationship.column_mapping.getOrPut(arena, pair.source);
+        if (mapping.found_existing) return error.DuplicateRelationshipColumn;
+        mapping.value_ptr.* = pair.target;
+    }
+    relationship.declared = !backedByForeignKey(relationships.value_ptr, relationship);
+    try relationships.value_ptr.put(arena, declaration.name, relationship);
 }
 
 /// Whether a relationship derived from a foreign key joins the same columns.

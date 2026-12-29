@@ -2,6 +2,10 @@ const std = @import("std");
 const log = std.log.scoped(.schema);
 const ndc_ir = @import("ndc_ir");
 const model = @import("model.zig");
+const refusal = @import("refusal");
+const because = @import("because.zig").because;
+const Place = refusal.Place;
+const Reasons = refusal.Reasons;
 
 /// Raw catalog rows are shared by live introspection and saved snapshots.
 pub const TableRow = struct {
@@ -218,6 +222,14 @@ pub const Tracking = struct {
     /// A foreign key whose short name a declaration holds takes its qualified name.
     declared_relationships: []const DeclaredRelationship = &.{},
     report_unsupported: ?*const fn (TableRow, ColumnRow) void = null,
+    /// Told what is wrong with what is refused.
+    reasons: Reasons = .none,
+
+    fn refuse(self: *const Tracking, err: Error, list: []const u8, index: usize, name: []const u8) Error {
+        const top: Place = .{};
+        const listed = top.field(list);
+        return self.reasons.refuse(err, &listed.item(index), "'{s}': {s}", .{ name, because(err) });
+    }
 };
 
 pub fn collectionName(allocator: std.mem.Allocator, namespace: []const u8, table: []const u8) std.mem.Allocator.Error![]const u8 {
@@ -254,10 +266,14 @@ fn renamedColumn(schema: *const model.SchemaModel, namespace: []const u8, table:
 /// SQL generation agree on what a column is called.
 fn applyColumnNames(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows: IntrospectionRows, tracking: Tracking) Error!void {
     for (tracking.column_names.map.keys(), tracking.column_names.map.values()) |entry, names| {
+        const top: Place = .{};
+        const all = top.field("column_names");
+        const at = all.field(entry);
         const table = for (rows.tables) |table| {
             if (matchesTracking(entry, table)) break table;
-        } else return Error.UnknownRenamedColumn;
-        const name = findCollection(schema, table.schema_name, table.table_name) orelse return Error.UnknownRenamedColumn;
+        } else return tracking.reasons.refuse(Error.UnknownRenamedColumn, &at, "the database has no table '{s}'", .{entry});
+        const name = findCollection(schema, table.schema_name, table.table_name) orelse
+            return tracking.reasons.refuse(Error.UnknownRenamedColumn, &at, "table '{s}' is not tracked", .{entry});
 
         var columns: std.ArrayListUnmanaged(model.ColumnName) = .empty;
         var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -266,13 +282,18 @@ fn applyColumnNames(allocator: std.mem.Allocator, schema: *model.SchemaModel, ro
             if (!std.mem.eql(u8, column.schema_name, table.schema_name) or !std.mem.eql(u8, column.table_name, table.table_name)) continue;
             const api = names.map.get(column.column_name) orelse column.column_name;
             if (names.map.contains(column.column_name)) {
-                if (!isName(api)) return Error.InvalidColumnName;
+                if (!isName(api)) return tracking.reasons.refuse(Error.InvalidColumnName, &at.field(column.column_name), "'{s}' is no GraphQL name", .{api});
                 renamed += 1;
             }
-            if ((try seen.getOrPut(allocator, api)).found_existing) return Error.DuplicateColumnName;
+            if ((try seen.getOrPut(allocator, api)).found_existing)
+                return tracking.reasons.refuse(Error.DuplicateColumnName, &at, "'{s}' is the name of two columns", .{api});
             try columns.append(allocator, .{ .db = column.column_name, .api = api });
         }
-        if (renamed != names.map.count()) return Error.UnknownRenamedColumn;
+        if (renamed != names.map.count()) for (names.map.keys()) |given| {
+            for (columns.items) |column| {
+                if (std.mem.eql(u8, column.db, given)) break;
+            } else return tracking.reasons.refuse(Error.UnknownRenamedColumn, &at.field(given), "table '{s}' has no column '{s}'", .{ entry, given });
+        };
         schema.collections.getPtr(name).?.columns = columns.items;
     }
 }
@@ -588,10 +609,12 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         try schema.scalar_types.put(allocator, name, .{ .name = name });
     }
 
+    const top: Place = .{};
+    const listed = top.field("tables");
     if (tracking.tables) |names| {
         for (names, 0..) |name, index| {
             for (names[0..index]) |previous| {
-                if (std.mem.eql(u8, name, previous)) return Error.DuplicateTrackedTable;
+                if (std.mem.eql(u8, name, previous)) return tracking.reasons.refuse(Error.DuplicateTrackedTable, &listed.item(index), "table '{s}' is listed twice", .{name});
             }
         }
     }
@@ -604,7 +627,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
             break :blk tracking.collection_names.map.get(tracked) orelse
                 try collectionName(allocator, table.schema_name, table.table_name);
         } else try collectionName(allocator, table.schema_name, table.table_name);
-        if (schema.collections.contains(name)) return Error.DuplicateCollectionName;
+        if (schema.collections.contains(name)) return tracking.reasons.refuse(Error.DuplicateCollectionName, &listed, "'{s}' is the name of two tables, {s}.{s} for one", .{ name, table.schema_name, table.table_name });
         try schema.collections.put(allocator, name, .{
             .db_schema = table.schema_name,
             .db_table = table.table_name,
@@ -617,12 +640,16 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     }
 
     if (tracking.tables) |names| {
-        if (schema.collections.count() != names.len) return Error.UnknownTrackedTable;
+        if (schema.collections.count() != names.len) for (names, 0..) |name, index| {
+            for (rows.tables) |table| {
+                if (matchesTracking(name, table)) break;
+            } else return tracking.reasons.refuse(Error.UnknownTrackedTable, &listed.item(index), "the database has no table '{s}'", .{name});
+        };
     }
 
     try applyColumnNames(allocator, &schema, rows, tracking);
 
-    var unsupported = false;
+    var unsupported: ?ColumnRow = null;
     for (rows.columns) |col| {
         const name = (findCollection(&schema, col.schema_name, col.table_name)) orelse continue;
         const object_type = schema.object_types.getPtr(name).?;
@@ -637,7 +664,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
                 const collection = schema.collections.get(name).?;
                 report(.{ .schema_name = collection.db_schema, .table_name = collection.db_table }, col);
             }
-            unsupported = true;
+            if (unsupported == null) unsupported = col;
             continue;
         };
         try object_type.fields.put(allocator, schema.collections.get(name).?.apiColumn(col.column_name), .{
@@ -650,7 +677,7 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
         });
     }
 
-    if (unsupported) return Error.UnknownPgType;
+    if (unsupported) |col| return tracking.reasons.refuse(Error.UnknownPgType, &listed, "column '{s}' of '{s}.{s}' has the type {s}, which has no name in GraphQL", .{ col.column_name, col.schema_name, col.table_name, col.type_display orelse col.pg_type });
 
     var relations = schema.collections.valueIterator();
     while (relations.next()) |collection| {
@@ -694,13 +721,13 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     }
     const grouped = try groupForeignKeys(allocator, exposed_keys.items);
     const pending = try buildPendingRelationships(allocator, grouped);
-    try addRelationships(allocator, &schema, pending, tracking.declared_relationships);
+    try addRelationships(allocator, &schema, pending, &tracking);
 
-    for (tracking.enum_tables) |entry| try applyEnumTable(allocator, &schema, rows, entry);
-    for (tracking.functions) |tracked| try applyFunction(allocator, &schema, rows, tracked);
-    for (tracking.computed_fields) |tracked| try applyComputedField(allocator, &schema, rows, tracked);
-    for (tracking.logical_models) |declared| try applyLogicalModel(allocator, &schema, declared);
-    for (tracking.native_queries) |declared| try applyNativeQuery(allocator, &schema, rows, declared, tracking.logical_models);
+    for (tracking.enum_tables, 0..) |entry, i| applyEnumTable(allocator, &schema, rows, entry) catch |err| return tracking.refuse(err, "enum_tables", i, entry);
+    for (tracking.functions, 0..) |tracked, i| applyFunction(allocator, &schema, rows, tracked) catch |err| return tracking.refuse(err, "functions", i, tracked.name);
+    for (tracking.computed_fields, 0..) |tracked, i| applyComputedField(allocator, &schema, rows, tracked) catch |err| return tracking.refuse(err, "computed_fields", i, tracked.name);
+    for (tracking.logical_models, 0..) |declared, i| applyLogicalModel(allocator, &schema, declared) catch |err| return tracking.refuse(err, "logical_models", i, declared.name);
+    for (tracking.native_queries, 0..) |declared, i| applyNativeQuery(allocator, &schema, rows, declared, tracking.logical_models) catch |err| return tracking.refuse(err, "native_queries", i, declared.name);
     return schema;
 }
 
@@ -720,10 +747,8 @@ const GroupedForeignKey = struct {
 /// Groups `rows` (one row per FK column, see `ForeignKeyRow`'s doc comment)
 /// by `constraint_name`, sorting each group's columns by `ordinal` -- this is
 /// what makes a composite (multi-column) FK become one `Relationship` with a
-/// multi-entry `column_mapping` instead of colliding as N single-column
-/// relationships (the milestone-1..3 behavior, which also had a live-query
-/// bug producing a cross-product of wrong column pairs for composite FKs --
-/// see docs/decisions/0012-permanent-relationship-naming.md).
+/// multi-entry `column_mapping` instead of N single-column
+/// relationships (see docs/decisions/0012-permanent-relationship-naming.md).
 fn groupForeignKeys(allocator: std.mem.Allocator, rows: []const ForeignKeyRow) Error![]const GroupedForeignKey {
     const Entry = struct {
         table_name: []const u8,
@@ -853,7 +878,7 @@ fn buildPendingRelationships(allocator: std.mem.Allocator, grouped: []const Grou
 /// direction), is a hard `Error.DuplicateRelationshipName` -- silently
 /// overwriting or dropping a relationship would be worse than refusing to
 /// introspect.
-fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pending: []const PendingRelationship, declared: []const DeclaredRelationship) Error!void {
+fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pending: []const PendingRelationship, tracking: *const Tracking) Error!void {
     var by_collection: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(*const PendingRelationship)) = .{};
     for (pending) |*p| {
         const gop = try by_collection.getOrPut(allocator, p.from_collection);
@@ -877,12 +902,12 @@ fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pe
         for (entry.value_ptr.items) |p| {
             var name = p.preferred_name;
             if ((object_type != null and object_type.?.fields.contains(name)) or wanted.get(name).? > 1 or
-                declaredHere(declared, collection_name, name))
+                declaredHere(tracking.declared_relationships, collection_name, name))
             {
-                name = p.qualified_name orelse return Error.DuplicateRelationshipName;
+                name = p.qualified_name orelse return named(tracking, collection_name, name);
             }
             if ((object_type != null and object_type.?.fields.contains(name)) or chosen_names.contains(name))
-                return Error.DuplicateRelationshipName;
+                return named(tracking, collection_name, name);
 
             try chosen_names.put(allocator, name, {});
 
@@ -891,6 +916,11 @@ fn addRelationships(allocator: std.mem.Allocator, schema: *model.SchemaModel, pe
             try gop.value_ptr.put(allocator, name, p.relationship);
         }
     }
+}
+
+fn named(tracking: *const Tracking, collection: []const u8, name: []const u8) Error {
+    const top: Place = .{};
+    return tracking.reasons.refuse(Error.DuplicateRelationshipName, &top.field("relationships"), "'{s}' has a relationship '{s}' by a foreign key, and that name is taken", .{ collection, name });
 }
 
 fn declaredHere(declared: []const DeclaredRelationship, collection: []const u8, name: []const u8) bool {

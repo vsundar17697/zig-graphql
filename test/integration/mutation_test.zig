@@ -711,7 +711,7 @@ test "relationship filters on updates and deletes enforce the related collection
         \\  "columns":[{"source":"id","target":"parent_id"}]}
         \\]}
     );
-    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata);
+    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata, .none);
     const parent: pg_gql.schema.metadata.SelectGrant = .{
         .collection = "parent",
         .columns = &.{ "id", "label" },

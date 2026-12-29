@@ -1,8 +1,8 @@
 const std = @import("std");
 const ndc_ir = @import("ndc_ir");
 
-/// Milestone 1 skips compile-time schema codegen (see
-/// docs/decisions/0004-schema-reconciliation-runtime-validation.md) -- column
+/// No code is generated from a schema (see
+/// docs/decisions/0004-schema-reconciliation-runtime-validation.md): column
 /// and collection names are plain strings, checked at runtime by `validate`,
 /// not verified at compile time against a generated schema type. What *is*
 /// compile-time-checked here is the comparison value's type (`toJsonValue`

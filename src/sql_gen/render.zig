@@ -390,7 +390,14 @@ fn renderSelectItem(bufs: *Buffers, allocator: std.mem.Allocator, item: ast.Sele
         },
         .relationship => |r| {
             try bufs.sql.appendSlice(allocator, "(");
-            try appendRowSet(bufs, allocator, r.subquery, r.single_row);
+            if (r.bare) {
+                try bufs.sql.appendSlice(allocator, "SELECT ");
+                if (r.single_row)
+                    try writeRow(bufs, allocator, "t", r.subquery.row_fields, true)
+                else
+                    try writeRows(bufs, allocator, "t", r.subquery.row_fields);
+                try appendScan(bufs, allocator, r.subquery.select, r.single_row);
+            } else try appendRowSet(bufs, allocator, r.subquery, r.single_row);
             try bufs.sql.appendSlice(allocator, ") AS ");
             try writeIdent(&bufs.sql, allocator, r.alias);
         },
@@ -640,29 +647,62 @@ fn renderAggregateExpr(bufs: *Buffers, allocator: std.mem.Allocator, expr: ast.A
     }
 }
 
-/// One object of them all. `json_build_object` takes a hundred arguments, so
+/// The rows of `source` as a list, each showing `fields` or, without, all it has.
+fn writeRows(bufs: *Buffers, allocator: std.mem.Allocator, source: []const u8, fields: ?[]const ast.RowField) Error!void {
+    try bufs.sql.appendSlice(allocator, "coalesce(json_agg(");
+    try writeRow(bufs, allocator, source, fields, false);
+    try bufs.sql.appendSlice(allocator, "), '[]'::json)");
+}
+
+/// `json`: as a value of that type, which `json_agg` does without.
+fn writeRow(bufs: *Buffers, allocator: std.mem.Allocator, source: []const u8, fields: ?[]const ast.RowField, json: bool) Error!void {
+    const shown = fields orelse {
+        if (json) try bufs.sql.appendSlice(allocator, "row_to_json(");
+        try writeIdent(&bufs.sql, allocator, source);
+        return bufs.sql.appendSlice(allocator, if (json) ".*)" else ".*");
+    };
+    if (shown.len == 0) return bufs.sql.appendSlice(allocator, "'{}'::json");
+    // Slower than a row by a quarter, but its keys are text and not names.
+    if (ast.RowField.unlessNamed(shown) != null) return writeObject(bufs, allocator, source, shown);
+    try bufs.sql.appendSlice(allocator, "(SELECT row_to_json(\"disp\".*) FROM (SELECT ");
+    for (shown, 0..) |field, i| {
+        if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
+        try writeColumnRef(&bufs.sql, allocator, .{ .table_alias = source, .column = field.column });
+        try bufs.sql.appendSlice(allocator, " AS ");
+        try writeIdent(&bufs.sql, allocator, field.key);
+    }
+    try bufs.sql.appendSlice(allocator, ") AS \"disp\")");
+}
+
+/// One object of `members`, aggregates or fields of `source`. `json_build_object` takes a hundred arguments, so
 /// more than fifty are written as several objects, joined without the braces
 /// between them.
-fn writeAggregates(bufs: *Buffers, allocator: std.mem.Allocator, aggregates: []const ast.AggregateItem) Error!void {
+fn writeObject(bufs: *Buffers, allocator: std.mem.Allocator, source: []const u8, members: anytype) Error!void {
     const most = 50;
-    const joined = aggregates.len > most;
+    const joined = members.len > most;
     if (joined) try bufs.sql.append(allocator, '(');
     var start: usize = 0;
-    while (start < aggregates.len) : (start += most) {
-        const end = @min(start + most, aggregates.len);
+    while (start < members.len) : (start += most) {
+        const end = @min(start + most, members.len);
         if (start > 0) try bufs.sql.appendSlice(allocator, " || ', ' || pg_catalog.substr(");
-        if (end < aggregates.len) try bufs.sql.appendSlice(allocator, "pg_catalog.left(");
+        if (end < members.len) try bufs.sql.appendSlice(allocator, "pg_catalog.left(");
         try bufs.sql.appendSlice(allocator, "json_build_object(");
-        for (aggregates[start..end], 0..) |agg, i| {
+        for (members[start..end], 0..) |member, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
-            try writeStringLiteral(&bufs.sql, allocator, agg.alias);
-            try bufs.sql.appendSlice(allocator, ", ");
-            try renderAggregateExpr(bufs, allocator, agg.expr);
-            if (agg.stringify) try bufs.sql.appendSlice(allocator, if (agg.array) "::text[]" else "::text");
+            if (@TypeOf(member) == ast.RowField) {
+                try writeStringLiteral(&bufs.sql, allocator, member.key);
+                try bufs.sql.appendSlice(allocator, ", ");
+                try writeColumnRef(&bufs.sql, allocator, .{ .table_alias = source, .column = member.column });
+            } else {
+                try writeStringLiteral(&bufs.sql, allocator, member.alias);
+                try bufs.sql.appendSlice(allocator, ", ");
+                try renderAggregateExpr(bufs, allocator, member.expr);
+                if (member.stringify) try bufs.sql.appendSlice(allocator, if (member.array) "::text[]" else "::text");
+            }
         }
         try bufs.sql.append(allocator, ')');
         if (joined) try bufs.sql.appendSlice(allocator, "::pg_catalog.text");
-        if (end < aggregates.len) try bufs.sql.appendSlice(allocator, ", -1)");
+        if (end < members.len) try bufs.sql.appendSlice(allocator, ", -1)");
         if (start > 0) try bufs.sql.appendSlice(allocator, ", 2)");
     }
     if (joined) try bufs.sql.appendSlice(allocator, ")::pg_catalog.json");
@@ -678,11 +718,10 @@ fn writeAggregates(bufs: *Buffers, allocator: std.mem.Allocator, aggregates: []c
 /// object relationships).
 fn appendRowSet(bufs: *Buffers, allocator: std.mem.Allocator, rsq: *const ast.RowSetQuery, force_single_row: bool) Error!void {
     try bufs.sql.appendSlice(allocator, "SELECT json_build_object(");
-    var wrote_any = false;
     // Rows and aggregates share one scan unless that would be wrong: a distinct
     // aggregate re-sorts its input, reordering the rows, and a permission limit
     // caps the rows but not what is aggregated.
-    const wants_rows = if (rsq.row_field_aliases) |aliases| aliases.len > 0 or rsq.include_empty_rows else rsq.select.items.len > 0 or rsq.aggregates.len == 0 or rsq.include_empty_rows;
+    const wants_rows = rsq.include_empty_rows or rsq.aggregates.len == 0 or (if (rsq.row_fields) |fields| fields.len else rsq.select.items.len) > 0;
     const resorts = for (rsq.aggregates) |aggregate| {
         switch (aggregate.expr) {
             .column_count => |count| if (count.distinct) break true,
@@ -692,32 +731,9 @@ fn appendRowSet(bufs: *Buffers, allocator: std.mem.Allocator, rsq: *const ast.Ro
     } else false;
     const split = wants_rows and rsq.aggregates.len > 0 and (resorts or rsq.aggregate_window != null);
 
-    if (split) try bufs.sql.appendSlice(allocator, "'rows', (SELECT ");
-    if (rsq.include_empty_rows and (if (rsq.row_field_aliases) |aliases| aliases.len == 0 else rsq.select.items.len == 0)) {
-        try bufs.sql.appendSlice(allocator, if (split) "coalesce(json_agg('{}'::json), '[]'::json)" else "'rows', coalesce(json_agg('{}'::json), '[]'::json)");
-        wrote_any = true;
-    } else if (rsq.row_field_aliases) |aliases| {
-        // Some of select.items exist only to make a column available to
-        // `aggregates`, not as a display field -- re-project "t" down to just
-        // the requested aliases before json_agg'ing so those extra columns
-        // don't leak into row output. Skipped entirely if there are zero
-        // display fields (a pure-aggregate query).
-        if (aliases.len > 0) {
-            try bufs.sql.appendSlice(allocator, if (split) "coalesce(json_agg((SELECT row_to_json(\"disp\".*) FROM (SELECT " else "'rows', coalesce(json_agg((SELECT row_to_json(\"disp\".*) FROM (SELECT ");
-            for (aliases, 0..) |alias, i| {
-                if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
-                try writeColumnRef(&bufs.sql, allocator, .{ .table_alias = "t", .column = alias });
-                try bufs.sql.appendSlice(allocator, " AS ");
-                try writeIdent(&bufs.sql, allocator, alias);
-            }
-            try bufs.sql.appendSlice(allocator, ") AS \"disp\")), '[]'::json)");
-            wrote_any = true;
-        }
-    } else if (rsq.select.items.len > 0 or rsq.aggregates.len == 0) {
-        // Common case: every column in `select.items` is already a display
-        // field (row_field_aliases is null), so "t" needs no re-projection.
-        try bufs.sql.appendSlice(allocator, if (split) "coalesce(json_agg(row_to_json(\"t\".*)), '[]'::json)" else "'rows', coalesce(json_agg(row_to_json(\"t\".*)), '[]'::json)");
-        wrote_any = true;
+    if (wants_rows) {
+        try bufs.sql.appendSlice(allocator, if (split) "'rows', (SELECT " else "'rows', ");
+        try writeRows(bufs, allocator, "t", rsq.row_fields);
     }
 
     // The same rows under the aggregates' own limit, without the nested
@@ -739,10 +755,10 @@ fn appendRowSet(bufs: *Buffers, allocator: std.mem.Allocator, rsq: *const ast.Ro
     }
     if (rsq.aggregates.len > 0) {
         if (!split) {
-            if (wrote_any) try bufs.sql.appendSlice(allocator, ", ");
+            if (wants_rows) try bufs.sql.appendSlice(allocator, ", ");
             try bufs.sql.appendSlice(allocator, "'aggregates', ");
         }
-        try writeAggregates(bufs, allocator, rsq.aggregates);
+        try writeObject(bufs, allocator, "t", rsq.aggregates);
     }
 
     if (split) {
@@ -791,7 +807,6 @@ fn writeTableRef(buf: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator,
     try writeIdent(buf, allocator, table.table);
 }
 
-/// A table to read from, under the API's column names.
 /// The table as a composed role reads it: only the rows some parent admits,
 /// and null in a cell none of those parents shows. Joins read the raw copies.
 fn writeMasked(bufs: *Buffers, allocator: std.mem.Allocator, table: ast.TableRef, mask: ast.Mask) Error!void {
@@ -1128,7 +1143,7 @@ pub fn renderMutation(order: Order, allocator: std.mem.Allocator, stmt: *const a
     }
 
     if (stmt.rows) {
-        try bufs.sql.appendSlice(allocator, ", 'rows', (SELECT coalesce(json_agg(row_to_json(\"db\".*)), '[]'::json)::text FROM (SELECT ");
+        try bufs.sql.appendSlice(allocator, ", 'rows', (SELECT coalesce(json_agg(\"db\".*), '[]'::json)::text FROM (SELECT ");
         if (target.columns.len == 0) try bufs.sql.appendSlice(allocator, "mutated.*");
         for (target.columns, 0..) |column, index| {
             if (index > 0) try bufs.sql.appendSlice(allocator, ", ");
@@ -1140,7 +1155,9 @@ pub fn renderMutation(order: Order, allocator: std.mem.Allocator, stmt: *const a
     }
 
     if (stmt.returning) |columns| {
-        try bufs.sql.appendSlice(allocator, ", 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\".*)), '[]'::json) FROM (SELECT ");
+        try bufs.sql.appendSlice(allocator, ", 'returning', (SELECT ");
+        try writeRows(&bufs, allocator, "ret", stmt.returning_fields);
+        try bufs.sql.appendSlice(allocator, " FROM (SELECT ");
         for (columns, 0..) |c, i| {
             if (i > 0) try bufs.sql.appendSlice(allocator, ", ");
             if (c.geojson) try bufs.sql.appendSlice(allocator, "ST_AsGeoJSON(");
@@ -1164,7 +1181,7 @@ pub fn renderMutation(order: Order, allocator: std.mem.Allocator, stmt: *const a
 }
 
 /// Makes PostgreSQL answer SQL NULL instead of a result larger than
-/// `max_bytes`, so an oversized one is never sent. Only the final SELECT is
+/// `max_bytes` (a value's size counts four more than its text), so an oversized one is never sent. Only the final SELECT is
 /// wrapped: a data-modifying CTE must stay at the top level.
 pub fn bounded(allocator: std.mem.Allocator, rendered: RenderedSql, max_bytes: usize) std.mem.Allocator.Error![]const u8 {
     var digits: [20]u8 = undefined;
@@ -1179,7 +1196,7 @@ pub fn boundedByParam(allocator: std.mem.Allocator, rendered: RenderedSql) std.m
 }
 
 fn boundedBy(allocator: std.mem.Allocator, rendered: RenderedSql, limit: []const u8) std.mem.Allocator.Error![]const u8 {
-    return std.fmt.allocPrint(allocator, "{s}SELECT CASE WHEN pg_catalog.octet_length(bounded.result::pg_catalog.text) <= {s} THEN bounded.result END FROM ({s}) AS bounded(result)", .{
+    return std.fmt.allocPrint(allocator, "{s}SELECT CASE WHEN pg_catalog.pg_column_size(bounded.result) - 4 <= {s} THEN bounded.result END FROM ({s}) AS bounded(result)", .{
         rendered.sql[0..rendered.result_offset], limit, rendered.sql[rendered.result_offset..],
     });
 }
@@ -1401,7 +1418,7 @@ test "renders rows and aggregates together, computed over the same wrapped subqu
 
     // Exactly one FROM-subquery scan ("t"), referenced by both 'rows' and 'aggregates'.
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, rendered.sql, "FROM ("));
-    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'rows', coalesce(json_agg(row_to_json(\"t\".*)), '[]'::json)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'rows', coalesce(json_agg(\"t\".*), '[]'::json)") != null);
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'aggregates', json_build_object('count', count(*), 'max_id', max(\"t\".\"AlbumId\"))") != null);
 }
 
@@ -1413,7 +1430,7 @@ test "no object is built of more than fifty aggregates" {
     for ([_]usize{ 1, 50, 51, 100, 101, 120 }) |count| {
         const aggregates = try a.alloc(ast.AggregateItem, count);
         for (aggregates, 0..) |*aggregate, i| aggregate.* = .{ .alias = try std.fmt.allocPrint(a, "n{d}", .{i}), .expr = .star_count };
-        const rendered = try renderRowSet(a, &.{ .select = &select, .row_field_aliases = &.{}, .aggregates = aggregates }, &.{});
+        const rendered = try renderRowSet(a, &.{ .select = &select, .row_fields = &.{}, .aggregates = aggregates }, &.{});
         // The first is the row set's own.
         var objects = std.mem.splitSequence(u8, rendered.sql, "json_build_object(");
         _ = objects.next();
@@ -1438,7 +1455,7 @@ test "aggregate-only query (no display fields) omits the 'rows' key" {
         .from = .{ .schema = "public", .table = "album", .alias = "album" },
     };
     const aggregates = [_]ast.AggregateItem{.{ .alias = "count", .expr = .star_count }};
-    const rsq = ast.RowSetQuery{ .select = &select, .row_field_aliases = &.{}, .aggregates = &aggregates };
+    const rsq = ast.RowSetQuery{ .select = &select, .row_fields = &.{}, .aggregates = &aggregates };
 
     const rendered = try renderRowSet(allocator, &rsq, &.{});
     defer allocator.free(rendered.sql);
@@ -1448,10 +1465,10 @@ test "aggregate-only query (no display fields) omits the 'rows' key" {
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "'aggregates', json_build_object('count', count(*))") != null);
 }
 
-test "row_field_aliases re-projects 't' so an aggregate-only column doesn't leak into rows" {
+test "row_fields re-projects 't' so an aggregate-only column doesn't leak into rows" {
     const allocator = std.testing.allocator;
     // "t" carries both the display field (Title) and an aggregate-support-only
-    // column (AlbumId) -- row_field_aliases says only "Title" should appear in
+    // column (AlbumId) -- row_fields says only "Title" should appear in
     // the 'rows' JSON, even though "t" itself has both columns.
     const items = [_]ast.SelectItem{
         .{ .column = .{ .column = .{ .table_alias = "album", .column = "Title" }, .alias = "Title" } },
@@ -1461,11 +1478,11 @@ test "row_field_aliases re-projects 't' so an aggregate-only column doesn't leak
         .items = &items,
         .from = .{ .schema = "public", .table = "album", .alias = "album" },
     };
-    const row_field_aliases = [_][]const u8{"Title"};
+    const row_fields = [_]ast.RowField{.{ .key = "Title", .column = "Title" }};
     const aggregates = [_]ast.AggregateItem{
         .{ .alias = "max_id", .expr = .{ .single_column = .{ .column_alias = "AlbumId", .function = .max } } },
     };
-    const rsq = ast.RowSetQuery{ .select = &select, .row_field_aliases = &row_field_aliases, .aggregates = &aggregates };
+    const rsq = ast.RowSetQuery{ .select = &select, .row_fields = &row_fields, .aggregates = &aggregates };
 
     const rendered = try renderRowSet(allocator, &rsq, &.{});
     defer allocator.free(rendered.sql);
@@ -1493,7 +1510,7 @@ test "renders an insert with RETURNING data as one always-one-row statement" {
     defer allocator.free(rendered.params);
 
     try std.testing.expectEqualStrings(
-        "WITH mutated AS (INSERT INTO \"public\".\"album\" (\"Title\", \"ArtistId\") VALUES ($1, $2) RETURNING *) SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated), 'returning', (SELECT coalesce(json_agg(row_to_json(\"ret\".*)), '[]'::json) FROM (SELECT \"mutated\".\"AlbumId\" AS \"AlbumId\" FROM mutated) AS \"ret\"))",
+        "WITH mutated AS (INSERT INTO \"public\".\"album\" (\"Title\", \"ArtistId\") VALUES ($1, $2) RETURNING *) SELECT json_build_object('affected_rows', (SELECT count(*) FROM mutated), 'returning', (SELECT coalesce(json_agg(\"ret\".*), '[]'::json) FROM (SELECT \"mutated\".\"AlbumId\" AS \"AlbumId\" FROM mutated) AS \"ret\"))",
         rendered.sql,
     );
     try std.testing.expectEqual(@as(usize, 2), rendered.params.len);

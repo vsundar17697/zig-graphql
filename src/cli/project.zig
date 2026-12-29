@@ -15,7 +15,7 @@ pub const Compiled = struct {
 
 pub fn compile(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows, shared: ?engine.tenancy.Rows, why: *engine.Refusal) !*Compiled {
     const out = try arena.create(Compiled);
-    const config = try pg_gql.schema.metadata.parse(arena, metadata);
+    const config = try pg_gql.schema.metadata.parseReasoned(arena, metadata, .{ .arena = arena, .into = why });
     out.project = try engine.compileProject(arena, .{ .rows = rows, .metadata = config, .shared = shared }, why);
     out.manifest = try engine.bundle.manifest(arena, &out.project, rows);
     out.metadata = try std.json.parseFromSliceLeaky(Value, arena, metadata, .{ .allocate = .alloc_always });

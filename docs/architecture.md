@@ -43,9 +43,9 @@ flowchart TD
     tenancy --> schema & pg_wire
     request_template --> schema
     sql_gen --> schema
-    schema --> ndc_ir
+    schema --> ndc_ir & refusal
     ndc_ir --> json_numbers
-    graphql --> json_numbers
+    graphql --> json_numbers & refusal
     graphql_types --> graphql
 ```
 

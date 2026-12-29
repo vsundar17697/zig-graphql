@@ -137,6 +137,7 @@ pub fn plan(
             // no grant of the table's own: the plan is over the whole model.
             query.* = try executor.select_policy.applyReturning(arena, query, full, grants, bound.claims);
         }
+        query.bareNested();
 
         const sent = try arena.alloc(Value, rows.items.len);
         const into = try arena.alloc(*Value, rows.items.len);

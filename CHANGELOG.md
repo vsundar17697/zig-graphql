@@ -30,8 +30,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   may compare one column with another. They were limited to nine operators on
   integers, text, `uuid`, booleans and enums, and an import from v2 stopped at the rest.
   See [rules](docs/guides/permissions.md#rules).
-- **Metadata that cannot be loaded says why,** with the role, the table and the place, in
-  the log, in `pg-gql` and in the answer to `POST /revision`. It was `InvalidGrant`.
+- **Metadata that cannot be loaded says why,** with the entry and the place, such as
+  `$.functions[2]`, in the log, in `pg-gql` and in the answer to `POST /revision`. It was the
+  name of an error, such as `InvalidGrant`.
 - **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
   new one. The old one missed a relationship that a rule follows inside `_exists`: changing
   it changed no digest.
@@ -115,6 +116,11 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - Strings in documents may use `\u`, `\b` and `\f`, and be written as `"""` blocks.
 - One selection may ask for more than 50 aggregates. PostgreSQL refused the
   statement, as it does for v2 over 50 of one function.
+- **A field may have a name of any length.** Two aliases over 63 bytes that began alike
+  were one field in the answer. Any earlier build: take this one if you generate aliases.
+- Rows nested in rows cost less: a page of 50 with an object two levels deep takes a
+  third less time. So do long texts. See
+  [decision 0051](docs/decisions/0051-rows-in-rows-come-bare.md).
 - An aggregate over a `jsonb` column counts the column where the rows beside it
   select a `path` of it. It counted that part.
 - A stored number beyond a double's range, such as `1e999`, is answered as

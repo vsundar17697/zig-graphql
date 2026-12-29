@@ -104,11 +104,8 @@ fn handleRoute(allocator: std.mem.Allocator, request: *std.http.Server.Request, 
     if (!context.responded) return respond(request, "", .{ .status = .no_content });
 }
 
-/// Capabilities document reflecting the connector's current feature set --
-/// array relationships, exists, aggregates, and variables landed in
-/// milestone 2 (see docs/archive/roadmap.md); `mutation.transactional` is non-null as
-/// of milestone 3 (see docs/decisions/0011-mutation-transactions.md: every
-/// multi-operation MutationRequest runs as one all-or-nothing transaction).
+/// What `/query` and `/mutation` can do, as the NDC specification says it. All
+/// operations of a mutation are one transaction (docs/decisions/0011-mutation-transactions.md).
 const capabilities_json =
     \\{"query":{"variables":{},"aggregates":{},"explain":null,"exists":{"nested_collections":null,"named_scopes":null,"unrelated":{},"nested_scalar_collections":null},"nested_fields":{"filter_by":null,"order_by":null,"aggregates":null,"nested_collections":null}},"mutation":{"transactional":{},"explain":null},"relationships":{"relation_comparisons":{},"order_by_aggregate":null,"nested":null},"relational_query":null,"relational_mutation":null}
 ;
@@ -781,8 +778,7 @@ fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serv
     lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
 
     // A request carrying an explicit `"variables"` array executes the same
-    // rendered SQL once per set (docs/decisions/0009-query-variables.md);
-    // otherwise `run` behaves exactly as before milestone 2.
+    // rendered SQL once per set (docs/decisions/0009-query-variables.md).
     var result = if (variable_sets.len > 0)
         pg_gql.executor.runWithVariables(a, lease.conn, &query, ctx.schema_model, variable_sets) catch |err| {
             lease.markBrokenUnless(err);

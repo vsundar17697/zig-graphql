@@ -95,7 +95,7 @@ test "GraphQL-path and query-builder-path produce byte-identical JSON when execu
     try std.testing.expectEqualStrings(graphql_text, builder_text);
 }
 
-// Extends the flagship equivalence proof to milestone 2's newer features
+// Extends the flagship equivalence proof to aggregates, exists and variables
 // (exists + aggregates together), not just relationships/where/order_by.
 test "GraphQL-path and query-builder-path produce byte-identical JSON for an exists+aggregate query" {
     const allocator = std.testing.allocator;
@@ -184,7 +184,7 @@ test "GraphQL-path's nested max{} syntax and query-builder-path produce byte-ide
 // Query variables/batching (docs/decisions/0009-query-variables.md): SQL is
 // rendered once and re-executed per variable set on the same connection --
 // exercised here via the query-builder producer, per the plan's note that
-// variables are a builder/NDC-JSON-producer feature in milestone 2 (the
+// variables are a builder/NDC-JSON-producer feature (the
 // GraphQL text producer has no request-level `$variable` syntax yet).
 test "runWithVariables executes the same rendered query once per variable set" {
     const allocator = std.testing.allocator;
@@ -233,7 +233,7 @@ test "runWithVariables executes the same rendered query once per variable set" {
 }
 
 // `_in` with a variable binds the whole array as one `= ANY($N)` parameter
-// (Postgres array-literal encoding, executor/pg_array.zig) -- the milestone 2
+// (Postgres array-literal encoding, executor/pg_array.zig) -- the
 // deferral lifted by libpq (ADRs 0009/0016). The hostile-string set proves
 // the array-literal escaping end-to-end: elements containing quotes, commas,
 // braces, and backslashes must neither error, nor corrupt the match for the

@@ -54,10 +54,8 @@ pub const Directive = struct {
 
 /// A fully **resolved** field: fragments already spread in, `@skip`/`@include`
 /// already evaluated and stripped, `$variable` references already substituted
-/// with concrete values. This is what `graphql_parser/to_ir.zig` consumes --
-/// it is deliberately identical in shape to milestone 1-3's `Field` type, so
-/// lowering needed no changes for fragment/directive/variable support (see
-/// `request.zig`, which produces this from the parser's raw `RawField` tree).
+/// with concrete values. This is what `graphql_parser/to_ir.zig` consumes, and
+/// `request.zig` makes from the parser's raw `RawField` tree.
 pub const Field = struct {
     alias: ?[]const u8 = null,
     name: []const u8,

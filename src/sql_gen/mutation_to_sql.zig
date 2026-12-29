@@ -400,19 +400,19 @@ fn translateBoundPredicate(
     return ir_to_sql.translateExpr(allocator, &query, schema_model, &.{ .collection = name, .alias = alias }, expr);
 }
 
-/// Only `Field.column` is meaningful for RETURNING in milestone 3 --
-/// relationship fields inside `returning` are deferred (see docs/archive/roadmap.md).
-fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelection, object: schema.ObjectType) Error![]const ast.ColumnItem {
+/// Columns only: what follows a relationship is read back after the write.
+fn translateReturning(allocator: std.mem.Allocator, fields: ndc_ir.FieldSelection, object: schema.ObjectType, names: []ast.RowField) Error![]const ast.ColumnItem {
     const out = try allocator.alloc(ast.ColumnItem, fields.count());
     var it = fields.iterator();
     var i: usize = 0;
     while (it.next()) |entry| : (i += 1) {
+        names[i] = try .of(allocator, entry.key_ptr.*, i);
         out[i] = switch (entry.value_ptr.*) {
             // The engine reads what an extension measures back from the written rows.
             .column => |c| if (c.measured != null or !std.meta.eql(c.shape, ndc_ir.Shape{})) return Error.UnsupportedReturningField else .{
                 .column = .{ .table_alias = "mutated", .column = c.column },
                 .path = c.path,
-                .alias = entry.key_ptr.*,
+                .alias = names[i].column,
                 .stringify = if (object.fields.get(c.column)) |field| field.isExactDecimal() else false,
                 .geojson = if (object.fields.get(c.column)) |field| (schema.isGeoScalar(field.scalar_type) and !field.array) else false,
                 .array = if (object.fields.get(c.column)) |field| field.array else false,
@@ -467,12 +467,14 @@ pub fn translateMutation(
         },
     };
 
-    const returning = if (operation.fields) |fields| try translateReturning(allocator, fields, object_type) else null;
+    const names = try allocator.alloc(ast.RowField, if (operation.fields) |fields| fields.count() else 0);
+    const returning = if (operation.fields) |fields| try translateReturning(allocator, fields, object_type, names) else null;
 
     const stmt = try allocator.create(ast.MutationStatement);
     stmt.* = .{
         .op = if (collection.columns.len == 0 and collection.computed.len == 0) op else try databaseColumns(allocator, op, collection),
         .returning = returning,
+        .returning_fields = ast.RowField.unlessNamed(names),
         .rows = operation.returning.len != 0 or operation.wants_rows,
         .post_check = if (operation.post_check) |expr|
             try translateBoundPredicate(allocator, expr, "mutated", proc.collection, schema_model)

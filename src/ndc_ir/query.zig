@@ -55,6 +55,9 @@ pub const Shape = struct {
 pub const RelationshipField = struct {
     relationship: []const u8,
     query: *Query,
+    /// Answered as a list of rows, or as one row or null, and not as a row
+    /// set: what GraphQL shows, and for one row a third less work.
+    bare: bool = false,
 
     pub fn deinit(self: *RelationshipField, allocator: std.mem.Allocator) void {
         self.query.deinit(allocator);
@@ -68,6 +71,8 @@ pub const ComputedSelection = struct {
     call: FunctionCall,
     scalar_type: []const u8 = "",
     query: ?*Query = null,
+    /// As a relationship's.
+    bare: bool = false,
 };
 
 pub const Field = union(enum) {
@@ -87,15 +92,6 @@ pub const Field = union(enum) {
     }
 };
 
-/// A fully-resolved query against one collection. Both graphql_parser and
-/// query_builder produce this same type (see docs/architecture.md) — sql_gen
-/// cannot tell which producer built any given value.
-///
-/// String slices (collection/column/relationship names) are always borrowed
-/// from an arena the caller controls; `deinit` only tears down containers and
-/// pointers this type itself allocates (the fields map, the order_by slice,
-/// the relationships map, and boxed nested Query/Expression values).
-/// Reads the collection's rows from a function's result.
 /// A piece of a native query's SQL: text, then optionally one argument.
 pub const TemplatePart = struct {
     text: []const u8,
@@ -105,6 +101,7 @@ pub const TemplatePart = struct {
     cast: []const u8 = "",
 };
 
+/// Reads the collection's rows from a function's result.
 pub const FunctionCall = struct {
     schema: []const u8,
     name: []const u8,
@@ -133,6 +130,14 @@ pub const Mask = struct {
     pub const Cell = struct { column: []const u8, when: Expression };
 };
 
+/// A fully-resolved query against one collection. Both graphql_parser and
+/// query_builder produce this same type (see docs/architecture.md) — sql_gen
+/// cannot tell which producer built any given value.
+///
+/// String slices (collection/column/relationship names) are always borrowed
+/// from an arena the caller controls; `deinit` only tears down containers and
+/// pointers this type itself allocates (the fields map, the order_by slice,
+/// the relationships map, and boxed nested Query/Expression values).
 pub const Query = struct {
     collection: []const u8,
     function: ?FunctionCall = null,
@@ -148,9 +153,6 @@ pub const Query = struct {
     with_ties: bool = false,
     offset: ?u32 = null,
     relationships: RelationshipMap = .{},
-    /// Reserved slot per docs/archive/roadmap.md's milestone 1 promise: adding
-    /// aggregates only required this field plus a new sql_gen node kind, no
-    /// change to Expression or the field-selection machinery.
     aggregates: AggregateSelection = .{},
     requires_aggregate_permission: bool = false,
     include_empty_rows: bool = false,
@@ -160,6 +162,21 @@ pub const Query = struct {
     /// On a root query only: tables whose every read in this statement is
     /// narrowed to what the role may see.
     masks: []const Mask = &.{},
+
+    /// Has every nested selection, but for aggregates, answered bare.
+    pub fn bareNested(self: *Query) void {
+        for (self.fields.values()) |*field| switch (field.*) {
+            .column => {},
+            .relationship => |*nested| {
+                nested.bare = !nested.query.requires_aggregate_permission;
+                nested.query.bareNested();
+            },
+            .computed => |*computed| if (computed.query) |query| {
+                computed.bare = true;
+                query.bareNested();
+            },
+        };
+    }
 
     pub fn distinctOrderMatches(self: *const Query) bool {
         if (self.distinct_on.len == 0 or self.order_by.len == 0) return true;

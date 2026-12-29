@@ -18,14 +18,14 @@ pub const RenderedSql = render.RenderedSql;
 pub const Error = ir_to_sql.Error;
 pub const MutationError = mutation_to_sql.Error;
 
-/// Translates and renders in one step: the entry point `executor` calls.
-/// `allocator` is expected to be an arena (see docs/architecture.md) — both
-/// the intermediate SQL AST and the returned sql/params slices come from it.
 pub const bounded = render.bounded;
 pub const boundedByParam = render.boundedByParam;
 
 pub const Order = render.Order;
 
+/// Translates and renders in one step: the entry point `executor` calls.
+/// `allocator` is expected to be an arena (see docs/architecture.md): both
+/// the intermediate SQL AST and the returned sql/params slices come from it.
 pub fn generate(allocator: std.mem.Allocator, query: *const ndc_ir.Query, schema_model: *const schema.SchemaModel) Error!RenderedSql {
     return generateIn(.any, allocator, query, schema_model);
 }

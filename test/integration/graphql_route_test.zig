@@ -2,7 +2,7 @@ const std = @import("std");
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
-// M4.6 checkpoint: the same parse -> resolve -> lower -> executor.run ->
+// The same parse -> resolve -> lower -> executor.run ->
 // envelope pipeline `http_server/graphql_route.zig` runs per request,
 // exercised directly against real Postgres (the HTTP transport layer itself
 // is thin glue already covered by compilation + a manual curl smoke test,
@@ -39,7 +39,8 @@ test "/v1/graphql pipeline: __typename, object relationship reshaping, and multi
 
     var outcomes: std.ArrayListUnmanaged(pg_gql.graphql_schema.FieldOutcome) = .empty;
     for (resolved.root_fields) |field| {
-        const query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model);
+        var query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model);
+        query.bareNested();
         var result = try pg_gql.executor.run(allocator, conn, &query, &schema_model);
         defer result.deinit();
         // Deep-copy the row set into the long-lived arena `a` (rather than
@@ -100,7 +101,8 @@ test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
     const resolved = try pg_gql.graphql_parser.resolveOperation(a, &document, null, null);
     const field = resolved.root_fields[0];
 
-    const query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model);
+    var query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &schema_model);
+    query.bareNested();
     var result = try pg_gql.executor.run(allocator, conn, &query, &schema_model);
     defer result.deinit();
 
@@ -131,7 +133,8 @@ test "/v1/graphql pipeline: aggregate reshaping into the nested GraphQL shape" {
     }, [_]usize{ 1, 0 }) |source, expected_rows| {
         const operation = try pg_gql.graphql_parser.parse(a, source);
         const fields = (try pg_gql.graphql_parser.resolveOperation(a, &operation, null, null)).root_fields;
-        const lowered = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &schema_model);
+        var lowered = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &schema_model);
+        lowered.bareNested();
         var row_result = try pg_gql.executor.run(allocator, conn, &lowered, &schema_model);
         defer row_result.deinit();
         const response = try pg_gql.graphql_schema.buildQueryEnvelope(a, &schema_model, fields, &.{.{ .ok = row_result.value.array.items[0] }});
@@ -215,7 +218,8 @@ test "GraphQL by-primary-key returns one nested object or null" {
     defer for (results[0..count]) |*result| result.deinit();
     var outcomes: [2]pg_gql.graphql_schema.FieldOutcome = undefined;
     for (resolved.root_fields, &results, &outcomes) |field, *result, *outcome| {
-        const query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &model);
+        var query = try pg_gql.graphql_parser.lowerRootField(a, .query, field, &model);
+        query.bareNested();
         result.* = try pg_gql.executor.run(allocator, conn, &query, &model);
         count += 1;
         outcome.* = .{ .ok = result.value.array.items[0] };
@@ -372,7 +376,7 @@ test "same-table relationships correlate against the outer row" {
         \\  "columns":[{"source":"artist_id","target":"artist_id"}]}
         \\]}
     );
-    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata);
+    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata, .none);
     const document = try pg_gql.graphql_parser.parseToIr(
         a,
         "{ album(where:{album_id:{_eq:1}}) { title siblings { title } } }",
@@ -414,7 +418,8 @@ test "distinct groups and empty conditional projections preserve response shapes
     for (cases) |case| {
         const document = try pg_gql.graphql_parser.parse(a, case.source);
         const fields = (try pg_gql.graphql_parser.resolveOperation(a, &document, null, null)).root_fields;
-        const query = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &model);
+        var query = try pg_gql.graphql_parser.lowerRootField(a, .query, fields[0], &model);
+        query.bareNested();
         var result = try pg_gql.executor.run(allocator, conn, &query, &model);
         defer result.deinit();
         const envelope = try pg_gql.graphql_schema.buildQueryEnvelope(a, &model, fields, &.{.{ .ok = result.value.array.items[0] }});
@@ -441,7 +446,7 @@ test "ordering by a related object hides denied targets from the sort key" {
         \\  "columns":[{"source":"album_id","target":"album_id"}]}
         \\]}
     );
-    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata);
+    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata, .none);
     const doc = try pg_gql.graphql_parser.parse(a,
         \\query Ranked($order:[album_order_by!]) {
         \\  album(order_by:$order) { title }

@@ -149,3 +149,37 @@ test "a catalog that no longer matches the project stops the start" {
     const wildcard = try std.mem.replaceOwned(u8, arena, project, "\"columns\":[\"id\"],\"relationships\"", "\"columns\":[\"*\"],\"relationships\"");
     try std.testing.expectError(error.InvalidGrant, sdl(arena, base, wildcard));
 }
+
+test "a refusal names the entry of the metadata and what is wrong with it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { []const u8, anyerror, []const u8, []const u8 }{
+        .{ "\"tables\":[]", error.NoTrackedTables, "$.tables", "no table is listed" },
+        .{ "\"tables\":[\"todo\"],\"tabels\":1", error.UnknownField, "$", "the metadata cannot be read, by line 1, column 40: UnknownField" },
+        .{ "\"tables\":[\"todo\",\"absent\"]", error.UnknownTrackedTable, "$.tables[1]", "the database has no table 'absent'" },
+        .{ "\"tables\":[\"todo\",\"todo\"]", error.DuplicateTrackedTable, "$.tables[1]", "table 'todo' is listed twice" },
+        .{ "\"tables\":[\"todo\",\"audit\"],\"collection_names\":{\"todo\":\"audit\"}", error.DuplicateCollectionName, "$.tables", "'audit' is the name of two tables, public.audit for one" },
+        .{ "\"tables\":[\"todo\"],\"column_names\":{\"todo\":{\"nope\":\"x\"}}", error.UnknownRenamedColumn, "$.column_names.todo.nope", "table 'todo' has no column 'nope'" },
+        .{ "\"tables\":[\"todo\"],\"column_names\":{\"todo\":{\"id\":\"user_id\"}}", error.DuplicateColumnName, "$.column_names.todo", "'user_id' is the name of two columns" },
+        .{ "\"tables\":[\"todo\"],\"enum_tables\":[\"todo\"]", error.InvalidEnumTable, "$.enum_tables[0]", "" },
+        .{ "\"tables\":[\"todo\"],\"functions\":[{\"name\":\"find\"}]", error.UnknownTrackedFunction, "$.functions[0]", "'find': the database has no such function" },
+        .{ "\"tables\":[\"todo\"],\"root_fields\":{\"todo\":{\"selct\":\"x\"}}", error.UnknownRootOperation, "$.root_fields.todo", "'selct' is no root field's key, such as `select` or `insert_one`" },
+        .{ "\"tables\":[\"todo\",\"audit\"],\"relationships\":[{\"name\":\"log\",\"source\":\"todo\",\"target\":\"audit\",\"kind\":\"array\",\"columns\":[{\"source\":\"id\",\"target\":\"todo_id\"}]}]", error.UnknownRelationshipColumn, "$.relationships[0]", "relationship 'log' of 'todo': it joins a column that its table does not have" },
+        .{ "\"tables\":[\"todo\",\"audit\"],\"global_ids\":[{\"table\":\"todo\",\"type\":\"Todo\"},{\"table\":\"audit\",\"type\":\"Audit\"}]", error.UnidentifiableTable, "$.global_ids[1]", "'audit': the table is not tracked, or has no primary key" },
+        .{ "\"tables\":[\"todo\"],\"pages\":[\"nope\"]", error.UnknownTrackedTable, "$.pages", "" },
+    }) |case| {
+        var why: engine.Refusal = .{};
+        const json = try std.fmt.allocPrint(a, "{{\"version\":1,{s}}}", .{case[0]});
+        const failed = if (schema.metadata.parseReasoned(a, json, .{ .arena = a, .into = &why })) |metadata|
+            if (engine.compileProject(a, .{ .rows = base, .metadata = metadata }, &why)) |_| error.Accepted else |err| err
+        else |err|
+            err;
+        errdefer std.debug.print("{s}: {t}, {f}\n", .{ case[0], failed, why });
+        try std.testing.expectEqualStrings(case[2], why.path);
+        if (case[3].len != 0) {
+            try std.testing.expectEqualStrings(case[3], why.message);
+            try std.testing.expectEqual(case[1], failed);
+        }
+    }
+}

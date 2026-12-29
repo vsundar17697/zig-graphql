@@ -180,15 +180,15 @@ pub fn compileProject(arena: std.mem.Allocator, source: Source, why: ?*Refusal) 
             return reasons.refuse(error.EmptyRole, &top.field("roles"), "'{s}' is granted no table, action or remote service", .{role.name});
     }
     var compiled = try compileRoles(arena, &model, declared, reasons);
-    try controls.apply(arena, &compiled, config);
-    const captured = try events.plan(arena, &model, config.event_triggers);
-    try pages.publish(arena, &model, &types, &compiled, config.pages);
-    try identity.publish(arena, &types, &compiled, config.global_ids);
-    const entities = try federation.publish(arena, &model, &types, &compiled, config.entities);
-    var composed = try remotes.publish(arena, &types, config.remote_schemas);
-    try remotes.permit(arena, &composed, &compiled);
-    const joined = try joins.publish(arena, &model, &composed, &types, &compiled, config.remote_relationships);
-    const published = try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions);
+    try orPart(reasons, "limits", controls.apply(arena, &compiled, config));
+    const captured = try orPart(reasons, "event_triggers", events.plan(arena, &model, config.event_triggers));
+    try orPart(reasons, "pages", pages.publish(arena, &model, &types, &compiled, config.pages));
+    try orPart(reasons, "global_ids", identity.publish(arena, &types, &compiled, config.global_ids));
+    const entities = try orPart(reasons, "entities", federation.publish(arena, &model, &types, &compiled, config.entities));
+    var composed = try orPart(reasons, "remote_schemas", remotes.publish(arena, &types, config.remote_schemas));
+    try orPart(reasons, "remote_schemas", remotes.permit(arena, &composed, &compiled));
+    const joined = try orPart(reasons, "remote_relationships", joins.publish(arena, &model, &composed, &types, &compiled, config.remote_relationships));
+    const published = try orPart(reasons, "actions", actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions));
     for (config.routing) |route| {
         // A route that matches nobody would quietly read the wrong database.
         if (route.role) |name| if (!std.mem.eql(u8, name, "admin") and compiled.getPtr(name) == null) return error.UnknownRole;
@@ -202,14 +202,23 @@ pub fn compileProject(arena: std.mem.Allocator, source: Source, why: ?*Refusal) 
         .remotes = composed,
         .joins = joined,
         .events = captured,
-        .subscriptions = try events.published(arena, &model, config.event_triggers),
+        .subscriptions = try orPart(reasons, "event_triggers", events.published(arena, &model, config.event_triggers)),
         .entities = entities,
         .pages = config.pages,
         .model = model,
         .types = types,
         .roles = compiled,
-        .endpoints = try endpoints.compile(arena, &model, &types, &compiled, config.endpoints),
-        .documents = try persisted.compile(arena, config.persisted),
+        .endpoints = try orPart(reasons, "endpoints", endpoints.compile(arena, &model, &types, &compiled, config.endpoints)),
+        .documents = try orPart(reasons, "persisted", persisted.compile(arena, config.persisted)),
+    };
+}
+
+/// What `result` is refused for, with at least its part of the metadata.
+fn orPart(reasons: Reasons, comptime name: []const u8, result: anytype) @TypeOf(result) {
+    return result catch |err| {
+        if (reasons.into) |into| if (into.message.len != 0) return err;
+        const top: graphql_parser.Place = .{};
+        return reasons.refuse(err, &top.field(name), "what is declared here cannot be used: {t}", .{err});
     };
 }
 
@@ -221,9 +230,12 @@ fn declaredBy(source: Source) schema.metadata.Metadata {
 /// The part of a project that no role changes: its tables under their public
 /// names, what joins them, and what is computed from them.
 pub fn compileModel(arena: std.mem.Allocator, source: Source, why: ?*Refusal) !schema.SchemaModel {
+    const reasons: Reasons = .{ .arena = arena, .into = why };
+    const top: graphql_parser.Place = .{};
     const config = declaredBy(source);
     for (config.tables) |table| {
-        if (std.mem.startsWith(u8, table, isolation.control_schema ++ ".")) return error.ReservedSchema;
+        if (std.mem.startsWith(u8, table, isolation.control_schema ++ "."))
+            return reasons.refuse(error.ReservedSchema, &top.field("tables"), "'{s}' is this engine's own", .{table});
     }
     const reserved = try arena.alloc(schema.DeclaredRelationship, config.relationships.len);
     for (config.relationships, reserved) |declaration, *out| out.* = .{ .collection = declaration.source, .name = declaration.name };
@@ -238,13 +250,12 @@ pub fn compileModel(arena: std.mem.Allocator, source: Source, why: ?*Refusal) !s
         .logical_models = config.logical_models,
         .native_queries = config.native_queries,
         .report_unsupported = executor.reportUnsupported,
+        .reasons = reasons,
     });
-    try schema.metadata.compileRelationships(arena, &model, config);
-    try schema.metadata.compileRootNames(arena, &model, config);
-    try identity.apply(arena, &model, config.global_ids);
-    const reasons: Reasons = .{ .arena = arena, .into = why };
+    try schema.metadata.compileRelationships(arena, &model, config, reasons);
+    try schema.metadata.compileRootNames(arena, &model, config, reasons);
+    try identity.apply(arena, &model, config.global_ids, reasons);
     var problem: schema.extension.Problem = .{};
-    const top: graphql_parser.Place = .{};
     schema.extension.apply(arena, &model, source.rows.callables, config.extensions, &problem) catch |err|
         return reasons.refuse(err, &top.field("extensions"), "extension {s} does not fit this database: {s}", .{ problem.extension, problem.about });
     if (source.shared) |shared| try shared_rows.apply(arena, &model, shared, reasons);
@@ -275,8 +286,16 @@ fn callsAction(config: schema.metadata.Metadata, role: []const u8) bool {
 pub const Session = commands.Session;
 
 /// Lowers, authorizes and renders one query root. Touches no database, so a
-/// rejected request never takes a connection.
+/// rejected request never takes a connection. What is nested in a row is
+/// answered bare, for `graphql_schema` to shape.
 pub fn planRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, operation: graphql_parser.OperationType, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
+    var query = try planRowSet(arena, model, operation, field, session);
+    query.bareNested();
+    return query;
+}
+
+/// `planRead` with a row set at every level, which embedded hosts are given.
+fn planRowSet(arena: std.mem.Allocator, model: *const schema.SchemaModel, operation: graphql_parser.OperationType, field: graphql_parser.Field, session: ?Session) !ndc_ir.Query {
     try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
     const lowered = try graphql_parser.lowerRootField(arena, operation, field, visible);
@@ -315,11 +334,23 @@ fn withSession(arena: std.mem.Allocator, called: ndc_ir.FunctionCall, session: ?
 
 /// The write counterpart of `planRead`, for one mutation root.
 pub fn planWrite(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
+    const operation = try planWriteRowSet(arena, model, field, session);
+    bareReturned(&operation);
+    return operation;
+}
+
+fn bareReturned(operation: *const ndc_ir.MutationOperation) void {
+    if (operation.call) |query| query.bareNested();
+    for (operation.returning) |read| read.query.bareNested();
+    if (operation.batch) |batch| for (batch) |*entry| bareReturned(entry);
+}
+
+fn planWriteRowSet(arena: std.mem.Allocator, model: *const schema.SchemaModel, field: graphql_parser.Field, session: ?Session) !ndc_ir.MutationOperation {
     try admit(model, session);
     const visible = if (session) |bound| &bound.role.schema_model else model;
     if (visible.functionRoot(field.name)) |found| if (found.function.mutation) {
         const query = try arena.create(ndc_ir.Query);
-        query.* = try planRead(arena, model, .query, field, session);
+        query.* = try planRowSet(arena, model, .query, field, session);
         return .{ .name = field.name, .call = query };
     };
     // `insert_<t>_one` is `insert_<t>` with one row.
@@ -470,7 +501,7 @@ const NestedPlan = struct {
             }
             const arguments = try self.arena.alloc(graphql_parser.Argument, 1);
             arguments[0] = .{ .name = "objects", .value = .{ .list = try self.arena.dupe(graphql_parser.Value, values[start..end]) } };
-            try out.append(self.arena, .{ .insert = try planWrite(self.arena, self.model, .{
+            try out.append(self.arena, .{ .insert = try planWriteRowSet(self.arena, self.model, .{
                 .name = try std.fmt.allocPrint(self.arena, "insert_{s}", .{collection}),
                 .arguments = arguments,
             }, self.session) });
@@ -547,7 +578,7 @@ const NestedPlan = struct {
             var arguments: std.ArrayListUnmanaged(graphql_parser.Argument) = .empty;
             try arguments.append(self.arena, .{ .name = "objects", .value = .{ .list = object } });
             if (on_conflict) |options| try arguments.append(self.arena, .{ .name = "on_conflict", .value = options });
-            var insert = try planWrite(self.arena, self.model, .{
+            var insert = try planWriteRowSet(self.arena, self.model, .{
                 .name = try std.fmt.allocPrint(self.arena, "insert_{s}", .{collection}),
                 .arguments = arguments.items,
                 .selection_set = returning,
@@ -614,7 +645,7 @@ fn planUpdateMany(arena: std.mem.Allocator, model: *const schema.SchemaModel, fi
             if (argument.value != .null_) try arguments.append(arena, .{ .name = argument.name, .value = argument.value });
         }
         update.arguments = arguments.items;
-        out.* = try planWrite(arena, model, update, session);
+        out.* = try planWriteRowSet(arena, model, update, session);
     }
     return .{ .name = field.name, .batch = batch };
 }
@@ -631,7 +662,7 @@ fn resolveDocument(arena: std.mem.Allocator, admin_types: *const graphql_schema.
 pub fn planDocument(arena: std.mem.Allocator, model: *const schema.SchemaModel, admin_types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session, refusal: ?*Refusal) !ndc_ir.Query {
     const resolved = try resolveDocument(arena, admin_types, text, session, refusal);
     if (resolved.operation_type != .query or resolved.root_fields.len != 1) return error.ExpectedOneQueryRoot;
-    return planRead(arena, model, .query, resolved.root_fields[0], session);
+    return planRowSet(arena, model, .query, resolved.root_fields[0], session);
 }
 
 fn surfaceRead(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *const graphql_schema.TypeSystem, text: []const u8, session: ?Session) anyerror!ndc_ir.Query {
@@ -698,7 +729,7 @@ fn planMutation(arena: std.mem.Allocator, model: *const schema.SchemaModel, admi
         operation.* = if (native.field(field.name)) |published|
             try planCommand(arena, published, field, session)
         else
-            try planWrite(arena, model, field, session);
+            try planWriteRowSet(arena, model, field, session);
     return .{ .operations = operations };
 }
 

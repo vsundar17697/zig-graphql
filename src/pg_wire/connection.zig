@@ -11,7 +11,7 @@ const c = @import("libpq");
 const pinned_settings = "-c standard_conforming_strings=on";
 
 /// Milliseconds on the system monotonic clock, via libc (this module links
-/// libc for libpq already). Zig 0.16 put clocks behind `std.Io`, which this
+/// libc for libpq already). Zig's clocks are behind `std.Io`, which this
 /// module deliberately doesn't hold -- and a monotonic span is the right
 /// tool for idle/lifetime measurement anyway (immune to wall-clock jumps).
 pub fn monotonicMs() i64 {
@@ -560,9 +560,7 @@ pub const Connection = struct {
     /// thread-safe). The in-flight call then fails as SQLSTATE 57014 ->
     /// `error.ServerError`; the connection itself stays healthy and
     /// reusable. Best-effort: a cancel that arrives after the statement
-    /// finished does nothing, which is inherent to cancellation. Wiring
-    /// this to HTTP client disconnects is milestone 11's concurrency work;
-    /// the primitive lives here so those layers can build on it.
+    /// finished does nothing, which is inherent to cancellation.
     pub fn cancel(self: *Connection) void {
         const handle = self.cancel_handle orelse return;
         var err_buf: [256]u8 = undefined;
@@ -795,14 +793,14 @@ fn tagged(scratch: std.mem.Allocator, sql: []const u8) std.mem.Allocator.Error![
     return std.fmt.allocPrintSentinel(scratch, "{s} /*trace_id='{s}'*/", .{ sql, trace.id() }, 0);
 }
 
-/// libpq wants each text param as a NUL-terminated C string, which
-/// []const u8 slices don't carry; everything lands in `scratch`.
 /// The protocol counts them in 16 bits.
 pub const max_values = std.math.maxInt(u16);
 
 /// What PostgreSQL answers to a zero byte in text, which it cannot hold.
 const zero_byte = .{ "22021", "invalid byte sequence for encoding \"UTF8\": 0x00" };
 
+/// libpq wants each text param as a NUL-terminated C string, which
+/// []const u8 slices don't carry; everything lands in `scratch`.
 fn encodeParams(scratch: std.mem.Allocator, params: []const QueryParam) error{ OutOfMemory, TooManyValues, ServerError }![]const [*c]const u8 {
     if (params.len > max_values) return error.TooManyValues;
     const values = try scratch.alloc([*c]const u8, params.len);

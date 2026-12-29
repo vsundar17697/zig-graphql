@@ -181,6 +181,8 @@ pub const RelationshipItem = struct {
     alias: []const u8,
     subquery: *const RowSetQuery,
     single_row: bool,
+    /// The rows, or the single row or null, without a row set around them.
+    bare: bool = false,
 };
 
 pub const SelectItem = union(enum) {
@@ -222,6 +224,27 @@ pub const AggregateItem = struct {
     expr: AggregateExpr,
 };
 
+/// One key of an answered row, and the column of the row it shows.
+pub const RowField = struct {
+    key: []const u8,
+    column: []const u8,
+
+    /// PostgreSQL keeps 63 bytes of a name, and takes no empty one.
+    pub fn isName(key: []const u8) bool {
+        return key.len != 0 and key.len <= 63;
+    }
+
+    pub fn of(allocator: std.mem.Allocator, key: []const u8, index: usize) std.mem.Allocator.Error!RowField {
+        return .{ .key = key, .column = if (isName(key)) key else try std.fmt.allocPrint(allocator, "__pg_gql_key_{d}", .{index}) };
+    }
+
+    /// Null where the names of the columns are the keys already.
+    pub fn unlessNamed(fields: []const RowField) ?[]const RowField {
+        for (fields) |field| if (!isName(field.key)) return fields;
+        return if (fields.len == 0) fields else null;
+    }
+};
+
 /// The unit sql_gen renders as one NDC RowSet JSON object
 /// (`{"rows": [...], "aggregates": {...}}`, either key optional -- see
 /// docs/decisions/0008-aggregate-rendering.md). Every top-level query and
@@ -231,12 +254,9 @@ pub const RowSetQuery = struct {
     /// Set when the aggregates cover more rows than are returned: the limit
     /// they use instead. Everything else about their scan is `select`'s.
     aggregate_window: ?struct { limit: ?u32 } = null,
-    /// Non-null only when `select.items` contains columns added solely to
-    /// support `aggregates` and not requested as display fields -- lists the
-    /// aliases (a subset of `select.items`'s column aliases) to actually
-    /// expose under 'rows'. Null (the common case, no such extra columns)
-    /// skips the re-projection this would otherwise require entirely.
-    row_field_aliases: ?[]const []const u8 = null,
+    /// What a row shows, where that is not simply every item under its alias:
+    /// some items are there for `aggregates` alone, or a key is no SQL name.
+    row_fields: ?[]const RowField = null,
     include_empty_rows: bool = false,
     aggregates: []const AggregateItem = &.{},
 };
@@ -307,6 +327,8 @@ pub const MutationOp = union(enum) {
 pub const MutationStatement = struct {
     op: MutationOp,
     returning: ?[]const ColumnItem = null,
+    /// As `RowSetQuery.row_fields`, for `returning`.
+    returning_fields: ?[]const RowField = null,
     post_check: ?SqlExpr = null,
     /// Replaces `post_check` for the rows an upsert updated.
     conflict_check: ?SqlExpr = null,

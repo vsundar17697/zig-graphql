@@ -170,7 +170,7 @@ pub export fn pg_gql_load_project(handle: *PgGqlConnection, metadata_json: [*:0]
 fn loadProject(schema_handle: *PgGqlSchema, handle: *PgGqlConnection, json: []const u8, why: *engine.Refusal) !void {
     const a = schema_handle.arena.allocator();
     const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
-    const config = try schema.metadata.parse(a, json);
+    const config = try schema.metadata.parseReasoned(a, json, .{ .arena = a, .into = why });
     const rows = try executor.introspectRowsWithScope(a, handle.conn, true);
     const project = try engine.compileProject(a, .{ .rows = rows, .metadata = config }, why);
     schema_handle.model = project.model;

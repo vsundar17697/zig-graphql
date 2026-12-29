@@ -18,9 +18,10 @@ package of its own.
 
 | Module | Gives | Imports |
 |---|---|---|
-| `graphql` | GraphQL text to a syntax tree, and to one operation ready to run: variables, fragments, `@skip` and `@include`. No schema | `json_numbers` |
+| `graphql` | GraphQL text to a syntax tree, and to one operation ready to run: variables, fragments, `@skip` and `@include`. No schema | `json_numbers`, `refusal` |
 | `graphql_types` | A GraphQL schema from any source: read and write SDL, answer `__schema`, check what a request sends | `graphql` |
 | `json_numbers` | JSON numbers that keep every digit | |
+| `refusal` | What is wrong and where: a message, a path and a code | |
 | `jwt` | Verifies a token's signature, issuer, audience and times, by a shared key or a JWK set that refreshes | `http_client` |
 | `http_client` | One HTTP call, bounded in time and size | |
 | `http_transport` | What `std.http.Server` lacks: idle clients that hold no thread, deadlines on reads and writes, strict request heads | libc |

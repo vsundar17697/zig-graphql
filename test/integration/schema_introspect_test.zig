@@ -37,7 +37,7 @@ test "introspection discovers the seeded schema and both directions of the album
     try std.testing.expectEqualStrings("artist_id", reverse_rel.column_mapping.get("artist_id").?);
 }
 
-// M4.0 checkpoint: has_default/is_generated must be populated from a LIVE
+// has_default/is_generated must be populated from a LIVE
 // database, not just fixture rows (see docs/decisions/0010's insertability
 // policy and the M4 plan's pre-work item -- the live columns_query previously
 // never selected column_default/is_identity/is_generated at all, so these
@@ -96,7 +96,7 @@ test "metadata declares a relationship and executes it against Postgres" {
         \\}
     );
     var model = try pg_gql.executor.introspectTrackedLive(a, conn, metadata.tables);
-    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata);
+    try pg_gql.schema.metadata.compileRelationships(a, &model, metadata, .none);
     const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
     _ = type_system;
     const query = try pg_gql.graphql_parser.parseToIr(
@@ -120,7 +120,7 @@ test "metadata declares a relationship and executes it against Postgres" {
     var invalid_model = try pg_gql.executor.introspectTrackedLive(a, conn, invalid.tables);
     try std.testing.expectError(
         error.UnknownRelationshipTarget,
-        pg_gql.schema.metadata.compileRelationships(a, &invalid_model, invalid),
+        pg_gql.schema.metadata.compileRelationships(a, &invalid_model, invalid, .none),
     );
 }
 
