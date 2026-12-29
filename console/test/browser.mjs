@@ -70,7 +70,7 @@ async function works() {
   await page.getByTitle("Start a document with todo", { exact: true }).click()
   // By keyboard, from inside the editor.
   await page.getByRole("textbox", { name: "GraphQL document" }).click()
-  await page.keyboard.press("Control+Enter")
+  await page.keyboard.press("ControlOrMeta+Enter")
   await page.getByLabel("Result", { exact: true }).getByText('"TASK 1"', { exact: true }).waitFor()
   await check("graphql")
 

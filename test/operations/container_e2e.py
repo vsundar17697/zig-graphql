@@ -87,6 +87,8 @@ def main(image):
 
         assert titles()["body"] == {"data": {"todo": [{"title": "one"}]}}, titles()
         assert replay.post(public + "/v1/graphql", {"query": "{ todo { title } }"}, {})["status"] != 200
+        docker("exec", server, "test", "-s", "/usr/share/doc/pg-gql/LICENSE", "-a", "-s", "/usr/share/doc/pg-gql/THIRD_PARTY_NOTICES.md",
+               "-a", "-s", "/usr/share/pg-gql/console/licenses.txt")
         process = docker("exec", server, "sh", "-c", "id -u; grep -E '^(CapEff|NoNewPrivs)' /proc/1/status").split()
         assert process == ["65532", "CapEff:", "0000000000000000", "NoNewPrivs:", "1"], process
         assert not subprocess.run(["docker", "exec", server, "touch", "/made"], capture_output=True).returncode == 0
