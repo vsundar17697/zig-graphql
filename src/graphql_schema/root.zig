@@ -24,7 +24,6 @@ pub const introspected = graphql_types.introspected;
 pub const FieldArgument = graphql_types.FieldArgument;
 pub const collectionArguments = type_system.collectionArguments;
 pub const buildTypeSystem = type_system.build;
-pub const buildReadOnlyTypeSystem = type_system.buildReadOnly;
 pub const buildScopedTypeSystem = type_system.buildScoped;
 pub const ScopedWrites = type_system.ScopedWrites;
 pub const Error = type_system.Error;

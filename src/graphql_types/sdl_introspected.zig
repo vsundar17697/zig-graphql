@@ -170,7 +170,7 @@ pub fn fromIntrospection(arena: Allocator, data: Value) Error![]const u8 {
             try writer.add("}\n");
         } else return error.InvalidIntrospection;
     }
-    _ = read(arena, writer.out.items) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidIntrospection;
+    _ = read(arena, writer.out.items, &.{}, .none) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidIntrospection;
     return writer.out.items;
 }
 

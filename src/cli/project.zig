@@ -253,8 +253,8 @@ pub const TenantReport = struct {
 };
 
 /// Every tenant's schema against the one logical project.
-pub fn tenants(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows, manifest: engine.tenancy.Manifest) !TenantReport {
-    const logical = try pg_gql.schema.metadata.parse(arena, metadata);
+pub fn tenants(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows, manifest: engine.tenancy.Manifest, reasons: engine.Reasons) !TenantReport {
+    const logical = try pg_gql.schema.metadata.parseReasoned(arena, metadata, reasons);
     const out = try arena.alloc(TenantReport.Placed, manifest.tenants.len);
     var expected: ?[]const u8 = manifest.contract;
     var compatible = manifest.tenants.len != 0;

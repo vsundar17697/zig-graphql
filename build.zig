@@ -182,6 +182,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "json", .module = json },
+            .{ .name = "refusal", .module = refusal },
             .{ .name = "schema", .module = schema },
         },
     });
@@ -191,6 +192,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "refusal", .module = refusal },
             .{ .name = "schema", .module = schema },
             .{ .name = "pg_wire", .module = pg_wire },
             .{ .name = "request_template", .module = request_template },
@@ -203,6 +205,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "json", .module = json },
+            .{ .name = "refusal", .module = refusal },
             .{ .name = "schema", .module = schema },
             .{ .name = "pg_wire", .module = pg_wire },
         },

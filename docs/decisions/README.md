@@ -68,3 +68,4 @@ names does not exist. What was measured on the way goes to the
 | [0053](0053-a-write-takes-two-trips.md) | A write takes two trips to PostgreSQL | `test/mutation/trips_e2e.py`, `test/integration/connection_test.zig` |
 | [0054](0054-who-waits-gives-up-its-place.md) | Who waits for somebody outside gives up its place | `test/http/connections_e2e.py`, `src/http_transport/crew.zig` |
 | [0055](0055-no-json-is-too-deep.md) | No JSON is too deep | `test/http/deep_json_e2e.py`, `src/json/root.zig` |
+| [0056](0056-names-that-graphql-does-not-have.md) | Names that GraphQL does not have are refused or left out, aloud | `test/schema/names_e2e.py`, `src/graphql_schema/derived_test.zig` |

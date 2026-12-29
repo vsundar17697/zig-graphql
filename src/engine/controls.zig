@@ -8,6 +8,8 @@ const graphql_parser = @import("graphql_parser");
 const roles = @import("roles.zig");
 
 const ast = graphql_parser.ast;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 pub const Limits = schema.metadata.Limits;
 
 pub const Error = std.mem.Allocator.Error || error{InvalidApiControls};
@@ -117,16 +119,28 @@ fn stripped(arena: std.mem.Allocator, selections: []const ast.Selection) std.mem
     return out.items;
 }
 
-/// Gives each role its controls. A name no role has is a mistake, not a rule
-/// that never applies.
-pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: schema.metadata.Metadata) Error!void {
-    for (metadata.introspection_disabled) |name| if (!registry.contains(name)) return error.InvalidApiControls;
-    for (metadata.limits.roles.map.keys()) |name| if (!registry.contains(name)) return error.InvalidApiControls;
+/// Every name is a role's: another is a mistake, not a rule that never applies.
+fn known(registry: *const roles.Registry, names: []const []const u8, at: *const Place, reasons: Reasons) Error!void {
+    for (names) |name| if (!registry.contains(name))
+        return reasons.refuse(error.InvalidApiControls, at, "'{s}' is no role", .{name});
+}
+
+/// Gives each role its controls.
+pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: schema.metadata.Metadata, reasons: Reasons) Error!void {
+    const top: Place = .{};
+    try known(registry, metadata.introspection_disabled, &top.field("introspection_disabled"), reasons);
+    const limits = top.field("limits");
+    const by_role = limits.field("roles");
+    try known(registry, metadata.limits.roles.map.keys(), &by_role, reasons);
+    try check(metadata.limits.global, &limits.field("global"), reasons);
+    for (metadata.limits.roles.map.keys(), metadata.limits.roles.map.values()) |name, own| try check(own, &by_role.field(name), reasons);
     var documents: std.ArrayListUnmanaged(struct { text: []const u8, roles: ?[]const []const u8 }) = .empty;
-    for (metadata.allowlist orelse &.{}) |entry| {
-        const document = graphql_parser.parse(arena, entry.query) catch |err|
+    const allowlist = top.field("allowlist");
+    for (metadata.allowlist orelse &.{}, 0..) |entry, index| {
+        const at = allowlist.item(index);
+        const document = graphql_parser.readAt(arena, entry.query, &at.field("query"), reasons) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidApiControls;
-        for (entry.roles orelse &.{}) |name| if (!registry.contains(name)) return error.InvalidApiControls;
+        try known(registry, entry.roles orelse &.{}, &at.field("roles"), reasons);
         try documents.append(arena, .{ .text = try canonical(arena, &document), .roles = entry.roles });
     }
     var iterator = registry.iterator();
@@ -138,14 +152,9 @@ pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: sche
         }
         const own = metadata.limits.roles.map.get(name) orelse Limits{};
         inline for (comptime std.meta.fieldNames(Limits)) |name_| {
-            if (comptime !std.mem.eql(u8, name_, "rate_key")) {
-                const value = @field(own, name_) orelse @field(metadata.limits.global, name_);
-                if (value == 0) return error.InvalidApiControls;
-                @field(controls.limits, name_) = value;
-            }
+            if (comptime !std.mem.eql(u8, name_, "rate_key"))
+                @field(controls.limits, name_) = @field(own, name_) orelse @field(metadata.limits.global, name_);
         }
-        for ([_]Limits{ own, metadata.limits.global }) |given| if (given.rate_key != null and given.requests_per_minute == null)
-            return error.InvalidApiControls;
         // The key is that of the number it stands beside.
         controls.limits.rate_key = try rateKey(arena, if (own.requests_per_minute != null) own.rate_key else metadata.limits.global.rate_key);
         if (controls.limits.requests_per_minute) |limit| {
@@ -171,15 +180,24 @@ pub fn apply(arena: std.mem.Allocator, registry: *roles.Registry, metadata: sche
     }
 }
 
+fn check(limits: Limits, at: *const Place, reasons: Reasons) Error!void {
+    inline for (comptime std.meta.fieldNames(Limits)) |name| {
+        if (comptime !std.mem.eql(u8, name, "rate_key")) if (@field(limits, name) == 0)
+            return reasons.refuse(error.InvalidApiControls, &at.field(name), "expected at least 1, or no such key for no limit", .{});
+    }
+    const key = at.field("rate_key");
+    const names = limits.rate_key orelse return;
+    if (limits.requests_per_minute == null)
+        return reasons.refuse(error.InvalidApiControls, &key, "it is of no use without 'requests_per_minute'", .{});
+    if (names.len == 0) return reasons.refuse(error.InvalidApiControls, &key, "expected at least one name", .{});
+    for (names) |name| if (!std.ascii.eqlIgnoreCase(name, "ip") and !std.ascii.startsWithIgnoreCase(name, "x-hasura-"))
+        return reasons.refuse(error.InvalidApiControls, &key, "'{s}' is neither 'ip' nor a session variable, whose name starts with 'x-hasura-'", .{name});
+}
+
 /// In lower case, as session variables are read.
 fn rateKey(arena: std.mem.Allocator, declared: ?[]const []const u8) Error!?[]const []const u8 {
-    const names = declared orelse return null;
-    if (names.len == 0) return error.InvalidApiControls;
-    const out = try arena.alloc([]const u8, names.len);
-    for (names, out) |name, *lower| {
-        lower.* = try std.ascii.allocLowerString(arena, name);
-        if (!std.mem.eql(u8, lower.*, "ip") and !std.mem.startsWith(u8, lower.*, "x-hasura-")) return error.InvalidApiControls;
-    }
+    const out = try arena.dupe([]const u8, declared orelse return null);
+    for (out) |*name| name.* = try std.ascii.allocLowerString(arena, name.*);
     return out;
 }
 

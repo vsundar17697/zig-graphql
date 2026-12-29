@@ -132,8 +132,9 @@ pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
         return null;
     };
     schema_handle.* = .{ .arena = std.heap.ArenaAllocator.init(allocator), .model = .{} };
-    introspect(schema_handle, handle) catch |err| {
-        setLastError("schema introspection failed: {t}", .{err});
+    var why: engine.Refusal = .{};
+    introspect(schema_handle, handle, &why) catch |err| {
+        if (why.message.len != 0) setLastError("schema introspection failed: {f}", .{why}) else setLastError("schema introspection failed: {t}", .{err});
         schema_handle.arena.deinit();
         allocator.destroy(schema_handle);
         return null;
@@ -141,12 +142,12 @@ pub export fn pg_gql_introspect_schema(handle: *PgGqlConnection) ?*PgGqlSchema {
     return schema_handle;
 }
 
-fn introspect(schema_handle: *PgGqlSchema, handle: *PgGqlConnection) !void {
+fn introspect(schema_handle: *PgGqlSchema, handle: *PgGqlConnection, why: *engine.Refusal) !void {
     const a = schema_handle.arena.allocator();
     const record = try engine.isolation.read(a, handle.conn) orelse return error.ProjectNotSetUp;
     schema_handle.model = try executor.introspectLive(a, handle.conn);
     schema_handle.model.requires_tenant = record.model != .database;
-    schema_handle.types = try graphql_schema.buildTypeSystem(a, &schema_handle.model);
+    schema_handle.types = try graphql_schema.buildTypeSystem(a, &schema_handle.model, .{ .arena = a, .into = why });
     schema_handle.record = record;
 }
 

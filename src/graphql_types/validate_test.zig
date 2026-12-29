@@ -29,7 +29,7 @@ const shop =
 ;
 
 fn types(a: Allocator) !schema.TypeSystem {
-    var out = try read(a, shop);
+    var out = try read(a, shop, &.{}, .none);
     for ([_]struct { []const u8, schema.Takes }{
         .{ "bigint", .integer }, .{ "numeric", .number }, .{ "uuid", .text }, .{ "vector", .list }, .{ "geometry", .object },
     }) |entry| out.types.getPtr(entry[0]).?.scalar = entry[1];

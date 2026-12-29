@@ -1176,7 +1176,7 @@ fn objectRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeS
 fn appendColumns(a: std.mem.Allocator, columns: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
     var names = std.mem.splitScalar(u8, value, ',');
     while (names.next()) |column| {
-        if (!isName(column)) return error.InvalidParameter;
+        if (!pg_gql.schema.isName(column)) return error.InvalidParameter;
         try columns.print(a, "{s} ", .{column});
     }
 }
@@ -1202,12 +1202,6 @@ fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, error
         if (extensions.contains("committed")) "committed-" else "", if (std.mem.eql(u8, code, "postgres-error")) "unavailable" else code,
     });
     return rest_route.explained(a, request, if (status == .unprocessable_entity) .bad_request else status, try rest_route.codeOf(a, stable), first.get("message").?.string, null);
-}
-
-fn isName(text: []const u8) bool {
-    if (text.len == 0 or std.ascii.isDigit(text[0])) return false;
-    for (text) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
 }
 
 /// Whether a field of `row` is a value and not another row.

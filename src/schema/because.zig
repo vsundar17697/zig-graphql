@@ -6,6 +6,8 @@ const std = @import("std");
 pub fn because(err: anyerror) []const u8 {
     return switch (err) {
         error.DuplicateCollectionName => "its name is taken by another table, function or query",
+        error.InvalidCollectionName => "its name is no GraphQL name",
+        error.InvalidFunctionName => "its name is no GraphQL name, so it cannot be a field: rename it in the database",
         error.DuplicateColumnName => "the table has a field of that name, or it is no GraphQL name",
         error.DuplicateRelationshipName => "the table has a field of that name",
         error.UnknownRenamedColumn => "the table is not tracked, or has no such column",
@@ -20,8 +22,6 @@ pub fn because(err: anyerror) []const u8 {
         error.InvalidLogicalModel => "it needs a GraphQL name, and fields of different names whose types are known",
         error.InvalidNativeQuery => "it needs a GraphQL name, a logical model to return, and an argument of a known type for each {{placeholder}}",
         error.NativeQueryColumnMismatch => "what its SQL returns is not what its logical model declares",
-        error.UnidentifiableTable => "the table is not tracked, or has no primary key",
-        error.InvalidIdentity => "a type is up to 64 letters, digits, '_', '-' and '.', and names one table only",
         error.UnknownRelationshipSource => "its source is not tracked",
         error.UnknownRelationshipTarget => "its target is not tracked",
         error.InvalidRelationshipName => "its name is no GraphQL name",

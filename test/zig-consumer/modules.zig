@@ -96,7 +96,7 @@ fn sign(a: std.mem.Allocator, payload: []const u8) ![]const u8 {
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
-    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl), .io = io, .gpa = init.gpa };
+    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl, &.{}, .none), .io = io, .gpa = init.gpa };
     const connections = 4;
     service.crew = try .init(init.gpa, .{
         .places = 2,

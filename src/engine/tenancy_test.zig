@@ -88,7 +88,7 @@ test "a project with shared tables is held to a tenant or refused" {
     ;
     const metadata = try schema.metadata.parse(a, declared);
     const rows: tenancy.Rows = .{ .column = "tenant_id", .global = &.{"country"} };
-    const shared = try tenancy.share(a, metadata, rows);
+    const shared = try tenancy.share(a, metadata, rows, .none);
     const grant = shared.roles[0].select[0];
     try std.testing.expectEqual(1, grant.insert_columns.?.len);
     try std.testing.expect(grant.update_columns == null and grant.insert_session_presets.map.count() == 0);
@@ -117,7 +117,7 @@ test "a project with shared tables is held to a tenant or refused" {
     try std.testing.expectError(error.MissingSessionClaim, root.planDocument(a, &project.model, &project.types, text, bound, null));
 
     const wide: tenancy.Rows = .{ .column = "tenant_id", .global = &.{ "country", "note" } };
-    try std.testing.expectError(error.GlobalTableWritten, tenancy.share(a, metadata, wide));
+    try std.testing.expectError(error.GlobalTableWritten, tenancy.share(a, metadata, wide, .none));
 }
 
 test "a manifest of shared tables says where they are and who is in a tenant" {

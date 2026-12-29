@@ -802,7 +802,7 @@ test "UUID primary keys and ownership claims bind through real PostgreSQL" {
             .{ .schema_name = "pg_temp", .table_name = "uuid_note", .column_name = "title", .pg_type = "text", .nullable = true },
         },
     });
-    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
+    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model, .none);
     const document = try pg_gql.graphql_parser.parse(a,
         \\mutation Create($id:uuid!) {
         \\  insert_uuid_note(objects:{id:$id,owner:"AAAAAAAA-0000-4000-8000-000000000001",title:"kept"}){returning{id}}

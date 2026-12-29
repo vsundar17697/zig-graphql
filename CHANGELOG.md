@@ -21,6 +21,11 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **On Linux, the C library takes nothing from the threads of a program that links it.**
   It took 256 KB from the stack of each, and as much memory, also of threads that never
   call it. A thread with a smaller stack could not start at all.
+- **A table or a column that GraphQL cannot name no longer spoils the rest.** One such as
+  `order-line` or `__EFMigrationsHistory` was published as it was, and GraphQL's own tools
+  then refused the whole schema. Metadata that lists such a table, or grants such a column,
+  is now refused and says which key gives it a name. What nobody asked for is left out, and
+  the log says so. See [decision 0056](docs/decisions/0056-names-that-graphql-does-not-have.md).
 - **A subscription that selects a remote join is one caller's.** Two users of a
   role whose own rules read no claim shared one read, so one could be sent what
   the service had answered the other. Builds of 23 December 2026 only.
@@ -41,9 +46,14 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   may compare one column with another. They were limited to nine operators on
   integers, text, `uuid`, booleans and enums, and an import from v2 stopped at the rest.
   See [rules](docs/guides/permissions.md#rules).
-- **Metadata that cannot be loaded says why,** with the entry and the place, such as
-  `$.functions[2]` or a key that does not exist, in the log, in `pg-gql` and in the answer to `POST /revision`. It was the
-  name of an error, such as `InvalidGrant`.
+- **Metadata that cannot be loaded says why,** whichever part of it is wrong. For
+  `$.roles[0].select[0]` that is `'collection' is missing`, and for `$.pages[0]` it is
+  `'log' has no primary key to order its pages by`. It is in the log, in `pg-gql` and in
+  the answer to `POST /revision`. It was the name of an error, such as `InvalidGrant`,
+  which is still there for programs.
+- **Two tables whose operations would have one name are refused.** `update_todo_by_pk` is the
+  update by key of `todo`, and that of a table `todo_by_pk`: the administrator's schema
+  left the second out and said nothing. Name one of them in `collection_names`.
 - **`row_filter`, `insert_check` and `update_check` are gone from a grant.** Write
   `{"column": {"_eq": value}}` in `predicate`, `insert_predicate` or `update_predicate`, and
   `{"_is_null": true}` for null. A project from the importer has them empty: import it

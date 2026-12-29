@@ -167,12 +167,13 @@ pub const Source = struct {
 pub fn compileProject(arena: std.mem.Allocator, source: Source, why: ?*Refusal) !Project {
     const reasons: Reasons = .{ .arena = arena, .into = why };
     var from = source;
-    if (source.shared) |shared| from.metadata = try tenancy.share(arena, source.metadata orelse return error.SharedRowsRequireMetadata, shared);
+    const top: graphql_parser.Place = .{};
+    if (source.shared) |shared| from.metadata = try tenancy.share(arena, source.metadata orelse
+        return reasons.refuse(error.SharedRowsRequireMetadata, &top, "tenants that share tables need metadata, which lists them", .{}), shared, reasons);
     const config = declaredBy(from);
     const model = try compileModel(arena, from, why);
-    var types = try graphql_schema.buildTypeSystem(arena, &model);
-    const declared = try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles), config.inherited_roles);
-    const top: graphql_parser.Place = .{};
+    var types = try graphql_schema.buildTypeSystem(arena, &model, reasons);
+    const declared = try @import("inherit.zig").expand(arena, try identity.grant(arena, &model, config.roles, reasons), config.inherited_roles, reasons);
     // A role with no table is there to call an action, itself or as a parent,
     // or to use a remote service.
     for (declared) |role| {
@@ -181,46 +182,48 @@ pub fn compileProject(arena: std.mem.Allocator, source: Source, why: ?*Refusal) 
             return reasons.refuse(error.EmptyRole, &top.field("roles"), "'{s}' is granted no table, action or remote service", .{role.name});
     }
     var compiled = try compileRoles(arena, &model, declared, reasons);
-    try orPart(reasons, "limits", controls.apply(arena, &compiled, config));
-    const captured = try orPart(reasons, "event_triggers", events.plan(arena, &model, config.event_triggers));
-    try orPart(reasons, "pages", pages.publish(arena, &model, &types, &compiled, config.pages));
-    try orPart(reasons, "global_ids", identity.publish(arena, &types, &compiled, config.global_ids));
-    const entities = try orPart(reasons, "entities", federation.publish(arena, &model, &types, &compiled, config.entities));
-    var composed = try orPart(reasons, "remote_schemas", remotes.publish(arena, &types, config.remote_schemas));
-    try orPart(reasons, "remote_schemas", remotes.permit(arena, &composed, &compiled));
-    const joined = try orPart(reasons, "remote_relationships", joins.publish(arena, &model, &composed, &types, &compiled, config.remote_relationships));
-    const published = try orPart(reasons, "actions", actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions));
-    for (config.routing) |route| {
-        // A route that matches nobody would quietly read the wrong database.
-        if (route.role) |name| if (!std.mem.eql(u8, name, "admin") and compiled.getPtr(name) == null) return error.UnknownRole;
-        for (route.session.map.keys()) |name| if (!std.mem.startsWith(u8, name, "x-hasura-")) return error.InvalidRoute;
-        for (route.headers.map.keys()) |name| if (name.len == 0) return error.InvalidRoute;
-        if (route.operation) |name| if (name.len == 0) return error.InvalidRoute;
-    }
+    try controls.apply(arena, &compiled, config, reasons);
+    const captured = try events.plan(arena, &model, config.event_triggers, reasons);
+    try pages.publish(arena, &model, &types, &compiled, config.pages, reasons);
+    try identity.publish(arena, &types, &compiled, config.global_ids, reasons);
+    const entities = try federation.publish(arena, &model, &types, &compiled, config.entities, reasons);
+    var composed = try remotes.publish(arena, &types, config.remote_schemas, reasons);
+    try remotes.permit(arena, &composed, &compiled, reasons);
+    const joined = try joins.publish(arena, &model, &composed, &types, &compiled, config.remote_relationships, reasons);
+    const published = try actions.publish(arena, &model, &types, &compiled, config.inherited_roles, config.action_types, config.actions, reasons);
+    try checkRouting(config.routing, &compiled, reasons);
     return .{
         .routing = config.routing,
         .actions = published,
         .remotes = composed,
         .joins = joined,
         .events = captured,
-        .subscriptions = try orPart(reasons, "event_triggers", events.published(arena, &model, config.event_triggers)),
+        .subscriptions = try events.published(arena, &model, config.event_triggers),
         .entities = entities,
         .pages = config.pages,
         .model = model,
         .types = types,
         .roles = compiled,
-        .endpoints = try orPart(reasons, "endpoints", endpoints.compile(arena, &model, &types, &compiled, config.endpoints)),
-        .documents = try orPart(reasons, "persisted", persisted.compile(arena, config.persisted)),
+        .endpoints = try endpoints.compile(arena, &model, &types, &compiled, config.endpoints, reasons),
+        .documents = try persisted.compile(arena, config.persisted, reasons),
     };
 }
 
-/// What `result` is refused for, with at least its part of the metadata.
-fn orPart(reasons: Reasons, comptime name: []const u8, result: anytype) @TypeOf(result) {
-    return result catch |err| {
-        if (reasons.into) |into| if (into.message.len != 0) return err;
-        const top: graphql_parser.Place = .{};
-        return reasons.refuse(err, &top.field(name), "what is declared here cannot be used: {t}", .{err});
-    };
+/// A route that matches nobody would quietly read the wrong database.
+fn checkRouting(routing: []const schema.metadata.Metadata.Route, registry: *const Registry, reasons: Reasons) !void {
+    const top: graphql_parser.Place = .{};
+    const listed = top.field("routing");
+    for (routing, 0..) |route, index| {
+        const at = listed.item(index);
+        if (route.role) |name| if (!std.mem.eql(u8, name, "admin") and !registry.contains(name))
+            return reasons.refuse(error.UnknownRole, &at.field("role"), "'{s}' is no role", .{name});
+        for (route.session.map.keys()) |name| if (!std.mem.startsWith(u8, name, "x-hasura-"))
+            return reasons.refuse(error.InvalidRoute, &at.field("session"), "'{s}' is no session variable: one starts with 'x-hasura-'", .{name});
+        for (route.headers.map.keys()) |name| if (name.len == 0)
+            return reasons.refuse(error.InvalidRoute, &at.field("headers"), "expected the name of a header", .{});
+        if (route.operation) |name| if (name.len == 0)
+            return reasons.refuse(error.InvalidRoute, &at.field("operation"), "expected the name of an operation", .{});
+    }
 }
 
 /// Without metadata a project declares its tables and nothing else.
@@ -256,9 +259,7 @@ pub fn compileModel(arena: std.mem.Allocator, source: Source, why: ?*Refusal) !s
     try schema.metadata.compileRelationships(arena, &model, config, reasons);
     try schema.metadata.compileRootNames(arena, &model, config, reasons);
     try identity.apply(arena, &model, config.global_ids, reasons);
-    var problem: schema.extension.Problem = .{};
-    schema.extension.apply(arena, &model, source.rows.callables, config.extensions, &problem) catch |err|
-        return reasons.refuse(err, &top.field("extensions"), "extension {s} does not fit this database: {s}", .{ problem.extension, problem.about });
+    try schema.extension.apply(arena, &model, source.rows.callables, config.extensions, reasons);
     if (source.shared) |shared| try shared_rows.apply(arena, &model, shared, reasons);
     return model;
 }
@@ -748,6 +749,7 @@ test {
 
 test {
     _ = @import("drift_test.zig");
+    _ = @import("refused_test.zig");
     _ = cache;
     _ = action_store;
     _ = rate_store;

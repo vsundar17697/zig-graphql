@@ -172,14 +172,18 @@ pub const TypeSystem = struct {
     /// Types a value can be more than one of. A fragment on one of them may
     /// not apply to every value, so its fields are kept apart from others.
     polymorphic: std.StringHashMapUnmanaged(void) = .empty,
+    /// Once `register` has failed: the type, and the field that it has twice.
+    refused: struct { type: []const u8 = "", field: []const u8 = "" } = .{},
 
+    /// Takes a type whose name is free, and whose fields have a name each: of two
+    /// with one name, only one would answer.
     pub fn register(self: *TypeSystem, allocator: std.mem.Allocator, name: []const u8, definition: TypeDef) Error!void {
         const entry = try self.types.getOrPut(allocator, name);
+        self.refused = .{ .type = name };
         if (entry.found_existing) return error.DuplicateGraphQLTypeName;
-        // A repeated field would answer with whichever table came first.
         switch (definition) {
-            .object, .interface => |object| try distinct(allocator, object.fields),
-            .input_object => |input| try distinct(allocator, input.fields),
+            .object, .interface => |object| try self.distinct(allocator, object.fields),
+            .input_object => |input| try self.distinct(allocator, input.fields),
             else => {},
         }
         entry.value_ptr.* = definition;
@@ -236,13 +240,20 @@ pub const TypeSystem = struct {
     pub fn get(self: *const TypeSystem, name: []const u8) ?TypeDef {
         return self.types.get(name);
     }
-};
 
-/// Refuses two fields of one name.
-pub fn distinct(allocator: std.mem.Allocator, fields: anytype) Error!void {
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    defer seen.deinit(allocator);
-    for (fields) |field| {
-        if ((try seen.getOrPut(allocator, field.name)).found_existing) return error.DuplicateGraphQLFieldName;
+    fn distinct(self: *TypeSystem, allocator: std.mem.Allocator, fields: anytype) Error!void {
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(allocator);
+        for (fields) |field| {
+            self.refused.field = field.name;
+            if ((try seen.getOrPut(allocator, field.name)).found_existing) return error.DuplicateGraphQLFieldName;
+        }
     }
-}
+
+    /// Gives a type other fields than those it was registered with.
+    pub fn refit(self: *TypeSystem, allocator: std.mem.Allocator, name: []const u8, fields: []const ObjectField) Error!void {
+        self.refused = .{ .type = name };
+        try self.distinct(allocator, fields);
+        self.types.getPtr(name).?.object.fields = fields;
+    }
+};

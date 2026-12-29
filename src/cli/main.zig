@@ -149,6 +149,10 @@ const Cli = struct {
         return pg_gql.schema.snapshot.parse(self.arena, try self.read(path));
     }
 
+    fn reasons(self: Cli) pg_gql.engine.Reasons {
+        return .{ .arena = self.arena, .into = self.why };
+    }
+
     fn compile(self: Cli, metadata: []const u8, rows: pg_gql.schema.IntrospectionRows) !*project.Compiled {
         return project.compile(self.arena, try self.read(metadata), rows, null, self.why);
     }
@@ -191,18 +195,21 @@ const Cli = struct {
     /// into `sdl`; exits 2 where it differs from what is committed there.
     fn remoteSchema(self: Cli, metadata: []const u8, name: []const u8, target: ?[]const u8) !u8 {
         const graphql_schema = pg_gql.graphql_schema;
-        const declarations = try std.json.parseFromSliceLeaky(pg_gql.schema.metadata.Metadata, self.arena, try self.read(metadata), .{});
-        const declared = for (declarations.remote_schemas) |*item| {
-            if (std.mem.eql(u8, item.name, name)) break item;
+        const why = self.reasons();
+        const declarations = try pg_gql.schema.metadata.read(self.arena, try self.read(metadata), why);
+        const top: pg_gql.graphql_parser.Place = .{};
+        const listed = top.field("remote_schemas");
+        const declared, const at = for (declarations.remote_schemas, 0..) |*item, index| {
+            if (std.mem.eql(u8, item.name, name)) break .{ item, listed.item(index) };
         } else return error.UnknownRemoteSchema;
-        const sdl = try self.introspect(declared.url, declared.headers);
+        const sdl = try self.introspect(declared.url, declared.headers, &at);
         if (target) |path| try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = sdl });
         if (declared.sdl.len == 0) {
             try self.print(.{ .committed = false });
             return 0;
         }
-        const committed = try graphql_schema.readSdl(self.arena, declared.sdl);
-        const live = try graphql_schema.readSdl(self.arena, sdl);
+        const committed = try graphql_schema.readSdl(self.arena, declared.sdl, &at.field("sdl"), why);
+        const live = try graphql_schema.readSdl(self.arena, sdl, &.{}, why);
         const differences = try graphql_schema.introspected.differences(self.arena, &committed, &live);
         try self.print(.{ .differences = differences });
         return if (differences.len == 0) 0 else 2;
@@ -254,7 +261,7 @@ const Cli = struct {
         }
         if (eql(u8, command, "tenants") and args.len == 3) {
             const manifest = try pg_gql.engine.tenancy.Manifest.decode(self.arena, try self.read(args[2]));
-            const report = try project.tenants(self.arena, try self.read(args[0]), try self.catalog(args[1]), manifest);
+            const report = try project.tenants(self.arena, try self.read(args[0]), try self.catalog(args[1]), manifest, self.reasons());
             try self.print(report);
             return if (report.compatible) 0 else 2;
         }
@@ -531,14 +538,17 @@ const Cli = struct {
                 headers: []const pg_gql.schema.metadata.Validation.Header = &.{},
             },
         };
-        for (listed.?.array.items) |item| {
+        const top: pg_gql.graphql_parser.Place = .{};
+        const listed_at = top.field("remote_schemas");
+        for (listed.?.array.items, 0..) |item, index| {
+            const at = listed_at.item(index);
             const declared = try std.json.parseFromValueLeaky(Exported, self.arena, item, .{ .ignore_unknown_fields = true });
             // The name becomes a file's.
             for (declared.name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return error.UnsafeRemoteSchemaName;
             if (declared.name.len == 0) return error.UnsafeRemoteSchemaName;
             const url = declared.definition.url orelse
                 self.environment.get(declared.definition.url_from_env orelse return error.InvalidRemoteSchema) orelse return error.MissingHookSecret;
-            const sdl = try self.introspect(url, declared.definition.headers);
+            const sdl = try self.introspect(url, declared.definition.headers, &at.field("definition"));
             const path = try std.fmt.allocPrint(self.arena, "{s}/{s}.graphql", .{ target, declared.name });
             try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = sdl });
             try self.print(.{ .written = path });
@@ -546,11 +556,10 @@ const Cli = struct {
         return 0;
     }
 
-    /// The schema a service answers with now.
-    fn introspect(self: Cli, url: []const u8, declared: []const pg_gql.schema.metadata.Validation.Header) ![]const u8 {
+    /// The schema that the service declared at `at` answers with now.
+    fn introspect(self: Cli, url: []const u8, declared: []const pg_gql.schema.metadata.Validation.Header, at: *const pg_gql.graphql_parser.Place) ![]const u8 {
         const graphql_schema = pg_gql.graphql_schema;
-        if (!pg_gql.engine.validation.secureUrl(url) or !pg_gql.engine.validation.soundHeaders(declared))
-            return error.InvalidRemoteSchema;
+        try pg_gql.engine.transform.checkCall(.{ .url = url, .headers = declared, .timeout_seconds = 1 }, 1, error.InvalidRemoteSchema, at, self.reasons());
         var headers: std.ArrayListUnmanaged(std.http.Header) = .empty;
         try headers.append(self.arena, .{ .name = "content-type", .value = "application/json" });
         for (declared) |header| {

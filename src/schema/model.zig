@@ -353,6 +353,34 @@ pub const SchemaModel = struct {
         return false;
     }
 
+    /// This without the columns and relationships that GraphQL cannot call by their names.
+    /// Rules may use those all the same.
+    pub fn named(self: *const SchemaModel, arena: std.mem.Allocator) std.mem.Allocator.Error!SchemaModel {
+        var out = self.*;
+        out.object_types = .empty;
+        var objects = self.object_types.iterator();
+        while (objects.next()) |entry| {
+            var object = entry.value_ptr.*;
+            for (object.fields.keys()) |name| if (!isName(name)) {
+                object.fields = .empty;
+                for (entry.value_ptr.fields.keys(), entry.value_ptr.fields.values()) |kept, field|
+                    if (isName(kept)) try object.fields.put(arena, kept, field);
+                break;
+            };
+            try out.object_types.put(arena, entry.key_ptr.*, object);
+        }
+        out.relationships = .empty;
+        var sources = self.relationships.iterator();
+        while (sources.next()) |entry| {
+            var map: ndc_ir.RelationshipMap = .empty;
+            var relationships = entry.value_ptr.iterator();
+            while (relationships.next()) |relationship|
+                if (isName(relationship.key_ptr.*)) try map.put(arena, relationship.key_ptr.*, relationship.value_ptr.*);
+            try out.relationships.put(arena, entry.key_ptr.*, map);
+        }
+        return out;
+    }
+
     pub const FunctionRoot = struct { function: Function, aggregate: bool };
 
     /// The function a root field calls, if it calls one.
@@ -369,6 +397,13 @@ pub const SchemaModel = struct {
         return null;
     }
 };
+
+/// Whether GraphQL can call something `name`: it keeps two leading underscores for itself.
+pub fn isName(name: []const u8) bool {
+    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
+    for (name) |byte| if (byte != '_' and !std.ascii.isAlphanumeric(byte)) return false;
+    return true;
+}
 
 pub const by_pk_suffix = "_by_pk";
 pub const aggregate_suffix = "_aggregate";

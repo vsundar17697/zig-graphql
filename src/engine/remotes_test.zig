@@ -62,7 +62,7 @@ test "every type a composed schema names is in it" {
     const data = try graphql_schema.executeIntrospection(a, &project.types, resolved.root_fields);
     // What introspection says reads back as a schema holding the remote's.
     const text = try graphql_schema.introspected.fromIntrospection(a, data);
-    const again = try graphql_schema.readSdl(a, text);
+    const again = try graphql_schema.readSdl(a, text, &.{}, .none);
     try std.testing.expect(again.get("PetsPet").? == .union_ and again.get("ID").? == .scalar);
     try std.testing.expectEqual(@as(usize, 0), (try graphql_schema.introspected.differences(a, &again, &again)).len);
 }
