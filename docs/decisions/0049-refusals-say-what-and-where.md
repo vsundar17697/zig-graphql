@@ -47,7 +47,6 @@ proxies, browsers and REST callers read the status. A REST caller gets a problem
 - A constraint's name is told to whoever may write to its table, even if it names a column
   the role may not read, as under v2. Name constraints accordingly.
 - Where PostgreSQL's messages are not in English, fewer are recognized and told.
-- `/query` and `/mutation`, which speak NDC, still answer with the name of the error.
 
 ## Tests
 

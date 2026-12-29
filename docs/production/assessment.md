@@ -104,12 +104,12 @@ for whoever cannot afford to be first.
 ## What I would do next, in order
 
 1. **Run a pilot with real traffic,** and an outside security review. Neither can be had from tests.
-2. **Decide on `/query` and `/mutation`.** They serve the NDC format to operators only, take 700
-   lines to read, and are barely documented. Drop them before 0.1.0 unless somebody uses them.
-3. **Drop `row_filter`, `insert_check` and `update_check`** before 0.1.0. `predicate` and its like say the same.
-4. **Find out about the weekly run's writes.** Record how long the disk takes to flush beside them.
-5. **Split `importer/convert.zig`** (2,600 lines) and `http_server/server.zig` (2,100) when they are next changed,
+2. **Find out about the weekly run's writes.** Record how long the disk takes to flush beside them.
+3. **Split `importer/convert.zig`** (2,600 lines) and `http_server/server.zig` (2,100) when they are next changed,
    not for its own sake.
+
+`/query`, `/mutation` and the short forms of a rule stood here too. They are gone:
+[0052](../decisions/0052-one-way-to-say-each-thing.md).
 
 ## What this did not cover
 

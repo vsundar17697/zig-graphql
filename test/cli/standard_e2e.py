@@ -32,6 +32,9 @@ def with_grant(**changes):
 REFUSED = {
     "unknown key": (json.dumps(dict(GOOD, allow_unscoped_writes=True)), "UnknownField", "there is no such key", "$.allow_unscoped_writes"),
     "unknown key in a grant": (with_grant(filter={}), "UnknownField", "there is no such key", "$.roles[0].select[0].filter"),
+    "a key that was removed": (with_grant(row_filter={"id": 1}), "UnknownField",
+                               "it was removed: write {\"column\": {\"_eq\": value}} in 'predicate' instead, or nothing if it is empty",
+                               "$.roles[0].select[0].row_filter"),
     "duplicate key": ('{"version":1,"tables":["todo"],"roles":[],"roles":[]}', "DuplicateField", "the key is given twice", "$.roles"),
     "another format": (json.dumps(dict(GOOD, version=2)), "UnsupportedMetadataVersion",
                        "the version must be 1; `pg-gql import` turns metadata of Hasura into it", "$.version"),

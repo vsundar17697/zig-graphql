@@ -1,8 +1,6 @@
 const std = @import("std");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
-const ndc_request = @import("ndc_request.zig");
-const schema_json = @import("schema_json.zig");
 const graphql_route = @import("graphql_route.zig");
 const rest_route = @import("rest_route.zig");
 const telemetry = @import("telemetry.zig");
@@ -28,11 +26,11 @@ const legacy_calls = [_]Legacy{
     legacyCall("/v1/query", "schema changes are migrations (pg-gql migrate); data goes through /v1/graphql"),
     legacyCall("/v2/query", "schema changes are migrations (pg-gql migrate); data goes through /v1/graphql"),
     legacyCall("/v1/graphql/explain", "POST /explain on the management listener"),
-    legacyCall("/v1/version", "GET /capabilities on the management listener"),
-    legacyCall("/v1alpha1/config", "GET /capabilities on the management listener"),
+    legacyCall("/v1/version", "GET /metrics on the management listener: pg_gql_build_info names the version"),
+    legacyCall("/v1alpha1/config", "the settings are the environment's, PG_GQL_*"),
 };
 
-const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/capabilities", "/schema", "/query", "/mutation", "/explain", "/revision", "/operations", "/openapi" };
+const reserved = [_][]const u8{ "/graphql", "/healthz", "/readyz", "/metrics", "/explain", "/revision", "/operations", "/openapi" };
 const reserved_prefixes = [_][]const u8{ "/v1", "/v2", "/api/v1", "/api/rest" };
 
 pub fn checkRoutes(declared: []const Route) error{ ReservedRoute, DuplicateRoute, InvalidRoute }!void {
@@ -53,7 +51,7 @@ test "engine paths cannot be shadowed by an application route" {
     const noop = struct {
         fn run(_: *RouteContext) anyerror!void {}
     }.run;
-    for ([_][]const u8{ "/graphql", "/GraphQL", "/v1/graphql", "/v1", "/healthz", "/api/v1/anything", "/mutation" }) |path|
+    for ([_][]const u8{ "/graphql", "/GraphQL", "/v1/graphql", "/v1", "/healthz", "/api/v1/anything", "/explain" }) |path|
         try std.testing.expectError(error.ReservedRoute, checkRoutes(&.{.{ .method = .POST, .path = path, .handler = noop }}));
     const hook: Route = .{ .method = .POST, .path = "/hooks/payment", .handler = noop };
     try checkRoutes(&.{ hook, .{ .method = .GET, .path = "/v1x", .handler = noop } });
@@ -103,12 +101,6 @@ fn handleRoute(allocator: std.mem.Allocator, request: *std.http.Server.Request, 
     };
     if (!context.responded) return respond(request, "", .{ .status = .no_content });
 }
-
-/// What `/query` and `/mutation` can do, as the NDC specification says it. All
-/// operations of a mutation are one transaction (docs/decisions/0011-mutation-transactions.md).
-const capabilities_json =
-    \\{"query":{"variables":{},"aggregates":{},"explain":null,"exists":{"nested_collections":null,"named_scopes":null,"unrelated":{},"nested_scalar_collections":null},"nested_fields":{"filter_by":null,"order_by":null,"aggregates":null,"nested_collections":null}},"mutation":{"transactional":{},"explain":null},"relationships":{"relation_comparisons":{},"order_by_aggregate":null,"nested":null},"relational_query":null,"relational_mutation":null}
-;
 
 /// Applies the origin and dev-host rules and answers a preflight. True when the
 /// request has been answered.
@@ -274,13 +266,9 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
         defer arena.deinit();
         const actor = try @import("operators.zig").identify(io, arena.allocator(), operators.*, authorization, std.Io.Clock.real.now(io).toSeconds()) orelse
             return respondJson(request, "{\"error\":\"unknown operator\"}", .unauthorized);
-        const needed: @import("operators.zig").Scope = if (std.mem.eql(u8, target, "/metrics")) .metrics else .read;
-        const known = method == .GET and (needed == .metrics or std.mem.eql(u8, target, "/capabilities") or std.mem.eql(u8, target, "/schema"));
-        // What reaches data is the administrator's alone.
-        if (!known or !actor.scopes.contains(needed)) return respondJson(request, "{\"error\":\"not permitted\"}", .forbidden);
-        if (needed == .metrics) return handleMetrics(allocator, io, request, ctx);
-        if (std.mem.eql(u8, target, "/capabilities")) return respondJson(request, capabilities_json, .ok);
-        return respondSchema(allocator, request, ctx);
+        if (method != .GET or !std.mem.eql(u8, target, "/metrics") or !actor.scopes.contains(.metrics))
+            return respondJson(request, "{\"error\":\"not permitted\"}", .forbidden);
+        return handleMetrics(allocator, io, request, ctx);
     };
     // A cookie travels by itself, so beside the admin secret it is not a credential.
     const by_token = credentials.authorization != null or
@@ -330,24 +318,6 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
     if (method == .GET and std.mem.eql(u8, target, "/metrics") and ctx.admin_secret != null)
         return handleMetrics(allocator, io, request, ctx);
 
-    if (method == .GET and std.mem.eql(u8, target, "/capabilities")) {
-        return respondJson(request, capabilities_json, .ok);
-    }
-
-    if (method == .GET and std.mem.eql(u8, target, "/schema")) return respondSchema(allocator, request, ctx);
-
-    // Raw connector access has no tenant to pin.
-    if (ctx.tenancy != null and method == .POST and (std.mem.eql(u8, target, "/query") or std.mem.eql(u8, target, "/mutation")))
-        return respondJson(request, "{\"error\":\"not available with tenants\"}", .forbidden);
-
-    if (method == .POST and std.mem.eql(u8, target, "/query")) {
-        return handleQuery(allocator, io, request, ctx);
-    }
-
-    if (method == .POST and std.mem.eql(u8, target, "/mutation")) {
-        return handleMutation(allocator, io, request, ctx);
-    }
-
     if (api) return serve(allocator, io, request, ctx, named_target, null);
 
     return respondJson(request, "{\"error\":\"not found\"}", .not_found);
@@ -363,18 +333,6 @@ fn asksForBackend(request: *const std.http.Server.Request) bool {
             asked = std.ascii.eqlIgnoreCase(header.value, "true");
     }
     return asked;
-}
-
-fn respondSchema(allocator: std.mem.Allocator, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const json_value = schema_json.toJson(arena.allocator(), ctx.schema_model) catch {
-        return respondJson(request, "{\"error\":\"failed to render schema\"}", .internal_server_error);
-    };
-    const text = std.json.Stringify.valueAlloc(arena.allocator(), json_value, .{}) catch {
-        return respondJson(request, "{\"error\":\"failed to serialize schema\"}", .internal_server_error);
-    };
-    return respondJson(request, text, .ok);
 }
 
 fn handleMetrics(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
@@ -751,90 +709,6 @@ test "values and nesting are bounded, outside strings" {
     // Side by side is not inside.
     for (&text, 0..) |*byte, at| byte.* = if (at % 2 == 0) '[' else ']';
     try std.testing.expect(withinBounds(&text));
-}
-
-fn handleQuery(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    const parsed = try readJsonBody(a, request, ctx.max_request_bytes) orelse return;
-
-    const query = ndc_request.parseQueryRequest(a, parsed.value, ctx.schema_model) catch |err| {
-        const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"bad request\"}";
-        return respondJson(request, message, .bad_request);
-    };
-
-    const variable_sets = ndc_request.parseVariableSets(a, parsed.value) catch |err| {
-        const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"bad request\"}";
-        return respondJson(request, message, .bad_request);
-    };
-
-    var lease = ctx.pool.acquire(io) catch |err| {
-        const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"no database connection available\"}";
-        return respondJson(request, message, .internal_server_error);
-    };
-    defer lease.release(io);
-    lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
-
-    // A request carrying an explicit `"variables"` array executes the same
-    // rendered SQL once per set (docs/decisions/0009-query-variables.md).
-    var result = if (variable_sets.len > 0)
-        pg_gql.executor.runWithVariables(a, lease.conn, &query, ctx.schema_model, variable_sets) catch |err| {
-            lease.markBrokenUnless(err);
-            const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"query failed\"}";
-            return respondJson(request, message, .internal_server_error);
-        }
-    else
-        pg_gql.executor.run(a, lease.conn, &query, ctx.schema_model) catch |err| {
-            lease.markBrokenUnless(err);
-            const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"query failed\"}";
-            return respondJson(request, message, .internal_server_error);
-        };
-    defer result.deinit();
-    // Not held while a slow client reads.
-    lease.release(io);
-
-    const text = std.json.Stringify.valueAlloc(a, result.value, .{}) catch {
-        return respondJson(request, "{\"error\":\"failed to serialize result\"}", .internal_server_error);
-    };
-    return respondJson(request, text, .ok);
-}
-
-fn handleMutation(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Server.Request, ctx: *const ServerContext) !void {
-    observed.actor("admin", null, null);
-    observed.write = true;
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-
-    const parsed = try readJsonBody(a, request, ctx.max_request_bytes) orelse return;
-
-    const mutation_request = ndc_request.parseMutationRequest(a, parsed.value) catch |err| {
-        const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"bad request\"}";
-        return respondJson(request, message, .bad_request);
-    };
-
-    var lease = ctx.pool.acquire(io) catch |err| {
-        const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"no database connection available\"}";
-        return respondJson(request, message, .internal_server_error);
-    };
-    defer lease.release(io);
-    lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + ctx.request_timeout_ms;
-
-    var result = pg_gql.executor.runMutation(a, lease.conn, &mutation_request, ctx.schema_model) catch |err| {
-        lease.markBrokenUnless(err);
-        const message = std.fmt.allocPrint(a, "{{\"error\":\"{t}\"}}", .{err}) catch "{\"error\":\"mutation failed\"}";
-        return respondJson(request, message, .internal_server_error);
-    };
-    defer result.deinit();
-    // Not held while a slow client reads.
-    lease.release(io);
-
-    const text = std.json.Stringify.valueAlloc(a, result.value, .{}) catch {
-        return respondJson(request, "{\"error\":\"failed to serialize result\"}", .internal_server_error);
-    };
-    return respondJson(request, text, .ok);
 }
 
 /// The allowed origin of the request this thread is serving.

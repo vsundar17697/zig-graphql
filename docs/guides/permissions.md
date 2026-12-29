@@ -44,8 +44,8 @@ token. Bearer credentials apply to scoped GraphQL operations.
 To allow public GraphQL access, set `PG_GQL_UNAUTHORIZED_ROLE` to a
 configured role that needs no session claims. Requests without credentials
 use that role's schema and permissions. An explicit invalid credential or
-role header is rejected. The admin secret is still required for NDC routes
-and administrative access.
+role header is rejected. The admin secret is still required for
+administrative access.
 
 ### Writes
 
@@ -140,12 +140,10 @@ the error names it:
 'titel' is no column or relationship of 'todo' at $.roles.user.todo.predicate.titel
 ```
 
-### Short forms
+### Owner
 
 `owner` is the rule that a column equals a session variable, and sets that column in
-each insert. `"row_filter": {"visible": true, "archived_at": null}` is a rule that each
-column has that value. `insert_check` and `update_check` are the same for a row
-once written. All that a grant says holds at once.
+each insert. It holds beside the grant's other rules.
 
 ### Rows a write reaches
 

@@ -5,26 +5,14 @@
 The server fails closed. It starts only with `PG_GQL_ADMIN_SECRET`, or with
 `PG_GQL_DEV_MODE=true` on a loopback listener. It listens on `127.0.0.1`
 unless `PG_GQL_LISTEN_HOST` says otherwise. The public listener serves
-GraphQL, `/healthz` and `/readyz`. `/schema`, `/capabilities`, `/query`,
-`/mutation` and `/metrics` exist only on the management listener
+GraphQL, `/healthz` and `/readyz`. `/metrics`, `/revision`, `/explain` and the rest of
+administration exist only on the management listener
 (`PG_GQL_MANAGEMENT_PORT`, default host `127.0.0.1`). `/metrics` needs no
 secret on a loopback management listener. A non-loopback one requires the
 admin secret. Browser requests are refused unless their origin is listed in
 `PG_GQL_CORS_ORIGINS` (exact comma-separated origins, no wildcard). Dev mode
 also accepts loopback origins. A database that is not on this machine
 requires `PG_GQL_DB_SSLMODE=verify-full` with `PG_GQL_DB_SSLROOTCERT`.
-
-With `PG_GQL_MANAGEMENT_PORT=8081`, `/query` takes an NDC-style request as an administrator:
-
-```sh
-curl -X POST http://127.0.0.1:8081/query -H 'Content-Type: application/json' -d '{
-  "collection": "album",
-  "query": {"fields": {"title": {"type": "column", "column": "title"}}, "limit": 5},
-  "arguments": {}, "collection_relationships": {}
-}'
-```
-
-This works as written in development mode. Otherwise add the `x-hasura-admin-secret` header.
 
 ## Connections and timeouts
 

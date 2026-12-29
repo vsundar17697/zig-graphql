@@ -112,8 +112,7 @@ the role's read rules. Native commands cannot yet use nested inserts,
 Use `insert_<table>(objects: …)` for one row or a list of rows and select
 `affected_rows` or `returning` from the mutation response. If a client used
 the legacy `object` argument, rename it to `objects` and move any selected
-row fields under `returning`. Existing NDC procedure calls can still pass
-`object`.
+row fields under `returning`.
 
 Use `insert_<table>_one(object: …)` for a single row returned directly.
 It uses the same insert permissions, presets, and conflict handling as

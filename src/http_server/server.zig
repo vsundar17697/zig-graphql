@@ -2028,7 +2028,7 @@ fn serveRequest(self: *Server, io: std.Io, request: *std.http.Server.Request, ct
 
 // `run`'s body (where `routes` is actually referenced) isn't analyzed by
 // the test runner, so without this, routes.zig -- and transitively
-// ndc_request.zig/schema_json.zig -- would never be analyzed and their test
+// refused.zig -- would never be analyzed and their test
 // blocks would silently never run. Same pattern as every other root.zig in
 // this codebase (see e.g. graphql_parser/root.zig).
 test {

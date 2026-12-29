@@ -151,7 +151,6 @@
      ],
      "allow_explicit_owner": false,
      "allow_delete": true,
-     "row_filter": {},
      "predicate": {
       "post": {
        "_or": [
@@ -186,7 +185,6 @@
        ]
       }
      },
-     "insert_check": {},
      "delete_filter": {
       "_or": [
        {
@@ -214,7 +212,6 @@
      "insert_session_presets": {
       "author_id": "x-hasura-user-id"
      },
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -239,7 +236,6 @@
       "accepted"
      ],
      "allow_delete": true,
-     "row_filter": {},
      "predicate": {
       "_or": [
        {
@@ -263,7 +259,6 @@
        }
       ]
      },
-     "insert_check": {},
      "update_predicate": {
       "accepted": {
        "_eq": true
@@ -308,7 +303,6 @@
      "insert_session_presets": {
       "follower_id": "x-hasura-user-id"
      },
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -332,7 +326,6 @@
      ],
      "allow_explicit_owner": false,
      "allow_delete": false,
-     "row_filter": {},
      "predicate": {
       "_or": [
        {
@@ -351,7 +344,6 @@
        }
       ]
      },
-     "insert_check": {},
      "insert_scope": {
       "sender_id": {
        "_eq": {
@@ -366,7 +358,6 @@
      "insert_session_presets": {
       "sender_id": "x-hasura-user-id"
      },
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -390,7 +381,6 @@
       "seen"
      ],
      "allow_delete": false,
-     "row_filter": {},
      "predicate": {
       "person_id": {
        "_eq": {
@@ -398,13 +388,11 @@
        }
       }
      },
-     "insert_check": {},
      "insert_backend_only": false,
      "update_backend_only": false,
      "delete_backend_only": false,
      "insert_presets": {},
      "insert_session_presets": {},
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -435,9 +423,7 @@
       "private"
      ],
      "allow_delete": false,
-     "row_filter": {},
      "predicate": {},
-     "insert_check": {},
      "update_predicate": {
       "id": {
        "_eq": {
@@ -466,7 +452,6 @@
      "insert_session_presets": {
       "id": "x-hasura-user-id"
      },
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -490,7 +475,6 @@
      ],
      "allow_explicit_owner": false,
      "allow_delete": false,
-     "row_filter": {},
      "predicate": {
       "post": {
        "_or": [
@@ -525,7 +509,6 @@
        ]
       }
      },
-     "insert_check": {},
      "insert_scope": {
       "post": {
        "author_id": {
@@ -540,7 +523,6 @@
      "delete_backend_only": false,
      "insert_presets": {},
      "insert_session_presets": {},
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -569,7 +551,6 @@
       "caption"
      ],
      "allow_delete": true,
-     "row_filter": {},
      "predicate": {
       "_or": [
        {
@@ -602,7 +583,6 @@
        }
       ]
      },
-     "insert_check": {},
      "update_predicate": {
       "author_id": {
        "_eq": {
@@ -638,7 +618,6 @@
      "insert_session_presets": {
       "author_id": "x-hasura-user-id"
      },
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -654,7 +633,6 @@
      "allow_aggregates": true,
      "allow_explicit_owner": false,
      "allow_delete": false,
-     "row_filter": {},
      "predicate": {
       "post": {
        "_or": [
@@ -689,13 +667,11 @@
        ]
       }
      },
-     "insert_check": {},
      "insert_backend_only": false,
      "update_backend_only": false,
      "delete_backend_only": false,
      "insert_presets": {},
      "insert_session_presets": {},
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     },
@@ -716,7 +692,6 @@
      ],
      "allow_explicit_owner": false,
      "allow_delete": true,
-     "row_filter": {},
      "predicate": {
       "post": {
        "_or": [
@@ -751,7 +726,6 @@
        ]
       }
      },
-     "insert_check": {},
      "delete_filter": {
       "person_id": {
        "_eq": {
@@ -766,7 +740,6 @@
      "insert_session_presets": {
       "person_id": "x-hasura-user-id"
      },
-     "update_check": {},
      "update_presets": {},
      "update_session_presets": {}
     }

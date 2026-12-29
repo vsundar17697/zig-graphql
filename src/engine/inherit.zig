@@ -68,12 +68,12 @@ fn text(arena: std.mem.Allocator, value: anytype) Error![]const u8 {
 
 /// Which rows a grant reads.
 fn scope(arena: std.mem.Allocator, grant: Grant) Error![]const u8 {
-    return text(arena, .{ grant.row_filter, grant.predicate, grant.owner });
+    return text(arena, .{ grant.predicate, grant.owner });
 }
 
 /// A grant's rows and nothing it writes.
 fn reading(grant: Grant) Grant {
-    return .{ .collection = grant.collection, .columns = &.{}, .row_filter = grant.row_filter, .predicate = grant.predicate, .owner = grant.owner };
+    return .{ .collection = grant.collection, .columns = &.{}, .predicate = grant.predicate, .owner = grant.owner };
 }
 
 const Operation = enum { insert, update, delete };
@@ -110,14 +110,15 @@ fn stated(arena: std.mem.Allocator, grant: Grant, operation: Operation) Error![]
     const rows = if (own(grant, operation)) |value| try text(arena, value) else try scope(arena, grant);
     return switch (operation) {
         .insert => text(arena, .{
-            rows,                         try sorted(arena, grant.insert_columns.?), grant.allow_explicit_owner,
-            grant.insert_check,           grant.insert_predicate,                    grant.insert_presets,
-            grant.insert_session_presets, grant.insert_backend_only,                 grant.insert_validation,
+            rows,                      try sorted(arena, grant.insert_columns.?), grant.allow_explicit_owner,
+            grant.insert_predicate,    grant.insert_presets,                      grant.insert_session_presets,
+            grant.insert_backend_only, grant.insert_validation,
         }),
         .update => text(arena, .{
-            rows,                      try sorted(arena, grant.update_columns.?), grant.update_check,
-            grant.update_predicate,    grant.update_presets,                      grant.update_session_presets,
-            grant.update_backend_only, grant.update_validation,
+            rows,                         try sorted(arena, grant.update_columns.?),
+            grant.update_predicate,       grant.update_presets,
+            grant.update_session_presets, grant.update_backend_only,
+            grant.update_validation,
         }),
         .delete => text(arena, .{ rows, grant.delete_backend_only, grant.delete_validation }),
     };
@@ -206,7 +207,6 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
         out.insert_columns = from.insert_columns;
         out.allow_explicit_owner = from.allow_explicit_owner;
         out.insert_scope = from.insert_scope;
-        out.insert_check = from.insert_check;
         out.insert_predicate = from.insert_predicate;
         out.insert_presets = from.insert_presets;
         out.insert_session_presets = from.insert_session_presets;
@@ -216,7 +216,6 @@ fn copyWrites(out: *Grant, sources: std.enums.EnumArray(Operation, ?Grant)) Erro
     if (sources.get(.update)) |from| {
         out.update_columns = from.update_columns;
         out.update_filter = from.update_filter;
-        out.update_check = from.update_check;
         out.update_predicate = from.update_predicate;
         out.update_presets = from.update_presets;
         out.update_session_presets = from.update_session_presets;
@@ -265,7 +264,7 @@ test "grants on one row scope add up, and differing ones are read through" {
     const a = arena.allocator();
     const titles: Declaration = .{ .name = "titles", .select = &.{.{ .collection = "doc", .columns = &.{"title"}, .limit = 3 }} };
     const bodies: Declaration = .{ .name = "bodies", .select = &.{.{ .collection = "doc", .columns = &.{"body"} }} };
-    const scoped: Declaration = .{ .name = "scoped", .select = &.{.{ .collection = "doc", .columns = &.{"id"}, .row_filter = .{ .map = try .init(a, &.{"open"}, &.{.{ .bool = true }}) } }} };
+    const scoped: Declaration = .{ .name = "scoped", .select = &.{.{ .collection = "doc", .columns = &.{"id"}, .predicate = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"open\":{\"_eq\":true}}", .{}) }} };
     const out = try expand(a, &.{ titles, bodies, scoped }, &.{
         .{ .name = "both", .roles = &.{ "titles", "bodies" } },
         .{ .name = "mixed", .roles = &.{ "both", "scoped" } },

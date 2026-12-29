@@ -7,7 +7,7 @@ pub const FieldSelection = query_mod.FieldSelection;
 /// `pk_columns`, or `_set` argument every auto-derived procedure takes, see
 /// docs/decisions/0010-mutation-procedure-naming.md), but kept as the raw
 /// std.json.Value the caller supplied rather than a narrower type so parsing
-/// (ndc_request.zig) and building (MutationBuilder) don't need a dedicated
+/// (graphql_parser) and building (MutationBuilder) don't need a dedicated
 /// argument-shape type -- schema-aware validation of that shape happens later,
 /// in schema/procedures.zig + sql_gen, not here.
 pub const ArgumentMap = std.StringArrayHashMapUnmanaged(std.json.Value);
