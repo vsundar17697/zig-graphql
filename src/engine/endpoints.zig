@@ -4,7 +4,6 @@
 //! planned and authorized like any other operation of its caller.
 
 const std = @import("std");
-const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
@@ -12,6 +11,8 @@ const engine = @import("root.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 pub const Declaration = schema.metadata.Endpoint;
 
 /// Stored operations answer as resources and keep their shape within a
@@ -56,12 +57,6 @@ pub const Endpoint = struct {
     }
 };
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
-}
-
 fn isDate(text: []const u8) bool {
     if (text.len != 10) return false;
     for (text, 0..) |byte, index| {
@@ -85,23 +80,24 @@ pub fn colons(arena: Allocator, path: []const u8) Allocator.Error![]const u8 {
     return out.items;
 }
 
-fn checkPath(path: []const u8) Error!void {
-    if (!std.mem.startsWith(u8, path, prefix)) return error.InvalidEndpointPath;
+fn checkPath(path: []const u8, at: *const Place, reasons: Reasons) (Error || Allocator.Error)!void {
+    const wrong = error.InvalidEndpointPath;
+    if (!std.mem.startsWith(u8, path, prefix)) return reasons.refuse(wrong, at, "expected a path under {s}", .{prefix});
     var segments = std.mem.splitScalar(u8, path[prefix.len..], '/');
     var count: usize = 0;
     while (segments.next()) |segment| : (count += 1) {
-        if (segment.len == 0 or std.mem.eql(u8, segment, ".") or std.mem.eql(u8, segment, "..")) return error.InvalidEndpointPath;
-        if (segment[0] == ':') {
-            if (!isName(segment[1..])) return error.InvalidEndpointPath;
+        if (segment.len != 0 and segment[0] == ':') {
+            const name = segment[1..];
+            if (!schema.isName(name)) return reasons.refuse(wrong, at, "'{s}' is no GraphQL name, as a parameter's is", .{name});
             var earlier = std.mem.splitScalar(u8, path[prefix.len..], '/');
             for (0..count) |_| {
-                if (std.mem.eql(u8, earlier.next().?, segment)) return error.InvalidEndpointPath;
+                if (std.mem.eql(u8, earlier.next().?, segment)) return reasons.refuse(wrong, at, "{{{s}}} stands twice", .{name});
             }
-        } else for (segment) |byte| {
-            if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "._-", byte) == null) return error.InvalidEndpointPath;
-        }
+        } else if (std.mem.trim(u8, segment, ".").len == 0 or !for (segment) |byte| {
+            if (!std.ascii.isAlphanumeric(byte) and std.mem.indexOfScalar(u8, "._-", byte) == null) break false;
+        } else true) return reasons.refuse(wrong, at, "expected letters, digits, '-', '_' and '.' between two slashes, or one {{parameter}}, and not '{s}'", .{segment});
     }
-    if (count > max_segments) return error.InvalidEndpointPath;
+    if (count > max_segments) return reasons.refuse(wrong, at, "expected at most {d} parts after {s}", .{ max_segments, prefix });
 }
 
 pub fn overlaps(a: []const u8, b: []const u8) bool {
@@ -158,55 +154,68 @@ fn named(arena: Allocator, types: *const graphql_schema.TypeSystem, name: []cons
     return .{ .string = "x" };
 }
 
-/// Whether `types` accepts the operation with any values of its variables.
+/// Whether `types` accepts the operation with any values of its variables, and
+/// why not.
 fn accepts(
     arena: Allocator,
     types: *const graphql_schema.TypeSystem,
     endpoint: *const Endpoint,
+    why: ?*graphql_parser.Refusal,
 ) Allocator.Error!?graphql_parser.ResolvedOperation {
     var values: std.json.ObjectMap = .empty;
     for (endpoint.document.operations[0].variable_definitions) |definition| {
         try values.put(arena, definition.name, try placeholder(arena, types, definition.type_name));
     }
-    return graphql_schema.prepare(arena, &endpoint.document, null, .{ .object = values }, types, null) catch |err|
+    return graphql_schema.prepare(arena, &endpoint.document, null, .{ .object = values }, types, why) catch |err|
         if (err == error.OutOfMemory) error.OutOfMemory else null;
 }
 
 /// The operation as `types` accepts it, or null where they do not.
 pub fn operationOf(arena: Allocator, types: *const graphql_schema.TypeSystem, endpoint: *const Endpoint) Allocator.Error!?graphql_parser.ResolvedOperation {
-    return accepts(arena, types, endpoint);
+    return accepts(arena, types, endpoint, null);
 }
 
-/// One declaration, with the roles that may use it. It must work for someone:
-/// the operator, or a role whose presets supply what the operator would have to.
+/// The declaration at `at`, with the roles that may use it. It must work for
+/// someone: the operator, or a role whose presets supply what the operator would
+/// have to.
 pub fn check(
     arena: Allocator,
     model: *const schema.SchemaModel,
     types: *const graphql_schema.TypeSystem,
     roles: *const engine.Registry,
     declaration: Declaration,
+    at: *const Place,
+    reasons: Reasons,
 ) (Error || Allocator.Error)!Endpoint {
-    if (declaration.name.len == 0 or declaration.name.len > 64) return error.InvalidEndpointName;
+    if (declaration.name.len == 0 or declaration.name.len > 64)
+        return reasons.refuse(error.InvalidEndpointName, &at.field("name"), "expected 1 to 64 characters", .{});
+    const method_at = at.field("method");
     const method: std.http.Method = for ([_]std.http.Method{ .GET, .POST, .PUT, .PATCH, .DELETE }) |candidate| {
         if (std.mem.eql(u8, @tagName(candidate), declaration.method)) break candidate;
-    } else return error.InvalidEndpointMethod;
+    } else return reasons.refuse(error.InvalidEndpointMethod, &method_at, "expected GET, POST, PUT, PATCH or DELETE", .{});
+    const path_at = at.field("path");
     const declared = try arena.dupe(u8, declaration.path);
     // `:name` is how the engine reads a parameter, not how one is declared.
-    if (std.mem.indexOfScalar(u8, declared, ':') != null) return error.InvalidEndpointPath;
+    if (std.mem.indexOfScalar(u8, declared, ':') != null)
+        return reasons.refuse(error.InvalidEndpointPath, &path_at, "a parameter is written {{name}}, and nothing else has a ':'", .{});
     const path = try colons(arena, declared);
-    try checkPath(path);
+    try checkPath(path, &path_at, reasons);
     for ([_][]const u8{ "/api/v1/pages/", "/api/v1/objects/" }) |own| {
-        if (std.mem.startsWith(u8, path, own)) return error.InvalidEndpointPath;
+        if (std.mem.startsWith(u8, path, own)) return reasons.refuse(error.InvalidEndpointPath, &path_at, "this server answers under {s} itself", .{own});
     }
-    if (declaration.sunset.len != 0 and !isDate(declaration.sunset)) return error.InvalidEndpointSunset;
+    if (declaration.sunset.len != 0 and !isDate(declaration.sunset))
+        return reasons.refuse(error.InvalidEndpointSunset, &at.field("sunset"), "expected a date, such as 2027-01-31", .{});
 
+    const query_at = at.field("query");
     const query = try arena.dupe(u8, declaration.query);
-    const document = graphql_parser.parse(arena, query) catch |err|
+    const document = graphql_parser.readAt(arena, query, &query_at, reasons) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidEndpointDocument;
-    if (document.operations.len != 1 or document.operations[0].operation_type == .subscription) return error.InvalidEndpointDocument;
+    if (document.operations.len != 1 or document.operations[0].operation_type == .subscription)
+        return reasons.refuse(error.InvalidEndpointDocument, &query_at, "expected one query or one mutation", .{});
     const mutation = document.operations[0].operation_type == .mutation;
     // The method says which: only a read is a GET.
-    if (mutation == (method == .GET)) return error.UnsafeEndpoint;
+    if (mutation == (method == .GET))
+        return reasons.refuse(error.UnsafeEndpoint, &method_at, "expected {s}", .{if (mutation) "POST, PUT, PATCH or DELETE, for a mutation" else "GET, for a query"});
 
     var endpoint: Endpoint = .{
         .name = try arena.dupe(u8, declaration.name),
@@ -224,17 +233,19 @@ pub fn check(
         if (segment[0] != ':') continue;
         const variable = for (document.operations[0].variable_definitions) |definition| {
             if (std.mem.eql(u8, definition.name, segment[1..])) break definition;
-        } else return error.EndpointParameter;
+        } else return reasons.refuse(error.EndpointParameter, &path_at, "the operation has no variable '${s}'", .{segment[1..]});
         const name, const single = baseType(variable.type_name);
-        if (!single) return error.EndpointParameter;
-        if (types.get(name)) |definition| if (definition == .input_object) return error.EndpointParameter;
+        const definition = types.get(name);
+        if (!single or (definition != null and definition.? == .input_object))
+            return reasons.refuse(error.EndpointParameter, &path_at, "'${s}' is '{s}', and a path holds single values", .{ variable.name, variable.type_name });
     }
 
-    var accepted = try accepts(arena, types, &endpoint);
+    var why: graphql_parser.Refusal = .{};
+    var accepted = try accepts(arena, types, &endpoint, &why);
     var allowed: std.ArrayListUnmanaged([]const u8) = .empty;
     var iterator = roles.iterator();
     while (iterator.next()) |entry| {
-        const found = try accepts(arena, &entry.value_ptr.type_system, &endpoint) orelse continue;
+        const found = try accepts(arena, &entry.value_ptr.type_system, &endpoint, null) orelse continue;
         try allowed.append(arena, entry.key_ptr.*);
         if (accepted == null) accepted = found;
     }
@@ -245,17 +256,17 @@ pub fn check(
     }.less);
     endpoint.roles = allowed.items;
 
-    const roots = (accepted orelse return error.InvalidEndpoint).root_fields;
-    // The answer is that one value, so there is one.
-    if (roots.len != 1) return error.InvalidEndpointDocument;
+    const roots = (accepted orelse return reasons.refuse(error.InvalidEndpoint, &query_at, "the schema does not accept it: {f}", .{why})).root_fields;
+    if (roots.len != 1)
+        return reasons.refuse(error.InvalidEndpointDocument, &query_at, "expected one root field, whose value is the answer", .{});
     for (roots) |field| {
-        // Introspection has its own route.
-        if (std.mem.startsWith(u8, field.name, "__")) return error.InvalidEndpointDocument;
+        if (std.mem.startsWith(u8, field.name, "__"))
+            return reasons.refuse(error.InvalidEndpointDocument, &query_at, "'{s}' is about the schema, and is asked at /graphql", .{field.name});
         if (!mutation) _ = graphql_parser.lowerRootField(arena, .query, field, model) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // Published, and no table's: an action, a page, or what another service answers.
             error.UnknownCollection, error.UnknownRelationship => {},
-            else => return error.InvalidEndpoint,
+            else => return reasons.refuse(error.InvalidEndpoint, &query_at, "{f}", .{try engine.refusalOf(arena, err, null)}),
         };
     }
     return endpoint;
@@ -267,17 +278,22 @@ pub fn compile(
     types: *const graphql_schema.TypeSystem,
     roles: *const engine.Registry,
     declarations: []const Declaration,
+    reasons: Reasons,
 ) (Error || Allocator.Error)![]const Endpoint {
+    const top: Place = .{};
+    const listed = top.field("endpoints");
     const out = try arena.alloc(Endpoint, declarations.len);
     for (declarations, out, 0..) |declaration, *endpoint, index| {
-        errdefer log.warn("endpoint \"{s}\" was refused", .{declaration.name});
-        endpoint.* = try check(arena, model, types, roles, declaration);
+        const at = listed.item(index);
+        endpoint.* = try check(arena, model, types, roles, declaration, &at, reasons);
         for (out[0..index]) |earlier| {
-            if (std.mem.eql(u8, earlier.name, endpoint.name)) return error.DuplicateEndpoint;
-            if (earlier.method == endpoint.method and overlaps(earlier.path, endpoint.path)) return error.AmbiguousEndpoint;
-            // A path names its parameters one way, whatever its methods:
+            if (std.mem.eql(u8, earlier.name, endpoint.name))
+                return reasons.refuse(error.DuplicateEndpoint, &at.field("name"), "'{s}' is declared twice", .{endpoint.name});
+            if (earlier.method == endpoint.method and overlaps(earlier.path, endpoint.path))
+                return reasons.refuse(error.AmbiguousEndpoint, &at.field("path"), "'{s}' answers the same requests at {s}", .{ earlier.name, earlier.declared });
             // OpenAPI cannot say both.
-            if (renames(earlier.path, endpoint.path)) return error.AmbiguousEndpoint;
+            if (renames(earlier.path, endpoint.path))
+                return reasons.refuse(error.AmbiguousEndpoint, &at.field("path"), "'{s}' has the same path and names a parameter otherwise: {s}", .{ earlier.name, earlier.declared });
         }
     }
     return out;
@@ -401,9 +417,9 @@ pub fn variables(
 }
 
 test "paths match by segment and overlap is detected" {
-    try checkPath("/api/v1/todo/:id/notes");
+    try checkPath("/api/v1/todo/:id/notes", &.{}, .none);
     for ([_][]const u8{ "/api/rest/todo", "/api/v1/", "/api/v1/a//b", "/api/v1/a/..", "/api/v1/:id/:id", "/api/v1/a b", "/api/v1/:1" }) |path|
-        try std.testing.expectError(error.InvalidEndpointPath, checkPath(path));
+        try std.testing.expectError(error.InvalidEndpointPath, checkPath(path, &.{}, .none));
     try std.testing.expect(overlaps("/api/v1/todo/:id", "/api/v1/todo/open"));
     try std.testing.expect(overlaps("/api/v1/:kind/1", "/api/v1/todo/:id"));
     try std.testing.expect(!overlaps("/api/v1/todo/:id", "/api/v1/todo"));

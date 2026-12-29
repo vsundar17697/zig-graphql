@@ -283,10 +283,14 @@ pub fn parse(allocator: std.mem.Allocator, src: []const u8) Error!ast.Document {
 
 /// `parse`, with what stands in the way and where.
 pub fn read(reasons: refusal.Reasons, src: []const u8) Error!ast.Document {
-    var parser: Parser = .{ .lexer = .init(reasons.arena, src), .allocator = reasons.arena };
+    const request: refusal.Place = .{};
+    return readAt(reasons.arena, src, &request.field("query"), reasons);
+}
+
+/// `parse`, with what stands in the way of a document that is written at `at`.
+pub fn readAt(arena: std.mem.Allocator, src: []const u8, at: *const refusal.Place, reasons: refusal.Reasons) Error!ast.Document {
+    var parser: Parser = .{ .lexer = .init(arena, src), .allocator = arena };
     return parser.parseDocument() catch |err| {
-        const before = src[0..parser.lexer.start];
-        const line_start = if (std.mem.lastIndexOfScalar(u8, before, '\n')) |end| end + 1 else 0;
         const what: []const u8 = switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.UnexpectedCharacter => "unexpected character",
@@ -297,13 +301,10 @@ pub fn read(reasons: refusal.Reasons, src: []const u8) Error!ast.Document {
             error.UnexpectedToken => switch (parser.current.type) {
                 .eof => "unexpected end",
                 .string => "unexpected string",
-                else => try std.fmt.allocPrint(reasons.arena, "unexpected '{s}'", .{parser.current.text}),
+                else => try std.fmt.allocPrint(arena, "unexpected '{s}'", .{parser.current.text}),
             },
         };
-        const start: refusal.Place = .{};
-        return reasons.refuse(err, &start.field("query"), "not a valid graphql query: {s} at line {d}, column {d}", .{
-            what, std.mem.count(u8, before, "\n") + 1, before.len - line_start + 1,
-        });
+        return reasons.refuse(err, at, "not a valid graphql query: {s} {f}", .{ what, parser.lexer.position(parser.lexer.start) });
     };
 }
 

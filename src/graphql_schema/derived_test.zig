@@ -18,13 +18,59 @@ fn testSchema(allocator: std.mem.Allocator) !schema.SchemaModel {
     });
 }
 
+test "every name is one that GraphQL has, whatever the database calls its columns" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const model = try schema.buildSchemaModel(allocator, .{
+        .tables = &.{ .{ .schema_name = "public", .table_name = "parent" }, .{ .schema_name = "public", .table_name = "child" } },
+        .columns = &.{
+            .{ .table_name = "parent", .column_name = "the-id", .pg_type = "integer", .nullable = false },
+            .{ .table_name = "parent", .column_name = "is-open", .pg_type = "boolean", .nullable = false },
+            .{ .table_name = "parent", .column_name = "extra data", .pg_type = "jsonb", .nullable = false },
+            .{ .table_name = "parent", .column_name = "name", .pg_type = "text", .nullable = false },
+            .{ .table_name = "child", .column_name = "id", .pg_type = "integer", .nullable = false },
+            .{ .table_name = "child", .column_name = "__v", .pg_type = "integer", .nullable = false },
+            .{ .table_name = "child", .column_name = "parent-id", .pg_type = "integer", .nullable = false },
+            .{ .table_name = "child", .column_name = "other", .pg_type = "integer", .nullable = true },
+        },
+        .primary_keys = &.{ .{ .table_name = "parent", .column_name = "the-id" }, .{ .table_name = "child", .column_name = "id" } },
+        .conflict_constraints = &.{ .{ .table_name = "parent", .name = "parent pkey" }, .{ .table_name = "child", .name = "child_pkey" } },
+        .foreign_keys = &.{
+            .{ .constraint_name = "one", .table_name = "child", .column_name = "parent-id", .foreign_table_name = "parent", .foreign_column_name = "the-id" },
+            .{ .constraint_name = "two", .table_name = "child", .column_name = "other", .foreign_table_name = "parent", .foreign_column_name = "the-id" },
+        },
+    });
+    const ts = try type_system.build(allocator, &model, .none);
+    for (ts.types.keys(), ts.types.values()) |name, definition| {
+        errdefer std.debug.print("in {s}\n", .{name});
+        try std.testing.expect(schema.isName(name));
+        switch (definition) {
+            .object, .interface => |object| for (object.fields) |field| {
+                try std.testing.expect(schema.isName(field.name));
+                for (field.arguments) |argument| try std.testing.expect(schema.isName(argument.name));
+            },
+            .input_object => |input| for (input.fields) |field| try std.testing.expect(schema.isName(field.name)),
+            .enum_ => |values| for (values.values) |value| try std.testing.expect(schema.isName(value)),
+            else => {},
+        }
+    }
+    const text = try render(allocator, &ts);
+    // A row found by its key needs the whole key.
+    try std.testing.expect(std.mem.find(u8, text, " child_by_pk(") != null and std.mem.find(u8, text, "parent_by_pk") == null);
+    // The relationship by a column that has a name is there, whatever its target's is called.
+    try std.testing.expect(std.mem.find(u8, text, "parent_by_other: parent\n") != null);
+    // Rules go by any column.
+    try std.testing.expect(model.object_types.get("parent").?.fields.contains("the-id"));
+}
+
 test "render produces a schema block and the artist object type" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
     const text = try render(allocator, &ts);
 
     try std.testing.expect(std.mem.indexOf(u8, text, "schema {\n  query: query_root\n") != null);
@@ -41,7 +87,7 @@ test "render skips scalar declarations for GraphQL's own built-in scalars" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
     const text = try render(allocator, &ts);
 
     try std.testing.expect(std.mem.indexOf(u8, text, "scalar Int") == null);
@@ -60,7 +106,7 @@ test "executes __schema { queryType { name } }" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
 
     const root_fields = try parseAndResolve(allocator, "{ __schema { queryType { name } mutationType { name } } }");
     const result = try execute(allocator, &ts, root_fields);
@@ -76,7 +122,7 @@ test "executes __type(name: ...) for a scalar" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
 
     const root_fields = try parseAndResolve(allocator, "{ __type(name: \"String\") { kind name } }");
     const result = try execute(allocator, &ts, root_fields);
@@ -92,7 +138,7 @@ test "__type for a nonexistent type returns null" {
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
 
     const root_fields = try parseAndResolve(allocator, "{ __type(name: \"Nonexistent\") { kind } }");
     const result = try execute(allocator, &ts, root_fields);
@@ -106,7 +152,7 @@ test "resolves arbitrarily nested ofType for a NON_NULL LIST NON_NULL wrapped ty
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
 
     // query_root.artist is [artist!]! -- NON_NULL(LIST(NON_NULL(NAMED artist))).
     const root_fields = try parseAndResolve(allocator,
@@ -133,7 +179,7 @@ test "executes the standard introspection query's fragment-heavy shape without e
     const allocator = arena.allocator();
 
     const schema_model = try testSchema(allocator);
-    const ts = try type_system.build(allocator, &schema_model);
+    const ts = try type_system.build(allocator, &schema_model, .none);
 
     const root_fields = try parseAndResolve(allocator,
         \\query IntrospectionQuery {

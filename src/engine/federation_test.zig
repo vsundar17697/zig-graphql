@@ -45,7 +45,7 @@ test "a role has the entities whose key it reads" {
     for ([_][]const u8{ "_Entity", "_Any", "_Service", "_entities", "_service" }) |added|
         try std.testing.expect(std.mem.indexOf(u8, text, added) == null);
     // What it says is a schema.
-    _ = try graphql_schema.readSdl(a, try engine.federation.sdl(a, &project.model, &project.roles.get("keyless").?.type_system));
+    _ = try graphql_schema.readSdl(a, try engine.federation.sdl(a, &project.model, &project.roles.get("keyless").?.type_system), &.{}, .none);
 }
 
 test "`_service` is introspection, and each representation counts as a field" {

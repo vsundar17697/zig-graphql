@@ -352,14 +352,21 @@ pub fn parse(arena: std.mem.Allocator, json: []const u8) !Metadata {
     return parseReasoned(arena, json, .none);
 }
 
-/// `parse`, saying what is wrong with what it refuses.
-pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reasons) !Metadata {
-    const top: Place = .{};
+/// What `json` says, whose form alone is looked at.
+pub fn read(arena: std.mem.Allocator, json: []const u8, reasons: Reasons) !Metadata {
     var scanner: std.json.Scanner = .initCompleteInput(arena, json);
     var place: std.json.Diagnostics = .{};
     scanner.enableDiagnostics(&place);
-    const metadata = std.json.parseFromTokenSourceLeaky(Metadata, arena, &scanner, .{ .allocate = .alloc_always }) catch |err|
-        return unreadable(arena, json, err, &place, reasons);
+    return (Reader{ .arena = arena, .scanner = &scanner, .reasons = reasons }).whole(Metadata) catch |err| switch (err) {
+        error.SyntaxError, error.UnexpectedEndOfInput => reasons.refuse(err, &.{}, "this is not JSON, by line {d}, column {d}", .{ place.getLine(), place.getColumn() }),
+        else => err,
+    };
+}
+
+/// `parse`, saying what is wrong with what it refuses.
+pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reasons) !Metadata {
+    const top: Place = .{};
+    const metadata = try read(arena, json, reasons);
     if (metadata.version != 1) return reasons.refuse(error.UnsupportedMetadataVersion, &top.field("version"), "the version must be 1; `pg-gql import` turns metadata of Hasura into it", .{});
     const listed = top.field("tables");
     if (metadata.tables.len == 0) return reasons.refuse(error.NoTrackedTables, &listed, "no table is listed", .{});
@@ -368,7 +375,7 @@ pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reason
     }
     const names = top.field("collection_names");
     for (metadata.collection_names.map.keys(), metadata.collection_names.map.values()) |table, name| {
-        if (!validGraphQLName(name)) return reasons.refuse(error.InvalidCollectionName, &names.field(table), "'{s}' is no GraphQL name", .{name});
+        if (!model.isName(name)) return reasons.refuse(error.InvalidCollectionName, &names.field(table), "'{s}' is no GraphQL name", .{name});
         if (!tracks(metadata, table)) return reasons.refuse(error.UnknownCollectionNameTarget, &names, "table '{s}' is not in `tables`", .{table});
     }
     for (metadata.column_names.map.keys()) |table| {
@@ -387,75 +394,129 @@ pub fn parseReasoned(arena: std.mem.Allocator, json: []const u8, reasons: Reason
     return metadata;
 }
 
-/// Keys that said what another says, and that other.
-const removed = [_]struct { []const u8, []const u8 }{
-    .{ "row_filter", "predicate" },
-    .{ "insert_check", "insert_predicate" },
-    .{ "update_check", "update_predicate" },
-};
+/// Reads each entry by its type, as `std.json` does, and says what does not fit.
+/// An entry is named by its path: the text may be a copy that its author never saw.
+const Reader = struct {
+    arena: std.mem.Allocator,
+    scanner: *std.json.Scanner,
+    reasons: Reasons,
 
-/// The entry is named by its path: the text may be a copy that its author never saw.
-fn unreadable(arena: std.mem.Allocator, json: []const u8, err: anytype, place: *const std.json.Diagnostics, reasons: Reasons) (@TypeOf(err) || std.mem.Allocator.Error) {
-    if (reasons.into == null) return err;
-    const at = try entryAt(arena, json, place.getByteOffset());
-    return switch (err) {
-        error.UnknownField => {
-            if (at.step == .name) for (removed) |key| if (std.mem.eql(u8, at.step.name, key[0]))
-                return reasons.refuse(err, at, "it was removed: write {{\"column\": {{\"_eq\": value}}}} in '{s}' instead, or nothing if it is empty", .{key[1]});
-            return reasons.refuse(err, at, "there is no such key", .{});
-        },
-        error.DuplicateField => reasons.refuse(err, at, "the key is given twice", .{}),
-        error.SyntaxError, error.UnexpectedEndOfInput => reasons.refuse(err, &.{}, "this is not JSON, by line {d}, column {d}", .{ place.getLine(), place.getColumn() }),
-        else => reasons.refuse(err, at, "this cannot be read: {t}", .{err}),
+    const Error = std.json.ParseError(std.json.Scanner) || error{MetadataTooDeep};
+
+    /// It calls itself for each list and object inside another.
+    const max_depth = 200;
+
+    /// Keys that said what another says, and that other.
+    const removed = [_]struct { []const u8, []const u8 }{
+        .{ "row_filter", "predicate" },
+        .{ "insert_check", "insert_predicate" },
+        .{ "update_check", "update_predicate" },
     };
-}
 
-/// The entry of a JSON text that a reader had come to at `offset`.
-fn entryAt(arena: std.mem.Allocator, json: []const u8, offset: u64) std.mem.Allocator.Error!*const Place {
-    const Level = struct { step: ?Place = null, list: bool, items: usize = 0, key_next: bool = true };
-    var levels: std.ArrayListUnmanaged(Level) = .empty;
-    var scanner: std.json.Scanner = .initCompleteInput(arena, json);
-    while (scanner.cursor < offset) {
-        const token = scanner.nextAlloc(arena, .alloc_if_needed) catch break;
-        switch (token) {
-            .object_end, .array_end => {
-                _ = levels.pop();
-                continue;
+    fn whole(self: Reader, comptime T: type) Error!T {
+        const out = try self.read(T, &.{});
+        std.debug.assert(try self.scanner.next() == .end_of_document);
+        return out;
+    }
+
+    fn read(self: Reader, comptime T: type, at: *const Place) Error!T {
+        if (self.scanner.stackHeight() > max_depth) return self.reasons.refuse(error.MetadataTooDeep, &.{}, "it nests lists and objects over {d} deep", .{max_depth});
+        const found = try self.scanner.peekNextTokenType();
+        switch (@typeInfo(T)) {
+            .optional => |of| {
+                if (found != .null) return try self.read(of.child, at);
+                _ = try self.scanner.next();
+                return null;
             },
-            .end_of_document => break,
+            .pointer => |of| if (of.child != u8) {
+                if (found != .array_begin) return self.reasons.refuse(error.UnexpectedToken, at, "expected a list", .{});
+                _ = try self.scanner.next();
+                var items: std.ArrayListUnmanaged(of.child) = .empty;
+                while (try self.scanner.peekNextTokenType() != .array_end)
+                    try items.append(self.arena, try self.read(of.child, &at.item(items.items.len)));
+                _ = try self.scanner.next();
+                return items.toOwnedSlice(self.arena);
+            },
+            .@"struct" => {
+                if (found != .object_begin) return self.reasons.refuse(error.UnexpectedToken, at, "expected an object", .{});
+                _ = try self.scanner.next();
+                return if (comptime std.meta.hasFn(T, "jsonParse")) self.map(T, at) else self.object(T, at);
+            },
+            // Any JSON, as a rule is.
+            .@"union" => switch (found) {
+                .object_begin => return .{ .object = (try self.read(std.json.ArrayHashMap(T), at)).map },
+                .array_begin => return .{ .array = .fromOwnedSlice(self.arena, @constCast(try self.read([]const T, at))) },
+                else => {},
+            },
             else => {},
         }
-        if (levels.items.len != 0) {
-            const level = &levels.items[levels.items.len - 1];
-            if (level.list) {
-                level.step = .{ .step = .{ .index = level.items } };
-                level.items += 1;
-            } else {
-                defer level.key_next = !level.key_next;
-                if (level.key_next) {
-                    level.step = .{ .step = .{ .name = switch (token) {
-                        inline .string, .allocated_string => |name| name,
-                        else => break,
-                    } } };
-                    continue;
+        return std.json.innerParse(T, self.arena, self.scanner, .{ .allocate = .alloc_always, .max_value_len = self.scanner.input.len }) catch |err| switch (err) {
+            error.SyntaxError, error.UnexpectedEndOfInput, error.OutOfMemory => err,
+            else => self.reasons.refuse(err, at, "expected " ++ comptime switch (@typeInfo(T)) {
+                .bool => "true or false",
+                .int => std.fmt.comptimePrint("a whole number from {d} to {d}", .{ std.math.minInt(T), std.math.maxInt(T) }),
+                .@"enum" => |of| "one of " ++ listed(of.field_names),
+                else => "a string",
+            }, .{}),
+        };
+    }
+
+    /// The next key of the object being read, unless it has ended.
+    fn key(self: Reader) Error!?[]const u8 {
+        return switch (try self.scanner.nextAlloc(self.arena, .alloc_always)) {
+            .object_end => null,
+            .allocated_string => |name| name,
+            else => unreachable,
+        };
+    }
+
+    /// An object whose keys are names.
+    fn map(self: Reader, comptime T: type, at: *const Place) Error!T {
+        var out: T = .{};
+        while (try self.key()) |name| {
+            const here = at.field(name);
+            const entry = try out.map.getOrPut(self.arena, name);
+            if (entry.found_existing) return self.twice(&here);
+            entry.value_ptr.* = try self.read(@TypeOf(entry.value_ptr.*), &here);
+        }
+        return out;
+    }
+
+    fn object(self: Reader, comptime T: type, at: *const Place) Error!T {
+        const of = @typeInfo(T).@"struct";
+        var out: T = undefined;
+        var given: [of.field_names.len]bool = @splat(false);
+        while (try self.key()) |name| {
+            const here = at.field(name);
+            inline for (of.field_names, of.field_types, &given) |field, Field, *seen| {
+                if (std.mem.eql(u8, field, name)) {
+                    if (seen.*) return self.twice(&here);
+                    seen.* = true;
+                    @field(out, field) = try self.read(Field, &here);
+                    break;
                 }
+            } else {
+                for (removed) |other| if (std.mem.eql(u8, name, other[0]))
+                    return self.reasons.refuse(error.UnknownField, &here, "it was removed: write {{\"column\": {{\"_eq\": value}}}} in '{s}' instead, or nothing if it is empty", .{other[1]});
+                return self.reasons.refuse(error.UnknownField, &here, "there is no such key", .{});
             }
         }
-        switch (token) {
-            .object_begin, .array_begin => try levels.append(arena, .{ .list = token == .array_begin }),
-            else => {},
-        }
+        inline for (of.field_names, of.field_types, of.field_attrs, given) |field, Field, attributes, seen| if (!seen) {
+            @field(out, field) = attributes.defaultValue(Field) orelse return self.reasons.refuse(error.MissingField, at, "'{s}' is missing", .{field});
+        };
+        return out;
     }
-    const path = try arena.alloc(Place, levels.items.len + 1);
-    path[0] = .{};
-    var last: usize = 0;
-    for (levels.items) |level| {
-        path[last + 1] = level.step orelse break;
-        path[last + 1].above = &path[last];
-        last += 1;
+
+    fn twice(self: Reader, at: *const Place) Error {
+        return self.reasons.refuse(error.DuplicateField, at, "the key is given twice", .{});
     }
-    return &path[last];
-}
+
+    fn listed(comptime names: []const []const u8) []const u8 {
+        var out: []const u8 = "'" ++ names[0] ++ "'";
+        for (names[1..]) |name| out = out ++ ", '" ++ name ++ "'";
+        return out;
+    }
+};
 
 fn tracks(metadata: Metadata, table: []const u8) bool {
     for (metadata.tables) |tracked| if (std.mem.eql(u8, table, tracked)) return true;
@@ -495,7 +556,7 @@ pub fn compileRootNames(arena: std.mem.Allocator, schema: *model.SchemaModel, me
             const operation = for (root_operations) |operation| {
                 if (std.mem.eql(u8, key, operation.key)) break operation;
             } else return reasons.refuse(error.UnknownRootOperation, &at, "'{s}' is no root field's key, such as `select` or `insert_one`", .{key});
-            if (!validGraphQLName(published)) return reasons.refuse(error.InvalidRootFieldName, &at.field(key), "'{s}' is no GraphQL name", .{published});
+            if (!model.isName(published)) return reasons.refuse(error.InvalidRootFieldName, &at.field(key), "'{s}' is no GraphQL name", .{published});
             const generated = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ operation.prefix, collection, operation.suffix });
             try schema.root_names.put(arena, generated, published);
         }
@@ -517,7 +578,7 @@ fn compileRelationship(arena: std.mem.Allocator, schema: *model.SchemaModel, dec
     const source = schema.object_types.get(source_collection.object_type) orelse return error.UnknownRelationshipSource;
     const target = schema.object_types.get(target_collection.object_type) orelse return error.UnknownRelationshipTarget;
 
-    if (!validGraphQLName(declaration.name)) return error.InvalidRelationshipName;
+    if (!model.isName(declaration.name)) return error.InvalidRelationshipName;
     const relationships = try schema.relationships.getOrPut(arena, declaration.source);
     if (!relationships.found_existing) relationships.value_ptr.* = .{};
     if (source.fields.contains(declaration.name) or relationships.value_ptr.contains(declaration.name)) {
@@ -567,15 +628,6 @@ fn stored(schema: *const model.SchemaModel, scalar: []const u8) []const u8 {
 fn comparable(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b) or (model.isNumberScalar(a) and model.isNumberScalar(b)) or
         (model.isTextScalar(a) and model.isTextScalar(b));
-}
-
-pub fn validGraphQLName(name: []const u8) bool {
-    if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
-    for (name, 0..) |byte, index| {
-        if (byte == '_' or std.ascii.isAlphabetic(byte)) continue;
-        if (index == 0 or !std.ascii.isDigit(byte)) return false;
-    }
-    return true;
 }
 
 test "metadata requires a supported version and explicit tracking" {

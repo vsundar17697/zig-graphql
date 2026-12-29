@@ -320,14 +320,6 @@ fn checkModules(arena: std.mem.Allocator, modules: []const Module) PublishError!
     for (0..modules.len) |index| try checkDependencies(modules, marks, index);
 }
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| {
-        if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    }
-    return true;
-}
-
 fn hasField(types: *const graphql_schema.TypeSystem, type_name: []const u8, name: []const u8) bool {
     const definition = types.get(type_name) orelse return false;
     for (definition.object.fields) |field| {
@@ -430,9 +422,9 @@ pub fn publish(
     try checkModules(arena, modules);
     var published: std.ArrayListUnmanaged(Published) = .empty;
     for (modules) |module| for (module.commands) |*command| {
-        if (!isName(command.name) or command.result.len == 0) return error.InvalidCommand;
-        for (command.arguments) |argument| if (!isName(argument.name)) return error.InvalidCommand;
-        for (command.result) |field| if (!isName(field.name)) return error.InvalidCommand;
+        if (!schema.isName(command.name) or command.result.len == 0) return error.InvalidCommand;
+        for (command.arguments) |argument| if (!schema.isName(argument.name)) return error.InvalidCommand;
+        for (command.result) |field| if (!schema.isName(field.name)) return error.InvalidCommand;
         // Generated write names are read by prefix elsewhere.
         for ([_][]const u8{ "insert_", "update_", "delete_" }) |prefix|
             if (std.mem.startsWith(u8, command.name, prefix)) return error.SchemaCollision;
