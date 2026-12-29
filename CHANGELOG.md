@@ -105,6 +105,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `StreamTooLong`.
 - A server that stops says so to every WebSocket client. One it was answering at that
   moment was cut off without a word.
+- A stop no longer records an asynchronous action's call as failed when the handler takes
+  longer than the ten seconds it waits. The call ends as unknown, or is sent again if the
+  action is `idempotent`, as documented.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
   prepared, as it does reads.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that

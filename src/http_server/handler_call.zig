@@ -128,6 +128,8 @@ pub fn send(
         .max_body = max_answer,
         .deadline_seconds = seconds,
     }) catch |err| {
+        // The server stops, which says nothing of the call.
+        if (err == error.Canceled) return error.Canceled;
         std.log.warn("action {s} failed trace={s}: {t}", .{ declared.name, trace, err });
         return .failed;
     };
