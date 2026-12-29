@@ -6,7 +6,7 @@ only part of it.
 ## Before you start
 
 - [Zig 0.17.1](https://ziglang.org/download/), the version in `.zig-version`
-- libpq: `brew install libpq` on macOS, `apt install libpq-dev` on Debian and Ubuntu.
+- libpq 14 or later: `brew install libpq` on macOS, `apt install libpq-dev` on Debian and Ubuntu.
   If the build does not find it, use `zig build -Dlibpq-prefix=/path/to/libpq`.
 - Docker and Python 3
 

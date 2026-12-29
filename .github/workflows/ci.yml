@@ -112,14 +112,15 @@ jobs:
         with:
           node-version: "22"
 
-      # The suites that lean on catalogs, triggers, dumps and DDL, on the later majors.
-      - name: Migration, isolation, event and release suites
+      # The suites that lean on catalogs, triggers, dumps and DDL, or on what PostgreSQL does
+      # with statements sent together, on the later majors.
+      - name: Migration, isolation, event, write and release suites
         if: matrix.postgres != 16
         env:
           PG_GQL_TEST_POSTGRES: postgres:${{ matrix.postgres }}
         run: |
           zig build
-          for suite in cli/migrations cli/isolation cli/tenant_isolation cli/recovery event/capture event/delivery http/pages http/connections operations/sync operations/release; do
+          for suite in cli/migrations cli/isolation cli/tenant_isolation cli/recovery event/capture event/delivery mutation/trips http/pages http/connections operations/sync operations/release; do
             echo "== $suite"
             python3 "test/${suite}_e2e.py"
           done

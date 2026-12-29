@@ -50,7 +50,8 @@ transaction — `BEGIN`, then each operation's generated SQL in order, then `COM
 operation failing (a real Postgres error, e.g. an FK violation) triggers `ROLLBACK` and the
 whole request fails, with no operations' writes surviving. `pg_wire.Connection.begin`/`commit`/
 `rollback` are thin wrappers over the existing `query` method (`BEGIN`/`COMMIT`/`ROLLBACK` are
-just SQL text with no params) — no new wire-protocol work needed.
+just SQL text with no params) — no new wire-protocol work needed. Since
+[0053](0053-a-write-takes-two-trips.md) `BEGIN` travels with the first statement after it.
 
 **pg_wire protocol-resync fix**: `Connection.query`'s `'E'` (ErrorResponse) case now drains
 messages until `'Z'` (ReadyForQuery) before returning the error, instead of returning

@@ -14,7 +14,7 @@ const pg_wire = pg_gql.pg_wire;
 const Pool = pg_wire.PoolOf(FakeConn);
 
 /// Part of the replay input: change it when the meaning of a seed changes.
-const sim_version = 1;
+const sim_version = 2;
 const pool_size = 3;
 const borrower_count = 6;
 const ticks = 600;
@@ -22,7 +22,6 @@ const ticks = 600;
 const Fault = enum {
     connect_refused,
     ping_failed,
-    begin_lost,
     statement_rejected,
     statement_lost,
     statement_deadline,
@@ -149,10 +148,16 @@ const FakeConn = struct {
     }
 
     pub fn begin(self: *FakeConn) pg_wire.Error!void {
-        try self.send();
-        if (world.fault(.begin_lost, 4)) return self.drop();
+        try self.ahead("BEGIN", &.{});
         std.debug.assert(!self.in_transaction);
         self.in_transaction = true;
+    }
+
+    /// As the real connection: it goes with the next statement, and is lost with it.
+    pub fn ahead(self: *FakeConn, _: []const u8, _: []const pg_wire.QueryParam) pg_wire.Error!void {
+        std.debug.assert(!self.closed);
+        if (self.dead) return error.ConnectionLost;
+        if (self.expired()) return error.DeadlineExceeded;
     }
 
     pub fn query(self: *FakeConn, _: []const u8, params: []const pg_wire.QueryParam) pg_wire.Error!pg_wire.QueryResult {

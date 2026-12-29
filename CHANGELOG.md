@@ -41,6 +41,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   See [decision 0052](docs/decisions/0052-one-way-to-say-each-thing.md).
 - **`/query`, `/mutation`, `/schema` and `/capabilities` are gone from the management listener.** They
   served NDC to administrators. Use `/v1/graphql`.
+- **libpq must be 14 or later,** to build the server and to run it. A write takes two trips to
+  the database, where it took four, and a tenant's three, where it took six. See
+  [decision 0053](docs/decisions/0053-a-write-takes-two-trips.md).
 - **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
   new one. The old one missed a relationship that a rule follows inside `_exists`: changing
   it changed no digest.

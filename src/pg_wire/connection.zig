@@ -103,6 +103,9 @@ pub const Connection = struct {
     /// When a large row last came, on `monotonicMs`. libpq keeps a buffer that
     /// holds the largest for as long as the connection lives.
     large_row_ms: ?i64 = null,
+    /// An answer was given up on and may still come. Nothing more is sent: it would
+    /// be answered with that one, and a COMMIT would keep what was reported lost.
+    out_of_step: bool = false,
     kept: KeptStatements = .{},
 
     pub const Options = struct {
@@ -270,17 +273,36 @@ pub const Connection = struct {
     /// The returned QueryResult owns an arena sized to this one query; the
     /// caller frees it with `QueryResult.deinit`.
     pub fn query(self: *Connection, sql: []const u8, params: []const QueryParam) Error!QueryResult {
+        const began = trace.nowUs();
+        const sent = try self.send(sql, params);
+        defer trace.add(.sql, trace.verbOf(sql), began);
+        return self.collectResult(try self.receive(sent));
+    }
+
+    /// Has a statement travel with the next one, so that both take one trip to the
+    /// server (docs/decisions/0053-a-write-takes-two-trips.md). If it fails, the next
+    /// one is not run and fails for its reason.
+    ///
+    /// Only for a statement whose answer nobody reads and that changes nothing by
+    /// itself: it may never be sent where none follows. So never a COMMIT, which is
+    /// to be sent when all before it has been answered and checked.
+    pub fn ahead(self: *Connection, sql: []const u8, params: []const QueryParam) Error!void {
+        if (c.PQenterPipelineMode(self.pg) == 0) return self.transportFailure();
+        // Leaves things as they were: libpq refuses it where others wait already.
+        errdefer _ = c.PQexitPipelineMode(self.pg);
+        if (try self.send(sql, params) == 0) return self.transportFailure();
+    }
+
+    /// Hands a statement to libpq. As its own functions do, answers 0 if it cannot be sent.
+    fn send(self: *Connection, sql: []const u8, params: []const QueryParam) Error!c_int {
         var scratch = std.heap.ArenaAllocator.init(self.allocator);
         defer scratch.deinit();
         const sa = scratch.allocator();
 
         const sql_z = try tagged(sa, sql);
         const values = try encodeParams(sa, params);
-
-        try self.checkDeadline();
-        const began = trace.nowUs();
-        defer trace.add(.sql, trace.verbOf(sql), began);
-        return self.collectResult(try self.receive(c.PQsendQueryParams(
+        try self.checkUsable();
+        return c.PQsendQueryParams(
             self.pg,
             sql_z.ptr,
             @intCast(params.len),
@@ -289,7 +311,7 @@ pub const Connection = struct {
             null, // param lengths: ignored for text-format params
             null, // param formats: all text
             0, // result format: text
-        )));
+        );
     }
 
     /// Runs statements that take no parameters, as one transaction unless
@@ -297,7 +319,12 @@ pub const Connection = struct {
     pub fn script(self: *Connection, sql: []const u8) Error!void {
         const sql_z = try self.allocator.dupeSentinel(u8, sql, 0);
         defer self.allocator.free(sql_z);
-        try self.checkDeadline();
+        try self.checkUsable();
+        // Several statements in one text cannot travel with others.
+        if (self.waiting()) {
+            var done = try self.collectResult(try self.receive(1));
+            done.deinit();
+        }
         const res = try self.receive(c.PQsendQuery(self.pg, sql_z.ptr)) orelse return self.transportFailure();
         defer c.PQclear(res);
         const status = c.PQresultStatus(res);
@@ -323,17 +350,29 @@ pub const Connection = struct {
         return if (self.deadline_ms) |deadline| monotonicMs() >= deadline else false;
     }
 
-    fn checkDeadline(self: *const Connection) Error!void {
+    fn checkUsable(self: *Connection) Error!void {
         if (self.expired()) return Error.DeadlineExceeded;
+        if (self.out_of_step) return self.transportFailure();
+    }
+
+    /// Whether statements wait to travel with the next one.
+    fn waiting(self: *const Connection) bool {
+        return c.PQpipelineStatus(self.pg) != c.PQ_PIPELINE_OFF;
     }
 
     /// Waits for the answer to a statement just sent, never past the deadline,
-    /// so a silent network cannot hold the request. Returns the last result.
+    /// so a silent network cannot hold the request. Returns the last result, or the
+    /// failure of what went `ahead`.
     fn receive(self: *Connection, sent: c_int) Error!?*c.PGresult {
         if (sent == 0) return self.transportFailure();
+        errdefer self.out_of_step = true;
+        const several = self.waiting();
+        if (several and c.PQpipelineSync(self.pg) == 0) return self.transportFailure();
         var last: ?*c.PGresult = null;
         errdefer if (last) |res| c.PQclear(res);
         while (true) {
+            // libpq gave the connection up while it read: nothing more will come.
+            if (c.PQstatus(self.pg) != c.CONNECTION_OK) return self.transportFailure();
             while (c.PQisBusy(self.pg) != 0) {
                 const wait: i32 = if (self.deadline_ms) |deadline| blk: {
                     const left = deadline - monotonicMs();
@@ -344,9 +383,19 @@ pub const Connection = struct {
                 if ((std.posix.poll(&fds, wait) catch return self.transportFailure()) == 0) continue;
                 if (c.PQconsumeInput(self.pg) == 0) return self.transportFailure();
             }
-            const next = c.PQgetResult(self.pg) orelse return last;
-            if (last) |res| c.PQclear(res);
-            last = next;
+            const next = c.PQgetResult(self.pg) orelse if (several) continue else return last;
+            switch (c.PQresultStatus(next)) {
+                // Not run, for the failure of one before it.
+                c.PGRES_PIPELINE_ABORTED => c.PQclear(next),
+                c.PGRES_PIPELINE_SYNC => {
+                    c.PQclear(next);
+                    return if (c.PQexitPipelineMode(self.pg) == 0) self.transportFailure() else last;
+                },
+                else => {
+                    if (last) |res| c.PQclear(res);
+                    last = next;
+                },
+            }
         }
     }
 
@@ -434,7 +483,7 @@ pub const Connection = struct {
         }
         const text = try self.allocator.dupeSentinel(u8, sql, 0);
         defer self.allocator.free(text);
-        try self.checkDeadline();
+        try self.checkUsable();
         const res = try self.receive(c.PQsendPrepare(self.pg, &name, text.ptr, 0, null)) orelse return self.transportFailure();
         defer c.PQclear(res);
         if (c.PQresultStatus(res) != c.PGRES_COMMAND_OK) {
@@ -461,7 +510,7 @@ pub const Connection = struct {
         defer scratch.deinit();
         const sql_z = try tagged(scratch.allocator(), sql);
 
-        try self.checkDeadline();
+        try self.checkUsable();
         const maybe_res = try self.receive(c.PQsendPrepare(self.pg, "", sql_z.ptr, 0, null));
         const res = maybe_res orelse return self.transportFailure();
         defer c.PQclear(res);
@@ -504,7 +553,7 @@ pub const Connection = struct {
             const sa = scratch.allocator();
 
             const values = try encodeParams(sa, params);
-            try self.conn.checkDeadline();
+            try self.conn.checkUsable();
             const began = trace.nowUs();
             defer trace.add(.sql, self.verb, began);
             return self.conn.collectResult(try self.conn.receive(c.PQsendQueryPrepared(
@@ -569,12 +618,11 @@ pub const Connection = struct {
         }
     }
 
-    /// Begins a transaction. Multi-operation NDC mutation requests run inside
-    /// one all-or-nothing transaction -- see
+    /// Begins a transaction, once a statement follows. Multi-operation NDC
+    /// mutation requests run inside one all-or-nothing transaction -- see
     /// docs/decisions/0011-mutation-transactions.md.
     pub fn begin(self: *Connection) Error!void {
-        var result = try self.query("BEGIN", &.{});
-        result.deinit();
+        return self.ahead("BEGIN", &.{});
     }
 
     pub fn commit(self: *Connection) Error!void {
