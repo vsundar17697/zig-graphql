@@ -1958,7 +1958,8 @@ fn handleConnection(
             return self.live.serve(io, conn);
         }
         conn.served += 1;
-        if (conn.served == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
+        // Nothing in the answer tells a client of HTTP/1.0 that it may stay.
+        if (conn.served == max_requests or request.head.version == .@"HTTP/1.0" or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
             try routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);

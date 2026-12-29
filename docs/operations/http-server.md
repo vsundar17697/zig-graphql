@@ -51,6 +51,7 @@ Two things still can:
   [Google Cloud](https://docs.cloud.google.com/load-balancing/docs/https/request-distribution)
   wait 600: behind one, set `PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS` to 620. More idle
   connections do no harm, since they make room.
+- A client of HTTP/1.0 gets one answer on a connection, which then closes.
 - Headers that do not arrive in time end the connection; a body that does not is
   answered 408. An answer sent before the body was read ends it too.
 - Answers that clients have yet to take may be 80 MB together. Over that, the

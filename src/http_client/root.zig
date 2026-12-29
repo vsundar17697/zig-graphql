@@ -126,8 +126,8 @@ fn serveLengths(io: std.Io, server: *std.Io.net.Server) std.Io.Cancelable!void {
         var http: std.http.Server = .init(&reader.interface, &writer.interface);
         var request = http.receiveHead() catch continue;
         const length = std.fmt.parseInt(usize, request.head.target[1..], 10) catch {
-            // Until the caller gives up.
-            _ = reader.interface.discardRemaining() catch {};
+            // For longer than any caller waits, or until the test ends.
+            try io.sleep(.fromSeconds(60), .awake);
             continue;
         };
         var answer: [100_000]u8 = undefined;

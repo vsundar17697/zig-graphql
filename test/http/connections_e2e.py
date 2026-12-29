@@ -174,6 +174,15 @@ def main():
                     timed(address)
                 assert int(metrics(management)["pg_gql_http_connections_active"]) >= 150
 
+                # A client of HTTP/1.0 is told of the end, where it asked to stay
+                # too: it would wait for one that comes only when it is idle.
+                with connect(address) as old:
+                    old.sendall(request().replace(b"HTTP/1.1", b"HTTP/1.0").replace(b"\r\n\r\n", b"\r\nConnection: Keep-Alive\r\n\r\n"))
+                    status, head, _ = response(old)
+                    assert status == 200 and b"connection: close" in head.lower(), head
+                    old.settimeout(4)
+                    assert old.recv(1) == b"", "more after the answer"
+
                 # A parked connection is still served, and may pipeline.
                 idle[0].sendall(request() + request())
                 assert response(idle[0])[0] == 200

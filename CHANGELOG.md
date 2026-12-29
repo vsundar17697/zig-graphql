@@ -119,6 +119,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `StreamTooLong`.
 - A server that stops says so to every WebSocket client. One it was answering at that
   moment was cut off without a word.
+- A client of HTTP/1.0 that asks to keep its connection, such as `ab -k`, no longer hangs.
+  Its connection closes after each answer.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
   prepared, as it does reads.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
