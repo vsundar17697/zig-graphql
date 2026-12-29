@@ -67,7 +67,9 @@ jobs:
 
   integration:
     name: Postgres integration tests${{ matrix.postgres != 16 && format(' (PostgreSQL {0})', matrix.postgres) || '' }}
-    runs-on: ubuntu-latest
+    # PostgreSQL 17 is asked from the oldest system that the archives are built on, with its
+    # own libpq, the oldest that will do (decision 0053). Every other job has the newest.
+    runs-on: ${{ matrix.postgres == 17 && 'ubuntu-22.04' || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -98,7 +100,13 @@ jobs:
           version: 0.17.1
 
       - name: Install libpq and psql
+        if: matrix.postgres != 17
         run: sudo apt-get update && sudo apt-get install -y libpq-dev postgresql-client
+
+      # Ubuntu's own: the runner prefers PostgreSQL's repository, which has the newest.
+      - name: Install libpq 14 and psql
+        if: matrix.postgres == 17
+        run: sudo apt-get update && sudo apt-get install -y --allow-downgrades libpq5/jammy-updates libpq-dev/jammy-updates postgresql-client-14
 
       # docker-compose.yml seeds via an initdb volume mount; service
       # containers can't mount checkout files, so seed explicitly instead.
@@ -108,18 +116,25 @@ jobs:
       - name: Integration tests
         run: zig build test-integration
 
+      - name: It was libpq 14
+        if: matrix.postgres == 17
+        run: |
+          zig build
+          zig-out/bin/pg-gql version | grep '"libpq": 14'
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
-      # The suites that lean on catalogs, triggers, dumps and DDL, on the later majors.
-      - name: Migration, isolation, event and release suites
+      # The suites that lean on catalogs, triggers, dumps and DDL, or on what PostgreSQL does
+      # with statements sent together, on the later majors.
+      - name: Migration, isolation, event, write and release suites
         if: matrix.postgres != 16
         env:
           PG_GQL_TEST_POSTGRES: postgres:${{ matrix.postgres }}
         run: |
           zig build
-          for suite in cli/migrations cli/isolation cli/tenant_isolation cli/recovery event/capture event/delivery http/pages http/connections operations/sync operations/release; do
+          for suite in cli/migrations cli/isolation cli/tenant_isolation cli/recovery event/capture event/delivery mutation/trips http/pages http/connections operations/sync operations/release; do
             echo "== $suite"
             python3 "test/${suite}_e2e.py"
           done

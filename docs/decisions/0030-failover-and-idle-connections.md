@@ -20,7 +20,8 @@ transaction takes a shared advisory lock and then checks that the database
 places its tenant there at its epoch ([0023](0023-effects-keep-their-tenant.md)
 did this for events only). `pg-gql setup` takes the lock exclusively while it
 records placements, so it waits for writes under way and no write at an earlier
-placement commits after it returns. It costs two round trips a write.
+placement commits after it returns. It costs one trip more for each write
+([0053](0053-a-write-takes-two-trips.md)).
 
 ## Limits
 

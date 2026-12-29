@@ -41,7 +41,7 @@ status only and are accessible without credentials.
 `scripts/package.sh <dir> <ssh-signing-key>` builds `pg-gql-<version>-<os>-<arch>.tar.gz`
 with its checksum and signature; `scripts/verify-release.sh <dir>
 <allowed-signers>` checks both before you unpack. The binaries use the host's
-libpq and need its C library or a later one: build on the oldest system you
+libpq, 14 or later, and need its C library or a later one: build on the oldest system you
 run. A tag `v<version>` makes the archives, for Linux and macOS, and the image
 in CI, once the unit tests pass on macOS too, and leaves the release as a draft. `gh attestation verify <archive>
 --repo <owner>/<repository>` shows which commit an archive came from.

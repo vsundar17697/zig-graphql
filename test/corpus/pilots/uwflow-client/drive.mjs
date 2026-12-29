@@ -13,6 +13,8 @@ let stopped = null
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 const browser = await chromium.launch(CHANNEL ? { channel: CHANNEL } : {})
 
+const worded = (request) => `${request.method()} ${request.url()} ${request.postData()?.slice(0, 200) ?? ""}`
+
 async function open(name) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, timezoneId: "America/Toronto" })
   // Its fonts, statistics and sign-in buttons of others are not here.
@@ -20,8 +22,19 @@ async function open(name) {
   const page = await context.newPage()
   last = page
   page.asked = new Set()
-  page.on("request", (request) => page.asked.add(request))
   for (const end of ["requestfinished", "requestfailed"]) page.on(end, (request) => page.asked.delete(request))
+  // Chrome does not tell the end of what a page asked that has been left: the next page forgets it.
+  // An address that changes without a request for a page leaves nothing.
+  let next = null
+  page.on("request", (request) => {
+    page.asked.add(request)
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) next = request
+  })
+  page.on("framenavigated", (frame) => {
+    if (!next || frame !== page.mainFrame()) return
+    for (const request of page.asked) if (request !== next) page.asked.delete(request)
+    next = null
+  })
   // In the middle of the seed's first term.
   await page.addInitScript(() => {
     const now = Date.parse("2026-02-04T15:00:00Z")
@@ -33,14 +46,18 @@ async function open(name) {
   page.on("console", (message) => /GQL Error|ApolloError/.test(message.text()) && problems.push(`${name}: ${message.text()}`))
   page.on("pageerror", (error) => problems.push(`${name}: ${error}`))
   // Why a request failed: a page being left aborts its own.
-  page.on("requestfailed", (request) => new URL(request.url()).origin === APP && failed.push(`${name}: ${request.failure()?.errorText} ${request.method()} ${request.url()} ${request.postData()?.slice(0, 200) ?? ""}`))
+  page.on("requestfailed", (request) => new URL(request.url()).origin === APP && failed.push(`${name}: ${request.failure()?.errorText} ${worded(request)}`))
   page.setDefaultTimeout(15000)
   return page
 }
 
 // Once nothing is on its way, nor has been for a moment.
 async function settled(page) {
-  for (let quiet = 0; quiet < 6; quiet = page.asked.size ? 0 : quiet + 1) await page.waitForTimeout(60)
+  const late = Date.now() + 30000
+  for (let quiet = 0; quiet < 6; quiet = page.asked.size ? 0 : quiet + 1) {
+    if (Date.now() > late) throw new Error(`not answered in 30 s: ${[...page.asked].map(worded).join("; ")}`)
+    await page.waitForTimeout(60)
+  }
 }
 
 async function note(step, page) {

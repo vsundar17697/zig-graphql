@@ -200,6 +200,32 @@ At a tenth of the size the last read but one took nine times the blocks by hand
 for the large tenant, on the plan PostgreSQL keeps for all tenants; see
 [decision 0047](../decisions/0047-one-plan-for-tenants-of-all-sizes.md).
 
+## Writes and distance, 29 December 2026
+
+A write now waits for PostgreSQL twice, and waited four times before
+([decision 0053](../decisions/0053-a-write-takes-two-trips.md)). One caller at a time on a
+MacBook, optimized builds of before and after in turn; the last column through a proxy
+that adds 2 ms to each trip. p50 in milliseconds.
+
+| Operation | Trips, before / after | Same machine | 2 ms away |
+|---|---|---|---|
+| Insert one row | 4 / 2 | 0.89 / 0.55 | 8.65 / 4.61 |
+| Insert one row, answered with its person | 5 / 3 | 1.17 / 0.85 | 10.41 / 6.91 |
+| Update by key | 4 / 2 | 0.92 / 0.59 | 8.65 / 4.48 |
+| Read by key | 1 / 1 | 0.33 / 0.34 | 2.26 / 2.39 |
+
+**On Linux the gain is smaller** where the database is on the same machine, since a trip costs
+less there than through Docker on a Mac. CI's comparison, before and after, in ms:
+
+| Operation | p50 | Engine CPU | DB CPU |
+|---|---|---|---|
+| Like | 0.88 / 0.74 | 0.23 / 0.19 | 0.38 / 0.33 |
+| Comment | 0.88 / 0.74 | 0.22 / 0.18 | 0.38 / 0.33 |
+| A tenant's task, changed | 1.25 / 1.02 | 0.29 / 0.24 | 0.57 / 0.48 |
+
+v2 takes 5 trips for a write and 1 for a read. `test/mutation/trips_e2e.py` counts ours for
+each change.
+
 ## Held in CI
 
 - **Every pull request** that touches the server is built beside what it would

@@ -22,8 +22,8 @@ metadata and clients of a Hasura v2 project.
 
 ## Quickstart
 
-You need [Zig 0.17.1](https://ziglang.org/download/), Docker, Python 3.10 or later and libpq
-(`brew install libpq`, or `apt install libpq-dev`).
+You need [Zig 0.17.1](https://ziglang.org/download/), Docker, Python 3.10 or later and libpq 14
+or later (`brew install libpq`, or `apt install libpq-dev`).
 
 ```sh
 git clone https://github.com/vsundar17697/zig-graphql.git && cd zig-graphql

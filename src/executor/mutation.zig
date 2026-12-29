@@ -448,16 +448,12 @@ fn countWritten(written: *usize, decoded: std.json.Value, limit: usize) Error!vo
 
 fn makeReadOnly(connection: anytype) Error!void {
     // The SELECT takes the snapshot, after which the mode cannot be changed back.
-    for ([_][]const u8{ "SET TRANSACTION READ ONLY", "SELECT 1" }) |statement| {
-        var result = try connection.query(statement, &.{});
-        result.deinit();
-    }
+    for ([_][]const u8{ "SET TRANSACTION READ ONLY", "SELECT 1" }) |statement| try connection.ahead(statement, &.{});
 }
 
 /// Local to the transaction, so it never reaches the connection's next user.
 fn bindSession(connection: anytype, variables: []const u8) Error!void {
-    var result = try connection.query("SELECT set_config('hasura.user', $1, true)", &.{.{ .text = variables }});
-    result.deinit();
+    try connection.ahead("SELECT set_config('hasura.user', $1, true)", &.{.{ .text = variables }});
 }
 
 /// Asked inside each write's transaction, so a server left behind by a move or
@@ -466,8 +462,7 @@ fn bindSession(connection: anytype, variables: []const u8) Error!void {
 /// what setup committed while this one waited.
 fn checkPlacement(connection: anytype, schema_model: *const schema.SchemaModel) Error!void {
     const fence = schema_model.fence orelse return;
-    var held = try connection.query("SELECT pg_advisory_xact_lock_shared(" ++ @import("root.zig").placement_lock ++ ")", &.{});
-    held.deinit();
+    try connection.ahead("SELECT pg_advisory_xact_lock_shared(" ++ @import("root.zig").placement_lock ++ ")", &.{});
     var buffer: [24]u8 = undefined;
     var result = try connection.query("SELECT pggql_control.serves($1, $2, $3::bigint)", &.{
         .{ .text = fence.scope }, .{ .text = fence.tenant }, .{ .text = std.fmt.bufPrint(&buffer, "{d}", .{fence.epoch}) catch unreachable },
