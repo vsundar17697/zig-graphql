@@ -27,7 +27,7 @@ names does not exist. What was measured on the way goes to the
 | [0012](0012-permanent-relationship-naming.md) | Permanent relationship naming (supersedes 0006) | `test/schema/schema_compare.py`, `src/schema/introspect.zig` |
 | [0013](0013-graphql-type-system.md) | GraphQL type system as a cached derived artifact; SDL naming and Gate 2 | `test/schema/schema_compare.py` |
 | [0014](0014-graphql-post-endpoint.md) | `/graphql` as a post-processing envelope over the existing NDC pipeline | `test/http/graphql_http_e2e.py` |
-| [0015](0015-connection-pool.md) | Connection pool: fixed-size, blocking acquire, lazy invalidation | `src/pg_wire/pool.zig`, `test/operations/pooler_e2e.py` |
+| [0015](0015-connection-pool.md) | Connection pool: fixed-size, served in turn, lazy invalidation | `src/pg_wire/pool.zig`, `test/operations/pooler_e2e.py` |
 | [0016](0016-adopt-libpq.md) | Adopt libpq for Postgres communication (supersedes 0001) | Every end-to-end suite |
 | [0017](0017-connections-wait-off-workers.md) | Connections wait off the workers | `test/http/connections_e2e.py` |
 | [0018](0018-actions-are-declared-http-operations.md) | Actions are declared HTTP operations | `test/mutation/action_compare.py` |
