@@ -168,12 +168,12 @@ over REST. The server turns one into the other.
 
 **Background.** PostgreSQL [supports a version for five years](https://www.postgresql.org/support/versioning/).
 14 ended on 12 November 2026. 15 ends in November 2027, 16 in 2028. Each change is tested in full
-on 16, and in part on 17 and 18. 19 came out in November and is not tested.
+on 16, and in part on 17, 18 and 19.
 
 | Choice | For | Against |
 |---|---|---|
 | A. 15 to 19, all that PostgreSQL supports | Nobody is left out | 15 was never tested here, and has eleven months left |
-| **B. 16 to 19** | What is tested, once 19 is added | Whoever is on 15 upgrades first |
+| **B. 16 to 19** | What is tested | Whoever is on 15 upgrades first |
 | C. The newest two | Less to test | Most hosted databases are older |
 
 **Recommended: B.** Each stays until PostgreSQL ends it. A new one is added within a release of its

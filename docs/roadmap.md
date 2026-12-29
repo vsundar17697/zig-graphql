@@ -75,8 +75,7 @@ Each has its background, the choices, what is recommended and why not the rest o
 | R3 | Publish `v0.1.0-rc1` | To approve the tag | The archives and the image are fetched, and each is started once |
 | R4 | Prove each upgrade | | [`release_e2e.py`](../test/operations/release_e2e.py) goes to each change from the last release and back, in CI. It can already, but there is no release to start from |
 | R5 | Say what is inside, and sign it | | The image is attested as the archives are, and both carry a list of their parts (SBOM) |
-| R6 | Test what is promised | | PostgreSQL 19 runs for each change, and every suite runs weekly on each promised version |
-| R7 | Say where it runs | | The README names Linux on x86-64 and arm64 with glibc 2.35 or later, and macOS to develop on |
+| R6 | Test what is promised | | Every suite runs weekly on each promised version of PostgreSQL. For each change 17 to 19 run in part |
 
 ## Proof
 
@@ -94,7 +93,6 @@ Each has its background, the choices, what is recommended and why not the rest o
 | W1 | **Every key of the metadata,** with its type and default, and a JSON Schema that editors check while one types. After D1 | Both are made from the types in the code, so neither can fall behind |
 | W2 | **Error codes, metrics and headers** | Each is listed, and CI fails on one that is not, as it does for settings and commands |
 | W3 | **What a new version may change,** and which versions get fixes. After D4 and D8 | One page, linked from the README and `SECURITY.md` |
-| W4 | **Records that are no longer true:** [0004](decisions/0004-schema-reconciliation-runtime-validation.md), [0013](decisions/0013-graphql-type-system.md), [0014](decisions/0014-graphql-post-endpoint.md), [0015](decisions/0015-connection-pool.md) and [0016](decisions/0016-adopt-libpq.md) in part | Each says what holds now |
 
 ## Looked at again, and kept
 
