@@ -59,6 +59,7 @@ def metadata(handler):
             "action_types": [{"name": "Placed", "kind": "object",
                               "fields": [{"name": "id", "type": "Int!"}, {"name": "note", "type": "String!"}]}],
             "actions": [dict(action, name="place"), dict(action, name="place_again", idempotent=True),
+                        dict(action, name="place_late", timeout_seconds=30), dict(action, name="place_late_again", timeout_seconds=30, idempotent=True),
                         dict(action, name="unreachable", url="http://127.0.0.1:1/")]}
 
 
@@ -179,6 +180,23 @@ def main():
         assert len(sent("hold-once")) == 1, "sent again"
         assert finished(url, "place_again", again)["output"]["note"] == "hold-twice"
         assert [c["key"] for c in sent("hold-twice")] == [again, again], sent("hold-twice")
+
+        # A stop that outlasts its wait is no different: nobody knows either.
+        RELEASE.clear()
+        unknown = submit(url, "place_late", "hold-stop-once")
+        again = submit(url, "place_late_again", "hold-stop-twice")
+        replay.wait(lambda: sent("hold-stop-once") and sent("hold-stop-twice"), "delivery")
+        process.terminate()
+        assert process.wait(timeout=30) == 0, (process.returncode, log.seek(0), log.read()[-900:])
+        RELEASE.set()
+        # As if the time had passed until their leases lapse.
+        assert psql("UPDATE pggql_control.action_call SET claimed_until = claimed_until - interval '1 hour' WHERE status = 'sending'"
+                    " RETURNING action").splitlines() == ["place_late", "place_late_again"], psql("SELECT action, status, errors FROM pggql_control.action_call")
+        process, url = start()
+        failed = finished(url, "place_late", unknown)
+        assert failed["errors"] == {"code": "unexpected", "error": "delivery outcome unknown", "path": "$"}, failed
+        assert finished(url, "place_late_again", again)["output"]["note"] == "hold-stop-twice"
+        assert len(sent("hold-stop-once")) == 1 and [c["key"] for c in sent("hold-stop-twice")] == [again, again]
 
         # Nothing sent is kept once a call is over.
         assert psql("SELECT count(*) FROM pggql_control.action_call WHERE payload IS NOT NULL OR headers IS NOT NULL") == "0"
