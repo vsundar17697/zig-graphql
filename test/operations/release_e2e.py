@@ -65,6 +65,7 @@ def main():
         version = json.loads(shell(BIN / "pg-gql", "version"))["version"]
         assert version in archive.name and (installed / "docs/guides/README.md").exists()
         assert (installed / "share/console/index.html").exists()
+        assert all((installed / name).exists() for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "share/console/licenses.txt"))
         # The archive says what it is, and which standard it holds projects to.
         built = json.loads((installed / "release.json").read_text())
         said = json.loads(shell(BIN / "pg-gql", "version"))

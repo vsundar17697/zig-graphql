@@ -30,7 +30,7 @@ RUN apt-get update \
 COPY --from=build /out/bin/pg-gql-server /out/bin/pg-gql /usr/local/bin/
 # Served where PG_GQL_CONSOLE_DIR names it.
 COPY --from=console /console/dist /usr/share/pg-gql/console
-COPY LICENSE /usr/share/doc/pg-gql/LICENSE
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/pg-gql/
 LABEL org.opencontainers.image.licenses=Apache-2.0
 # A number, so that Kubernetes can check runAsNonRoot.
 USER 65532:65532

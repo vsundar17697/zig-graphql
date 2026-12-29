@@ -129,4 +129,5 @@ Changes are in the [changelog](CHANGELOG.md).
 
 ## Licence
 
-[Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE). A release also holds the work of others, under
+[their licences](THIRD_PARTY_NOTICES.md).

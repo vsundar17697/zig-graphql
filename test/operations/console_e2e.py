@@ -131,6 +131,11 @@ def main():
         status, headers, _ = ask("/console/" + script)
         assert status == 200 and headers["content-type"].startswith("text/javascript") and "immutable" in headers["cache-control"]
         assert ask("/console")[1]["location"] == "/console/"
+        # Each package in the scripts, with its licence.
+        status, headers, listed = ask("/console/licenses.txt")
+        packages = listed.decode().split("\n## ")[1:]
+        assert status == 200 and headers["content-type"].startswith("text/plain") and packages
+        assert all("opyright" in package for package in packages), [package[:80] for package in packages if "opyright" not in package]
         for path in ("/console/../../build.zig", "/console/%2e%2e/build.zig", "/console//etc/passwd", "/console/none.js"):
             assert ask(path)[0] == 404, path
         assert ask("/console/", method="POST")[0] == 405
