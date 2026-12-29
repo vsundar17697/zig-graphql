@@ -54,12 +54,15 @@ pub fn PoolOf(comptime Conn: type) type {
         redial_at_ms: ?i64 = null,
         /// Dials failed since one last succeeded.
         failed_dials: usize = 0,
-        /// Slots of `open_count` still connecting.
+        /// Places of `open_count` with no connection in them yet.
         dialing: usize = 0,
         mutex: std.Io.Mutex = .init,
-        cond: std.Io.Condition = .init,
         idle: std.ArrayListUnmanaged(Idle) = .empty,
         open_count: usize = 0,
+        /// Who waits, the one that came first at the head. While anybody does,
+        /// nothing is idle and no place is free: `give` hands what comes free to
+        /// the first, so a later caller finds nothing to take.
+        line: std.DoublyLinkedList = .{},
         waiting: usize = 0,
         /// When a caller last gave back a connection that worked, by `Conn.now`.
         proven_ms: ?i64 = null,
@@ -86,6 +89,20 @@ pub fn PoolOf(comptime Conn: type) type {
         const Idle = struct {
             conn: *Conn,
             idle_since_ms: i64,
+        };
+
+        /// What a caller goes on with.
+        const Turn = union(enum) {
+            idle: Idle,
+            /// A place to dial into, counted in `open_count` and in `dialing`.
+            place,
+        };
+
+        /// A caller in line, on its own stack.
+        const Waiter = struct {
+            node: std.DoublyLinkedList.Node = .{},
+            cond: std.Io.Condition = .init,
+            turn: ?Turn = null,
         };
 
         pub fn init(allocator: std.mem.Allocator, options: Conn.Options, max: usize) Self {
@@ -168,8 +185,8 @@ pub fn PoolOf(comptime Conn: type) type {
         /// Blocks (without holding the pool lock across the blocking I/O) until
         /// a connection is available: an idle one is handed out immediately --
         /// after passing the staleness policy above -- otherwise, if
-        /// `open_count < max`, a new one is dialed; otherwise this waits on
-        /// `cond` for a release.
+        /// `open_count < max`, a new one is dialed; otherwise this waits in line,
+        /// and those who wait are served in the order they came.
         pub fn acquire(self: *Self, io: std.Io) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!Lease {
             // Everything between authentication and the first connection is planning.
             if (!trace.spans.has(.pool_wait)) trace.since(.plan);
@@ -193,66 +210,106 @@ pub fn PoolOf(comptime Conn: type) type {
         }
 
         fn acquireInternal(self: *Self, io: std.Io, wait: bool) (std.Io.Cancelable || connection_mod.Error || error{PoolTimeout})!?Lease {
+            var turn = try self.takeTurn(io, wait) orelse return null;
+            while (turn == .idle) {
+                if (self.validateOutsideLock(turn.idle)) return Lease{ .pool = self, .conn = turn.idle.conn };
+                // Stale or dead, and already closed: on with another idle one,
+                // or with a new one in its place.
+                self.mutex.lockUncancelable(io);
+                defer self.mutex.unlock(io);
+                self.dialing += 1;
+                turn = if (self.idle.pop()) |entry| .{ .idle = entry } else .place;
+                if (turn == .idle) self.give(io, .place);
+            }
+            return Lease{ .pool = self, .conn = try self.dialInPlace(io) };
+        }
+
+        /// An idle connection or a free place, in line if there is none. Null
+        /// if there is none and the caller does not wait.
+        fn takeTurn(self: *Self, io: std.Io, wait: bool) (std.Io.Cancelable || error{PoolTimeout})!?Turn {
             const deadline = (std.Io.Timeout{ .duration = .{
                 .raw = .fromMilliseconds(self.acquire_timeout_ms),
                 .clock = .awake,
             } }).toDeadline(io);
             try self.mutex.lock(io);
-            while (true) {
-                if (self.idle.pop()) |entry| {
-                    self.mutex.unlock(io);
-                    if (self.validateOutsideLock(entry)) return Lease{ .pool = self, .conn = entry.conn };
-                    // Stale or dead: already closed; give back its capacity and
-                    // go around again (this thread will typically consume that
-                    // capacity itself by dialing fresh).
-                    self.mutex.lockUncancelable(io);
-                    self.open_count -= 1;
-                    continue;
+            defer self.mutex.unlock(io);
+            if (self.idle.pop()) |entry| return .{ .idle = entry };
+            if (self.open_count < self.max) {
+                self.open_count += 1;
+                self.dialing += 1;
+                return .place;
+            }
+            if (!wait) return null;
+            var waiter: Waiter = .{};
+            self.line.append(&waiter.node);
+            self.waiting += 1;
+            while (waiter.turn == null) waiter.cond.waitTimeout(io, &self.mutex, deadline) catch |err| {
+                // Its turn may have come just as it stopped waiting.
+                if (waiter.turn) |turn| {
+                    if (err == error.Timeout) return turn;
+                    self.give(io, turn);
+                } else {
+                    self.line.remove(&waiter.node);
+                    self.waiting -= 1;
                 }
-                if (self.open_count < self.max) {
-                    if (self.redial_at_ms) |at| if (self.open_count == self.dialing and Conn.now() < at) {
-                        // Whoever waits for this slot is told the same.
-                        self.cond.signal(io);
-                        self.mutex.unlock(io);
-                        return error.ConnectionFailed;
-                    };
-                    self.open_count += 1;
-                    self.dialing += 1;
-                    self.mutex.unlock(io);
-                    const dialed = self.dial();
-                    self.mutex.lockUncancelable(io);
-                    self.dialing -= 1;
-                    const conn = dialed catch |err| {
-                        self.open_count -= 1;
-                        if (err == error.ConnectionFailed) {
-                            // One failure may be a blip, and holds nobody else back.
-                            self.failed_dials +|= 1;
-                            if (self.failed_dials > 1) self.redial_at_ms = Conn.now() + self.redial_pause_ms;
-                        }
-                        self.cond.signal(io);
-                        self.mutex.unlock(io);
-                        return err;
-                    };
-                    self.redial_at_ms = null;
-                    self.failed_dials = 0;
-                    self.mutex.unlock(io);
-                    return Lease{ .pool = self, .conn = conn };
-                }
-                if (!wait) {
-                    self.mutex.unlock(io);
-                    return null;
-                }
-                self.waiting += 1;
-                const result = self.cond.waitTimeout(io, &self.mutex, deadline);
+                return switch (err) {
+                    error.Timeout => error.PoolTimeout,
+                    error.Canceled => error.Canceled,
+                };
+            };
+            return waiter.turn;
+        }
+
+        /// Hands what has come free to the first in line. With nobody there it
+        /// is kept for whoever comes next. Called with the lock held.
+        fn give(self: *Self, io: std.Io, turn: Turn) void {
+            if (self.line.popFirst()) |node| {
+                const waiter: *Waiter = @fieldParentPtr("node", node);
                 self.waiting -= 1;
-                result catch |err| {
-                    self.mutex.unlock(io);
-                    return switch (err) {
-                        error.Timeout => error.PoolTimeout,
-                        error.Canceled => error.Canceled,
-                    };
+                waiter.turn = turn;
+                return waiter.cond.signal(io);
+            }
+            switch (turn) {
+                .idle => |entry| self.idle.append(self.allocator, entry) catch {
+                    // Can't grow the idle list -- closing rather than leaking
+                    // the connection is the safe default under OOM.
+                    entry.conn.close();
+                    self.open_count -= 1;
+                },
+                .place => {
+                    self.open_count -= 1;
+                    self.dialing -= 1;
+                },
+            }
+        }
+
+        /// Dials into the place the caller has, or gives the place up.
+        fn dialInPlace(self: *Self, io: std.Io) connection_mod.Error!*Conn {
+            {
+                self.mutex.lockUncancelable(io);
+                defer self.mutex.unlock(io);
+                if (self.redial_at_ms) |at| if (self.open_count == self.dialing and Conn.now() < at) {
+                    // Whoever has the place next is told the same.
+                    self.give(io, .place);
+                    return error.ConnectionFailed;
                 };
             }
+            const dialed = self.dial();
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            const conn = dialed catch |err| {
+                if (err == error.ConnectionFailed) {
+                    // One failure may be a blip, and holds nobody else back.
+                    self.failed_dials +|= 1;
+                    if (self.failed_dials > 1) self.redial_at_ms = Conn.now() + self.redial_pause_ms;
+                }
+                self.give(io, .place);
+                return err;
+            };
+            self.dialing -= 1;
+            self.redial_at_ms = null;
+            self.failed_dials = 0;
+            return conn;
         }
 
         fn dial(self: *Self) connection_mod.Error!*Conn {
@@ -286,25 +343,14 @@ pub fn PoolOf(comptime Conn: type) type {
             conn.deadline_ms = null;
             conn.row_budget = null;
             conn.byte_budget = null;
+            if (discard) conn.close();
             self.mutex.lockUncancelable(io);
             defer self.mutex.unlock(io);
             if (works) self.proven_ms = Conn.now();
-
-            if (discard) {
-                conn.close();
-                self.open_count -= 1;
-            } else {
-                self.idle.append(self.allocator, .{
-                    .conn = conn,
-                    .idle_since_ms = Conn.now(),
-                }) catch {
-                    // Can't grow the idle list -- closing rather than leaking
-                    // the connection is the safe default under OOM.
-                    conn.close();
-                    self.open_count -= 1;
-                };
-            }
-            self.cond.signal(io);
+            if (!discard) return self.give(io, .{ .idle = .{ .conn = conn, .idle_since_ms = Conn.now() } });
+            // Its place is free, with nothing in it.
+            self.dialing += 1;
+            self.give(io, .place);
         }
     };
 }
@@ -421,4 +467,148 @@ test "a connection holding a large buffer is not kept" {
     pool.idle.items[0].conn.large = true;
     pool.reap(io);
     try std.testing.expectEqual(0, pool.open_count);
+}
+
+/// Asks for a connection, notes how many were served before, and gives it back.
+const Asker = struct {
+    pool: *PoolOf(FakeConn),
+    served: *std.atomic.Value(u32),
+    before: u32 = 0,
+
+    fn run(self: *Asker, io: std.Io) anyerror!void {
+        var lease = try self.pool.acquire(io);
+        self.before = self.served.fetchAdd(1, .acq_rel);
+        lease.release(io);
+    }
+};
+
+test "callers are served in the order they came, and nobody goes ahead of them" {
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    FakeConn.up = true;
+    var pool: PoolOf(FakeConn) = .init(std.testing.allocator, .{}, 1);
+    defer pool.deinit();
+    var held = try pool.acquire(io);
+    var served: std.atomic.Value(u32) = .init(0);
+    var askers: [8]Asker = @splat(.{ .pool = &pool, .served = &served });
+    var running: [askers.len]std.Io.Future(anyerror!void) = undefined;
+    for (&askers, &running, 0..) |*asker, *future, before| {
+        future.* = try io.concurrent(Asker.run, .{ asker, io });
+        // The next one comes only once this one stands in line.
+        while ((try pool.stats(io)).waiting == before) try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    held.release(io);
+    var ahead: usize = 0;
+    for (0..1000) |_| {
+        var lease = try pool.acquireIfAvailable(io) orelse continue;
+        // Nobody is served while this one has it, so whoever is not yet was passed over.
+        ahead += @intFromBool(served.load(.acquire) < askers.len);
+        lease.release(io);
+    }
+    for (&running) |*future| try future.await(io);
+    try std.testing.expectEqual(0, ahead);
+    for (askers, 0..) |asker, before| try std.testing.expectEqual(before, asker.before);
+}
+
+/// Connections that fail now and then, for callers on threads of their own.
+const ShakyConn = struct {
+    var open: std.atomic.Value(u32) = .init(0);
+    var most_open: std.atomic.Value(u32) = .init(0);
+    var throws: std.atomic.Value(u32) = .init(0);
+
+    const Options = struct {};
+    allocator: std.mem.Allocator,
+    created_ms: i64 = 0,
+    deadline_ms: ?i64 = null,
+    row_budget: ?*u32 = null,
+    byte_budget: ?*u32 = null,
+    borrowed: std.atomic.Value(bool) = .init(false),
+
+    fn oneIn(count: u32) bool {
+        return std.hash.int(throws.fetchAdd(1, .monotonic)) % count == 0;
+    }
+    fn now() i64 {
+        return 0;
+    }
+    fn connect(allocator: std.mem.Allocator, _: Options) connection_mod.Error!*ShakyConn {
+        if (oneIn(8)) return error.ConnectionFailed;
+        const self = try allocator.create(ShakyConn);
+        self.* = .{ .allocator = allocator };
+        _ = most_open.fetchMax(open.fetchAdd(1, .acq_rel) + 1, .acq_rel);
+        return self;
+    }
+    fn close(self: *ShakyConn) void {
+        _ = open.fetchSub(1, .acq_rel);
+        self.allocator.destroy(self);
+    }
+    fn dropped(_: *ShakyConn) bool {
+        return oneIn(8);
+    }
+    fn ping(_: *ShakyConn) bool {
+        return true;
+    }
+    fn isIdle(_: *ShakyConn) bool {
+        return !oneIn(8);
+    }
+    fn swollen(_: *const ShakyConn, _: i64) bool {
+        return oneIn(16);
+    }
+};
+
+/// Borrows again and again, and sometimes gives up while it waits.
+const Borrower = struct {
+    pool: *PoolOf(ShakyConn),
+    late: std.atomic.Value(u32) = .init(0),
+
+    fn run(self: *Borrower, io: std.Io) anyerror!void {
+        for (0..500) |_| self.use(io, self.pool.acquire(io)) catch |err| switch (err) {
+            error.ConnectionFailed => {},
+            error.PoolTimeout => _ = self.late.fetchAdd(1, .monotonic),
+            else => return err,
+        };
+    }
+    fn giveUp(self: *Borrower, io: std.Io) anyerror!void {
+        for (0..500) |_| {
+            var asked = try io.concurrent(PoolOf(ShakyConn).acquire, .{ self.pool, io });
+            self.use(io, asked.cancel(io)) catch |err| switch (err) {
+                error.ConnectionFailed, error.Canceled => {},
+                error.PoolTimeout => _ = self.late.fetchAdd(1, .monotonic),
+                else => return err,
+            };
+        }
+    }
+    fn use(_: *Borrower, io: std.Io, acquired: anytype) !void {
+        var lease = try acquired;
+        if (lease.conn.borrowed.swap(true, .acq_rel)) return error.LentTwice;
+        std.Thread.yield() catch {};
+        lease.conn.borrowed.store(false, .release);
+        lease.release(io);
+    }
+};
+
+test "no turn is lost when connections fail and callers give up" {
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var pool: PoolOf(ShakyConn) = .init(std.testing.allocator, .{}, 3);
+    pool.redial_pause_ms = 0;
+    defer pool.deinit();
+    // With time to spare a lost turn shows as a caller who waited in vain. With
+    // none, a turn often comes just as the caller stops waiting for it.
+    for ([_]i64{ 5 * std.time.ms_per_s, 0 }) |timeout| {
+        pool.acquire_timeout_ms = timeout;
+        var borrower: Borrower = .{ .pool = &pool };
+        var running: [12]std.Io.Future(anyerror!void) = undefined;
+        for (&running, 0..) |*future, index| future.* = if (index % 4 == 0)
+            try io.concurrent(Borrower.giveUp, .{ &borrower, io })
+        else
+            try io.concurrent(Borrower.run, .{ &borrower, io });
+        for (&running) |*future| try future.await(io);
+        try std.testing.expectEqual(timeout == 0, borrower.late.load(.monotonic) != 0);
+        const stats = try pool.stats(io);
+        try std.testing.expectEqual(.{ 0, 0 }, .{ stats.reserved, stats.waiting });
+        try std.testing.expectEqual(ShakyConn.open.load(.acquire), stats.idle);
+    }
+    try std.testing.expectEqual(3, ShakyConn.most_open.load(.acquire));
 }

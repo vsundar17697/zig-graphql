@@ -56,7 +56,7 @@ Over one of these, a request fails. An answer is never cut short in silence.
 | GraphQL text in a body | 64 KiB. Send data in variables | |
 | Variable values, counted where they are used | 262,140 | |
 | A document | 64 levels, 5,000 selections, 64 root fields | |
-| Wait for a database connection | 5 s | `PG_GQL_POOL_WAIT_MS` |
+| Wait for a database connection, first come, first served | 5 s | `PG_GQL_POOL_WAIT_MS` |
 | One statement | 30 s | `PG_GQL_DB_STATEMENT_TIMEOUT_MS` |
 | Whole request, to the last database answer | 30 s | `PG_GQL_REQUEST_TIMEOUT_MS` |
 | Rows read, nested ones included | 5,000 | `PG_GQL_MAX_ROWS` |
