@@ -11,6 +11,8 @@ record has no line, a record from 0037 on has no *Tests* section, or a test it
 names does not exist. What was measured on the way goes to the
 [journal](../production/journal.md).
 
+Still to be made before 1.0: [twelve, each with its choices](open.md).
+
 | | Decision | Tests |
 |---|---|---|
 | [0001](0001-native-postgres-wire-protocol.md) | Native Postgres wire protocol instead of libpq | Superseded by 0016 |

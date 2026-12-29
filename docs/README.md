@@ -41,12 +41,13 @@ once the tools are installed.
 
 ## Understand and contribute
 
+- [The way to 1.0](roadmap.md): what is left, who does it, and when it is done
 - [Architecture](architecture.md)
-- [Decisions](decisions/README.md): why it is built so, with the tests that hold each
+- [Decisions](decisions/README.md): why it is built so, with the tests that hold each.
+  [Twelve are still to be made](decisions/open.md)
 - [What is tested](testing.md), and what is not
 - [Contributing](../CONTRIBUTING.md)
 
-**For maintainers.** [`production/`](production/README.md) is the plan the project is
-built by: the [roadmap](production/next.md), specifications,
-[measurements](production/performance.md) and a journal. [`archive/`](archive/README.md)
+**For maintainers.** [`production/`](production/README.md) has the specifications the project is
+built by, [measurements](production/performance.md) and a journal. [`archive/`](archive/README.md)
 has plans that were replaced.

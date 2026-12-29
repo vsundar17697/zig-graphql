@@ -8,7 +8,7 @@ vulnerability, do not open an issue: see [SECURITY.md](SECURITY.md).
 - **A bug:** open an issue with the version (`pg-gql version`), the metadata and request that
   show it, and what you expected.
 - **A feature:** open an issue first. Some things are [left out on
-  purpose](docs/standard.md#out-of-scope), and the [roadmap](docs/production/next.md) says
+  purpose](docs/standard.md#out-of-scope), and the [roadmap](docs/roadmap.md) says
   what comes next.
 - **A small fix:** send the pull request.
 

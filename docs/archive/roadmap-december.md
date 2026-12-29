@@ -1,4 +1,7 @@
-# Roadmap
+# Roadmap of 23 December 2026
+
+**Replaced by the [way to 1.0](../roadmap.md) on 29 December.** Kept for what was done, and for the
+design of the memory pool.
 
 From here to the first release, in iterations. One is worked at a time, in order.
 Set 23 December 2026. No essential feature is missing for one PostgreSQL
@@ -15,7 +18,7 @@ database; what is missing is proof.
 | 7 | **`v0.1.0`** | | An outside review ([OSS Scanner](https://github.com/anthropics/oss-scanner) or another) is answered; 24 hours of `soak.yml` and the published figures come from an idle machine | Enrols, supplies the machine, approves the tag |
 
 **How one goes.** A branch and a draft pull request. "Done when" is measured, not
-argued, and goes to the [journal](journal.md) with its figures. An iteration
+argued, and goes to the [journal](../production/journal.md) with its figures. An iteration
 that waits for the owner does not hold up the next. What it decides is recorded
 with the tests that hold it ([decisions](../decisions/README.md)). What turns up on the way is
 fixed if it breaks "done when", and otherwise goes to the list below.
@@ -24,7 +27,7 @@ fixed if it breaks "done when", and otherwise goes to the list below.
 the parser, transport, outbound calls, deliveries. No way past a permission was
 found beyond the shared subscription already fixed. Fixed since: requests that
 could exhaust memory or a worker, and text cut short at a zero byte
-([journal](journal.md)). Left: a second reader, which the scanner in
+([journal](../production/journal.md)). Left: a second reader, which the scanner in
 `.oss-scanner` is set up for.
 
 **Where 2 stands.** Every clause is met and runs in CI
@@ -33,7 +36,7 @@ serves them, light, dark, 360 pixels wide and by keyboard. Pictures of each
 page are kept with the run.
 
 **Where 3 stands.** A quiet subscription costs PostgreSQL 1.0% of a core for 200
-subscribers against v2's 1.3% ([figures](performance.md)). The soak now holds 260
+subscribers against v2's 1.3% ([figures](../production/performance.md)). The soak now holds 260
 subscriptions and compares what each was sent with the database every minute,
 restarts the database twice and changes the metadata nine times. The hour
 passed: 353,633 requests with none wrong, 222,986 updates with none wrong or lost,
@@ -42,7 +45,7 @@ passed: 353,633 requests with none wrong, 222,986 updates with none wrong or los
 **Where 4 stands.** Met. UW Flow's own client and Go service, built twice, do the
 same on v2 and here: 98 screens and steps by a guest, two students and a newcomer,
 and the same rows left in ten tables (`uwflow_app.py`, in CI). It found two faults
-nothing else had ([journal](journal.md)). Not run: signing in through Google or
+nothing else had ([journal](../production/journal.md)). Not run: signing in through Google or
 Facebook, and resetting a password by mail, which reach no engine.
 
 **Where 5 stands.** Ready but for the tag. The rehearsal ran on a local k3s, with
@@ -54,7 +57,7 @@ the release workflow tests on.
 **Where 6 stands.** The owner named a private application that runs on v2.48, and
 it was run on v2 and here side by side, with made-up rows. Its reads, permissions,
 writes, actions, events, REST endpoint and live lists do the same; what it found
-is fixed ([journal](journal.md)). Not yet: real traffic for two weeks, and the
+is fixed ([journal](../production/journal.md)). Not yet: real traffic for two weeks, and the
 restore.
 
 **The owner's, any day before 5:** protect `main`, and turn on private
@@ -77,10 +80,10 @@ Analytics, scheduled jobs, an MCP server and other databases stay out of scope (
 
 | # | Stage | Why | Done when | State |
 |---|---|---|---|---|
-| 1a | **Give memory back** | A server of 18 MB stayed at 212 after large answers | Back within 20 MB of idle, with no more CPU | Done: [18.5 MB after 12 s](performance.md) |
+| 1a | **Give memory back** | A server of 18 MB stayed at 212 after large answers | Back within 20 MB of idle, with no more CPU | Done: [18.5 MB after 12 s](../production/performance.md) |
 | 1b | **Page limits** | 32 MB and 100,000 rows are far above what a page needs, and set the worst case | By default a read answers at most 5 MB and 5,000 rows, below | Done |
-| 2 | **Prepared statements** | PostgreSQL spent twice v2's CPU on a point read, planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Done: [below v2](performance.md) |
-| 3 | **Subscriptions** | Screens that follow the data without a refresh, and v2 clients that use them | Real clients follow changes under every query rule; 1,000 connections on one small server | Done: [how](../guides/subscriptions.md), [figures](performance.md) |
+| 2 | **Prepared statements** | PostgreSQL spent twice v2's CPU on a point read, planning each one | Database CPU on the point read within 10% of v2, with roles, tenants and schema changes still correct | Done: [below v2](../production/performance.md) |
+| 3 | **Subscriptions** | Screens that follow the data without a refresh, and v2 clients that use them | Real clients follow changes under every query rule; 1,000 connections on one small server | Done: [how](../guides/subscriptions.md), [figures](../production/performance.md) |
 | 3a | **`<table>_stream` subscriptions** | A client that wants each new row once, from a cursor of its own | v2's cursor semantics, compared with v2 | Done: [how](../guides/subscriptions.md#streams) |
 | 3b | **Managing metadata, object by object** | A tool that tracks one table must send the whole of it today. Our own shape, not v2's `/v1/metadata`: typed changes to the bundle, over the management listener, the CLI and the console alike | Every per-object change v2 has can be made, checked and undone | Done: [how](../operations/metadata.md#changing-a-part). The console's REST page sends its route alone; Permissions sends its draft whole. Both say what would change first |
 | 6 | **A local provider and the Todo client** (G4.06, G4.08) | Todo's own client had not run, and waited for an Auth0 tenant | Todo signs in and edits in a browser, on v2 and here, with the same screens | Done with [authentik](../../examples/auth/README.md), in CI. No hosted provider is required; `provider.yml` stays for whoever has one |
