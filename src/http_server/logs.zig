@@ -59,7 +59,7 @@ pub fn keep(queue: ?*Queue) void {
     kept.store(queue, .release);
 }
 
-/// An application exports its logs by naming this in its `std_options`.
+/// An application has it with the server's `std_options`.
 pub fn logFn(
     comptime level: std.log.Level,
     comptime scope: @EnumLiteral(),

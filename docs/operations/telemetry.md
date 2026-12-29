@@ -57,8 +57,8 @@ its role, user and tenant among them, sent each second; up to
 lost is counted as dropped. Standard error keeps every line, so collect that
 where nothing may be lost. A failed send is counted, not logged.
 `PG_GQL_OTLP_HEADERS`, a JSON list of `{"name", "value"}`, is sent with all
-three. An application that embeds the server exports logs by setting
-`std_options.logFn` to the server's `logFn`.
+three. An application that starts the server exports its logs once it takes the
+server's `std_options` ([custom applications](../guides/custom-applications.md)).
 
 ## What the metrics and logs hold
 

@@ -47,6 +47,20 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
   new one. The old one missed a relationship that a rule follows inside `_exists`: changing
   it changed no digest.
+- **Slow services and slow clients no longer hold up everybody else.** Sixteen requests
+  that waited for an action, for the rest of a body or for a client to read its answer
+  stopped all others, `/healthz` too, for as long as they took. Now they wait without
+  taking anybody's place, and health checks are answered in any case. When every
+  connection is taken, the one idle for longest makes room for a new one, which used to
+  be refused. Idle connections are therefore kept for 75 seconds, not 10.
+  `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` is how long a client may take nothing of its
+  answer, no longer how long it may take for all of it. The server raises its limit on
+  open files by itself, and may use two for each connection. In Kubernetes give it 1.5 GB
+  at the most, where it was 1. Calls to actions, remote schemas and auth hooks take less
+  memory, and twice as many can be made in the same time. An application of your own that
+  starts the server should have the line `pub const std_options = server.std_options;`,
+  which exports its logs and keeps its threads small. `server.logFn` is gone. See
+  [decision 0054](docs/decisions/0054-who-waits-gives-up-its-place.md).
 - **One request can no longer exhaust memory or hold a worker.** A variable is
   counted wherever it is used, up to 262,140 values, `_entities` counts its rows
   times their fields, and comparing fields of one name is bounded. Over that a
@@ -108,6 +122,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `StreamTooLong`.
 - A server that stops says so to every WebSocket client. One it was answering at that
   moment was cut off without a word.
+- A client of HTTP/1.0 that asks to keep its connection, such as `ab -k`, no longer hangs.
+  Its connection closes after each answer.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
   prepared, as it does reads.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that

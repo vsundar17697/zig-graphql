@@ -352,6 +352,18 @@ def main():
             lagging.socket.close()
             prompt.socket.close()
 
+        # One that takes nothing and goes on asking holds up nobody either.
+        with serve(PG_GQL_HTTP_WORKERS="1") as (address, metric):
+            lagging = client(address, bearer(), receive=4096)
+            for name in "ab":
+                lagging.subscribe(name, "subscription { large { body } }")
+            time.sleep(0.5)
+            began = time.monotonic()
+            assert request(f"http://127.0.0.1:{address}/v1/graphql", bearer(), {"query": "{ item { id } }"})[0] == 200
+            assert time.monotonic() - began < 0.5, time.monotonic() - began
+            assert [len(lagging.next(name)["data"]["large"]) for name in "ab"] == [4, 4]
+            lagging.socket.close()
+
         # A write timeout ends one that never reads, without a worker.
         with serve(PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS="1", PG_GQL_HTTP_WORKERS="1") as (address, metric):
             lagging = client(address, bearer(), receive=4096)

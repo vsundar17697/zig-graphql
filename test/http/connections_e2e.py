@@ -1,9 +1,12 @@
 """Connections that are not sending a request must not hold a worker (G3.14):
 idle keep-alive clients, half-sent heads and half-sent bodies, with two workers.
+Nor must requests that wait for somebody else: a client that sends or reads
+slowly, or a service that takes its time. Health checks wait for nobody.
 
     zig build && python3 test/http/connections_e2e.py
 """
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -12,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -60,8 +64,13 @@ def main():
                 process.terminate()
                 process.wait(timeout=20)
 
-        def connect(address):
-            return socket.create_connection(("127.0.0.1", address), timeout=20)
+        def connect(address, receive=None):
+            connection = socket.socket()
+            connection.settimeout(20)
+            if receive:
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive)
+            connection.connect(("127.0.0.1", address))
+            return connection
 
         def request(body=None, close=False, **headers):
             data = json.dumps(body).encode() if body is not None else b""
@@ -164,6 +173,15 @@ def main():
                 for _ in range(10):
                     timed(address)
                 assert int(metrics(management)["pg_gql_http_connections_active"]) >= 150
+
+                # A client of HTTP/1.0 is told of the end, where it asked to stay
+                # too: it would wait for one that comes only when it is idle.
+                with connect(address) as old:
+                    old.sendall(request().replace(b"HTTP/1.1", b"HTTP/1.0").replace(b"\r\n\r\n", b"\r\nConnection: Keep-Alive\r\n\r\n"))
+                    status, head, _ = response(old)
+                    assert status == 200 and b"connection: close" in head.lower(), head
+                    old.settimeout(4)
+                    assert old.recv(1) == b"", "more after the answer"
 
                 # A parked connection is still served, and may pipeline.
                 idle[0].sendall(request() + request())
@@ -272,20 +290,160 @@ def main():
                 wait(lambda: int(metrics(management)["pg_gql_http_connections_active"]) <= 1, "connections to close")
                 timed(address)
 
-        # Held connections are bounded: workers plus the queue.
+        # Held connections are bounded: workers plus the queue. One more takes the
+        # place of the one that has been idle longest, and is refused only once
+        # none is idle.
         with serve(PG_GQL_HTTP_WORKERS="1", PG_GQL_HTTP_QUEUE_CAPACITY="3", PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="30") as (address, management):
             with contextlib.ExitStack() as clients:
                 # `/readyz` polls during startup are closed by now.
                 time.sleep(0.5)
-                held = [clients.enter_context(connect(address)) for _ in range(4)]
+                held = []
+                for _ in range(4):
+                    held.append(clients.enter_context(connect(address)))
+                    time.sleep(0.02)
+                for first in range(2):
+                    held.append(clients.enter_context(connect(address)))
+                    assert held[first].recv(1) == b"", "no room was made"
+                    held[-1].sendall(request())
+                    assert response(held[-1])[0] == 200
+                found = metrics(management)
+                assert (found["pg_gql_http_connections_active"], found["pg_gql_http_connections_rejected_total"]) == ("5", "0"), found
+                # One that has only just been answered is not idle yet.
+                time.sleep(0.3)
+                half, whole = [], request({"query": "{ item { id } }"})
+                for _ in range(4 + 32):
+                    half.append(clients.enter_context(connect(address)))
+                    half[-1].sendall(whole[:40])
+                    time.sleep(0.005)
                 with connect(address) as over:
                     try:
                         assert over.recv(1) == b"", "over the limit, and kept"
                     except ConnectionResetError:
                         pass
                 assert int(metrics(management)["pg_gql_http_connections_rejected_total"]) == 1
-                held[3].sendall(request(close=True))
-                assert response(held[3])[0] == 200
+                for connection in half:
+                    connection.sendall(whole[40:])
+                    assert response(connection)[0] == 200
+
+        # A service that takes its time, and clients that send or read slowly.
+        go = threading.Event()
+
+        class Late(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                go.wait(20)
+                body = b'{"text":"late"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        service = ThreadingHTTPServer(("127.0.0.1", 0), Late)
+        service.daemon_threads = True
+        scope.callback(service.server_close)
+        scope.callback(service.shutdown)
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        declared = Path(directory) / "metadata.json"
+        declared.write_text(json.dumps({
+            "version": 1, "tables": ["item", "page"],
+            "action_types": [{"name": "Said", "kind": "object", "fields": [{"name": "text", "type": "String!"}]}],
+            "actions": [{"name": "late", "operation": "query", "output": "Said", "url": f"http://127.0.0.1:{service.server_address[1]}/"}]}))
+        settings = {"PG_GQL_TRACKED_TABLES": "", "PG_GQL_METADATA_FILE": str(declared), "PG_GQL_HTTP_WORKERS": "2"}
+
+        def healthy(address, limit=0.5):
+            for path in ("/healthz", "/readyz"):
+                started = time.monotonic()
+                assert http_ok(f"http://127.0.0.1:{address}{path}"), path
+                assert time.monotonic() - started < limit, f"{path} took {time.monotonic() - started:.1f}s"
+
+        with serve(**settings, PG_GQL_MAX_RESULT_BYTES="33554432") as (address, management), contextlib.ExitStack() as clients:
+            whole = request({"query": "{ item { id } }"})
+            asking = [clients.enter_context(connect(address)) for _ in range(12)]
+            for connection in asking:
+                connection.sendall(request({"query": "{ late { text } }"}))
+            head, _, body = whole.partition(b"\r\n\r\n")
+            padded = body[:-1] + b" " * 60000 + b"}"
+            head = head.replace(b"Content-Length: %d" % len(body), b"Content-Length: %d" % len(padded))
+            sending = [clients.enter_context(connect(address)) for _ in range(12)]
+            for connection in sending:
+                connection.sendall(head + b"\r\n\r\n" + padded[:30000])
+            large = request({"query": "{ page(limit: 3) { body } }"})
+            reading = [clients.enter_context(connect(address, 4096)) for _ in range(12)]
+            for connection in reading:
+                connection.sendall(large)
+            time.sleep(1)
+            for _ in range(5):
+                timed(address, 0.5)
+            healthy(address)
+            # All of them are served in the end, and none has lost a byte.
+            go.set()
+            for connection in asking:
+                status, _, body = response(connection)
+                assert (status, json.loads(body)) == (200, {"data": {"late": {"text": "late"}}}), (status, body)
+            for connection in sending:
+                connection.sendall(padded[30000:])
+                status, _, body = response(connection)
+                assert (status, json.loads(body)) == (200, {"data": {"item": []}}), (status, body)
+            for connection in reading:
+                status, _, body = response(connection)
+                assert status == 200 and json.loads(body) == {"data": {"page": [{"body": "x" * 1000000}] * 3}}, (status, len(body))
+                connection.sendall(whole)
+                assert response(connection)[0] == 200
+            assert metrics(management)["pg_gql_http_write_timeouts_total"] == "0"
+        # A stop leaves clients the time to read what they were answered.
+        with contextlib.ExitStack() as clients:
+            read = []
+
+            def late(connection):
+                time.sleep(1)
+                read.append(b"".join(iter(lambda: connection.recv(1 << 20), b"")))
+
+            with serve(**settings) as (address, _):
+                reading = [clients.enter_context(connect(address, 4096)) for _ in range(3)]
+                for connection in reading:
+                    connection.sendall(large)
+                    assert connection.recv(12) == b"HTTP/1.1 200"
+                readers = [threading.Thread(target=late, args=(connection,)) for connection in reading]
+                for reader in readers:
+                    reader.start()
+            for reader in readers:
+                reader.join()
+            for text in read:
+                assert json.loads(text.partition(b"\r\n\r\n")[2]) == {"data": {"page": [{"body": "x" * 1000000}] * 3}}, len(text)
+
+        # What clients have yet to read is bounded too. Past that, the one that
+        # has read nothing for longest is let go, and the rest are not.
+        with serve(**settings, PG_GQL_MAX_RESULT_BYTES="4000000") as (address, management), contextlib.ExitStack() as clients:
+            reading = []
+            for _ in range(8):
+                reading.append(clients.enter_context(connect(address, 4096)))
+                reading[-1].sendall(request({"query": "{ page(limit: 3) { body } }"}))
+                time.sleep(0.1)
+            timed(address, 0.5)
+            lost = int(metrics(management)["pg_gql_http_write_timeouts_total"])
+            assert 1 <= lost <= 6, lost
+            status, _, body = response(reading[-1])
+            assert status == 200 and len(json.loads(body)["data"]["page"]) == 3
+
+        # Queries that wait on a locked table keep their places, for each has a
+        # database connection. The server is not taken for dead meanwhile.
+        with serve(**settings, PG_GQL_POOL_SIZE="4") as (address, _), contextlib.ExitStack() as clients:
+            subprocess.Popen(["docker", "exec", db, "psql", "-q", "-U", "pggql", "-c",
+                              "BEGIN; LOCK TABLE item; SELECT pg_sleep(4); COMMIT"], stdout=subprocess.DEVNULL)
+            time.sleep(1)
+            waiting = [clients.enter_context(connect(address)) for _ in range(8)]
+            for connection in waiting:
+                connection.sendall(request({"query": "{ item { id } }"}))
+            time.sleep(0.5)
+            for _ in range(4):
+                healthy(address)
+            for connection in waiting:
+                assert response(connection)[0] == 200
+
         # A stop ends idle connections at once.
         started = time.monotonic()
         with serve(PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS="30") as (address, _):

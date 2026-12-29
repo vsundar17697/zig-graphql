@@ -803,9 +803,9 @@ pub const Live = struct {
 
     /// Offers a client what it is behind by. True once it has everything.
     /// Holds `mutex`.
-    fn catchUp(self: *Live, socket: *Socket) bool {
+    fn catchUp(self: *Live, socket: *Socket) error{Closed}!bool {
         if (socket.unsent.items.len == 0) return true;
-        const taken = offer(socket, socket.unsent.items[socket.sent..]) catch return false;
+        const taken = try offer(socket, socket.unsent.items[socket.sent..]);
         socket.sent += taken;
         self.unsent -= taken;
         if (taken != 0) socket.taken_ms = nowMs();
@@ -828,13 +828,16 @@ pub const Live = struct {
     /// over a response, before it is answered anything else.
     fn settle(self: *Live, io: std.Io, socket: *Socket) !void {
         while (true) {
-            {
+            const left_ms = blk: {
                 self.mutex.lockUncancelable(io);
                 defer self.mutex.unlock(io);
-                if (self.catchUp(socket)) return;
+                if (try self.catchUp(socket)) return;
                 if (self.giveUp(socket)) return error.Closed;
-            }
-            io.sleep(.fromMilliseconds(5), .awake) catch return error.Closed;
+                break :blk socket.taken_ms + self.server.timeouts.write_ms - nowMs();
+            };
+            _ = http_transport.waitForPeer(io, socket.stream.socket.handle, std.posix.POLL.OUT, left_ms) catch |err| {
+                if (err != error.Timeout) return error.Closed;
+            };
         }
     }
 
@@ -863,7 +866,7 @@ pub const Live = struct {
                 while (index > 0) {
                     index -= 1;
                     const socket = self.behind.items[index];
-                    if (self.catchUp(socket)) continue;
+                    if (self.catchUp(socket) catch false) continue;
                     wait_ms = 20;
                     // Its worker is told the connection has ended.
                     if (self.giveUp(socket)) _ = std.c.shutdown(socket.stream.socket.handle, std.c.SHUT.RDWR);

@@ -23,8 +23,8 @@ package of its own.
 | `json_numbers` | JSON numbers that keep every digit | |
 | `refusal` | What is wrong and where: a message, a path and a code | |
 | `jwt` | Verifies a token's signature, issuer, audience and times, by a shared key or a JWK set that refreshes | `http_client` |
-| `http_client` | One HTTP call, bounded in time and size | |
-| `http_transport` | What `std.http.Server` lacks: idle clients that hold no thread, deadlines on reads and writes, strict request heads | libc |
+| `http_client` | One HTTP call, bounded in time and size | `http_transport` |
+| `http_transport` | What `std.http.Server` lacks: clients and services that are slow without holding up the others, deadlines on reads and writes, strict request heads | libc |
 | `pg_wire` | PostgreSQL through libpq: connections, parameters, a pool, cancel | libpq |
 
 ## The engine's
