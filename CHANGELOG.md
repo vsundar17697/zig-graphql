@@ -113,6 +113,8 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **Text with a zero byte is refused.** PostgreSQL cannot hold one, and it was
   cut short there: a value stored so, or a claim compared so, was another value.
 - Strings in documents may use `\u`, `\b` and `\f`, and be written as `"""` blocks.
+- One selection may ask for more than 50 aggregates. PostgreSQL refused the
+  statement, as it does for v2 over 50 of one function.
 - An aggregate over a `jsonb` column counts the column where the rows beside it
   select a `path` of it. It counted that part.
 - A stored number beyond a double's range, such as `1e999`, is answered as
