@@ -168,14 +168,16 @@ def expect(graphql, query, data):
     assert result == {"data": data}, result
 
 
-def settle(port):
+def settle(port, others=0):
     """An answered client may be here before the server has closed its
-    connection, which still counts. Waits until only this request's is left."""
+    connection, which still counts. Waits until only this request's is left,
+    and at most so many `others` that are held open."""
     deadline = time.monotonic() + 5
     while True:
         with urlopen(f"http://127.0.0.1:{MANAGEMENT[port]}/metrics", timeout=4) as response:
-            if b"\npg_gql_http_connections_active 1\n" in response.read():
-                return
+            active = response.read().partition(b"\npg_gql_http_connections_active ")[2]
+        if int(active.split()[0]) <= 1 + others:
+            return
         assert time.monotonic() < deadline, "Earlier connections stayed open"
         time.sleep(0.01)
 
@@ -189,22 +191,36 @@ def verify_worker_limit(port):
         hold_worker_limit(address)
 
 
+def closed(connection):
+    try:
+        return connection.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
 def hold_worker_limit(address):
+    # Requests that are still arriving make no room, and past the margin of 32
+    # the next one is refused.
+    crowd = [socket.create_connection(address, timeout=5) for _ in range(2 + 32)]
+    try:
+        for connection in crowd:
+            connection.sendall(b"GET /healthz HTTP/1.1\r\n")
+        with socket.create_connection(address, timeout=5) as excess:
+            assert closed(excess), "Overflow connection stayed open"
+    finally:
+        for connection in crowd:
+            connection.close()
+    settle(address[1], others=1)
     with socket.create_connection(address, timeout=5) as idle, \
-            socket.create_connection(address, timeout=5) as queued, \
-            socket.create_connection(address, timeout=5) as excess:
-        # Refused while the other two hold their places: one that had been
-        # answered would have left its own.
-        try:
-            assert excess.recv(1) == b"", "Overflow connection stayed open"
-        except ConnectionResetError:
-            pass
-        queued.sendall((
+            socket.create_connection(address, timeout=5) as second, \
+            socket.create_connection(address, timeout=5) as newest:
+        assert closed(idle), "The one that was idle longest stayed open"
+        newest.sendall((
             "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
             f"x-hasura-admin-secret: {ADMIN_HEADERS['x-hasura-admin-secret']}\r\n\r\n"
         ).encode())
-        assert idle.recv(1) == b"", "Idle connection stayed open"
-        with HTTPResponse(queued) as response:
+        assert closed(second), "Idle connection stayed open"
+        with HTTPResponse(newest) as response:
             response.begin()
             assert response.status == 200, response.status
             assert response.getheader("Connection") == "close"
@@ -275,9 +291,12 @@ def verify_write_deadline(port):
         with HTTPResponse(stalled) as response:
             response.begin()
             assert response.status == 200 and response.length > 8388608
-            # The only worker must finish the queued probe while the client
-            # leaves the rest of the large response unread.
-            assert request(port, "/healthz") == {"status": "ok"}
+            # The only worker answers others while this client leaves the rest
+            # of the large response unread, until it has done so for too long.
+            began = time.monotonic()
+            assert request(port, "/v1/graphql", {"query": "{ task { title } }"}, ADMIN_HEADERS) == {"data": {"task": [{"title": "Plan"}]}}
+            assert time.monotonic() - began < 0.9, "The stalled client held up another"
+            time.sleep(2)
             try:
                 response.read()
             except (IncompleteRead, ConnectionResetError):

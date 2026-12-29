@@ -287,18 +287,20 @@ const Trial = struct {
         for (0..count) |_| self.crew.put(std.testing.io, .{ .stream = undefined, .served = held });
     }
 
-    /// Waits until so many are answered, and so many threads are there.
-    fn until(self: *Trial, count: u32, threads: u32) !void {
+    /// Waits until so many are answered while so many wait outside, and there are
+    /// no more other threads than places. How many fewer there are is chance:
+    /// none is started while those that are there keep up.
+    fn until(self: *Trial, count: u32, away: u32) !void {
         const io = std.testing.io;
         for (0..5000) |_| {
             self.crew.mutex.lockUncancelable(io);
-            const there = self.crew.threads;
+            const settled = self.crew.away == away and self.crew.threads - away <= self.crew.settings.places;
             self.crew.mutex.unlock(io);
-            if (self.answered.load(.acquire) == count and there == threads) return;
+            if (settled and self.answered.load(.acquire) == count) return;
             try io.sleep(.fromMilliseconds(1), .awake);
         }
-        std.debug.print("{d} answered of {d}, by {d} threads of {d}\n", .{ self.answered.load(.acquire), count, self.crew.threads, threads });
-        return error.TestTimedOut;
+        // Its threads would live on in the memory of the next test.
+        std.debug.panic("{d} answered of {d}, {d} outside of {d}, {d} threads", .{ self.answered.load(.acquire), count, self.crew.away, away, self.crew.threads });
     }
 };
 
@@ -308,10 +310,10 @@ test "threads that wait outside keep nobody waiting, and no more work at a time"
     // Ten times as many as there are places wait outside, and the rest go by.
     trial.ask(40, 1);
     trial.ask(100, 0);
-    try trial.until(100, 44);
+    try trial.until(100, 40);
     // They come back all at once, and those that are too many end.
     trial.told.set(std.testing.io);
-    try trial.until(140, 4);
+    try trial.until(140, 0);
     try std.testing.expect(trial.most.load(.acquire) <= 4);
     try trial.end();
 }
@@ -323,13 +325,13 @@ test "a request that would have too much held outside keeps its place" {
     trial.ask(3, 40_000);
     trial.ask(10, 0);
     // Two are outside and one is not: a place is left for the others.
-    try trial.until(10, 4);
+    try trial.until(10, 2);
     trial.ask(1, 40_000);
     trial.ask(10, 0);
     try std.testing.io.sleep(.fromMilliseconds(50), .awake);
     try std.testing.expectEqual(10, trial.answered.load(.acquire));
     trial.told.set(std.testing.io);
-    try trial.until(24, 2);
+    try trial.until(24, 0);
     try trial.end();
 }
 
