@@ -8,6 +8,7 @@
 //! docs/decisions/0034 and 0036.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const http_transport = @import("http_transport");
 const engine = pg_gql.engine;
@@ -94,8 +95,8 @@ fn isBackend(ctx: *const ServerContext, role: *const engine.Role) bool {
 }
 
 fn copied(arena: std.mem.Allocator, value: std.json.Value) !std.json.Value {
-    const text = try std.json.Stringify.valueAlloc(arena, value, .{});
-    return std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{ .allocate = .alloc_always });
+    const text = try json.text(arena, value);
+    return json.parse(arena, text);
 }
 
 /// Taken by the route in place of an answer, once it knows who asks.
@@ -456,11 +457,9 @@ pub const Live = struct {
         var arena: std.heap.ArenaAllocator = .init(self.server.allocator);
         defer arena.deinit();
         const a = arena.allocator();
-        // Numbers keep their digits, as in a request's body.
-        if (!routes.withinBounds(text)) return error.BadMessage;
-        var parsed = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{ .parse_numbers = false }) catch |err|
-            return if (err == error.OutOfMemory) err else error.BadMessage;
-        pg_gql.ndc_ir.numbers.restore(&parsed);
+        if (json.measure(text).values > routes.max_values) return error.BadMessage;
+        const parsed = json.parse(a, text) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.BadMessage;
         if (parsed != .object) return error.BadMessage;
         const sent = parsed.object;
         const kinds = enum { connection_init, ping, pong, subscribe, complete };
@@ -559,7 +558,7 @@ pub const Live = struct {
         for ([_][]const u8{ "query", "operationName", "variables", "extensions" }) |name| {
             if (payload.get(name)) |value| if (value != .null) try parameters.put(a, name, value);
         }
-        const quoted = try std.json.Stringify.valueAlloc(a, id, .{});
+        const quoted = try json.text(a, id);
 
         routes.beginRequest(io, socket.head);
         routes.client_peer = socket.peer;
@@ -578,8 +577,8 @@ pub const Live = struct {
         var subscribed: graphql_route.Subscribed = .{};
         const envelope = try graphql_route.answerNow(a, io, &ctx, access, parameters, null, &subscribed);
         if (refusal(&envelope)) |errors|
-            return self.say(io, socket, .text, &.{ "{\"type\":\"error\",\"id\":", quoted, ",\"payload\":", try std.json.Stringify.valueAlloc(a, errors, .{}), "}" });
-        const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
+            return self.say(io, socket, .text, &.{ "{\"type\":\"error\",\"id\":", quoted, ",\"payload\":", try json.text(a, errors), "}" });
+        const text = try json.text(a, envelope);
         if (!subscribed.is) {
             try self.say(io, socket, .text, &.{ "{\"type\":\"next\",\"id\":", quoted, ",\"payload\":", text, "}" });
             return self.say(io, socket, .text, &.{ "{\"type\":\"complete\",\"id\":", quoted, "}" });
@@ -587,7 +586,7 @@ pub const Live = struct {
         if (held >= max_subscriptions)
             return self.say(io, socket, .text, &.{ "{\"type\":\"error\",\"id\":", quoted, ",\"payload\":[{\"message\":\"a connection holds 100 subscriptions\"}]}" });
 
-        const sent = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = parameters }, .{});
+        const sent = try json.text(a, std.json.Value{ .object = parameters });
         const asked_for: Asked = if (subscribed.stream) |stream|
             .{ .parameters = sent, .asks = stream.asks, .cursor = stream.cursor }
         else
@@ -1021,7 +1020,7 @@ pub const Live = struct {
         const served = @import("server.zig").contextOf(&self.server.context, generation);
         var tenancy: engine.Tenancy = undefined;
         const ctx = @import("server.zig").forTenant(&served, &tenancy, watch.caller.tenant);
-        const parameters = (try pg_gql.ndc_ir.numbers.parse(a, watch.asked.parameters)).object;
+        const parameters = (try json.parse(a, watch.asked.parameters)).object;
         const access = watch.caller.access(&ctx) catch {
             try self.end(io, watch, "[{\"message\":\"requested role is unavailable\",\"extensions\":{\"path\":\"$\",\"code\":\"access-denied\"}}]");
             return false;
@@ -1036,11 +1035,11 @@ pub const Live = struct {
         }
         // Refused as a query is: what it asks for is no longer to be had.
         if (refusal(&envelope)) |errors| if (routes.observed.status < 500) {
-            try self.end(io, watch, try std.json.Stringify.valueAlloc(a, errors, .{}));
+            try self.end(io, watch, try json.text(a, errors));
             return false;
         };
         watch.failures = if (envelope.object.get("errors") == null) 0 else watch.failures +| 1;
-        const text = try std.json.Stringify.valueAlloc(a, envelope, .{});
+        const text = try json.text(a, envelope);
         const seen = digest(text);
         const stream = if (envelope.object.get("errors") == null) subscribed.stream else null;
         var further = watch.asked;
@@ -1063,7 +1062,7 @@ pub const Live = struct {
             // One that is behind gets the newest once it has caught up, or of a
             // stream the same rows: it stays at this cursor.
             if ((entry.seen == seen and stream == null) or now >= entry.socket.until_ms or entry.socket.unsent.items.len != 0 or self.unsent > max_unsent) continue;
-            const quoted = try std.json.Stringify.valueAlloc(a, entry.id, .{});
+            const quoted = try json.text(a, entry.id);
             // A client that has gone is its worker's to close.
             self.send(entry.socket, .text, &.{ "{\"type\":\"next\",\"id\":", quoted, ",\"payload\":", text, "}" }) catch continue;
             entry.seen = seen;
@@ -1089,7 +1088,7 @@ pub const Live = struct {
         defer self.mutex.unlock(io);
         while (watch.subscribers.items.len != 0) {
             const entry = watch.subscribers.items[0];
-            const quoted = try std.json.Stringify.valueAlloc(self.server.allocator, entry.id, .{});
+            const quoted = try json.text(self.server.allocator, entry.id);
             defer self.server.allocator.free(quoted);
             self.send(entry.socket, .text, &.{ "{\"type\":\"error\",\"id\":", quoted, ",\"payload\":", errors, "}" }) catch {};
             self.leave(entry.socket, entry.id);
@@ -1130,7 +1129,7 @@ fn identifier(sent: std.json.ObjectMap) error{BadMessage}![]const u8 {
 }
 
 fn described(a: std.mem.Allocator, caller: *const Caller) ![]const u8 {
-    return std.json.Stringify.valueAlloc(a, .{ caller.role, caller.backend, std.json.Value{ .object = caller.claims }, if (caller.tenant) |pinned| pinned.id else "", if (caller.tenant) |pinned| pinned.epoch else 0 }, .{});
+    return json.text(a, .{ caller.role, caller.backend, std.json.Value{ .object = caller.claims }, if (caller.tenant) |pinned| pinned.id else "", if (caller.tenant) |pinned| pinned.epoch else 0 });
 }
 
 /// What an answer depends on: the operation, the role and tenant, where it is
@@ -1150,7 +1149,7 @@ fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_ro
         }
         session = .{ .role = scoped.role, .tenant = scoped.tenant, .claims = .{ .signed = scoped.signed_claims.? } };
     }
-    const text = try std.json.Stringify.valueAlloc(a, .{
+    const text = try json.text(a, .{
         .role = role,
         .backend = if (access) |scoped| isBackend(ctx, scoped.role) else false,
         .claims = std.json.Value{ .object = claims },
@@ -1160,7 +1159,7 @@ fn watchKey(a: std.mem.Allocator, ctx: *const ServerContext, access: ?graphql_ro
         .head = if (if (access) |scoped| scoped.role.joins_remotes else ctx.joins.count() != 0) head else "",
         .asks = asked_for.asks,
         .cursor = asked_for.cursor,
-    }, .{});
+    });
     var key: Key = undefined;
     std.crypto.hash.sha2.Sha256.hash(text, &key, .{});
     return key;
@@ -1234,11 +1233,10 @@ test "a client's headers join the upgrade's and cannot replace them" {
     defer socket.arena.deinit();
     socket.head = try carried(socket.arena.allocator(), "GET /v1/graphql HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nSec-WebSocket-Key: k\r\nX-Edge-User: 7\r\nIdempotency-Key: once\r\n\r\n");
     try std.testing.expectEqualStrings("POST /v1/graphql HTTP/1.1\r\ncontent-length: 0\r\nHost: a\r\nX-Edge-User: 7\r\n\r\n", socket.head);
-    var payload = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
+    const payload = try json.parse(socket.arena.allocator(),
         \\{"headers":{"Authorization":"Bearer t","x-edge-user":"1","Origin":"https://a","X-Forwarded-For":"9.9.9.9","x-ip":"9.9.9.9"}}
-    , .{});
-    defer payload.deinit();
-    try add(&socket, "X-IP", payload.value);
+    );
+    try add(&socket, "X-IP", payload);
     try std.testing.expectEqualStrings("POST /v1/graphql HTTP/1.1\r\ncontent-length: 0\r\nHost: a\r\nX-Edge-User: 7\r\nAuthorization: Bearer t\r\n\r\n", socket.head);
     try std.testing.expect(!isHeader("a", "b\r\nx-hasura-role: admin"));
     try std.testing.expect(!isHeader("a: b\r\nc", "d"));

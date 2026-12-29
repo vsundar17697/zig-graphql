@@ -3,6 +3,7 @@
 //! accepts. Nothing updates it: another model is another project.
 
 const std = @import("std");
+const json = @import("json");
 const log = std.log.scoped(.tenancy);
 const pg_wire = @import("pg_wire");
 const tenancy = @import("root.zig");
@@ -236,7 +237,7 @@ pub fn place(arena: std.mem.Allocator, connection: *Connection, placements: []co
     }
     try run(connection, "UPDATE pggql_control.placement SET state = 'removed' WHERE state <> 'removed' AND scope NOT IN " ++
         "(SELECT pg_catalog.jsonb_array_elements_text($1::jsonb))", &.{
-        text(try std.json.Stringify.valueAlloc(arena, listed.items, .{})),
+        text(try json.text(arena, listed.items)),
     });
     try run(connection, "WITH gone AS (UPDATE pggql_control.event e SET status = 'error', lease = NULL, claimed_until = NULL " ++
         "WHERE e.status IN ('pending', 'sending') AND e.tenant IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pggql_control.placement p " ++

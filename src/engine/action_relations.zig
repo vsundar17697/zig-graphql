@@ -4,6 +4,7 @@
 //! reaches, not to the handler's own values.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const ndc_ir = @import("ndc_ir");
 const executor = @import("executor");
@@ -153,7 +154,7 @@ pub fn plan(
             .selection = only,
             .query = query,
             .model = full,
-            .rows = try std.json.Stringify.valueAlloc(arena, sent, .{}),
+            .rows = try json.text(arena, sent),
             .into = into,
         });
     }

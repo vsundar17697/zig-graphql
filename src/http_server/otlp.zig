@@ -2,6 +2,7 @@
 //! an `Observer`, so a slow or failing collector costs dropped events, which
 //! are counted, never a slower request.
 const std = @import("std");
+const json = @import("json");
 const trace = @import("pg_gql").pg_wire.trace;
 const outbound = @import("http_client");
 const telemetry = @import("telemetry.zig");
@@ -81,10 +82,10 @@ pub fn encodeLogs(arena: std.mem.Allocator, lines: []const logs.Line) ![]const u
             .body = .{ .stringValue = text },
         };
     }
-    return std.json.Stringify.valueAlloc(arena, .{ .resourceLogs = .{.{
+    return json.text(arena, .{ .resourceLogs = .{.{
         .resource = resource.value,
         .scopeLogs = .{.{ .scope = .{ .name = "pg-gql" }, .logRecords = records }},
-    }} }, .{});
+    }} });
 }
 
 const Point = struct {
@@ -201,9 +202,9 @@ pub fn encodeMetrics(arena: std.mem.Allocator, text: []const u8, started_unix_ns
     var metrics: std.ArrayListUnmanaged(std.json.Value) = .empty;
     for (all.keys(), all.values()) |name, *series| {
         const body = switch (series.kind) {
-            .gauge => try std.json.Stringify.valueAlloc(arena, .{ .name = name, .gauge = .{ .dataPoints = series.points.items } }, .{}),
+            .gauge => try json.text(arena, .{ .name = name, .gauge = .{ .dataPoints = series.points.items } }),
             // 2 is cumulative.
-            .counter => try std.json.Stringify.valueAlloc(arena, .{ .name = name, .sum = .{ .dataPoints = series.points.items, .aggregationTemporality = 2, .isMonotonic = true } }, .{}),
+            .counter => try json.text(arena, .{ .name = name, .sum = .{ .dataPoints = series.points.items, .aggregationTemporality = 2, .isMonotonic = true } }),
             .histogram => body: {
                 const points = try arena.alloc(Distribution, series.distributions.count());
                 for (points, series.distributions.values()) |*point, *distribution| {
@@ -211,15 +212,15 @@ pub fn encodeMetrics(arena: std.mem.Allocator, text: []const u8, started_unix_ns
                     point.bucketCounts = distribution.counts.items;
                     point.explicitBounds = distribution.bounds.items;
                 }
-                break :body try std.json.Stringify.valueAlloc(arena, .{ .name = name, .histogram = .{ .dataPoints = points, .aggregationTemporality = 2 } }, .{});
+                break :body try json.text(arena, .{ .name = name, .histogram = .{ .dataPoints = points, .aggregationTemporality = 2 } });
             },
         };
-        try metrics.append(arena, try std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}));
+        try metrics.append(arena, try json.parse(arena, body));
     }
-    return std.json.Stringify.valueAlloc(arena, .{ .resourceMetrics = .{.{
+    return json.text(arena, .{ .resourceMetrics = .{.{
         .resource = resource.value,
         .scopeMetrics = .{.{ .scope = .{ .name = "pg-gql" }, .metrics = metrics.items }},
-    }} }, .{});
+    }} });
 }
 
 test "metrics text becomes sums, gauges and histograms" {
@@ -349,8 +350,8 @@ pub fn encode(arena: std.mem.Allocator, events: []const telemetry.Event) ![]cons
             });
         }
     }
-    return std.json.Stringify.valueAlloc(arena, .{ .resourceSpans = .{.{
+    return json.text(arena, .{ .resourceSpans = .{.{
         .resource = resource.value,
         .scopeSpans = .{.{ .scope = .{ .name = "pg-gql" }, .spans = spans.items }},
-    }} }, .{});
+    }} });
 }

@@ -2,6 +2,7 @@
 //! result means is not looked at here: it is compiled as any other document.
 
 const std = @import("std");
+const json = @import("json");
 const Metadata = @import("metadata.zig").Metadata;
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -130,13 +131,13 @@ fn within(arena: Allocator, value: Value, path: []const []const u8, depth: usize
 }
 
 fn expectApplied(arena: Allocator, document: []const u8, changes: []const u8, expected: anyerror![]const u8) !void {
-    const before = try std.json.parseFromSliceLeaky(Value, arena, document, .{});
+    const before = try json.parse(arena, document);
     var failed: usize = 0;
     const result = apply(arena, before, try std.json.parseFromSliceLeaky([]const Change, arena, changes, .{}), &failed);
     const wanted = expected catch |err| return std.testing.expectError(err, result);
-    try std.testing.expectEqualStrings(wanted, try std.json.Stringify.valueAlloc(arena, try result, .{}));
+    try std.testing.expectEqualStrings(wanted, try json.text(arena, try result));
     // What is being served is not touched.
-    try std.testing.expectEqualStrings(document, try std.json.Stringify.valueAlloc(arena, before, .{}));
+    try std.testing.expectEqualStrings(document, try json.text(arena, before));
 }
 
 test "parts are found by name, put in place, added and taken away" {
@@ -175,7 +176,7 @@ test "parts are found by name, put in place, added and taken away" {
     }) |case| try expectApplied(a, document, case[0], case[1]);
     try expectApplied(a, "{\"tables\":[\"b\",\"b\"]}", "[{\"remove\":[\"tables\",\"b\"]}]", error.AmbiguousPath);
 
-    const parsed = try std.json.parseFromSliceLeaky(Value, a, document, .{});
+    const parsed = try json.parse(a, document);
     try std.testing.expectEqualStrings("id", (try find(a, parsed, &.{ "roles", "user", "select", "b", "columns", "id" })).string);
     try std.testing.expectError(error.UnknownPath, find(a, parsed, &.{ "roles", "user", "x" }));
 }

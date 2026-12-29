@@ -2,6 +2,7 @@
 //! read, and how large and how frequent requests may be. The administrator is
 //! exempt. Request counts live in the database: see `rate_store`.
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
 const roles = @import("roles.zig");
@@ -96,7 +97,7 @@ pub fn canonical(arena: std.mem.Allocator, document: *const ast.Document) std.me
     for (operations) |*operation| operation.selection_set = try stripped(arena, operation.selection_set);
     const fragments = try arena.dupe(ast.FragmentDefinition, document.fragments);
     for (fragments) |*fragment| fragment.selection_set = try stripped(arena, fragment.selection_set);
-    return std.json.Stringify.valueAlloc(arena, ast.Document{ .operations = operations, .fragments = fragments }, .{});
+    return json.text(arena, ast.Document{ .operations = operations, .fragments = fragments });
 }
 
 fn stripped(arena: std.mem.Allocator, selections: []const ast.Selection) std.mem.Allocator.Error![]const ast.Selection {

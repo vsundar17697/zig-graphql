@@ -1,5 +1,5 @@
 const std = @import("std");
-const json_numbers = @import("json_numbers");
+const json = @import("json");
 const lexer_mod = @import("lexer.zig");
 const ast = @import("ast.zig");
 const refusal = @import("refusal");
@@ -232,7 +232,7 @@ const Parser = struct {
             .float => {
                 const text = self.current.text;
                 try self.advance();
-                return if (json_numbers.double(text)) |number| .{ .float = number } else .{ .decimal = text };
+                return if (json.double(text)) |number| .{ .float = number } else .{ .decimal = text };
             },
             .string => {
                 const text = self.current.text;

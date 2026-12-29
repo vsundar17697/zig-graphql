@@ -1,5 +1,6 @@
 //! Counting a request against its role's budget, which the replicas share.
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 
@@ -40,7 +41,7 @@ fn bucketName(a: std.mem.Allocator, ctx: *const ServerContext, rate: *const engi
         if (std.mem.eql(u8, name, "ip")) {
             hash.update(clientAddress(ctx));
         } else if (variables.object.get(name)) |value| {
-            hash.update(try std.json.Stringify.valueAlloc(a, value, .{}));
+            hash.update(try json.text(a, value));
         }
         hash.update("\x00");
     }

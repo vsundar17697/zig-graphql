@@ -3,6 +3,7 @@
 //! `application/problem+json` errors.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const graphql_route = @import("graphql_route.zig");
@@ -55,7 +56,7 @@ fn hintOf(status: std.http.Status) ?std.http.Header {
 }
 
 fn write(writer: *std.Io.Writer, status: std.http.Status, code: []const u8, detail: ?[]const u8, extensions: ?std.json.Value) !void {
-    try std.json.Stringify.value(.{
+    try json.write(writer, .{
         .type = "about:blank",
         .title = status.phrase() orelse "Error",
         .status = @backingInt(status),
@@ -63,7 +64,7 @@ fn write(writer: *std.Io.Writer, status: std.http.Status, code: []const u8, deta
         .detail = detail,
         .extensions = extensions,
         .requestId = pg_gql.pg_wire.trace.id(),
-    }, .{ .emit_null_optional_fields = false }, writer);
+    }, .{ .nulls = false });
 }
 
 fn send(request: *std.http.Server.Request, status: std.http.Status, body: []const u8, hint: ?std.http.Header) !void {
@@ -96,8 +97,8 @@ fn acceptsJson(request: *const std.http.Server.Request) bool {
                 if (std.mem.startsWith(u8, value, "q=0") and std.mem.indexOfAny(u8, value[3..], "123456789") == null) break true;
             } else false;
             if (refused) continue;
-            for ([_][]const u8{ "application/json", "application/*", "*/*" }) |json| {
-                if (std.ascii.eqlIgnoreCase(media, json)) return true;
+            for ([_][]const u8{ "application/json", "application/*", "*/*" }) |accepted| {
+                if (std.ascii.eqlIgnoreCase(media, accepted)) return true;
             }
         }
     }
@@ -259,8 +260,8 @@ pub fn handle(
             error.OutOfMemory => return error.OutOfMemory,
             else => |fault| return unread(a, request, fault),
         };
-        if (parsed.value != .object) return problem(request, .bad_request, "invalid_body");
-        var fields = parsed.value.object.iterator();
+        if (parsed != .object) return problem(request, .bad_request, "invalid_body");
+        var fields = parsed.object.iterator();
         while (fields.next()) |field| {
             const entry = try arguments.getOrPut(a, field.key_ptr.*);
             // The path already said it.
@@ -319,7 +320,7 @@ pub fn handle(
         headers[2].value = try location(a, rest.location, value);
         count = 3;
     }
-    const text = if (empty) "" else try std.json.Stringify.valueAlloc(a, value, .{});
+    const text = if (empty) "" else try json.text(a, value);
     if (rest.validator and reads) {
         // Authorized and read again just now, so a match reveals nothing new.
         const tag = try engine.commands.etag(a, text);

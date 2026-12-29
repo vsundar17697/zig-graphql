@@ -4,6 +4,7 @@
 //! `POST /events/invoke` and `POST /events/prune`.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const store = engine.event_store;
@@ -16,7 +17,7 @@ const max_body = 1024 * 1024;
 const statement_ms = 30_000;
 
 fn reply(a: Allocator, request: *std.http.Server.Request, status: std.http.Status, value: anytype) !void {
-    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, value, .{}), status);
+    return routes.respondJson(request, try json.text(a, value), status);
 }
 
 fn failed(a: Allocator, request: *std.http.Server.Request, status: std.http.Status, why: []const u8) !void {
@@ -48,7 +49,7 @@ fn body(comptime T: type, a: Allocator, request: *std.http.Server.Request) !?T {
         return null;
     };
     const text = try reader.readAlloc(a, @intCast(length));
-    return std.json.parseFromSliceLeaky(T, a, text, .{}) catch {
+    return json.parseInto(T, a, text, .{ .numbers = .text }) catch {
         try failed(a, request, .bad_request, "invalid request body");
         return null;
     };
@@ -67,7 +68,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
         if (subscription.schema.len != 0) try declared_schemas.append(a, subscription.schema);
     }
     const holder: store.Served = .{
-        .schemas = try std.json.Stringify.valueAlloc(a, declared_schemas.items, .{}),
+        .schemas = try json.text(a, declared_schemas.items),
         .tenant = if (server.has_tenancy) server.tenancy.tenant else null,
         .epoch = if (server.has_tenancy) server.tenancy.epoch else 0,
     };
@@ -153,13 +154,13 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
             return failed(a, request, .conflict, "the event is being sent");
         },
         .invoke => |invocation| {
-            const payload = try std.json.Stringify.valueAlloc(a, invocation.payload, .{});
+            const payload = try json.text(a, invocation.payload);
             const id = try store.invoke(a, lease.conn, source.?, holder, invocation.tenant, payload) orelse
                 return failed(a, request, .conflict, "the trigger's table is gone, or the tenant is not placed here");
             return reply(a, request, .ok, .{ .event_id = id });
         },
         .prune => |pruning| {
-            const statuses = try std.json.Stringify.valueAlloc(a, pruning.status, .{});
+            const statuses = try json.text(a, pruning.status);
             const removed = try store.prune(a, lease.conn, holder, .{
                 .older_than_seconds = pruning.older_than_seconds,
                 .statuses = statuses,

@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
@@ -87,9 +88,9 @@ test "GraphQL-path and query-builder-path produce byte-identical JSON when execu
     var builder_result = try pg_gql.executor.run(allocator, conn, &builder_query, &schema_model);
     defer builder_result.deinit();
 
-    const graphql_text = try std.json.Stringify.valueAlloc(allocator, graphql_result.value, .{});
+    const graphql_text = try json.text(allocator, graphql_result.value);
     defer allocator.free(graphql_text);
-    const builder_text = try std.json.Stringify.valueAlloc(allocator, builder_result.value, .{});
+    const builder_text = try json.text(allocator, builder_result.value);
     defer allocator.free(builder_text);
 
     try std.testing.expectEqualStrings(graphql_text, builder_text);
@@ -130,9 +131,9 @@ test "GraphQL-path and query-builder-path produce byte-identical JSON for an exi
     var builder_result = try pg_gql.executor.run(allocator, conn, &builder_query, &schema_model);
     defer builder_result.deinit();
 
-    const graphql_text = try std.json.Stringify.valueAlloc(allocator, graphql_result.value, .{});
+    const graphql_text = try json.text(allocator, graphql_result.value);
     defer allocator.free(graphql_text);
-    const builder_text = try std.json.Stringify.valueAlloc(allocator, builder_result.value, .{});
+    const builder_text = try json.text(allocator, builder_result.value);
     defer allocator.free(builder_text);
 
     try std.testing.expectEqualStrings(graphql_text, builder_text);
@@ -172,9 +173,9 @@ test "GraphQL-path's nested max{} syntax and query-builder-path produce byte-ide
     var builder_result = try pg_gql.executor.run(allocator, conn, &builder_query, &schema_model);
     defer builder_result.deinit();
 
-    const graphql_text = try std.json.Stringify.valueAlloc(allocator, graphql_result.value, .{});
+    const graphql_text = try json.text(allocator, graphql_result.value);
     defer allocator.free(graphql_text);
-    const builder_text = try std.json.Stringify.valueAlloc(allocator, builder_result.value, .{});
+    const builder_text = try json.text(allocator, builder_result.value);
     defer allocator.free(builder_text);
 
     try std.testing.expectEqualStrings(graphql_text, builder_text);

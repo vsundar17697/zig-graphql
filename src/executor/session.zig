@@ -1,6 +1,7 @@
 //! A caller's session variables, and what permission rules say once they are put in.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 
@@ -130,11 +131,11 @@ pub const Claims = union(enum) {
 
 /// What a string holds, or the JSON of anything else.
 pub fn textOf(arena: Allocator, held: Value) Allocator.Error![]const u8 {
-    return if (held == .string) held.string else std.json.Stringify.valueAlloc(arena, held, .{});
+    return if (held == .string) held.string else json.text(arena, held);
 }
 
 fn parsed(arena: Allocator, text: []const u8) Error!Value {
-    const value = ndc_ir.numbers.parse(arena, text) catch |err|
+    const value = json.parse(arena, text) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidSessionClaim;
     return if (value == .null) error.InvalidSessionClaim else value;
 }
@@ -184,7 +185,7 @@ test "a session variable has to be what it stands for" {
         const variable: ndc_ir.SessionVariable = .{ .name = try std.fmt.allocPrint(arena, "x-hasura-{s}", .{case[0]}), .scalar = case[1], .list = case[2] };
         const found = claims.fill(arena, .{ .variable = variable });
         if (case[3]) |expected|
-            try std.testing.expectEqualStrings(expected, try std.json.Stringify.valueAlloc(arena, try found, .{}))
+            try std.testing.expectEqualStrings(expected, try json.text(arena, try found))
         else |err|
             try std.testing.expectError(err, found);
     }
@@ -192,7 +193,7 @@ test "a session variable has to be what it stands for" {
     const id: ndc_ir.SessionValue = .{ .variable = .{ .name = "x-hasura-id", .scalar = "Float" } };
     const one: ndc_ir.SessionValue = .{ .fixed = .{ .integer = 1 } };
     const nested = try claims.fill(arena, .{ .list = &.{ one, .{ .object = &.{ .{ .name = "distance", .value = id }, .{ .name = "from", .value = one } } } } });
-    try std.testing.expectEqualStrings("[1,{\"distance\":7,\"from\":1}]", try std.json.Stringify.valueAlloc(arena, nested, .{}));
+    try std.testing.expectEqualStrings("[1,{\"distance\":7,\"from\":1}]", try json.text(arena, nested));
 }
 
 test "only what holds a session variable is made anew for a caller" {

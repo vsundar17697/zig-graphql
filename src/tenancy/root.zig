@@ -10,6 +10,7 @@
 //! binds them to the served tenant's schema. Names a client sees never change.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 pub const isolation = @import("isolation.zig");
 const Model = isolation.Model;
@@ -384,9 +385,9 @@ pub const Manifest = struct {
     pub const Error = std.mem.Allocator.Error || error{ InvalidTenancyManifest, MissingIsolation };
 
     /// The result and what it points to live in `arena`.
-    pub fn parse(arena: std.mem.Allocator, json: []const u8) Error!Tenancy {
+    pub fn parse(arena: std.mem.Allocator, text: []const u8) Error!Tenancy {
         const manifest = try arena.create(Manifest);
-        manifest.* = try decode(arena, json);
+        manifest.* = try decode(arena, text);
         const served: Tenant = if (manifest.shared) |shared|
             .{ .id = "", .target = shared.target, .epoch = shared.epoch }
         else
@@ -417,8 +418,8 @@ pub const Manifest = struct {
     }
 
     /// A checked declaration. `serves` and `members` matter only to a server.
-    pub fn decode(arena: std.mem.Allocator, json: []const u8) Error!Manifest {
-        const manifest = std.json.parseFromSliceLeaky(Manifest, arena, json, .{ .allocate = .alloc_always }) catch |err| switch (err) {
+    pub fn decode(arena: std.mem.Allocator, text: []const u8) Error!Manifest {
+        const manifest = std.json.parseFromSliceLeaky(Manifest, arena, text, .{ .allocate = .alloc_always }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.InvalidTenancyManifest,
         };
@@ -570,7 +571,7 @@ test "only a current member of the served tenant is pinned" {
         .{ .subject = "", .expected = error.InvalidIdentity },
     };
     for (cases) |case| {
-        const claims = try std.json.parseFromSliceLeaky(std.json.Value, arena, case.claims, .{});
+        const claims = try json.parse(arena, case.claims);
         const result = pin(arena, &tenancy, .{ .issuer = case.issuer, .subject = case.subject }, case.role, claims.object);
         if (case.expected) |expected| {
             try std.testing.expectError(expected, result);
@@ -659,8 +660,8 @@ test "a registered rule names one table and admits only unlisted subjects of its
         .{ .column = "id\\\"" },
         .{ .roles = "[]" },
     }) |bad| {
-        const json = try std.fmt.allocPrint(a, manifest, .{ bad.model, bad.schema, bad.issuer, bad.table, bad.column, bad.roles });
-        try std.testing.expectError(error.InvalidTenancyManifest, Manifest.parse(a, json));
+        const text = try std.fmt.allocPrint(a, manifest, .{ bad.model, bad.schema, bad.issuer, bad.table, bad.column, bad.roles });
+        try std.testing.expectError(error.InvalidTenancyManifest, Manifest.parse(a, text));
     }
 
     const good: Case = .{};

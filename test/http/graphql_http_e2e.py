@@ -255,9 +255,10 @@ def main():
         assert "over 65535 values in one statement" in message(answer) and psql(backend) == held, answer
         status, _, answer = send({"query": among, "variables": {"i": [1] * 70000}})
         assert status == 413 and "over 65535 values" in message(answer) and answer["errors"][0]["extensions"]["code"] == "body-too-large", (status, answer)
-        for depth, expected in ((490, 200), (501, 413), (60000, 413)):
+        for depth in (3, 60000):
             deep = ('{"query": %s, "variables": {"i": %s1%s}}' % (json.dumps(among), "[" * depth, "]" * depth)).encode()
-            assert send(deep)[0] == expected, depth
+            status, _, answer = send(deep)
+            assert status == 200 and "expected a 32-bit integer for type 'Int', but found a list" in message(answer), (depth, answer)
         assert send({"query": among, "variables": {"i": 1, "x": "[,{" * 100000}})[0] == 200
         _, _, answer = send({"query": "{ todo(where: {id: {_in: [%s]}}) { id } }" % ("1," * 40000)})
         assert "as variables" in message(answer), answer

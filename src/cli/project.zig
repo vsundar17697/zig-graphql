@@ -2,6 +2,7 @@
 //! a catalog snapshot.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const Value = std.json.Value;
@@ -18,7 +19,7 @@ pub fn compile(arena: Allocator, metadata: []const u8, rows: pg_gql.schema.Intro
     const config = try pg_gql.schema.metadata.parseReasoned(arena, metadata, .{ .arena = arena, .into = why });
     out.project = try engine.compileProject(arena, .{ .rows = rows, .metadata = config, .shared = shared }, why);
     out.manifest = try engine.bundle.manifest(arena, &out.project, rows);
-    out.metadata = try std.json.parseFromSliceLeaky(Value, arena, metadata, .{ .allocate = .alloc_always });
+    out.metadata = try json.parse(arena, metadata);
     return out;
 }
 

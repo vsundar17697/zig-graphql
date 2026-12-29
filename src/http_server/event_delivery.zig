@@ -2,6 +2,7 @@
 //! transaction is held while a receiver works.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const store = engine.event_store;
@@ -195,8 +196,8 @@ pub const Worker = struct {
             } else null;
             // Withdrawn since it was claimed: it waits for whoever declares it.
             if (current == null or current.?.url == null) break :blk null;
-            const json = try std.json.Stringify.valueAlloc(a, current.?, .{});
-            break :blk try std.json.parseFromSliceLeaky(pg_gql.schema.metadata.EventTrigger, a, json, .{ .allocate = .alloc_always });
+            const text = try json.text(a, current.?);
+            break :blk try std.json.parseFromSliceLeaky(pg_gql.schema.metadata.EventTrigger, a, text, .{ .allocate = .alloc_always });
         } orelse {
             var lease = try self.pool.acquire(io);
             defer lease.release(io);
@@ -260,11 +261,11 @@ pub const Worker = struct {
 fn payload(a: Allocator, job: *const Job, declared: *const pg_gql.schema.metadata.EventTrigger) ![]const u8 {
     const event = job.event;
     const parsed = struct {
-        fn of(arena: Allocator, json: ?[]const u8) !Value {
-            return if (json) |text| try std.json.parseFromSliceLeaky(Value, arena, text, .{ .parse_numbers = false }) else .null;
+        fn of(arena: Allocator, kept_json: ?[]const u8) !Value {
+            return if (kept_json) |text| try json.read(arena, text, .{ .numbers = .text }) else .null;
         }
     };
-    return std.json.Stringify.valueAlloc(a, .{
+    return json.text(a, .{
         .created_at = event.created_at,
         .delivery_info = .{ .current_retry = event.tries, .max_retries = declared.retries },
         .event = .{
@@ -276,7 +277,7 @@ fn payload(a: Allocator, job: *const Job, declared: *const pg_gql.schema.metadat
         .id = event.id,
         .table = .{ .name = job.table, .schema = event.schema },
         .trigger = .{ .name = job.trigger },
-    }, .{});
+    });
 }
 
 /// The start of an answer, as text a database will keep.

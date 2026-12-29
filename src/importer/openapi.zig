@@ -3,6 +3,7 @@
 //! What cannot be said as an action is reported, never approximated.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const engine = @import("engine");
 const yaml = @import("yaml.zig");
@@ -260,7 +261,7 @@ const Generator = struct {
             try std.fmt.allocPrint(self.arena, "{s}Input", .{name})
         else
             name;
-        const key = try std.fmt.allocPrint(self.arena, "{t} {s}", .{ position, try std.json.Stringify.valueAlloc(self.arena, value, .{}) });
+        const key = try std.fmt.allocPrint(self.arena, "{t} {s}", .{ position, try json.text(self.arena, value) });
         const claimed = try self.claim(wanted, key);
         if (!claimed.new) return .{ .name = claimed.name, .nullable = nullable };
         const index = self.types.items.len;
@@ -445,7 +446,7 @@ const Generator = struct {
 fn read(arena: Allocator, document: []const u8) Error!std.json.ObjectMap {
     const trimmed = std.mem.trimStart(u8, document, " \t\r\n");
     const value = if (std.mem.startsWith(u8, trimmed, "{"))
-        std.json.parseFromSliceLeaky(Value, arena, trimmed, .{}) catch |err|
+        json.parse(arena, trimmed) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidDocument
     else
         yaml.parse(arena, document, null) catch |err|

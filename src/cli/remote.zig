@@ -2,6 +2,7 @@
 //! listener. The admin secret comes from PG_GQL_ADMIN_SECRET, never argv.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 
 pub const Remote = struct {
     arena: std.mem.Allocator,
@@ -58,8 +59,8 @@ pub const Remote = struct {
     }
 
     pub fn publish(self: Remote, expected: []const u8, metadata: []const u8, allow_breaking: bool) !Response {
-        const value = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, metadata, .{});
-        const payload = try std.json.Stringify.valueAlloc(self.arena, .{ .expected = expected, .metadata = value, .allow_breaking = allow_breaking }, .{});
+        const value = try json.parse(self.arena, metadata);
+        const payload = try json.text(self.arena, .{ .expected = expected, .metadata = value, .allow_breaking = allow_breaking });
         return self.send("/revision", payload);
     }
 };

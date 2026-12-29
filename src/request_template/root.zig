@@ -7,6 +7,7 @@
 //! it is and anything else as JSON, as Kriti does.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 
 const Allocator = std.mem.Allocator;
@@ -244,7 +245,7 @@ pub fn resolve(path: Path, variables: Variables) Error!Value {
 pub fn asText(arena: Allocator, value: Value) Error![]const u8 {
     return switch (value) {
         .string => |text| text,
-        else => try std.json.Stringify.valueAlloc(arena, value, .{}),
+        else => try json.text(arena, value),
     };
 }
 
@@ -377,7 +378,7 @@ fn pairs(arena: Allocator, out: *std.ArrayListUnmanaged(u8), map: std.json.Array
 /// The call `declared` makes of the one that would have been made: a POST of
 /// `body` to `url` with `headers`.
 pub fn apply(arena: Allocator, declared: Transform, url: []const u8, headers: []const std.http.Header, body: []const u8) Error!Request {
-    const payload = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch |err|
+    const payload = json.parse(arena, body) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.UnsupportedTemplate;
     const variables: Variables = .{
         .body = payload,
@@ -428,7 +429,7 @@ pub fn apply(arena: Allocator, declared: Transform, url: []const u8, headers: []
     const sent: []const u8 = if (declared.remove_body)
         ""
     else if (declared.body) |template|
-        try std.json.Stringify.valueAlloc(arena, try render(arena, try parseJson(arena, template), variables), .{})
+        try json.text(arena, try render(arena, try parseJson(arena, template), variables))
     else if (declared.form) |fields| blk: {
         var form: std.ArrayListUnmanaged(u8) = .empty;
         try pairs(arena, &form, fields, variables, 0);
@@ -469,8 +470,8 @@ test "substitution reads as Kriti does" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const variables: Variables = .{
-        .body = try std.json.parseFromSliceLeaky(Value, arena, "{\"input\":{\"s\":\"a\\\"b\",\"n\":3,\"o\":{\"k\":[\"v\"]},\"z\":null}}", .{}),
-        .session_variables = try std.json.parseFromSliceLeaky(Value, arena, "{\"x-hasura-user-id\":\"u1\"}", .{}),
+        .body = try json.parse(arena, "{\"input\":{\"s\":\"a\\\"b\",\"n\":3,\"o\":{\"k\":[\"v\"]},\"z\":null}}"),
+        .session_variables = try json.parse(arena, "{\"x-hasura-user-id\":\"u1\"}"),
         .base_url = "https://h.example/b",
     };
     const rendered = try render(arena, try parseJson(arena,
@@ -480,7 +481,7 @@ test "substitution reads as Kriti does" {
     try std.testing.expectEqualStrings(
         "{\"v\":{\"k\":[\"v\"]},\"t\":\"s=a\\\"b n=3 z=null o={\\\"k\\\":[\\\"v\\\"]}\",\"who\":\"u1\",\"first\":\"v\"," ++
             "\"u\":\"https://h.example/b\\n\u{e9}\",\"l\":[1.50,true,null,{}]}",
-        try std.json.Stringify.valueAlloc(arena, rendered, .{}),
+        try json.text(arena, rendered),
     );
     try std.testing.expectError(error.MissingValue, render(arena, try parseJson(arena, "{{$body.input.absent}}"), variables));
     try std.testing.expect(try render(arena, try parseJson(arena, "{{$body.input?.absent?.more}}"), variables) == .null);

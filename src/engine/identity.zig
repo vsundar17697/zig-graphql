@@ -4,6 +4,7 @@
 //! grant: every lookup is planned as `<table>_by_pk` for whoever asks.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
@@ -163,10 +164,9 @@ pub const Decoded = struct { type: []const u8, tenant: []const u8, keys: []const
 pub fn decode(arena: std.mem.Allocator, text: []const u8) !Decoded {
     if (text.len > 4096 or !std.mem.startsWith(u8, text, version)) return Error.InvalidGlobalId;
     const body = text[version.len..];
-    const json = try arena.alloc(u8, base64.Decoder.calcSizeForSlice(body) catch return Error.InvalidGlobalId);
-    base64.Decoder.decode(json, body) catch return Error.InvalidGlobalId;
-    var parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{ .parse_numbers = false }) catch return Error.InvalidGlobalId;
-    ndc_ir.numbers.restore(&parsed);
+    const signed = try arena.alloc(u8, base64.Decoder.calcSizeForSlice(body) catch return Error.InvalidGlobalId);
+    base64.Decoder.decode(signed, body) catch return Error.InvalidGlobalId;
+    const parsed = json.parse(arena, signed) catch return Error.InvalidGlobalId;
     if (parsed != .array or parsed.array.items.len < 3) return Error.InvalidGlobalId;
     const parts = parsed.array.items;
     if (parts[0] != .string or parts[1] != .string) return Error.InvalidGlobalId;
@@ -217,16 +217,16 @@ test "global ids: only the current codec, with a type, a tenant and scalar keys"
     defer arena.deinit();
     const a = arena.allocator();
     const encode = struct {
-        fn call(gpa: std.mem.Allocator, json: []const u8) ![]const u8 {
-            const body = try gpa.alloc(u8, base64.Encoder.calcSize(json.len));
-            return std.mem.concat(gpa, u8, &.{ version, base64.Encoder.encode(body, json) });
+        fn call(gpa: std.mem.Allocator, text: []const u8) ![]const u8 {
+            const body = try gpa.alloc(u8, base64.Encoder.calcSize(text.len));
+            return std.mem.concat(gpa, u8, &.{ version, base64.Encoder.encode(body, text) });
         }
     }.call;
     const found = try decode(a, try encode(a, "[\"item\", \"acme\", 9223372036854775807, \"x\"]"));
     try std.testing.expectEqualStrings("acme", found.tenant);
     try std.testing.expectEqual(@as(i64, 9223372036854775807), found.keys[0].integer);
-    for ([_][]const u8{ "[\"item\",\"\"]", "[1,\"\",2]", "[\"item\",\"\",null]", "[\"item\",\"\",[1]]", "{}", "nonsense" }) |json|
-        try std.testing.expectError(Error.InvalidGlobalId, decode(a, try encode(a, json)));
+    for ([_][]const u8{ "[\"item\",\"\"]", "[1,\"\",2]", "[\"item\",\"\",null]", "[\"item\",\"\",[1]]", "{}", "nonsense" }) |text|
+        try std.testing.expectError(Error.InvalidGlobalId, decode(a, try encode(a, text)));
     for ([_][]const u8{ "", "g1.", "g0.WyJpdGVtIiwiIiwxXQ", "g1.!!!" }) |text|
         try std.testing.expectError(Error.InvalidGlobalId, decode(a, text));
 }

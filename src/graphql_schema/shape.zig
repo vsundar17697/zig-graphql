@@ -7,6 +7,7 @@
 //! answering null, so it need not know every rule, only never write what it
 //! is not sure of.
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const ndc_ir = @import("ndc_ir");
 const ast = @import("graphql_parser");
@@ -47,7 +48,7 @@ fn rowSet(a: std.mem.Allocator, model: *const schema.SchemaModel, collection: []
     for (selections, fields) |selection, *out| {
         out.* = .{ .lead = try std.fmt.allocPrint(a, ",\"{s}\":", .{selection.responseKey()}), .value = .stored };
         if (std.mem.eql(u8, selection.name, "__typename")) {
-            out.value = .{ .typename = try std.json.Stringify.valueAlloc(a, collection, .{}) };
+            out.value = .{ .typename = try json.text(a, collection) };
         } else if (selection.hasSelection()) {
             out.value = .{ .rows = try nested(a, model, collection, selection) orelse return null };
         }
@@ -292,13 +293,12 @@ const Writer = struct {
         }
         const spelled = self.text[start..self.at];
         if (whole_number) return;
-        var parsed: std.json.Value = .{ .number_string = spelled };
-        ndc_ir.numbers.restore(&parsed);
+        const parsed = json.number(spelled);
         if (parsed == .number_string) return;
         // Room for any double written out.
         var buffer: [512]u8 = undefined;
         var fixed: std.Io.Writer = .fixed(&buffer);
-        std.json.Stringify.value(parsed, .{}, &fixed) catch return error.Unusual;
+        json.write(&fixed, parsed, .{}) catch return error.Unusual;
         try self.instead(start, fixed.buffered());
     }
 
@@ -365,9 +365,9 @@ const Example = struct {
     /// Whether `text` was written here, and then the same as by the tree.
     fn compare(self: *const Example, a: std.mem.Allocator, text: []const u8) !bool {
         const shaped = try write(a, &self.planned.?, text) orelse return false;
-        const stored = try ndc_ir.numbers.parseStored(a, text);
+        const stored = try json.parseStored(a, text);
         const tree = try envelope.reshapeRootField(a, &self.model, self.field, stored);
-        try std.testing.expectEqualStrings(try std.json.Stringify.valueAlloc(a, tree, .{}), shaped.text);
+        try std.testing.expectEqualStrings(try json.text(a, tree), shaped.text);
         return true;
     }
 };

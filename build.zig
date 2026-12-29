@@ -22,8 +22,8 @@ pub fn build(b: *std.Build) void {
 
     // --- General modules: nothing of this project, for any Zig program ---
 
-    const json_numbers = b.addModule("json_numbers", .{
-        .root_source_file = b.path("src/json_numbers/root.zig"),
+    const json = b.addModule("json", .{
+        .root_source_file = b.path("src/json/root.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -40,7 +40,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "refusal", .module = refusal },
-            .{ .name = "json_numbers", .module = json_numbers },
+            .{ .name = "json", .module = json },
         },
     });
 
@@ -49,6 +49,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "graphql", .module = graphql },
         },
     });
@@ -64,6 +65,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "http_client", .module = http_client },
         },
     });
@@ -81,9 +83,6 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/ndc_ir/root.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{
-            .{ .name = "json_numbers", .module = json_numbers },
-        },
     });
 
     const schema = b.addModule("schema", .{
@@ -91,6 +90,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "refusal", .module = refusal },
             .{ .name = "ndc_ir", .module = ndc_ir },
         },
@@ -101,6 +101,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
         },
@@ -150,6 +151,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "graphql", .module = graphql },
             .{ .name = "graphql_types", .module = graphql_types },
             .{ .name = "ndc_ir", .module = ndc_ir },
@@ -163,6 +165,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "sql_gen", .module = sql_gen },
@@ -175,6 +178,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "schema", .module = schema },
         },
     });
@@ -195,6 +199,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "schema", .module = schema },
             .{ .name = "pg_wire", .module = pg_wire },
         },
@@ -205,6 +210,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "request_template", .module = request_template },
             .{ .name = "events", .module = events },
             .{ .name = "tenancy", .module = tenancy },
@@ -223,6 +229,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "engine", .module = engine },
@@ -238,6 +245,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "sql_gen", .module = sql_gen },
@@ -279,6 +287,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "ndc_ir", .module = ndc_ir },
             .{ .name = "schema", .module = schema },
             .{ .name = "pg_wire", .module = pg_wire },
@@ -305,6 +314,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{
+            .{ .name = "json", .module = json },
             .{ .name = "http_client", .module = http_client },
             .{ .name = "http_transport", .module = http_transport },
             .{ .name = "jwt", .module = jwt },

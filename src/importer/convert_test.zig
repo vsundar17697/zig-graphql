@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const load = @import("load.zig");
 const conversion = @import("convert.zig");
@@ -109,7 +110,7 @@ test "an owner-scoped project converts, with every path accounted for" {
     const report = try convertText(arena, text);
     for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
     try std.testing.expectEqual(@as(usize, 0), report.blocked());
-    try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, text, .{}), "", report.entries);
+    try expectAllClassified(arena, try json.parse(arena, text), "", report.entries);
     try std.testing.expectEqualStrings("TODO_DATABASE_URL", report.environment[0]);
 
     const metadata = try schema.metadata.parse(arena, report.metadata.?);
@@ -152,7 +153,7 @@ test "every way v2 writes a rule converts to the one here" {
         const report = try convertText(arena, try (Parts{ .select = case[0] }).text(arena));
         for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
         const metadata = try schema.metadata.parse(arena, report.metadata orelse return error.Blocked);
-        try std.testing.expectEqualStrings(case[1], try std.json.Stringify.valueAlloc(arena, metadata.roles[0].select[1].predicate.?, .{}));
+        try std.testing.expectEqualStrings(case[1], try json.text(arena, metadata.roles[0].select[1].predicate.?));
     }
 }
 
@@ -391,8 +392,8 @@ test "v2's api limits are restated in this build's measures, or block" {
         \\ "rate_limit":{"global":{"unique_params":null,"max_reqs_per_min":100},"per_role":{"user":{"max_reqs_per_min":10}}},
         \\ "node_limit":null}
     );
-    const json = report.metadata orelse return error.Blocked;
-    const metadata = try schema.metadata.parse(arena, json);
+    const text = report.metadata orelse return error.Blocked;
+    const metadata = try schema.metadata.parse(arena, text);
     // v2 counts object levels; `depth` counts the fields under them too.
     try std.testing.expectEqual(@as(?u32, 4), metadata.limits.global.depth);
     try std.testing.expectEqual(@as(?u32, 10), metadata.limits.global.timeout_seconds);
@@ -456,7 +457,7 @@ test "unsupported features, unknown keys and partial projects are blocked by pat
             std.debug.print("case {s}\n", .{case[2]});
             return err;
         };
-        try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, text, .{}), "", report.entries);
+        try expectAllClassified(arena, try json.parse(arena, text), "", report.entries);
         // A secret in the source never reaches the report.
         for (report.entries) |entry| try std.testing.expect(std.mem.indexOf(u8, entry.note, "hunter2") == null);
     }
@@ -514,7 +515,7 @@ test "custom column and root field names convert, and grants follow the columns"
     try std.testing.expectEqualStrings("text", todo.insert_columns.?[0]);
     try std.testing.expectEqualStrings(
         \\{"userId":{"_eq":{"session":"x-hasura-user-id"}},"_exists":{"_table":"todo","_where":{"user":{"todos":{"text":{"_eq":"a"},"userId":{"_ceq":["$","userId"]}}}}}}
-    , try std.json.Stringify.valueAlloc(arena, todo.predicate.?, .{}));
+    , try json.text(arena, todo.predicate.?));
     try std.testing.expectEqualStrings("x-hasura-user-id", todo.insert_session_presets.map.get("userId").?);
 }
 
@@ -551,7 +552,7 @@ test "a logical model permission converts, or blocks what a grant cannot say" {
         }
         for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
         try std.testing.expectEqual(@as(usize, 0), report.blocked());
-        try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, text, .{}), "", report.entries);
+        try expectAllClassified(arena, try json.parse(arena, text), "", report.entries);
         const metadata = try schema.metadata.parse(arena, report.metadata.?);
         var found = false;
         for (metadata.roles[0].select) |grant| if (std.mem.eql(u8, grant.collection, "hit")) {
@@ -619,7 +620,7 @@ test "an action converts whole, or stops the import" {
     const report = try convertText(arena, source);
     for (report.entries) |entry| if (entry.class == .blocked) std.debug.print("blocked: {s}: {s}\n", .{ entry.path, entry.note });
     try std.testing.expectEqual(@as(usize, 0), report.blocked());
-    try expectAllClassified(arena, try std.json.parseFromSliceLeaky(Value, arena, source, .{}), "", report.entries);
+    try expectAllClassified(arena, try json.parse(arena, source), "", report.entries);
     const metadata = try schema.metadata.parse(arena, report.metadata.?);
     const action = metadata.actions[0];
     try std.testing.expectEqual(.mutation, action.operation);

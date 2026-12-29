@@ -1,5 +1,6 @@
 //! What names a `@cached` answer: everything that could make it differ.
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const ast = pg_gql.graphql_parser.ast;
@@ -60,7 +61,7 @@ pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: 
         };
         claims.sort(Order{ .names = claims.keys() });
     }
-    const text = try std.json.Stringify.valueAlloc(a, .{
+    const text = try json.text(a, .{
         // A role's backend variant has its own permissions.
         .role = if (session) |bound| bound.role.name else null,
         .backend = if (session) |bound| bound.role.is_backend else false,
@@ -71,7 +72,7 @@ pub fn key(a: std.mem.Allocator, document: *const ast.Document, operation_name: 
         .read_from = read_from,
         .variables = variables,
         .document = document.*,
-    }, .{});
+    });
     var digest: engine.cache.Key = undefined;
     Sha256.hash(text, &digest, .{});
     return digest;

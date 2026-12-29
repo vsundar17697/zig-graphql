@@ -1,11 +1,12 @@
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const sql_gen = @import("sql_gen");
 const pg_wire = @import("pg_wire");
 
 pub const Error = sql_gen.Error || pg_wire.Error || std.mem.Allocator.Error ||
-    std.json.ParseError(std.json.Scanner) || error{ UnexpectedResultShape, UnboundVariable, UnsupportedVariableValue };
+    json.Error || error{ UnexpectedResultShape, UnboundVariable, UnsupportedVariableValue };
 
 /// A parameter as `pg_wire` sends it. A variable has no value here: `run` was
 /// given a query that needs `runWithVariables`.
@@ -46,7 +47,7 @@ fn executeAndDecodeOne(
 }
 
 fn decodeRowSet(allocator: std.mem.Allocator, result: *pg_wire.QueryResult) Error!std.json.Value {
-    return ndc_ir.numbers.parseStored(allocator, try rowSetText(result));
+    return json.parseStored(allocator, try rowSetText(result));
 }
 
 fn rowSetText(result: *const pg_wire.QueryResult) Error![]const u8 {
@@ -282,9 +283,9 @@ pub fn runWithVariables(
     return .{ .arena = heap_arena, .value = .{ .array = response_array } };
 }
 
-fn boundTo(arena: std.mem.Allocator, column: schema.ObjectField, json: []const u8) !?[]const u8 {
+fn boundTo(arena: std.mem.Allocator, column: schema.ObjectField, source: []const u8) !?[]const u8 {
     var variables: ndc_ir.VariableSet = .{};
-    try variables.put(arena, "given", try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{}));
+    try variables.put(arena, "given", try json.parse(arena, source));
     return switch (try resolveQueryParam(arena, .{ .variable = &.{ .name = "given", .type = column } }, &variables)) {
         .null_ => null,
         .text => |text| text,

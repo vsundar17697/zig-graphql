@@ -3,6 +3,7 @@
 //! against no schema here; see docs/decisions/0014-graphql-post-endpoint.md.
 
 const std = @import("std");
+const json = @import("json");
 const ast = @import("ast.zig");
 const field_merge = @import("field_merge.zig");
 const isNumber = @import("lexer.zig").isNumber;
@@ -73,7 +74,7 @@ pub fn expand(reasons: Reasons, document: *const ast.Document, operation_name: ?
     const start: Place = .{};
     const operation = try selectOperation(reasons, document, operation_name);
     var variables: Variables = .empty;
-    const json: std.json.ObjectMap = switch (given orelse .null) {
+    const sent: std.json.ObjectMap = switch (given orelse .null) {
         .object => |object| object,
         .null => .empty,
         else => return reasons.refuse(error.InvalidVariableValue, &start, "the variables are not an object", .{}),
@@ -82,7 +83,7 @@ pub fn expand(reasons: Reasons, document: *const ast.Document, operation_name: ?
         const entry = try variables.getOrPut(reasons.arena, definition.name);
         if (entry.found_existing)
             return reasons.refuse(error.DuplicateVariable, &start, "multiple definitions for variable \"{s}\"", .{definition.name});
-        const own = json.get(definition.name);
+        const own = sent.get(definition.name);
         const value = if (own) |value| try fromJson(reasons.arena, value) else definition.default_value;
         entry.value_ptr.* = .{ .definition = definition, .value = value, .json = own != null };
         if (!std.mem.endsWith(u8, definition.type_name, "!")) continue;
@@ -331,18 +332,18 @@ const Expansion = struct {
             written = argument.value;
         }
         var value = written orelse return self.reasons.refuse(error.InvalidDirective, &wanted, "missing required field 'if'", .{});
-        var json = false;
+        var from_json = false;
         if (value == .variable) {
             const variable = try find(self.reasons, self.variables, value.variable);
             const declared = variable.definition.type_name;
             if (!std.mem.eql(u8, declared, "Boolean!") and !(variable.defaulted() and std.mem.eql(u8, declared, "Boolean")))
                 return self.reasons.refuse(error.InvalidDirective, &wanted, "variable '{s}' is declared as '{s}', but used where 'Boolean!' is expected", .{ value.variable, declared });
-            json = variable.json;
+            from_json = variable.json;
             value = variable.value orelse .null_;
-            if (json) value = fromText(.boolean, value);
+            if (from_json) value = fromText(.boolean, value);
         }
         if (value == .boolean) return value.boolean;
-        return self.reasons.refuse(error.InvalidDirective, &wanted, "expected a boolean for type 'Boolean', but found {s}", .{value.kind(json)});
+        return self.reasons.refuse(error.InvalidDirective, &wanted, "expected a boolean for type 'Boolean', but found {s}", .{value.kind(from_json)});
     }
 };
 
@@ -575,7 +576,7 @@ test "a variable is declared once, defined, and there where its type has it so" 
         .{ "{ t { id } }", "[]", error.InvalidVariableValue, "the variables are not an object" },
     }) |case| {
         const document = try parser.parse(a, case[0]);
-        const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, case[1], .{});
+        const variables = try json.parse(a, case[1]);
         var why: refusal.Refusal = .{};
         try std.testing.expectError(case[2], expand(.{ .arena = a, .into = &why }, &document, null, variables));
         try std.testing.expectEqualStrings(case[3], why.message);
@@ -649,7 +650,7 @@ test "conditional selections are checked before they are pruned" {
     const conflict = try parser.parse(a, "{item:album(limit:1){title} item:album(limit:2) @skip(if:true){title}}");
     try std.testing.expectError(error.ConflictingFields, resolveOperation(a, &conflict, null, null));
     const invalid = try parser.parse(a, "query($flag:Boolean){album @include(if:$flag){title}}");
-    const vars = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"flag\":true}", .{});
+    const vars = try json.parse(a, "{\"flag\":true}");
     try std.testing.expectError(error.InvalidDirective, resolveOperation(a, &invalid, null, vars));
 }
 
@@ -662,7 +663,7 @@ test "omitted variables leave input fields unset while explicit null keeps the f
     const input = omitted.root_fields[0].arguments[1].value.object;
     try std.testing.expectEqual(@as(usize, 1), input.len);
     try std.testing.expectEqualStrings("artist_id", input[0].name);
-    const variables = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"label\":null}", .{});
+    const variables = try json.parse(a, "{\"label\":null}");
     const explicit = try resolveOperation(a, &doc, null, variables);
     try std.testing.expect(explicit.root_fields[0].arguments[1].value.object[0].value == .null_);
 }
