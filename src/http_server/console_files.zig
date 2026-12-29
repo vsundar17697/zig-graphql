@@ -74,6 +74,8 @@ fn mediaOf(path: []const u8) ?[]const u8 {
         .{ ".js", "text/javascript; charset=utf-8" },
         .{ ".css", "text/css; charset=utf-8" },
         .{ ".svg", "image/svg+xml" },
+        // The licences of what the console is made from.
+        .{ ".txt", "text/plain; charset=utf-8" },
         .{ ".woff2", "font/woff2" },
     };
     for (known) |each| if (std.mem.endsWith(u8, path, each[0])) return each[1];
@@ -100,7 +102,7 @@ test "only a built console is served, and only what a page needs of it" {
     const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{&tmp.sub_path});
     try std.testing.expectError(error.ConsoleNotBuilt, Files.load(arena.allocator(), io, path));
     try tmp.dir.createDirPath(io, "assets");
-    for ([_][]const u8{ "index.html", "assets/a.js", "notes.txt" }) |name|
+    for ([_][]const u8{ "index.html", "assets/a.js", "assets/a.js.map" }) |name|
         try tmp.dir.writeFile(io, .{ .sub_path = name, .data = name });
     const files = try Files.load(arena.allocator(), io, path);
     try std.testing.expectEqual(2, files.by_path.count());

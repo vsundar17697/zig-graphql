@@ -7,6 +7,7 @@
 !examples
 !deploy/container
 !LICENSE
+!THIRD_PARTY_NOTICES.md
 !console
 console/dist
 **/__pycache__

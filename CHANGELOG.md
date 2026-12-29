@@ -148,6 +148,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - Release archives run on any CPU of their architecture. They used the
   builder's own instructions before, and stopped with an illegal instruction on
   older machines.
+- Release archives and the image hold the licences of others' work in them:
+  [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and `licenses.txt` beside the
+  console, which the server serves with it.
 - A `json` value stored with a key given twice is read with the last one, as
   `jsonb` would keep it. It failed the whole query before.
 - A client at the connection limit that connects again the moment its last
