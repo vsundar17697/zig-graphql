@@ -10,7 +10,7 @@ pub const OperationType = enum { query, mutation, subscription };
 pub const Value = union(enum) {
     int: i64,
     float: f64,
-    /// A number a double may not hold, kept as written.
+    /// A number that neither may hold, kept as written.
     decimal: []const u8,
     string: []const u8,
     boolean: bool,
@@ -21,11 +21,15 @@ pub const Value = union(enum) {
     list: []Value,
     object: []ObjectField,
 
+    /// Whether it is written as an integer, of any length.
+    pub fn isWhole(self: Value) bool {
+        return self == .int or (self == .decimal and std.mem.indexOfAny(u8, self.decimal, ".eE") == null);
+    }
+
     /// What it is, in the words a refusal uses. JSON has one kind of number.
     pub fn kind(self: Value, json: bool) []const u8 {
         return switch (self) {
-            .int => if (json) "a number" else "an integer",
-            .float, .decimal => if (json) "a number" else "a float",
+            .int, .float, .decimal => if (json) "a number" else if (self.isWhole()) "an integer" else "a float",
             .string => "a string",
             .boolean => "a boolean",
             .null_ => "null",
