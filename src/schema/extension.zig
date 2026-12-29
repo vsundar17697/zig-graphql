@@ -257,10 +257,10 @@ fn compile(arena: std.mem.Allocator, entry: Extension, kind: Extension.Type, row
     for (kind.measures, measures) |measure, *out| {
         problem.about = measure.name;
         // `<relationship>_aggregate` is a field of its own.
-        if (!metadata.validGraphQLName(measure.name) or measure.methods.len == 0 or std.mem.eql(u8, measure.name, "aggregate")) return error.InvalidExtension;
+        if (!model.isName(measure.name) or measure.methods.len == 0 or std.mem.eql(u8, measure.name, "aggregate")) return error.InvalidExtension;
         if (measure.argument) |argument| {
             // The others are fields of their own beside it.
-            if (!metadata.validGraphQLName(argument) or argument[0] == '_' or std.mem.eql(u8, argument, "by") or std.mem.eql(u8, argument, "direction"))
+            if (!model.isName(argument) or argument[0] == '_' or std.mem.eql(u8, argument, "by") or std.mem.eql(u8, argument, "direction"))
                 return error.InvalidExtension;
         }
         const methods = try arena.alloc(Call, measure.methods.len);
@@ -285,7 +285,7 @@ fn compile(arena: std.mem.Allocator, entry: Extension, kind: Extension.Type, row
 }
 
 fn resolve(entry: Extension, column: []const u8, call: Extension.DeclaredCall, takes: bool, rows: []const CallableRow, results: []const []const u8, problem: *Problem) Error!Call {
-    if (!metadata.validGraphQLName(call.name) or (call.operator == null) == (call.function == null)) return error.InvalidExtension;
+    if (!model.isName(call.name) or (call.operator == null) == (call.function == null)) return error.InvalidExtension;
     if (!takes and (call.operator != null or call.through != null or call.within != null)) return error.InvalidExtension;
     const name = call.operator orelse call.function.?;
     problem.about = name;

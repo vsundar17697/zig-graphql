@@ -518,6 +518,43 @@ test "custom column and root field names convert, and grants follow the columns"
     try std.testing.expectEqualStrings("x-hasura-user-id", todo.insert_session_presets.map.get("userId").?);
 }
 
+test "a table that GraphQL cannot name needs a custom name" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var rows = catalog;
+    rows.tables = &.{ .{ .schema_name = "public", .table_name = "account" }, .{ .schema_name = "public", .table_name = "to-do" } };
+    rows.columns = &.{
+        .{ .table_name = "account", .column_name = "id", .pg_type = "integer", .nullable = false },
+        .{ .table_name = "to-do", .column_name = "id", .pg_type = "integer", .nullable = false },
+        .{ .table_name = "to-do", .column_name = "due-on", .pg_type = "date", .nullable = true },
+    };
+    rows.primary_keys = &.{};
+    rows.foreign_keys = &.{};
+    const template =
+        \\{"version":3,"sources":[{"name":"default","kind":"postgres","configuration":{"connection_info":{"database_url":{"from_env":"URL"}}},"tables":[
+        \\ {"table":{"schema":"public","name":"account"}},
+        \\ {"table":{"schema":"public","name":"to-do"},CONFIGURATION
+        \\  "select_permissions":[{"role":"user","permission":{"columns":["id","due-on"],"filter":{}}}]}]}]}
+    ;
+    for ([_][3][]const u8{
+        .{ "", "sources[0].tables[1]", "'to-do' is no GraphQL name: give the table a custom_name, or untrack it" },
+        .{ "\"configuration\":{\"custom_name\":\"todo\"},", "sources[0]", "the engine rejects the converted project: InvalidGrant: 'due-on' is no GraphQL name: give the column one in `column_names` at $.roles.user.todo.columns.due-on" },
+        .{ "\"configuration\":{\"custom_name\":\"todo\",\"column_config\":{\"due-on\":{\"custom_name\":\"due\"}}},", "", "" },
+    }) |case| {
+        var failure: load.Failure = .{};
+        const text = try std.mem.replaceOwned(u8, arena, template, "CONFIGURATION", case[0]);
+        const report = try conversion.convert(arena, try load.parseJson(arena, text, &failure), rows);
+        if (case[1].len != 0) {
+            try std.testing.expect(report.metadata == null);
+            try expectReason(report, case[1], case[2]);
+            continue;
+        }
+        const metadata = try schema.metadata.parse(arena, report.metadata.?);
+        try std.testing.expectEqualStrings("due", metadata.roles[0].select[0].columns[1]);
+    }
+}
+
 test "a logical model permission converts, or blocks what a grant cannot say" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

@@ -66,3 +66,4 @@ names does not exist. What was measured on the way goes to the
 | [0051](0051-rows-in-rows-come-bare.md) | Rows in rows come bare, and any name may be asked for | `test/query/shape_compare.py`, `src/graphql_schema/shape.zig` |
 | [0052](0052-one-way-to-say-each-thing.md) | One way to say each thing | `test/cli/standard_e2e.py`, `test/integration/snapshot_e2e.py` |
 | [0053](0053-a-write-takes-two-trips.md) | A write takes two trips to PostgreSQL | `test/mutation/trips_e2e.py`, `test/integration/connection_test.zig` |
+| [0056](0056-names-that-graphql-does-not-have.md) | Names that GraphQL does not have are refused or left out, aloud | `test/schema/names_e2e.py`, `src/graphql_schema/derived_test.zig` |

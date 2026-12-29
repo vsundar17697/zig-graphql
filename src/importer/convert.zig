@@ -1248,6 +1248,8 @@ const Converter = struct {
                 try settings.finish();
             }
         }
+        if (!schema.isName(table.collection))
+            try self.mark(path, .blocked, try self.print("'{s}' is no GraphQL name: give the table a custom_name, or untrack it", .{table.collection}));
         if (try table.fields.take("is_enum")) |flag| {
             table.is_enum = flag == .bool and flag.bool;
             const listed = for (self.catalog.enum_values) |row| {

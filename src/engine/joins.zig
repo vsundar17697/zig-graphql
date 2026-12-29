@@ -182,7 +182,7 @@ fn declare(
         for (arguments) |argument| try referenced(arena, object, argument.value, &columns);
     }
     // With no column bound there would be nothing to read a row's answer by.
-    if (declared.max_keys == 0 or columns.count() == 0 or !isName(declared.name)) return error.InvalidRemoteRelationship;
+    if (declared.max_keys == 0 or columns.count() == 0 or !schema.isName(declared.name)) return error.InvalidRemoteRelationship;
     const join: Join = .{ .source = declared.source, .name = declared.name, .remote = index, .path = steps, .columns = columns.keys(), .max_keys = declared.max_keys };
     const key = try std.fmt.allocPrint(arena, "{s}.{s}", .{ declared.source, declared.name });
     if ((try joins.getOrPut(arena, key)).found_existing) return error.DuplicateGraphQLFieldName;
@@ -199,13 +199,6 @@ fn declare(
             if (try add(arena, &@constCast(backend).type_system, namespace, join)) @constCast(backend).joins_remotes = true;
         }
     }
-}
-
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
-    if (!(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
-    for (name[1..]) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
-    return true;
 }
 
 fn argumentNamed(arguments: []const graphql_schema.FieldArgument, name: []const u8) ?graphql_schema.FieldArgument {

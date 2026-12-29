@@ -60,12 +60,6 @@ pub const Actions = struct {
 
 const builtin = [_][]const u8{ "Int", "Float", "String", "Boolean", "ID" };
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
-}
-
 fn listed(names: []const []const u8, name: []const u8) bool {
     for (names) |candidate| if (std.mem.eql(u8, candidate, name)) return true;
     return false;
@@ -89,7 +83,7 @@ fn parseRef(arena: Allocator, written: []const u8, depth: usize) (Allocator.Erro
         inner.* = try parseRef(arena, written[1 .. written.len - 1], depth + 1);
         return .{ .list = inner };
     }
-    if (!isName(written)) return error.InvalidActionType;
+    if (!schema.isName(written)) return error.InvalidActionType;
     return .{ .named = written };
 }
 
@@ -193,7 +187,7 @@ const Publication = struct {
             var names: std.StringHashMapUnmanaged(void) = .empty;
             for (found.fields) |field| try names.put(self.arena, field.name, {});
             for (found.relationships) |relationship| {
-                if (!isName(relationship.name) or relationship.columns.len == 0) return error.InvalidActionType;
+                if (!schema.isName(relationship.name) or relationship.columns.len == 0) return error.InvalidActionType;
                 if ((try names.getOrPut(self.arena, relationship.name)).found_existing) return error.InvalidActionType;
                 if (relationship.kind == .array and (try names.getOrPut(self.arena, try std.fmt.allocPrint(self.arena, "{s}_aggregate", .{relationship.name}))).found_existing)
                     return error.InvalidActionType;
@@ -219,14 +213,14 @@ const Publication = struct {
 
     fn checkTypes(self: Publication) Error!void {
         for (self.declared, 0..) |found, index| {
-            if (!isName(found.name)) return error.InvalidActionType;
+            if (!schema.isName(found.name)) return error.InvalidActionType;
             if (listed(&builtin, found.name) or self.admin.types.contains(found.name)) return error.SchemaCollision;
             for (self.declared[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, found.name)) return error.SchemaCollision;
             const composite = found.kind == .input or found.kind == .object;
             if (composite != (found.fields.len != 0) or (found.kind == .@"enum") != (found.values.len != 0)) return error.InvalidActionType;
-            for (found.values) |value| if (!isName(value)) return error.InvalidActionType;
+            for (found.values) |value| if (!schema.isName(value)) return error.InvalidActionType;
             for (found.fields, 0..) |field, position| {
-                if (!isName(field.name)) return error.InvalidActionType;
+                if (!schema.isName(field.name)) return error.InvalidActionType;
                 for (found.fields[0..position]) |earlier| if (std.mem.eql(u8, earlier.name, field.name)) return error.InvalidActionType;
                 _ = try typeRef(self.arena, field.type);
             }
@@ -285,9 +279,9 @@ fn hasField(types: *const Types, root: []const u8, name: []const u8) bool {
 }
 
 fn check(declared: Declaration) Error!void {
-    if (!isName(declared.name)) return error.InvalidAction;
+    if (!schema.isName(declared.name)) return error.InvalidAction;
     for (declared.arguments, 0..) |argument, index| {
-        if (!isName(argument.name)) return error.InvalidAction;
+        if (!schema.isName(argument.name)) return error.InvalidAction;
         for (declared.arguments[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, argument.name)) return error.InvalidAction;
     }
     if (declared.timeout_seconds == 0 or declared.timeout_seconds > max_timeout_seconds) return error.InvalidAction;

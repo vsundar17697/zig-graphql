@@ -23,6 +23,7 @@ pub const ScalarType = model.ScalarType;
 pub const ObjectField = model.ObjectField;
 pub const isIntegerScalar = @import("model.zig").isIntegerScalar;
 pub const isUuid = model.isUuid;
+pub const isName = model.isName;
 pub const Function = model.Function;
 pub const TrackedFunction = model.TrackedFunction;
 pub const ComputedField = model.ComputedField;
