@@ -214,6 +214,15 @@ that adds 2 ms to each trip. p50 in milliseconds.
 | Update by key | 4 / 2 | 0.92 / 0.59 | 8.65 / 4.48 |
 | Read by key | 1 / 1 | 0.33 / 0.34 | 2.26 / 2.39 |
 
+**On Linux the gain is smaller** where the database is on the same machine, since a trip costs
+less there than through Docker on a Mac. CI's comparison, before and after, in ms:
+
+| Operation | p50 | Engine CPU | DB CPU |
+|---|---|---|---|
+| Like | 0.88 / 0.74 | 0.23 / 0.19 | 0.38 / 0.33 |
+| Comment | 0.88 / 0.74 | 0.22 / 0.18 | 0.38 / 0.33 |
+| A tenant's task, changed | 1.25 / 1.02 | 0.29 / 0.24 | 0.57 / 0.48 |
+
 v2 takes 5 trips for a write and 1 for a read. `test/mutation/trips_e2e.py` counts ours for
 each change.
 
