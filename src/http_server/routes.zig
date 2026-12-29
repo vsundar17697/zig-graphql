@@ -9,6 +9,7 @@ const auth_hook = @import("auth_hook.zig");
 const jwt = @import("jwt_session.zig");
 const refused = @import("refused.zig");
 const startup_policy = @import("startup_policy.zig");
+const http_transport = @import("http_transport");
 
 pub const ServerContext = graphql_route.ServerContext;
 pub const Route = graphql_route.Route;
@@ -646,9 +647,10 @@ pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request
     const content_length = request.head.content_length orelse return error.LengthRequired;
     if (content_length > limit) return error.TooLarge;
     const body_text = try arena.alloc(u8, @intCast(content_length));
+    http_transport.Crew.holds(arena);
     const body_reader = request.readerExpectContinue(&.{}) catch return error.ReadFailed;
     body_reader.readSliceAll(body_text) catch {
-        if (@import("http_transport").DeadlineReader.timedOut(request.server.reader.in)) return error.ReadTimedOut;
+        if (http_transport.DeadlineReader.timedOut(request.server.reader.in)) return error.ReadTimedOut;
         return error.ReadFailed;
     };
 

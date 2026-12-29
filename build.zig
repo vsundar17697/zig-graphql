@@ -53,10 +53,20 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    const http_transport = b.addModule("http_transport", .{
+        .root_source_file = b.path("src/http_transport/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
     const http_client = b.addModule("http_client", .{
         .root_source_file = b.path("src/http_client/root.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{
+            .{ .name = "http_transport", .module = http_transport },
+        },
     });
 
     const jwt = b.addModule("jwt", .{
@@ -66,13 +76,6 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "http_client", .module = http_client },
         },
-    });
-
-    const http_transport = b.addModule("http_transport", .{
-        .root_source_file = b.path("src/http_transport/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
     });
 
     // --- Leaf / core modules, wired per docs/architecture.md's dependency graph ---

@@ -31,7 +31,9 @@ compile. An arrow means "imports". Some arrows that another path implies are lef
 ```mermaid
 flowchart TD
     server[pg_gql_server] --> all[pg_gql]
-    server --> jwt & http_transport & http_client
+    server --> jwt & http_client
+    jwt --> http_client
+    http_client --> http_transport
     all --> importer & engine & query_builder
     importer --> engine
     engine --> graphql_schema & executor & events & tenancy

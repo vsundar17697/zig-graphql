@@ -1,5 +1,6 @@
-//! One bounded HTTP call to an identity service.
+//! One bounded HTTP call to another service.
 const std = @import("std");
+const Crew = @import("http_transport").Crew;
 
 pub const Answer = struct {
     status: std.http.Status,
@@ -86,24 +87,79 @@ fn call(io: std.Io, arena: std.mem.Allocator, request: Request) anyerror!Answer 
     var transfer: [64]u8 = undefined;
     var decompress: std.http.Decompress = undefined;
     const reader = response.readerDecompressing(&transfer, &decompress, window);
-    var body: std.Io.Writer = .fixed(try arena.alloc(u8, request.max_body));
-    _ = reader.streamRemaining(&body) catch |err| switch (err) {
+    const body = reader.allocRemaining(arena, .limited(request.max_body)) catch |err| switch (err) {
         error.ReadFailed => return response.bodyErr().?,
         else => |e| return e,
     };
-    return .{ .status = status, .body = body.buffered(), .retry_after = retry_after, .max_age = max_age };
+    return .{ .status = status, .body = body, .retry_after = retry_after, .max_age = max_age };
+}
+
+fn report(io: std.Io, answered: *std.Io.Event, arena: std.mem.Allocator, request: Request) anyerror!Answer {
+    defer answered.set(io);
+    return call(io, arena, request);
 }
 
 /// The answer, borrowed from `arena`, or an error once the deadline passes.
+/// Until then another request is answered in place of the one this is for.
 pub fn fetch(io: std.Io, arena: std.mem.Allocator, request: Request) !Answer {
-    const Outcome = union(enum) { answered: anyerror!Answer, expired: std.Io.Cancelable!void };
-    var buffer: [2]Outcome = undefined;
-    var select: std.Io.Select(Outcome) = .init(io, &buffer);
-    defer select.cancelDiscard();
-    try select.concurrent(.answered, call, .{ io, arena, request });
-    try select.concurrent(.expired, std.Io.sleep, .{ io, .fromSeconds(request.deadline_seconds), .awake });
-    switch (try select.await()) {
-        .answered => |answer| return answer,
-        .expired => return error.OutboundTimeout,
+    Crew.holds(arena);
+    Crew.leave();
+    defer Crew.back();
+    var answered: std.Io.Event = .unset;
+    var calling = try io.concurrent(report, .{ io, &answered, arena, request });
+    answered.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(request.deadline_seconds), .clock = .awake } }) catch |err| {
+        _ = calling.cancel(io) catch {};
+        return if (err == error.Timeout) error.OutboundTimeout else err;
+    };
+    return calling.await(io);
+}
+
+/// Answers each caller with as many bytes as its path says, or not at all.
+fn serveLengths(io: std.Io, server: *std.Io.net.Server) std.Io.Cancelable!void {
+    while (true) {
+        const stream = server.accept(io) catch |err| return if (err == error.Canceled) error.Canceled else {};
+        defer stream.close(io);
+        var in: [1024]u8 = undefined;
+        var out: [1024]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        var writer = stream.writer(io, &out);
+        var http: std.http.Server = .init(&reader.interface, &writer.interface);
+        var request = http.receiveHead() catch continue;
+        const length = std.fmt.parseInt(usize, request.head.target[1..], 10) catch {
+            // For longer than any caller waits, or until the test ends.
+            try io.sleep(.fromSeconds(60), .awake);
+            continue;
+        };
+        var answer: [100_000]u8 = undefined;
+        @memset(&answer, 'a');
+        request.respond(answer[0..length], .{ .keep_alive = false }) catch {};
     }
+}
+
+test "an answer takes the memory it needs, up to what is allowed, and comes in time or not at all" {
+    const io = std.testing.io;
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    var serving = try io.concurrent(serveLengths, .{ io, &server });
+    defer serving.cancel(io) catch {};
+    const port = server.socket.address.getPort();
+
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Ask = struct {
+        fn url(allocator: std.mem.Allocator, at: u16, path: []const u8) ![]const u8 {
+            return std.fmt.allocPrint(allocator, "http://127.0.0.1:{d}/{s}", .{ at, path });
+        }
+    };
+
+    const small = try fetch(io, a, .{ .url = try Ask.url(a, port, "10"), .max_body = 4 * 1024 * 1024 });
+    try std.testing.expectEqualStrings("aaaaaaaaaa", small.body);
+    try std.testing.expect(arena.queryCapacity() < 128 * 1024);
+
+    const exact = try fetch(io, a, .{ .url = try Ask.url(a, port, "100000"), .max_body = 100_000 });
+    try std.testing.expectEqual(100_000, exact.body.len);
+    try std.testing.expectError(error.StreamTooLong, fetch(io, a, .{ .url = try Ask.url(a, port, "100000"), .max_body = 99_999 }));
+    try std.testing.expectError(error.OutboundTimeout, fetch(io, a, .{ .url = try Ask.url(a, port, "never"), .deadline_seconds = 1 }));
 }

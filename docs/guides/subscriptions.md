@@ -65,7 +65,7 @@ and row limit of the role apply.
 | Setting | Default | |
 |---|---|---|
 | `PG_GQL_SUBSCRIPTION_INTERVAL_MS` | 1000 | Time between two reads |
-| `PG_GQL_HTTP_QUEUE_CAPACITY` | 512 | Connections held, these included. Raise it, and `ulimit -n`, for more clients |
+| `PG_GQL_HTTP_QUEUE_CAPACITY` | 512 | Connections held, these included. Raise it, and the open files the system allows (`ulimit -Hn`, two for each), for more clients |
 
 A connection holds up to 100 subscriptions and answers its requests one at a time.
 A message is at most 64 KiB. The server pings every 25 seconds, so a proxy that
