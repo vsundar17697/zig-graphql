@@ -243,7 +243,7 @@ const Walk = struct {
             .float => read == .int or read == .float or read == .decimal,
             .string => read == .string,
             .boolean => read == .boolean,
-            .id => read == .string or read == .int,
+            .id => read == .string or read.isWhole(),
             // A bare word is one of a database enum's, say.
             .text => read == .string or read == .enum_,
             .integer => read == .string or read == .int or wholeNumber(read) == .int,
@@ -349,7 +349,7 @@ const Walk = struct {
                 .string, .text => "a string",
                 .boolean => "a boolean",
                 .id => "an ID",
-                .integer => "an integer",
+                .integer => "a 64-bit integer",
                 .list => "a list",
                 .object, .any => "an object",
             },

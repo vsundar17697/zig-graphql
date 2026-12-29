@@ -320,18 +320,8 @@ fn translateUpdate(
 fn updateOperand(allocator: std.mem.Allocator, field: schema.ObjectField, operator: ndc_ir.UpdateOperator, value: std.json.Value) Error!ast.Value {
     const operand: schema.ObjectField = switch (operator) {
         ._set => field,
-        ._inc => number: {
-            const kind = field.incrementKind() orelse return Error.InvalidIncrementValue;
-            const valid = switch (value) {
-                .integer => true,
-                .float => kind != .integer,
-                .string, .number_string => kind == .decimal,
-                .null => field.nullable,
-                else => false,
-            };
-            if (!valid) return Error.InvalidIncrementValue;
-            break :number field;
-        },
+        // What the column may be set to, it may grow by.
+        ._inc => if (field.isIncrementable()) field else return Error.InvalidIncrementValue,
         else => document: {
             if (field.array or !std.mem.eql(u8, field.scalar_type, "jsonb")) return Error.InvalidJsonbUpdate;
             const valid = switch (operator) {

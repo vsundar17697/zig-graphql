@@ -359,7 +359,7 @@ fn buildMutationInputs(allocator: std.mem.Allocator, ts: *TypeSystem, collection
 fn buildIncrementInput(allocator: std.mem.Allocator, ts: *TypeSystem, collection_name: []const u8, object: schema.ObjectType) Error!void {
     var fields: std.ArrayListUnmanaged(InputField) = .empty;
     for (object.fields.keys(), object.fields.values()) |name, field| {
-        if (field.incrementKind() == null) continue;
+        if (!field.isIncrementable()) continue;
         try fields.append(allocator, .{ .name = name, .type = named(field.scalar_type) });
     }
     if (fields.items.len == 0) return;

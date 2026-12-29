@@ -98,8 +98,8 @@ pub const ObjectField = struct {
         return std.mem.eql(u8, self.scalar_type, "numeric");
     }
 
-    pub fn incrementKind(self: ObjectField) ?NumericKind {
-        return if (self.is_generated) null else self.numericKind();
+    pub fn isIncrementable(self: ObjectField) bool {
+        return !self.is_generated and self.numericKind() != null;
     }
 
     fn numericKind(self: ObjectField) ?NumericKind {

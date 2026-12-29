@@ -133,8 +133,10 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   array columns and `ltree`'s lists were refused. A key may be `jsonb` or an array.
 - Accepted as in v2, and refused before: `__typename` beside a mutation's fields, a
   column named twice in `update_columns`, `count(columns: null)`, a variable as the
-  `ttl` of `@cached`, a null inside a list sent as a variable to an array column, and a
-  token whose times have fractions.
+  `ttl` of `@cached`, a null inside a list sent as a variable to an array column, a
+  token whose times have fractions, `_inc` on a `real` or `double precision` column by a
+  number of over 15 digits (`0.1 + 0.2` has 17 in JavaScript), and a whole number over 64
+  bits written in the document, which a `numeric` column holds.
 - Refused, and accepted before: a directive's argument given twice, and null in an
   extension's filter, which matched nothing.
 - An imported role states the rows of each write, where they are not those it reads, so
