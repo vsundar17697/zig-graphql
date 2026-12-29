@@ -51,7 +51,8 @@ answer for its own, and a `COMMIT` would keep a write reported as failed.
 
 ## Limits
 
-- libpq must be 14 or later, of 2021. Releases for Linux are built with 14.
+- libpq must be 14 or later, of 2021. CI runs the integration tests and eleven suites with 14,
+  and everything else with the newest.
 - `BEGIN` and the session variables have no line of their own in traces and metrics. Their
   time is in that of the statement they travel with.
 - The roots of one query still take a trip each, as in v2.
