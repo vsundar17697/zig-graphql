@@ -16,12 +16,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY deploy/container/zig.txt /tmp/zig.txt
 RUN pip install --break-system-packages --no-cache-dir --no-deps --require-hashes -r /tmp/zig.txt
 WORKDIR /src
-COPY build.zig build.zig.zon ./
+COPY build.zig build.zig.zon .zig-version ./
 COPY src src
 COPY test test
 COPY examples examples
 # Any CPU of the architecture runs it, not only the one that built it.
 RUN python3 -m ziglang build -Doptimize=safe -Dcpu=baseline -p /out
+COPY scripts/parts.py scripts/
+COPY console/package-lock.json console/
+COPY --from=console /console/dist/licenses.txt console/dist/
+RUN python3 scripts/parts.py >/out/sbom.cdx.json
 
 FROM ${BASE}
 RUN apt-get update \
@@ -31,6 +35,8 @@ COPY --from=build /out/bin/pg-gql-server /out/bin/pg-gql /usr/local/bin/
 # Served where PG_GQL_CONSOLE_DIR names it.
 COPY --from=console /console/dist /usr/share/pg-gql/console
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/pg-gql/
+# Of what is added here. Ubuntu's packages are in the list that dpkg keeps.
+COPY --from=build /out/sbom.cdx.json /usr/share/doc/pg-gql/
 LABEL org.opencontainers.image.licenses=Apache-2.0
 # A number, so that Kubernetes can check runAsNonRoot.
 USER 65532:65532

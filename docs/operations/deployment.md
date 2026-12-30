@@ -43,11 +43,16 @@ with its checksum and signature; `scripts/verify-release.sh <dir>
 <allowed-signers>` checks both before you unpack. The binaries use the host's
 libpq, 14 or later, and need its C library or a later one: build on the oldest system you
 run. A tag `v<version>` makes the archives, for Linux and macOS, and the image
-in CI, once the unit tests pass on macOS too, and leaves the release as a draft. `gh attestation verify <archive>
---repo <owner>/<repository>` shows which commit an archive came from.
-`pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
-release runs. `THIRD_PARTY_NOTICES.md`, in the image under `/usr/share/doc/pg-gql`, and the
-console's `licenses.txt` are the licences of others' work in a release: pass them on with it.
+in CI, once the unit tests pass on macOS too, and leaves the release as a draft.
+
+| To learn | Look at |
+|---|---|
+| Which release runs | `pg-gql version`, `GET /revision` or `pg_gql_build_info` |
+| Which commit it came from | `gh attestation verify <archive> --repo <owner>/<repository>`, with `oci://ghcr.io/<owner>/<repository>:<version>` for the image |
+| What is inside | `sbom.cdx.json`, a CycloneDX list that scanners read. What is loaded from the system, libpq above all, is in `release.json`, and in an image's own list of packages |
+| The licences of others' work in it | `THIRD_PARTY_NOTICES.md`, and the console's `licenses.txt`. Pass them on with a release |
+
+In the image these files are under `/usr/share/doc/pg-gql`.
 
 - **Upgrade and go back.** Run `pg-gql setup` with the new release: it only adds
   to `pggql_control`, so the release before it still reads the database. A

@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
@@ -65,12 +66,19 @@ def main():
         version = json.loads(shell(BIN / "pg-gql", "version"))["version"]
         assert version in archive.name and (installed / "docs/guides/README.md").exists()
         assert (installed / "share/console/index.html").exists()
-        assert all((installed / name).exists() for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "share/console/licenses.txt"))
+        # The list of its parts and the licences name the same.
+        notices, listed = ((installed / name).read_text() for name in ("THIRD_PARTY_NOTICES.md", "share/console/licenses.txt"))
+        parts = json.loads((installed / "sbom.cdx.json").read_text())
+        parts = [parts["metadata"]["component"], *parts["components"]] + [inner for part in parts["components"] for inner in part.get("components", ())]
+        packages = set(re.findall(r"^## (\S+) - (\S+) \(", listed, re.M))
+        assert len(packages) > 20 and packages <= {(part["name"], part.get("version")) for part in parts}, (packages, parts)
+        assert len(parts) == 1 + len(packages) + len(re.findall(r"^\|.*\| \[.+?\]\(http", notices, re.M)), (parts, packages)
+        assert parts[0]["version"] == version and (installed / "LICENSE").exists() and all(part["licenses"] for part in parts), parts
         # The archive says what it is, and which standard it holds projects to.
         built = json.loads((installed / "release.json").read_text())
         said = json.loads(shell(BIN / "pg-gql", "version"))
         assert {k: built[k] for k in said} == said and built["standard"] == 1, (built, said)
-        assert built["cpu"] == "baseline" and built["postgres_tested"] == [16, 17, 18] and built["zig"] and any("libpq" in x for x in built["libraries"]), built
+        assert built["cpu"] == "baseline" and built["postgres_tested"] == [16, 17, 18, 19] and built["zig"] and any("libpq" in x for x in built["libraries"]), built
         assert f"# Standard revision {built['standard']}" in (installed / "docs/standard.md").read_text()
 
         password, secret = secrets.token_hex(16), secrets.token_hex(32)

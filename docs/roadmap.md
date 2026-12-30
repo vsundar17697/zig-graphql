@@ -72,10 +72,8 @@ Each has its background, the choices, what is recommended and why not the rest o
 |---|---|---|---|
 | R1 | Protect `main` | To change the setting | It takes pull requests only, with CI green |
 | R2 | Turn on private vulnerability reporting, where [`SECURITY.md`](../SECURITY.md) sends people | To change the setting | The form opens |
-| R3 | Publish `v0.1.0-rc1` | To approve the tag | The archives and the image are fetched, and each is started once |
+| R3 | Publish `v0.1.0-rc1` | To approve the tag | The archives and the image are fetched, `gh attestation verify` says where each came from, and each is started once |
 | R4 | Prove each upgrade | | [`release_e2e.py`](../test/operations/release_e2e.py) goes to each change from the last release and back, in CI. It can already, but there is no release to start from |
-| R5 | Say what is inside, and sign it | | The image is attested as the archives are, and both carry a list of their parts (SBOM) |
-| R6 | Test what is promised | | Every suite runs weekly on each promised version of PostgreSQL. For each change 17 to 19 run in part |
 
 ## Proof
 

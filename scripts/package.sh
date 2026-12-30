@@ -21,6 +21,7 @@ cp -R "$root/console/dist" "$stage/$name/share/console"
 cp -R "$root/docs/guides" "$root/docs/operations" "$root/docs/reference" "$stage/$name/docs/"
 cp "$root/docs/importing.md" "$root/docs/standard.md" "$stage/$name/docs/"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$stage/$name/"
+python3 "$root/scripts/parts.py" >"$stage/$name/sbom.cdx.json"
 # What was built, with what, and what it links. TLS is libpq's.
 if command -v otool >/dev/null; then
     linked=$(otool -L "$stage/$name/bin/pg-gql-server" | tail -n +2 | awk '{print $1}')
@@ -30,7 +31,7 @@ fi
 "$stage/$name/bin/pg-gql" version | python3 -c '
 import json, sys
 built = json.load(sys.stdin)
-built.update(zig=sys.argv[1], os=sys.argv[2], arch=sys.argv[3], cpu=sys.argv[4], libraries=sys.argv[5].split(), postgres_tested=[16, 17, 18])
+built.update(zig=sys.argv[1], os=sys.argv[2], arch=sys.argv[3], cpu=sys.argv[4], libraries=sys.argv[5].split(), postgres_tested=[16, 17, 18, 19])
 json.dump(built, sys.stdout, indent=1, sort_keys=True)
 ' "$(zig version)" "$(uname -s)" "$(uname -m)" "$cpu" "$linked" >"$stage/$name/release.json"
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
