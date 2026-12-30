@@ -22,7 +22,6 @@ import baseline  # noqa: E402
 import replay  # noqa: E402
 from shared_cache_e2e import REDIS  # noqa: E402
 
-PGVECTOR = "pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
 DOCUMENTS, SIZE, WORDS, OWNERS = 20000, 128, 2000, 500
 TENANTS, TASKS = 200, 500
 
@@ -34,7 +33,7 @@ def person(session):
 
 class Documents:
     """`document`, a tenth of it hidden from all but its owner."""
-    title, image, fastest = "documents", PGVECTOR, ()
+    title, image, fastest = "documents", replay.PGVECTOR, ()
     seed = f"""
 CREATE EXTENSION vector; CREATE EXTENSION pg_trgm;
 CREATE TABLE document (id int PRIMARY KEY, owner text NOT NULL, open boolean NOT NULL, title text NOT NULL,

@@ -195,7 +195,10 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   older machines.
 - Release archives and the image hold the licences of others' work in them:
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and `licenses.txt` beside the
-  console, which the server serves with it.
+  console, which the server serves with it. `sbom.cdx.json` lists that work for scanners.
+- The image is attested as the archives are: `gh attestation verify` says which commit it
+  came from.
+- PostgreSQL 19 is tested, as 16 to 18 are.
 - A `json` value stored with a key given twice is read with the last one, as
   `jsonb` would keep it. It failed the whole query before.
 - A client at the connection limit that connects again the moment its last

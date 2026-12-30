@@ -25,9 +25,7 @@ import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
-sys.path.insert(0, str(ROOT / "test/types"))
-from extensions_e2e import POSTGIS  # noqa: E402
-from replay import bind, docker, free_port, http_ok, port, wait  # noqa: E402
+from replay import POSTGIS, bind, docker, free_port, http_ok, port, wait  # noqa: E402
 
 BIN = ROOT / "zig-out/bin/pg-gql-server"
 

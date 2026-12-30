@@ -19,7 +19,9 @@ change* is every pull request; the rest is said. The last table is what is missi
 | **A very large schema** | A thousand tables ([`large_e2e.py`](../test/schema/large_e2e.py)) | Each change |
 | **A bad upgrade** | Up, back and up again under load on Kubernetes ([`kubernetes_e2e.py`](../test/operations/kubernetes_e2e.py)); the archive and image started ([`release_e2e.py`](../test/operations/release_e2e.py), [`container_e2e.py`](../test/operations/container_e2e.py)) | Each change to packaging, and each release |
 | **A console that does not work** | Every page in a browser, by keyboard, narrow, light and dark, with `axe` ([`console_e2e.py`](../test/operations/console_e2e.py)) | Each change |
-| **Another PostgreSQL or system** | 16 in full; integration tests and eleven suites on 18 and 19, and on 17 with the oldest libpq that will do, 14; macOS; Linux on ARM | Each change; macOS nightly; ARM when packaging changes |
+| **Another PostgreSQL** | 16 in full; integration tests and eleven suites on 18 and 19, and on 17 with the oldest libpq that will do, 14 | Each change |
+| | Every suite on 17, 18 and 19, with the PostGIS and pgvector made for each ([`versions.yml`](../.github/workflows/versions.yml)) | Sundays |
+| **Another system** | Unit tests on macOS; the archive and image on ARM | Nightly; when packaging changes |
 
 ## Not tested
 

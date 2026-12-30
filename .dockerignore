@@ -2,6 +2,8 @@
 *
 !build.zig
 !build.zig.zon
+!.zig-version
+!scripts/parts.py
 !src
 !test
 !examples

@@ -29,9 +29,12 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "test"))
 from bind import bind  # noqa: E402
 EXPECTED = HERE / "expected.json"
-# PG_GQL_TEST_POSTGRES names another image, to run the suites against another major version.
+# All on PostgreSQL 16. The variables name other images, to run the suites on another version.
 PINNED_POSTGRES = "postgres@sha256:fe03a7605299a34ddf5e4f285dff78c3d7190a576b3c6b46f2fcff69f4bffd54"
 POSTGRES = os.environ.get("PG_GQL_TEST_POSTGRES", PINNED_POSTGRES)
+# PostGIS 3.4, of which there is an amd64 build only: a Mac runs it emulated.
+POSTGIS = os.environ.get("PG_GQL_TEST_POSTGIS", "postgis/postgis@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5")
+PGVECTOR = os.environ.get("PG_GQL_TEST_PGVECTOR", "pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30")
 HASURA = "hasura/graphql-engine@sha256:521ace33b50ce9e65e7dc28e2c3311ae75ab8889c514510c647d486243ee0168"
 FLAGS = {"HASURA_GRAPHQL_ENABLE_TELEMETRY": "false"}
 
