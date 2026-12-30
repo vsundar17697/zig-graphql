@@ -1,5 +1,6 @@
 //! Serializable PostgreSQL catalog input for the schema compiler.
 const std = @import("std");
+const json = @import("json");
 const introspect = @import("introspect.zig");
 const model = @import("model.zig");
 
@@ -11,8 +12,8 @@ pub const Snapshot = struct {
 pub const max_bytes = 16 * 1024 * 1024;
 
 /// The caller owns the parsed rows through its arena.
-pub fn parse(allocator: std.mem.Allocator, json: []const u8) !introspect.IntrospectionRows {
-    const snapshot = try std.json.parseFromSliceLeaky(Snapshot, allocator, json, .{ .allocate = .alloc_always });
+pub fn parse(allocator: std.mem.Allocator, text: []const u8) !introspect.IntrospectionRows {
+    const snapshot = try std.json.parseFromSliceLeaky(Snapshot, allocator, text, .{ .allocate = .alloc_always });
     if (snapshot.version != 1) return error.UnsupportedSchemaSnapshotVersion;
     return snapshot.rows;
 }
@@ -32,12 +33,12 @@ pub fn serialize(allocator: std.mem.Allocator, rows: introspect.IntrospectionRow
         .native_columns = rows.native_columns,
         .callables = rows.callables,
     };
-    const json = try std.json.Stringify.valueAlloc(allocator, Snapshot{ .version = 1, .rows = filtered }, .{ .whitespace = .indent_2 });
-    if (json.len > max_bytes) {
-        allocator.free(json);
+    const text = try json.textAs(allocator, Snapshot{ .version = 1, .rows = filtered }, .{ .indent = 2 });
+    if (text.len > max_bytes) {
+        allocator.free(text);
         return error.SchemaSnapshotTooLarge;
     }
-    return json;
+    return text;
 }
 
 fn trackedFunctions(allocator: std.mem.Allocator, rows: []const introspect.FunctionRow, visible: *const model.SchemaModel, also: []const []const u8) ![]const introspect.FunctionRow {

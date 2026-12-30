@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
 
@@ -309,7 +310,7 @@ test "reshapes a collection RowSet into a plain array, injecting __typename" {
     const schema_model = try testSchema(allocator);
     const field = try resolvedField(allocator, "{ album { __typename title } }");
 
-    const row_set = try std.json.parseFromSliceLeaky(std.json.Value, allocator, "{\"rows\": [{\"title\": \"Highway to Hell\"}]}", .{});
+    const row_set = try json.parse(allocator, "{\"rows\": [{\"title\": \"Highway to Hell\"}]}");
     const envelope = try buildQueryEnvelope(allocator, &schema_model, &.{field}, &.{.{ .ok = row_set }});
 
     const rows = envelope.object.get("data").?.object.get("album").?.array;
@@ -330,12 +331,12 @@ test "keys answer as selected, whichever order the row had" {
         \\{"rows": [{"artist": {"name": "A"}, "title": "T"}]}
         ,
     }) |text| {
-        const row_set = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
+        const row_set = try json.parse(a, text);
         const field = try resolvedField(a, "{ album { title artist { name } } }");
         const envelope = try buildQueryEnvelope(a, &schema_model, &.{field}, &.{.{ .ok = row_set }});
         try std.testing.expectEqualStrings(
             \\{"data":{"album":[{"title":"T","artist":{"name":"A"}}]}}
-        , try std.json.Stringify.valueAlloc(a, envelope, .{}));
+        , try json.text(a, envelope));
     }
 }
 
@@ -347,9 +348,9 @@ test "a nested object relationship stays a single object" {
     const schema_model = try testSchema(allocator);
     const field = try resolvedField(allocator, "{ album { title artist { name } } }");
 
-    const row_set = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
+    const row_set = try json.parse(allocator,
         \\{"rows": [{"title": "Highway to Hell", "artist": {"name": "AC/DC"}}]}
-    , .{});
+    );
     const envelope = try buildQueryEnvelope(allocator, &schema_model, &.{field}, &.{.{ .ok = row_set }});
 
     const album_row = envelope.object.get("data").?.object.get("album").?.array.items[0];
@@ -364,9 +365,9 @@ test "reshapes a flat aggregates map into the nested GraphQL shape" {
     const schema_model = try testSchema(allocator);
     const field = try resolvedField(allocator, "{ album_aggregate { __typename aggregate { count max { album_id } } } }");
 
-    const row_set = try std.json.parseFromSliceLeaky(std.json.Value, allocator,
+    const row_set = try json.parse(allocator,
         \\{"aggregates": {"aggregate.count": 2, "aggregate.max.album_id": 5}}
-    , .{});
+    );
     const envelope = try buildQueryEnvelope(allocator, &schema_model, &.{field}, &.{.{ .ok = row_set }});
 
     const wrapper = envelope.object.get("data").?.object.get("album_aggregate").?.object;

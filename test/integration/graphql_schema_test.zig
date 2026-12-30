@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const fixture = @import("fixture.zig");
 
@@ -18,7 +19,7 @@ test "SDL rendered from the live fixture schema has the expected shapes" {
     const a = arena.allocator();
 
     const schema_model = try pg_gql.executor.introspectLive(a, conn);
-    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &schema_model);
+    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &schema_model, .none);
     const text = try pg_gql.graphql_schema.renderSdl(a, &type_system);
 
     try std.testing.expect(std.mem.indexOf(u8, text, "schema {\n  query: query_root\n  mutation: mutation_root\n  subscription: subscription_root\n}") != null);
@@ -83,7 +84,7 @@ test "the canonical GraphiQL/Apollo introspection query executes against the liv
     const a = arena.allocator();
 
     const schema_model = try pg_gql.executor.introspectLive(a, conn);
-    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &schema_model);
+    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &schema_model, .none);
 
     const document = try pg_gql.graphql_parser.parse(a,
         \\query IntrospectionQuery {
@@ -166,7 +167,7 @@ test "inline arguments follow generated inputs and reject the retired insert arg
     defer arena.deinit();
     const a = arena.allocator();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
+    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model, .none);
     for ([_][]const u8{
         "{album(limit:1,limit:2){title}}",
         "mutation {insert_album(object:{title:\"x\",artist_id:1}){title}}",
@@ -189,7 +190,7 @@ test "inline arguments follow generated inputs and reject the retired insert arg
         _ = try pg_gql.graphql_schema.prepare(a, &doc, null, null, &types, null);
     }
 
-    const supplied = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"value\":1}", .{});
+    const supplied = try json.parse(a, "{\"value\":1}");
     for ([_][]const u8{
         "query($value:Int!){album(where:{artist_id:{_in:$value}}){title}}",
         "query($value:Int){album_by_pk(album_id:$value){title}}",

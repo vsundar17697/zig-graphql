@@ -4,6 +4,7 @@
 //! apply to it.
 
 const std = @import("std");
+const json = @import("json");
 const log = std.log.scoped(.engine);
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
@@ -151,7 +152,7 @@ pub const Context = struct {
     pub fn precondition(self: *Context, current: anytype) !void {
         self.checked = true;
         const wanted = self.if_match orelse return;
-        const representation = try std.json.Stringify.valueAlloc(self.arena, current, .{});
+        const representation = try json.text(self.arena, current);
         if (!tagListed(wanted, try etag(self.arena, representation), false)) return self.reject("precondition_failed");
     }
 
@@ -320,14 +321,6 @@ fn checkModules(arena: std.mem.Allocator, modules: []const Module) PublishError!
     for (0..modules.len) |index| try checkDependencies(modules, marks, index);
 }
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| {
-        if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    }
-    return true;
-}
-
 fn hasField(types: *const graphql_schema.TypeSystem, type_name: []const u8, name: []const u8) bool {
     const definition = types.get(type_name) orelse return false;
     for (definition.object.fields) |field| {
@@ -430,9 +423,9 @@ pub fn publish(
     try checkModules(arena, modules);
     var published: std.ArrayListUnmanaged(Published) = .empty;
     for (modules) |module| for (module.commands) |*command| {
-        if (!isName(command.name) or command.result.len == 0) return error.InvalidCommand;
-        for (command.arguments) |argument| if (!isName(argument.name)) return error.InvalidCommand;
-        for (command.result) |field| if (!isName(field.name)) return error.InvalidCommand;
+        if (!schema.isName(command.name) or command.result.len == 0) return error.InvalidCommand;
+        for (command.arguments) |argument| if (!schema.isName(argument.name)) return error.InvalidCommand;
+        for (command.result) |field| if (!schema.isName(field.name)) return error.InvalidCommand;
         // Generated write names are read by prefix elsewhere.
         for ([_][]const u8{ "insert_", "update_", "delete_" }) |prefix|
             if (std.mem.startsWith(u8, command.name, prefix)) return error.SchemaCollision;
@@ -568,21 +561,21 @@ pub const Idempotency = struct {
 /// Whose key it is: the tenant and the user. A session without a user id is
 /// told apart by everything it claims, so no caller reads another's result.
 fn receiptScope(arena: std.mem.Allocator, session: ?Session) ![]const u8 {
-    const scoped = session orelse return std.json.Stringify.valueAlloc(arena, .{ null, null }, .{});
+    const scoped = session orelse return json.text(arena, .{ null, null });
     const tenant: ?[]const u8 = if (scoped.tenant) |pinned| pinned.id else null;
     const user = scoped.claims.get("x-hasura-user-id") catch .null;
     const principal = if (user == .string) user else try scoped.claims.document(arena, scoped.role.name);
-    return std.json.Stringify.valueAlloc(arena, .{ tenant, principal }, .{});
+    return json.text(arena, .{ tenant, principal });
 }
 
 /// The typed input and the contract it was given under.
 fn fingerprint(arena: std.mem.Allocator, command: *const Command, arguments: *const ndc_ir.ArgumentMap) ![]const u8 {
     var text: std.Io.Writer.Allocating = .init(arena);
     for (command.arguments) |argument| {
-        std.json.Stringify.value(.{ argument.name, argument.type, arguments.get(argument.name) }, .{}, &text.writer) catch return error.OutOfMemory;
+        json.write(&text.writer, .{ argument.name, argument.type, arguments.get(argument.name) }, .{}) catch return error.OutOfMemory;
     }
     for (command.result) |field| {
-        std.json.Stringify.value(.{ field.name, field.type }, .{}, &text.writer) catch return error.OutOfMemory;
+        json.write(&text.writer, .{ field.name, field.type }, .{}) catch return error.OutOfMemory;
     }
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(text.written(), &digest, .{});
@@ -716,7 +709,7 @@ pub const Invocation = struct {
                 },
                 // Authorized again above; the handler does not run again.
                 .done => |text| {
-                    const output = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.CommandFailed;
+                    const output = json.parse(arena, text) catch return error.CommandFailed;
                     if (output != .object) return error.CommandFailed;
                     return select(arena, command, operation, output.object) catch |err| switch (err) {
                         error.OutOfMemory => error.OutOfMemory,
@@ -750,7 +743,7 @@ pub const Invocation = struct {
                 const value = context.output.get(field.name) orelse return error.CommandFailed;
                 if (!matches(field.type, value)) return error.CommandFailed;
             }
-            at[3] = .{ .text = try std.json.Stringify.valueAlloc(arena, std.json.Value{ .object = context.output }, .{}) };
+            at[3] = .{ .text = try json.text(arena, std.json.Value{ .object = context.output }) };
             var kept = try transaction.query("UPDATE pggql_control.receipt SET result = $4 WHERE scope = $1 AND command = $2 AND key = $3", at);
             kept.deinit();
         }

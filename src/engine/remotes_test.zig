@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const engine = @import("root.zig");
@@ -61,7 +62,7 @@ test "every type a composed schema names is in it" {
     const data = try graphql_schema.executeIntrospection(a, &project.types, resolved.root_fields);
     // What introspection says reads back as a schema holding the remote's.
     const text = try graphql_schema.introspected.fromIntrospection(a, data);
-    const again = try graphql_schema.readSdl(a, text);
+    const again = try graphql_schema.readSdl(a, text, &.{}, .none);
     try std.testing.expect(again.get("PetsPet").? == .union_ and again.get("ID").? == .scalar);
     try std.testing.expectEqual(@as(usize, 0), (try graphql_schema.introspected.differences(a, &again, &again)).len);
 }
@@ -155,17 +156,17 @@ test "one document asks a service for its fields, values apart" {
     try std.testing.expectEqualStrings("query($v0: ID!, $v1: Size, $v2: ID!) { first: pet(id: $v0, size: $v1) { __typename ... on Dog { x: name } ... on Dog { friend { __typename } } ... on Cat { x: lives } } pets_pet: pet(id: $v2) { ... on Named { name } } }", call.query);
     try std.testing.expectEqualStrings(
         \\{"v0":"7","v1":"BIG","v2":"\") { evil }"}
-    , try std.json.Stringify.valueAlloc(a, call.variables, .{}));
+    , try json.text(a, call.variables));
 
-    const answered = try std.json.parseFromSliceLeaky(std.json.Value, a,
+    const answered = try json.parse(a,
         \\{"pets_pet":{"name":"n","secret":1},"first":{"extra":true,"friend":[{"secret":2,"__typename":"Cat"}],"x":"a","__typename":"Dog"}}
-    , .{});
+    );
     var shaped: std.json.ObjectMap = .empty;
     for (fields) |field| try shaped.put(a, field.responseKey(), try remotes.answer(a, &project.remotes.items[0], field.selection_set, answered.object.get(field.responseKey()).?));
     // What was asked for, in the order asked, under published type names.
     try std.testing.expectEqualStrings(
         \\{"first":{"__typename":"PetsDog","x":"a","friend":[{"__typename":"PetsCat"}]},"pets_pet":{"name":"n"}}
-    , try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = shaped }, .{}));
+    , try json.text(a, std.json.Value{ .object = shaped }));
 }
 
 const notes: []const u8 =
@@ -227,7 +228,7 @@ test "role schema, presets and the document they make" {
     );
     try std.testing.expectEqualStrings(
         \\{"v0":"u1","v1":5,"v2":"FAST","v3":2,"v4":"u1","v5":"u1","v6":3,"v7":"u1"}
-    , try std.json.Stringify.valueAlloc(a, call.variables, .{}));
+    , try json.text(a, call.variables));
 
     session = .empty;
     try std.testing.expectError(error.MissingSessionClaim, remotes.document(a, &project.remotes, 0, .query, "", fields, .{ .presets = presets, .session = .{ .object = session } }));
@@ -255,7 +256,7 @@ test "preset input fields leave the role's schema and are sent with what holds t
         const fields = (try graphql_schema.prepare(a, &parsed, null, null, &role.type_system, null)).root_fields;
         const call = try remotes.document(a, &project.remotes, 0, .query, "", fields, .{ .presets = &project.remotes.presets.get("user").?[0], .session = .{ .object = session } });
         try std.testing.expectEqualStrings(case[2], std.mem.trimEnd(u8, call.query, " "));
-        try std.testing.expectEqualStrings(case[3], try std.json.Stringify.valueAlloc(a, call.variables, .{}));
+        try std.testing.expectEqualStrings(case[3], try json.text(a, call.variables));
     }
 }
 

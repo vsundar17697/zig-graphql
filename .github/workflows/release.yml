@@ -12,6 +12,7 @@ on:
       - .github/workflows/release.yml
       - .dockerignore
       - Dockerfile
+      - THIRD_PARTY_NOTICES.md
       - deploy/container/**
       - scripts/package.sh
       - console/package-lock.json

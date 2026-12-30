@@ -1,6 +1,7 @@
 //! Authentication by the operator's webhook, as v2's: the request's headers go
 //! to the hook, and it names the caller's role and session variables.
 const std = @import("std");
+const json = @import("json");
 const outbound = @import("http_client");
 const Cache = @import("pg_gql").engine.cache.Cache;
 
@@ -64,7 +65,7 @@ pub fn authenticate(io: std.Io, arena: std.mem.Allocator, config: Config, header
     if (config.post) {
         var body: std.json.ObjectMap = .empty;
         try body.put(arena, "headers", .{ .object = map });
-        request.payload = try std.json.Stringify.valueAlloc(arena, std.json.Value{ .object = body }, .{});
+        request.payload = try json.text(arena, std.json.Value{ .object = body });
         request.headers = &.{.{ .name = "content-type", .value = "application/json" }};
     } else request.headers = kept.items;
 
@@ -87,7 +88,7 @@ pub fn authenticate(io: std.Io, arena: std.mem.Allocator, config: Config, header
 /// The hook's answer: an object of `X-Hasura-*` strings. It cannot make an
 /// administrator; only the admin secret does.
 fn session(arena: std.mem.Allocator, body: []const u8) Error!Session {
-    const value = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch |err| switch (err) {
+    const value = json.parse(arena, body) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Unavailable,
     };

@@ -2,6 +2,7 @@
 //! that delivers each stored call to its handler.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const store = engine.action_store;
@@ -37,7 +38,7 @@ fn owner(a: Allocator, session: ?engine.Session) !?store.Owner {
 }
 
 fn sessionText(a: Allocator, session: ?engine.Session) ![]const u8 {
-    return std.json.Stringify.valueAlloc(a, try handler_call.sessionVariables(a, session), .{});
+    return json.text(a, try handler_call.sessionVariables(a, session));
 }
 
 /// Stores one call of `declared`, and answers its ID.
@@ -56,7 +57,7 @@ pub fn submit(
     if (declared.declared.forward_client_headers) {
         var kept: std.json.ObjectMap = .empty;
         for (try handler_call.clientHeaders(a)) |header| try kept.put(a, header.name, .{ .string = header.value });
-        forwarded = try std.json.Stringify.valueAlloc(a, Value{ .object = kept }, .{});
+        forwarded = try json.text(a, Value{ .object = kept });
     }
     const call: store.Submitted = .{
         .action = declared.declared.name,
@@ -92,12 +93,12 @@ pub fn read(
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
         break :blk try store.find(a, lease.conn, holding(tables.model), tenant, declared.declared.name, id, try owner(a, session)) orelse return .{ .value = .null };
     };
-    const output = if (found.output) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null;
+    const output = if (found.output) |text| try json.parse(a, text) else null;
     var judged = try engine.actions.result(a, types, declared, field.selection_set, .{
         .id = found.id,
         .created_at = found.created_at,
         .output = output,
-        .errors = if (found.errors) |json| try std.json.parseFromSliceLeaky(Value, a, json, .{}) else null,
+        .errors = if (found.errors) |text| try json.parse(a, text) else null,
     });
     const answered = output orelse return judged;
     switch (judged) {
@@ -191,12 +192,12 @@ pub const Worker = struct {
             const generation = self.revisions.pin(io);
             defer self.revisions.unpin(io, generation);
             const declared = generation.project.actions.find(job.action) orelse return error.ActionWithdrawn;
-            const json = try std.json.Stringify.valueAlloc(a, declared.declared, .{});
-            break :blk try std.json.parseFromSliceLeaky(pg_gql.schema.metadata.Action, a, json, .{ .allocate = .alloc_always });
+            const text = try json.text(a, declared.declared);
+            break :blk try std.json.parseFromSliceLeaky(pg_gql.schema.metadata.Action, a, text, .{ .allocate = .alloc_always });
         };
         var from_client: std.ArrayListUnmanaged(std.http.Header) = .empty;
-        if (job.call.headers) |json| {
-            const kept = try std.json.parseFromSliceLeaky(Value, a, json, .{});
+        if (job.call.headers) |text| {
+            const kept = try json.parse(a, text);
             for (kept.object.keys(), kept.object.values()) |name, value|
                 try from_client.append(a, .{ .name = name, .value = value.string });
         }
@@ -212,8 +213,8 @@ pub const Worker = struct {
         defer lease.release(io);
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + statement_ms;
         switch (outcome) {
-            .output => |json| try store.finish(lease.conn, job.call.id, job.call.lease, json, null),
-            .errors => |json| try store.finish(lease.conn, job.call.id, job.call.lease, null, json),
+            .output => |text| try store.finish(lease.conn, job.call.id, job.call.lease, text, null),
+            .errors => |text| try store.finish(lease.conn, job.call.id, job.call.lease, null, text),
         }
     }
 
@@ -230,7 +231,7 @@ pub const Worker = struct {
         defer self.revisions.unpin(io, generation);
         const declared = generation.project.actions.find(job.action) orelse return error.ActionWithdrawn;
         return switch (try engine.actions.shape(a, &generation.project.types, declared.output, null, answered)) {
-            .value => |value| .{ .output = try std.json.Stringify.valueAlloc(a, value, .{}) },
+            .value => |value| .{ .output = try json.text(a, value) },
             .invalid => |why| blk: {
                 std.log.warn("action {s} answered with the wrong shape call={s}: {s}", .{ job.action, job.call.id, why });
                 break :blk .{ .errors = try failure(a, "unexpected", "the handler's answer does not have the declared type") };
@@ -240,7 +241,7 @@ pub const Worker = struct {
 
     /// An error as v2 stores one.
     fn failure(a: Allocator, code: []const u8, message: []const u8) ![]const u8 {
-        return std.json.Stringify.valueAlloc(a, .{ .code = code, .@"error" = message, .path = "$" }, .{});
+        return json.text(a, .{ .code = code, .@"error" = message, .path = "$" });
     }
 };
 

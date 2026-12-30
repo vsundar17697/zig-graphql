@@ -1,6 +1,7 @@
 //! Verification of signed tokens (RFC 7519) for one issuer and audience, by a
 //! shared HS256 key or the asymmetric keys of a JWK set, never both.
 const std = @import("std");
+const json = @import("json");
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
 const Decoder = std.base64.url_safe_no_pad.Decoder;
 pub const jwks = @import("jwks.zig");
@@ -95,11 +96,14 @@ pub fn expiry(payload: std.json.ObjectMap) ?i64 {
 
 /// A time as RFC 7519 writes it: a number of seconds that may have a fraction.
 fn seconds(claim: std.json.Value) ?i64 {
-    return switch (claim) {
-        .integer => |whole| whole,
-        .float => |value| if (@abs(value) < 1 << 53) @floor(value) else null,
-        else => null,
+    const value = switch (claim) {
+        .integer => |whole| return whole,
+        .float => |value| value,
+        // Microseconds are a digit more than a double keeps for certain.
+        .number_string => |text| std.fmt.parseFloat(f64, text) catch return null,
+        else => return null,
     };
+    return if (@abs(value) < 1 << 53) @floor(value) else null;
 }
 
 fn matchesAudience(aud: std.json.Value, expected: []const u8) bool {
@@ -121,7 +125,7 @@ fn decodeObject(arena: std.mem.Allocator, segment: []const u8) Error!std.json.Ob
     const len = Decoder.calcSizeForSlice(segment) catch return error.MalformedToken;
     const decoded = try arena.alloc(u8, len);
     Decoder.decode(decoded, segment) catch return error.MalformedToken;
-    const value = std.json.parseFromSliceLeaky(std.json.Value, arena, decoded, .{}) catch |err| switch (err) {
+    const value = json.parse(arena, decoded) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.MalformedToken,
     };
@@ -180,6 +184,7 @@ test "a token's times may have a fraction, and it must expire" {
     const config: Config = .{ .key = "fixture-key-for-test-000000000000", .issuer = "fixture", .audience = "zig" };
     for ([_]struct { []const u8, ?Error }{
         .{ "\"exp\":10.5,\"nbf\":9.5", null },
+        .{ "\"exp\":1735689600.123456,\"nbf\":9.12345678901234567", null },
         .{ "\"exp\":9.5", error.TokenExpired },
         .{ "\"exp\":20,\"nbf\":10.5", error.TokenNotYetValid },
         .{ "\"exp\":20,\"nbf\":\"9\"", error.MalformedToken },

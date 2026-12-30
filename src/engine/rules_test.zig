@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
@@ -30,7 +31,7 @@ const Compiled = struct {
     fn of(arena: std.mem.Allocator, model: *const schema.SchemaModel, text: []const u8) !Compiled {
         var out: Compiled = .{ .rule = undefined, .why = .{}, .claims = .empty };
         const compiler: rules.Compiler = .{ .arena = arena, .model = model, .reasons = .{ .arena = arena, .into = &out.why }, .claims = &out.claims };
-        out.rule = compiler.conditions("note", &.{.{ "rule", try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) }}, &.{});
+        out.rule = compiler.conditions("note", &.{.{ "rule", try json.parse(arena, text) }}, &.{});
         return out;
     }
 };
@@ -59,7 +60,10 @@ test "a rule that cannot be kept says what is wrong, and where" {
         .{ "{\"extra\":{\"_contains\":{\"a\":[{\"session\":\"x-hasura-org\"}]}}}", ".extra._contains.a[0]", "a session variable stands for a whole value, not for a part of a JSON one" },
         .{ "{\"extra\":{\"_cast\":{\"Int\":{\"_eq\":1}}}}", ".extra._cast.Int", "jsonb is not read as 'Int'" },
         .{ "{\"tags\":{\"_in\":{\"session\":\"x-hasura-tags\"}}}", ".tags._in", "a session variable cannot hold a list of these, name one for each" },
+        .{ "{\"extra\":{\"_cast\":1}}", ".extra._cast", "expected an object of the types to read it as, but found a number" },
+        .{ "{\"spot\":{\"_st_d_within\":1}}", ".spot._st_d_within", "expected an object of 'distance' and 'from', but found a number" },
         .{ "{\"spot\":{\"_st_d_within\":{\"distance\":1}}}", ".spot._st_d_within", "'from' is missing" },
+        .{ "{\"spot\":{\"_st_d_within\":{\"distance\":1,\"from\":{\"type\":\"Point\",\"coordinates\":[1,2]},\"unit\":\"m\"}}}", ".spot._st_d_within", "there is no 'unit' here" },
         .{ "{\"id\":{\"_ceq\":5}}", ".id._ceq", "expected the name of a column, or [\"$\", name] for one of the rule's own table" },
         .{ "{\"id\":{\"_ceq\":[\"author\",\"id\"]}}", ".id._ceq", "expected the name of a column, or [\"$\", name] for one of the rule's own table" },
         .{ "{\"id\":{\"_clt\":\"nope\"}}", ".id._clt", "'nope' is no column of 'note'" },
@@ -86,6 +90,9 @@ test "a rule that cannot be kept says what is wrong, and where" {
 }
 
 test "a session variable is an object of that one key" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const name = "x-hasura-user-id";
     for ([_]struct { []const u8, ?[]const u8 }{
         .{ "{\"session\": \"x-hasura-user-id\"}", name },
@@ -94,9 +101,7 @@ test "a session variable is an object of that one key" {
         .{ "{\"session\": \"x-hasura-user-id\", \"other\": 1}", null },
         .{ "\"x-hasura-user-id\"", null },
     }) |case| {
-        const value = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case[0], .{});
-        defer value.deinit();
-        const found = rules.named(value.value);
+        const found = rules.named(try json.parse(arena, case[0]));
         if (case[1]) |expected| try std.testing.expectEqualStrings(expected, found.?) else try std.testing.expectEqual(null, found);
     }
 }

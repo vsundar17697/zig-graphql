@@ -2,6 +2,7 @@
 //! them: `invalid-jwt` makes it fetch a new token. A REST client gets a problem document. The HTTP
 //! status is 401 or 403 for both, where v2 answers GraphQL with 200.
 const std = @import("std");
+const json = @import("json");
 const Refusal = @import("jwt_session.zig").Refusal;
 const rest_route = @import("rest_route.zig");
 const routes = @import("routes.zig");
@@ -51,9 +52,9 @@ pub fn answer(request: *std.http.Server.Request, rest: bool, refused: Refused) !
     if (rest) return rest_route.problem(request, refused.status, refused.problem);
     var buffer: [512]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    try std.json.Stringify.value(.{ .errors = &[_]struct { message: []const u8, extensions: struct { path: []const u8 = "$", code: []const u8 } }{
+    try json.write(&writer, .{ .errors = &[_]struct { message: []const u8, extensions: struct { path: []const u8 = "$", code: []const u8 } }{
         .{ .message = refused.message, .extensions = .{ .code = refused.code } },
-    } }, .{}, &writer);
+    } }, .{});
     const headers = [_]std.http.Header{
         .{ .name = "content-type", .value = "application/json" },
         .{ .name = "cache-control", .value = "no-store" },

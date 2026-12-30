@@ -1,13 +1,14 @@
-//! pg-gql-server: GraphQL on the public listener, the NDC connector routes and
-//! metrics on the management listener, and whatever routes an application adds.
+//! pg-gql-server: GraphQL on the public listener, operators' routes and metrics
+//! on the management listener, and whatever routes an application adds.
 //!
 //! A `Server` owns everything it needs, so one process can run several. Its
-//! schema is built once at start and shared read-only across requests; a fixed
-//! worker pool limits what is handled at once, and `dispatcher.zig` holds the
-//! connections that are not being served. See
-//! docs/decisions/0015-connection-pool.md.
+//! schema is built once at start and shared read-only across requests;
+//! `crew.zig` limits what is worked on at once, and `dispatcher.zig` holds the
+//! connections that are not being served. See docs/decisions/0015 and 0054.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const startup_policy = @import("startup_policy.zig");
@@ -16,12 +17,19 @@ const DeadlineReader = http_transport.DeadlineReader;
 const DeadlineWriter = http_transport.DeadlineWriter;
 const telemetry = @import("telemetry.zig");
 const logs = @import("logs.zig");
-/// An application exports its logs by naming this in its `std_options`.
-pub const logFn = logs.logFn;
+/// A program that starts a server takes these as its own `std_options`: its
+/// logs are exported with them, and its threads, of which each request that
+/// waits for another service has several, take less memory.
+pub const std_options: std.Options = .{
+    .logFn = logs.logFn,
+    // Every thread has this much for the trace of a stack overflow. The trace
+    // needs 32 KB in an optimized build, and 98 KB in a debug one.
+    .signal_stack_size = if (builtin.mode == .debug) 256 * 1024 else 64 * 1024,
+};
 
 const Reasons = pg_gql.engine.Reasons;
 const Dispatcher = http_transport.Dispatcher;
-const ConnectionQueue = Dispatcher.Queue;
+const Crew = http_transport.Crew;
 /// How often a blocked listener or idle connection looks for a stop request.
 const stop_check_ms = 50;
 
@@ -107,11 +115,11 @@ pub const Config = struct {
         .{ .name = "CLIENT_IP_HEADER", .help = "Header carrying the caller's address from a trusted proxy (last hop wins)" },
         .{ .name = "DEV_MODE", .help = "true: serve without an admin secret, on loopback only; never in production" },
         .{ .name = "HTTP server", .help = null },
-        .{ .name = "HTTP_WORKERS", .help = "Worker threads serving connections [16]" },
-        .{ .name = "HTTP_QUEUE_CAPACITY", .help = "Accepted connections waiting for a worker [512]" },
-        .{ .name = "HTTP_IDLE_TIMEOUT_SECONDS", .help = "Keep-alive idle time before a connection closes [10]" },
+        .{ .name = "HTTP_WORKERS", .help = "Requests worked on at a time [16]" },
+        .{ .name = "HTTP_QUEUE_CAPACITY", .help = "Connections held besides those being served [512]" },
+        .{ .name = "HTTP_IDLE_TIMEOUT_SECONDS", .help = "Keep-alive idle time before a connection closes [75]" },
         .{ .name = "HTTP_READ_TIMEOUT_SECONDS", .help = "Time to read one request [10]" },
-        .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "Time to write one response [10]" },
+        .{ .name = "HTTP_WRITE_TIMEOUT_SECONDS", .help = "How long a client may take nothing of its answer [10]" },
         .{ .name = "HTTP_MAX_REQUESTS_PER_CONNECTION", .help = "Requests served on one keep-alive connection [32]" },
         .{ .name = "REQUEST_TIMEOUT_MS", .help = "End-to-end budget per request [30000]" },
         .{ .name = "SUBSCRIPTION_INTERVAL_MS", .help = "How often a subscription's data is read again [1000]" },
@@ -294,7 +302,7 @@ fn jwtProviders(app: Config, arena: std.mem.Allocator) ![]const @import("jwt_ses
         .jwks_url = if (single[4]) |url| if (url.len != 0) url else null else null,
     };
     if (single[8]) |claim| written.audience_claim = claim;
-    if (single[5]) |claims| written.claims = std.json.parseFromSliceLeaky(std.json.Value, arena, claims, .{}) catch |err| switch (err) {
+    if (single[5]) |claims| written.claims = json.parse(arena, claims) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidClaimsConfiguration,
     };
@@ -335,7 +343,10 @@ pub const Server = struct {
     services_started: usize = 0,
     listener: ?std.Io.net.Server = null,
     management_listener: ?std.Io.net.Server = null,
-    queue: ConnectionQueue = undefined,
+    /// Who answers `/healthz`, `/readyz` and everything else.
+    alive: ?Crew = null,
+    ready: ?Crew = null,
+    crew: ?Crew = null,
     dispatcher: ?Dispatcher = null,
     dispatching: ?std.Thread = null,
     events: telemetry.Buffer = undefined,
@@ -373,8 +384,6 @@ pub const Server = struct {
     live: @import("live.zig").Live = undefined,
     delivering: ?std.Thread = null,
     notifying: ?std.Thread = null,
-    workers: []std.Thread = &.{},
-    workers_started: usize = 0,
     accepting: ?std.Thread = null,
     managing: [management_workers]?std.Thread = @splat(null),
     /// Whose turn it is to wait for a management connection.
@@ -560,8 +569,8 @@ pub const Server = struct {
         self.snapshot_path = snapshot_path;
         if (app.tenancy != null and app.get("PG_GQL_TENANCY_PATH") != null) return error.ConflictingTenancyConfiguration;
         const tenancy: ?pg_gql.engine.Tenancy = app.tenancy orelse if (app.get("PG_GQL_TENANCY_PATH")) |path| blk: {
-            const json = try readNamed(a, io, "PG_GQL_TENANCY_PATH", path, 1024 * 1024);
-            break :blk try pg_gql.engine.tenancy.Manifest.parse(a, json);
+            const text = try readNamed(a, io, "PG_GQL_TENANCY_PATH", path, 1024 * 1024);
+            break :blk try pg_gql.engine.tenancy.Manifest.parse(a, text);
         } else null;
         if (tenancy) |value| {
             if (jwt.len == 0) return error.TenancyRequiresJwt;
@@ -642,10 +651,10 @@ pub const Server = struct {
         std.log.info("loaded {d} collection(s) from {s}", .{ generation.project.model.collections.count(), if (snapshot_path.len != 0) "snapshot" else "PostgreSQL" });
         if (export_path.len != 0) {
             const rows = try self.catalog(io, a, true, try self.configured(a, metadata, .none));
-            const json = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
+            const text = try pg_gql.schema.snapshot.serialize(a, rows, &generation.project.model, self.export_functions);
             var file = try std.Io.Dir.cwd().createFileAtomic(io, export_path, .{ .replace = true });
             defer file.deinit(io);
-            try file.file.writeStreamingAll(io, json);
+            try file.file.writeStreamingAll(io, text);
             try file.replace(io);
             std.log.info("exported schema snapshot to {s}", .{export_path});
             self.pool.deinit();
@@ -704,7 +713,7 @@ pub const Server = struct {
         const worker_count = try app.positive(u16, "PG_GQL_HTTP_WORKERS", 16);
         const queue_capacity = try app.positive(u16, "PG_GQL_HTTP_QUEUE_CAPACITY", 512);
         self.timeouts = .{
-            .idle_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS", 10)) * 1000,
+            .idle_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_IDLE_TIMEOUT_SECONDS", 75)) * 1000,
             .read_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_READ_TIMEOUT_SECONDS", 10)) * 1000,
             .write_ms = @as(i64, try app.positive(u16, "PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS", 10)) * 1000,
             .max_requests = try app.positive(u16, "PG_GQL_HTTP_MAX_REQUESTS_PER_CONNECTION", 32),
@@ -731,15 +740,30 @@ pub const Server = struct {
         if (self.shared_cache != null) self.sharing = try std.Thread.spawn(.{}, keepShared, .{self});
         const address = try std.Io.net.IpAddress.parse(bind_host, listen_port);
         self.listener = try http_transport.listen(address);
-        self.queue = .init(try a.alloc(Dispatcher.Conn, queue_capacity));
-        self.dispatcher = try Dispatcher.init(
-            self.allocator,
-            &self.queue,
-            connectionLimit(@as(usize, worker_count) + queue_capacity, @as(usize, pool_size) + 64, worker_count),
-            self.timeouts.idle_ms,
-            self.timeouts.read_ms,
-            .{ .active = &self.metrics.active, .read_timeouts = &self.metrics.read_timeouts },
-        );
+        const limit = connectionLimit(@as(usize, worker_count) + queue_capacity, @as(usize, pool_size) + Dispatcher.margin + 64, worker_count);
+        // Two things are kept for clients and services that are slow, and each
+        // may take as much as all workers' answers together.
+        const kept = @as(usize, worker_count) * max_answer_bytes;
+        for (self.crews(), [_]u32{ 1, 2, worker_count }) |crew, places| crew.* = try .init(self.allocator, .{
+            .places = places,
+            .connections = limit + Dispatcher.margin,
+            .outside = kept,
+            .context = self,
+            .serve = serveConnection,
+        });
+        self.dispatcher = try Dispatcher.init(self.allocator, &self.crew.?, .{
+            .limit = limit,
+            .idle_ms = self.timeouts.idle_ms,
+            .read_ms = self.timeouts.read_ms,
+            .write_ms = self.timeouts.write_ms,
+            .unsent = kept,
+            // Apart, for whether the database answers may take a while to find out.
+            .lanes = try a.dupe(Dispatcher.Lane, &.{ .{ .path = "/healthz", .crew = &self.alive.? }, .{ .path = "/readyz", .crew = &self.ready.? } }),
+        }, .{
+            .active = &self.metrics.active,
+            .read_timeouts = &self.metrics.read_timeouts,
+            .write_timeouts = &self.metrics.write_timeouts,
+        });
         var observed_by = app.observer;
         const collector_headers = try collectorHeaders(a, app.get("PG_GQL_OTLP_HEADERS"));
         if (app.get("PG_GQL_OTLP_ENDPOINT")) |url| {
@@ -776,11 +800,7 @@ pub const Server = struct {
         if (self.signals.metrics_url.len != 0 or self.signals.logs_url.len != 0)
             self.signals.thread = try std.Thread.spawn(.{}, signalWorker, .{self});
         try self.live.start();
-        self.workers = try a.alloc(std.Thread, worker_count);
-        for (self.workers) |*worker| {
-            worker.* = try std.Thread.spawn(.{}, connectionWorker, .{self});
-            self.workers_started += 1;
-        }
+        for (self.crews()) |crew| try crew.*.?.start(io);
         if (management_port) |port| {
             const management_address = try std.Io.net.IpAddress.parse(management_host, port);
             self.management_listener = try http_transport.listen(management_address);
@@ -803,8 +823,8 @@ pub const Server = struct {
 
     pub fn catalog(self: *Server, io: std.Io, arena: std.mem.Allocator, tracked: bool, config: ?pg_gql.schema.metadata.Metadata) !pg_gql.schema.IntrospectionRows {
         if (self.snapshot_path.len != 0) {
-            const json = try readNamed(arena, io, "PG_GQL_SCHEMA_FILE", self.snapshot_path, pg_gql.schema.snapshot.max_bytes);
-            var rows = try pg_gql.schema.snapshot.parse(arena, json);
+            const text = try readNamed(arena, io, "PG_GQL_SCHEMA_FILE", self.snapshot_path, pg_gql.schema.snapshot.max_bytes);
+            var rows = try pg_gql.schema.snapshot.parse(arena, text);
             // It may hold every schema. Without a list only `public` is served, as from the database.
             if (!tracked) {
                 var kept: std.ArrayListUnmanaged(pg_gql.schema.TableRow) = .empty;
@@ -1245,7 +1265,7 @@ pub const Server = struct {
         const io = self.threaded.io();
         self.stopping.store(true, .release);
         self.wait();
-        // Gives workers what has bytes waiting and closes the idle.
+        // Has served what has bytes waiting, and closes the idle.
         if (self.dispatching) |thread| thread.join();
         self.dispatching = null;
         for (&self.managing) |*thread| {
@@ -1264,14 +1284,14 @@ pub const Server = struct {
         self.listener = null;
         if (self.management_listener) |*listener| listener.deinit(io);
         self.management_listener = null;
-        if (self.workers.len != 0) {
-            self.queue.close(io);
-            for (self.workers[0..self.workers_started]) |thread| thread.join();
-            self.workers = &.{};
-        }
+        for (self.crews()) |crew| if (crew.*) |*present| {
+            present.finish(io);
+            present.deinit();
+            crew.* = null;
+        };
         if (self.dispatcher) |*dispatcher| dispatcher.deinit();
         self.dispatcher = null;
-        // After the workers, which have closed every WebSocket.
+        // After the crews, which have closed every WebSocket.
         self.live.stop();
         // Calls in flight get a grace to be recorded.
         if (self.delivering) |thread| {
@@ -1301,6 +1321,10 @@ pub const Server = struct {
             self.signals.thread = null;
         }
         logs.keep(null);
+    }
+
+    fn crews(self: *Server) [3]*?Crew {
+        return .{ &self.alive, &self.ready, &self.crew };
     }
 
     fn stopServices(self: *Server) void {
@@ -1398,7 +1422,7 @@ pub const Server = struct {
                 },
                 .source = try jwt.Source.parse(given.header),
             };
-            if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try std.json.Stringify.valueAlloc(a, claims, .{}));
+            if (given.claims) |claims| config.claims = try jwt.layout.parse(a, try json.text(a, claims));
             if (given.hs256_key != null) continue;
             const store = try self.openKeys(a, if (given.jwks_url) |url|
                 .{ .url = url }
@@ -1604,12 +1628,15 @@ fn acceptWorker(self: *Server) void {
     }
 }
 
-/// No more connections than leave `reserved` descriptors for the database,
-/// the logs and the other listener.
+/// No more connections than leave `reserved` descriptors for the database, the
+/// logs and the other listener. Each may need two: its own, and that of a
+/// service called for it.
 fn connectionLimit(wanted: usize, reserved: usize, workers: usize) usize {
+    // It is lower than it may be only for old programs, which use select().
+    std.process.raiseFileDescriptorLimit();
     const allowed = std.posix.getrlimit(.NOFILE) catch return wanted;
     const room: usize = @intCast(@min(allowed.cur, std.math.maxInt(u32)));
-    const limit = @min(wanted, @max(room -| reserved, workers + 1));
+    const limit = @min(wanted, @max((room -| reserved) / 2, workers + 1));
     if (limit < wanted) std.log.warn("holding at most {d} connections, not {d}: the open file limit is {d}", .{ limit, wanted, room });
     return limit;
 }
@@ -1770,7 +1797,7 @@ fn audit(event: *const Event) void {
     if (event.route == .health) return;
     var buffer: [1024]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buffer);
-    std.json.Stringify.value(.{
+    json.write(&writer, .{
         .trace_id = @as([]const u8, &event.trace_id),
         .route = event.route,
         .operation = event.operation,
@@ -1782,7 +1809,7 @@ fn audit(event: *const Event) void {
         .errors = event.errors,
         .sqlstate = if (event.sqlstate) |*state| @as([]const u8, state) else null,
         .duration_ms = event.duration_ms,
-    }, .{}, &writer) catch return;
+    }, .{}) catch return;
     std.log.info("audit {s}", .{writer.buffered()});
 }
 
@@ -1809,26 +1836,28 @@ pub fn record(self: *Server, io: std.Io, method: std.http.Method) void {
     if (self.exporting != null) self.events.record(io, event);
 }
 
-fn connectionWorker(self: *Server) void {
-    var threaded: std.Io.Threaded = .init(self.allocator, .{});
-    defer threaded.deinit();
-    const io = threaded.io();
-
-    while (true) {
-        var conn = self.queue.getOneUncancelable(io) catch return;
-        const keep = if (conn.upgraded != null) self.live.serve(io, &conn) else handleConnection(self, io, &conn, &self.context, self.timeouts.max_requests) catch |err| failed: {
-            if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
-            break :failed false;
-        };
-        if (keep and self.dispatcher.?.park(io, conn)) continue;
-        if (conn.upgraded) |socket| {
-            // The server stopped during the turn, so the next one says goodbye.
-            if (keep) _ = self.live.serve(io, &conn);
-            self.live.close(io, @ptrCast(@alignCast(socket)));
-        }
-        conn.upgraded = null;
-        self.dispatcher.?.finish(io, conn);
+/// What the crew does with a connection that has something for it.
+fn serveConnection(context: *anyopaque, io: std.Io, given: Dispatcher.Conn) void {
+    const self: *Server = @ptrCast(@alignCast(context));
+    const dispatcher = &self.dispatcher.?;
+    var conn = given;
+    // The server is stopping, and this client is still reading.
+    if (conn.unsent.items.len != 0) {
+        dispatcher.deliver(io, &conn);
+        return dispatcher.close(io, conn);
     }
+    const keep = if (conn.upgraded != null) self.live.serve(io, &conn) else handleConnection(self, io, &conn, &self.context, self.timeouts.max_requests) catch |err| failed: {
+        if (err != error.HttpConnectionClosing) std.log.err("request handling failed trace={s}: {t}", .{ pg_gql.pg_wire.trace.id(), err });
+        break :failed false;
+    };
+    if (keep and dispatcher.park(io, conn)) return;
+    if (conn.upgraded) |socket| {
+        // The server stopped during the turn, so the next one says goodbye.
+        if (keep) _ = self.live.serve(io, &conn);
+        self.live.close(io, @ptrCast(@alignCast(socket)));
+    }
+    conn.upgraded = null;
+    dispatcher.finish(io, conn);
 }
 
 /// A browser opens connections it never uses; one must not hold up the rest.
@@ -1882,6 +1911,10 @@ fn handleConnection(
     var write_buf: [16 * 1024]u8 = undefined;
     var stream_reader = DeadlineReader.init(io, conn.stream, &read_buf);
     var stream_writer = DeadlineWriter.init(io, conn.stream.socket.handle, &write_buf, self.timeouts.write_ms);
+    // What a client does not take at once is the dispatcher's to send.
+    var rest: DeadlineWriter.Rest = .{ .allocator = self.allocator };
+    defer conn.unsent = rest.bytes;
+    if (ctx.surface == .public) stream_writer.rest = &rest;
 
     var http_server = std.http.Server.init(&stream_reader.interface, &stream_writer.interface);
     while (conn.served < max_requests) {
@@ -1918,12 +1951,16 @@ fn handleConnection(
         const method = request.head.method;
         defer record(self, io, method);
         if (ctx.surface == .public and ctx.graphql and @import("live.zig").asked(&request)) {
+            // What follows goes to the socket by another way, and must not
+            // overtake this answer.
+            stream_writer.rest = null;
             const socket = try self.live.open(io, &request, conn.stream, ctx) orelse return false;
             conn.upgraded = socket;
             return self.live.serve(io, conn);
         }
         conn.served += 1;
-        if (conn.served == max_requests or self.stopping.load(.acquire)) request.head.keep_alive = false;
+        // Nothing in the answer tells a client of HTTP/1.0 that it may stay.
+        if (conn.served == max_requests or request.head.version == .@"HTTP/1.0" or self.stopping.load(.acquire)) request.head.keep_alive = false;
         if (request.head.transfer_encoding != .none and request.head.content_length != null) {
             request.head.keep_alive = false;
             try routes.respondJson(&request, "{\"error\":\"ambiguous request body framing\"}", .bad_request);
@@ -1944,6 +1981,12 @@ fn handleConnection(
         }
         // Pipelined requests are already here; anything else is waited for elsewhere.
         if (stream_reader.interface.buffered().len == 0) return true;
+        // More is not answered to a client that has yet to read this, nor by a
+        // crew that is there for something else.
+        if (rest.bytes.items.len != 0 or conn.crew != null) {
+            conn.unread = true;
+            return false;
+        }
     }
     return false;
 }

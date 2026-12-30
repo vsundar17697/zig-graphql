@@ -1,5 +1,8 @@
 //! Public library entry point: re-exports the pg-gql API surface.
 
+/// How JSON is read and written here. Use it for what a caller sent: `std.json` writes
+/// 256 levels at most, and ends the process at the next.
+pub const json = @import("json");
 pub const ndc_ir = @import("ndc_ir");
 pub const schema = @import("schema");
 /// The release, as `build.zig.zon` names it.

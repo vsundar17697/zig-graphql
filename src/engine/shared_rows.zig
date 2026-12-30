@@ -36,19 +36,19 @@ pub fn apply(arena: std.mem.Allocator, model: *schema.SchemaModel, rows: tenancy
         if (rows.isGlobal(table)) continue;
         const column = collection.apiColumn(rows.columns.map.get(table) orelse rows.column);
         const field = model.object_types.get(collection.object_type).?.fields.get(column) orelse
-            return reasons.refuse(error.TableWithoutTenant, &at, "table {s} has no column {s}: name the one that says whose a row is in shared.columns, or list the table in shared.global", .{ table, column });
+            return reasons.refuse(error.TableWithoutTenant, &at, "table '{s}' has no column '{s}': name the one that says whose a row is in `shared.columns`, or list the table in `shared.global`", .{ table, column });
         if (field.array or field.computed or field.is_generated or schema.isJsonScalar(field.scalar_type) or schema.isGeoScalar(field.scalar_type))
-            return reasons.refuse(error.UnsupportedTenantColumn, &at, "{s}.{s} cannot say whose a row is", .{ table, column });
+            return reasons.refuse(error.UnsupportedTenantColumn, &at, "'{s}.{s}' cannot say whose a row is", .{ table, column });
         collection.tenant = column;
     }
     // A misspelt name would leave a table to the default, or say it is everyone's in vain.
     for ([_][]const []const u8{ rows.global, rows.columns.map.keys() }) |tables| for (tables) |table| {
         if (named.contains(table)) continue;
-        return reasons.refuse(error.UnknownTenantTable, &at, "shared names {s}, which is not a tracked table", .{table});
+        return reasons.refuse(error.UnknownTenantTable, &at, "`shared` names '{s}', which is no tracked table", .{table});
     };
     for (model.functions.keys(), model.functions.values()) |name, function| {
         if (!function.mutation or function.session_argument != null) continue;
-        return reasons.refuse(error.FunctionWithoutSession, &at, "function {s} writes, and needs a session argument to be told the tenant", .{name});
+        return reasons.refuse(error.FunctionWithoutSession, &at, "function '{s}' writes, and needs a `session_argument` to be told the tenant", .{name});
     }
     try warnOfLooseKeys(arena, model);
 }
@@ -67,7 +67,7 @@ pub fn nameEvents(arena: std.mem.Allocator, project: *Project, rows: tenancy.Row
         const column = collection.apiColumn(rows.columns.map.get(table) orelse rows.column);
         if (model.object_types.get(collection.object_type).?.fields.contains(column)) collection.tenant = column;
     }
-    project.events = try events.plan(arena, model, declared);
+    project.events = try events.plan(arena, model, declared, .none);
 }
 
 fn tableName(arena: std.mem.Allocator, collection: *const schema.Collection) std.mem.Allocator.Error![]const u8 {

@@ -59,7 +59,7 @@ const Engine = struct {
                 return err;
             };
             defer result.deinit();
-            return std.json.Stringify.valueAlloc(allocator, result.value, .{});
+            return pg_gql.json.text(allocator, result.value);
         }
         const query = try engine.planDocument(a, model, &self.project.types, document, bound, null);
         var lease = try self.pool.acquire(io);
@@ -69,7 +69,7 @@ const Engine = struct {
             return err;
         };
         defer result.deinit();
-        return std.json.Stringify.valueAlloc(allocator, result.value, .{});
+        return pg_gql.json.text(allocator, result.value);
     }
 
     fn expect(self: *Engine, io: std.Io, user: u32, document: []const u8, wanted: []const u8, unwanted: ?[]const u8) !void {

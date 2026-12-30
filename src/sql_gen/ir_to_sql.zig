@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const ast = @import("ast.zig");
@@ -57,7 +58,7 @@ pub fn columnValue(allocator: std.mem.Allocator, field: schema.ObjectField, valu
 fn valueText(allocator: std.mem.Allocator, scalar: []const u8, value: std.json.Value) Error![]const u8 {
     // A list for a type that is not built in is its text, as a `vector` is written.
     if (schema.isJsonScalar(scalar) or (value == .array and schema.isEnumScalar(scalar)))
-        return std.json.Stringify.valueAlloc(allocator, value, .{});
+        return json.text(allocator, value);
     return switch (value) {
         .string, .number_string => |text| text,
         .bool => |flag| if (flag) "t" else "f",
@@ -874,14 +875,14 @@ test "what a session holds for a spatial operator is the text of GeoJSON and of 
         "{\"distance\":5,\"from\":" ++ point ++ ",\"use_spheroid\":false}",
         "{\"distance\":\"5\",\"from\":\"{\\\"type\\\":\\\"Point\\\",\\\"coordinates\\\":[1,2]}\",\"use_spheroid\":\"f\"}",
     }) |text| {
-        const given = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{});
+        const given = try json.parse(allocator, text);
         const arguments = try distanceArguments(allocator, field, .{ .scalar = given });
         try std.testing.expectEqualStrings(point, arguments[0].geo.inner.text);
         try std.testing.expectEqualStrings("5", arguments[1].text);
         try std.testing.expectEqualStrings("f", arguments[2].text);
     }
     for ([_][]const u8{ "{\"distance\":true,\"from\":" ++ point ++ "}", "{\"distance\":5,\"from\":null}", "{\"distance\":5,\"from\":[1,2]}" }) |text| {
-        const given = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{});
+        const given = try json.parse(allocator, text);
         try std.testing.expectError(Error.UnsupportedComparisonValue, distanceArguments(allocator, field, .{ .scalar = given }));
     }
 }

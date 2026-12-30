@@ -67,7 +67,9 @@ class Authentik:
             self.compose("up", "-d")
 
     def compose(self, *args):
-        subprocess.run([*self.command, *args], input=self.override, text=True, check=True, timeout=600, capture_output=True)
+        done = subprocess.run([*self.command, *args], input=self.override, text=True, timeout=600, capture_output=True)
+        if done.returncode:
+            raise RuntimeError(f"docker compose {' '.join(args)}: " + done.stderr[-4000:])
 
     def issuer(self, client="app"):
         return f"{self.base}/application/o/{client}/"

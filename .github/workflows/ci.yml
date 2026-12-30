@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: [16, 17, 18]
+        postgres: [16, 17, 18, 19]
     services:
       postgres:
         image: postgres:${{ matrix.postgres }}
@@ -113,8 +113,9 @@ jobs:
       - name: Seed fixture schema
         run: psql "postgres://pggql@localhost:15432/pggql" -f test/fixtures/seed.sql
 
+      # PostgreSQL 18 is asked by the optimized build, which is the one that people run.
       - name: Integration tests
-        run: zig build test-integration
+        run: zig build test-integration ${{ matrix.postgres == 18 && '-Doptimize=safe' || '' }}
 
       - name: It was libpq 14
         if: matrix.postgres == 17

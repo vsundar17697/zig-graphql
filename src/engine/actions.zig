@@ -4,16 +4,18 @@
 //! transaction. See docs/decisions/0018.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const executor = @import("executor");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
 const roles_mod = @import("roles.zig");
-const validation = @import("validation.zig");
 const transform = @import("request_template");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Types = graphql_schema.TypeSystem;
 const TypeRef = graphql_schema.TypeRef;
 const TypeDeclaration = schema.metadata.ActionType;
@@ -60,12 +62,6 @@ pub const Actions = struct {
 
 const builtin = [_][]const u8{ "Int", "Float", "String", "Boolean", "ID" };
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
-}
-
 fn listed(names: []const []const u8, name: []const u8) bool {
     for (names) |candidate| if (std.mem.eql(u8, candidate, name)) return true;
     return false;
@@ -89,7 +85,7 @@ fn parseRef(arena: Allocator, written: []const u8, depth: usize) (Allocator.Erro
         inner.* = try parseRef(arena, written[1 .. written.len - 1], depth + 1);
         return .{ .list = inner };
     }
-    if (!isName(written)) return error.InvalidActionType;
+    if (!schema.isName(written)) return error.InvalidActionType;
     return .{ .named = written };
 }
 
@@ -108,23 +104,38 @@ const Publication = struct {
     declared: []const TypeDeclaration,
     /// What the schema being added to may read; null for the operator's.
     grants: ?*const executor.Grants = null,
+    /// Where the types are declared.
+    listed_at: Place,
+    reasons: Reasons,
 
     fn declaration(self: Publication, name: []const u8) ?*const TypeDeclaration {
-        for (self.declared) |*found| if (std.mem.eql(u8, found.name, name)) return found;
+        return &self.declared[self.position(name) orelse return null];
+    }
+
+    fn position(self: Publication, name: []const u8) ?usize {
+        for (self.declared, 0..) |found, index| if (std.mem.eql(u8, found.name, name)) return index;
         return null;
     }
 
-    /// Puts the type `name`, and all it refers to, into `types`.
-    fn need(self: Publication, types: *Types, name: []const u8, position: Position) Error!void {
+    fn typed(self: Publication, written: []const u8, at: *const Place) Error!TypeRef {
+        return typeRef(self.arena, written) catch |err| switch (err) {
+            error.OutOfMemory => err,
+            error.InvalidActionType => self.reasons.refuse(err, at, "'{s}' is no type as GraphQL writes one, such as [String!]!", .{written}),
+        };
+    }
+
+    /// Puts the type `name`, which `at` refers to, and all it refers to into `types`.
+    fn need(self: Publication, types: *Types, name: []const u8, used: Position, at: *const Place) Error!void {
         const arena = self.arena;
-        if (self.declaration(name)) |found| {
-            const fits = switch (found.kind) {
-                .input => position == .input,
-                .object => position == .output,
-                .@"enum", .scalar => true,
-            };
-            if (!fits) return error.InvalidActionType;
+        if (self.position(name)) |index| {
+            const found = &self.declared[index];
+            if (found.kind == .input and used == .output)
+                return self.reasons.refuse(error.InvalidActionType, at, "'{s}' is an input, and is not answered", .{name});
+            if (found.kind == .object and used == .input)
+                return self.reasons.refuse(error.InvalidActionType, at, "'{s}' is an object, and is not sent", .{name});
             if (types.types.contains(name)) return;
+            const here = self.listed_at.item(index);
+            const fields_at = here.field("fields");
             switch (found.kind) {
                 .scalar => try types.types.put(arena, name, .{ .scalar = .any }),
                 .@"enum" => try types.types.put(arena, name, .{ .enum_ = .{ .name = name, .values = found.values } }),
@@ -133,24 +144,31 @@ const Publication = struct {
                     for (found.fields, fields) |field, *out| out.* = .{ .name = field.name, .type = try typeRef(arena, field.type), .rule = .sent };
                     // Registered before what it refers to: a type may name itself.
                     try types.types.put(arena, name, .{ .input_object = .{ .name = name, .fields = fields } });
-                    for (fields) |field| try self.need(types, namedOf(field.type), .input);
+                    for (fields, 0..) |field, number| {
+                        const field_at = fields_at.item(number);
+                        try self.need(types, namedOf(field.type), .input, &field_at.field("type"));
+                    }
                 },
                 .object => {
                     var fields: std.ArrayListUnmanaged(graphql_schema.ObjectField) = .empty;
                     for (found.fields) |field| try fields.append(arena, .{ .name = field.name, .type = try typeRef(arena, field.type) });
                     for (found.relationships) |relationship| try self.join(types, &fields, relationship);
                     try types.types.put(arena, name, .{ .object = .{ .name = name, .fields = fields.items } });
-                    for (found.fields) |field| try self.need(types, namedOf(try typeRef(arena, field.type)), .output);
+                    for (found.fields, 0..) |field, number| {
+                        const field_at = fields_at.item(number);
+                        try self.need(types, namedOf(try typeRef(arena, field.type)), .output, &field_at.field("type"));
+                    }
                 },
             }
             return;
         }
         // A scalar or enum the schema already has, never a table's object.
         const existing = types.get(name) orelse self.admin.get(name) orelse {
-            if (!listed(&builtin, name)) return error.InvalidActionType;
+            if (!listed(&builtin, name)) return self.reasons.refuse(error.InvalidActionType, at, "'{s}' is no declared type, and no column is of it", .{name});
             return types.types.put(arena, name, graphql_schema.scalarOf(name));
         };
-        if (existing != .scalar and existing != .enum_) return error.InvalidActionType;
+        if (existing != .scalar and existing != .enum_)
+            return self.reasons.refuse(error.InvalidActionType, at, "'{s}' is a type of the tables, and an action has its own", .{name});
         try types.types.put(arena, name, existing);
     }
 
@@ -183,66 +201,101 @@ const Publication = struct {
     /// Every relationship joins declared scalar fields to columns of a table,
     /// on a type nothing else holds.
     fn checkRelationships(self: Publication, model: *const schema.SchemaModel) Error!void {
-        for (self.declared) |found| {
-            for (found.fields) |field| {
+        const reasons = self.reasons;
+        const wrong = error.InvalidActionType;
+        for (self.declared, 0..) |found, position_| {
+            const here = self.listed_at.item(position_);
+            const fields_at = here.field("fields");
+            for (found.fields, 0..) |field, number| {
                 const held = self.declaration(namedOf(try typeRef(self.arena, field.type))) orelse continue;
-                if (held.relationships.len != 0) return error.InvalidActionType;
+                if (held.relationships.len != 0)
+                    return reasons.refuse(wrong, &fields_at.item(number), "'{s}' has relationships, and only what an action answers itself may", .{held.name});
             }
             if (found.relationships.len == 0) continue;
-            if (found.kind != .object) return error.InvalidActionType;
+            const joins_at = here.field("relationships");
+            if (found.kind != .object) return reasons.refuse(wrong, &joins_at, "only an object has relationships", .{});
             var names: std.StringHashMapUnmanaged(void) = .empty;
             for (found.fields) |field| try names.put(self.arena, field.name, {});
-            for (found.relationships) |relationship| {
-                if (!isName(relationship.name) or relationship.columns.len == 0) return error.InvalidActionType;
-                if ((try names.getOrPut(self.arena, relationship.name)).found_existing) return error.InvalidActionType;
-                if (relationship.kind == .array and (try names.getOrPut(self.arena, try std.fmt.allocPrint(self.arena, "{s}_aggregate", .{relationship.name}))).found_existing)
-                    return error.InvalidActionType;
-                const target = model.collections.get(relationship.target) orelse return error.InvalidActionType;
+            for (found.relationships, 0..) |relationship, number| {
+                const at = joins_at.item(number);
+                if (!schema.isName(relationship.name)) return reasons.refuse(wrong, &at.field("name"), "'{s}' is no GraphQL name", .{relationship.name});
+                for ([_]?[]const u8{
+                    relationship.name,
+                    if (relationship.kind == .array) try std.fmt.allocPrint(self.arena, "{s}_aggregate", .{relationship.name}) else null,
+                }) |name| if ((try names.getOrPut(self.arena, name orelse continue)).found_existing)
+                    return reasons.refuse(wrong, &at.field("name"), "'{s}' has a field '{s}' already", .{ found.name, name.? });
+                const target = model.collections.get(relationship.target) orelse
+                    return reasons.refuse(wrong, &at.field("target"), "'{s}' is no tracked table", .{relationship.target});
                 // The rows are read as the table's own type.
-                if (target.logical) return error.InvalidActionType;
-                const columns = model.object_types.get(target.object_type) orelse return error.InvalidActionType;
+                if (target.logical) return reasons.refuse(wrong, &at.field("target"), "'{s}' is what a query answers, and no table", .{relationship.target});
+                const columns = model.object_types.get(target.object_type).?;
+                const pairs_at = at.field("columns");
+                if (relationship.columns.len == 0) return reasons.refuse(wrong, &pairs_at, "expected at least one column", .{});
                 for (relationship.columns, 0..) |pair, index| {
+                    const pair_at = pairs_at.item(index);
+                    const to_at = pair_at.field("target");
                     for (relationship.columns[0..index]) |earlier|
-                        if (std.mem.eql(u8, earlier.target, pair.target)) return error.InvalidActionType;
-                    const to = columns.fields.get(pair.target) orelse return error.InvalidActionType;
-                    if (to.array or to.computed) return error.InvalidActionType;
+                        if (std.mem.eql(u8, earlier.target, pair.target)) return reasons.refuse(wrong, &to_at, "'{s}' is joined twice", .{pair.target});
+                    const to = columns.fields.get(pair.target) orelse return reasons.refuse(wrong, &to_at, "'{s}' has no column '{s}'", .{ relationship.target, pair.target });
+                    if (to.array or to.computed) return reasons.refuse(wrong, &to_at, "'{s}' is a list, or computed, and is not joined", .{pair.target});
+                    const from_at = pair_at.field("source");
                     const from = for (found.fields) |field| {
                         if (std.mem.eql(u8, field.name, pair.source)) break try typeRef(self.arena, field.type);
-                    } else return error.InvalidActionType;
+                    } else return reasons.refuse(wrong, &from_at, "'{s}' has no field '{s}'", .{ found.name, pair.source });
                     const value = if (from == .non_null) from.non_null.* else from;
-                    if (value != .named) return error.InvalidActionType;
-                    if (self.declaration(value.named)) |held| if (held.kind == .object) return error.InvalidActionType;
+                    const held = if (value == .named) self.declaration(value.named) else null;
+                    if (value != .named or (held != null and held.?.kind == .object))
+                        return reasons.refuse(wrong, &from_at, "'{s}' is a list, or an object, and is not joined", .{pair.source});
                 }
             }
         }
     }
 
     fn checkTypes(self: Publication) Error!void {
+        const reasons = self.reasons;
+        const wrong = error.InvalidActionType;
         for (self.declared, 0..) |found, index| {
-            if (!isName(found.name)) return error.InvalidActionType;
-            if (listed(&builtin, found.name) or self.admin.types.contains(found.name)) return error.SchemaCollision;
-            for (self.declared[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, found.name)) return error.SchemaCollision;
+            const here = self.listed_at.item(index);
+            const name_at = here.field("name");
+            if (!schema.isName(found.name)) return reasons.refuse(wrong, &name_at, "'{s}' is no GraphQL name", .{found.name});
+            if (listed(&builtin, found.name) or self.admin.types.contains(found.name))
+                return reasons.refuse(error.SchemaCollision, &name_at, "the schema has a type '{s}' already", .{found.name});
+            if (self.position(found.name) != index) return reasons.refuse(error.SchemaCollision, &name_at, "'{s}' is declared twice", .{found.name});
+            const fields_at = here.field("fields");
+            const values_at = here.field("values");
             const composite = found.kind == .input or found.kind == .object;
-            if (composite != (found.fields.len != 0) or (found.kind == .@"enum") != (found.values.len != 0)) return error.InvalidActionType;
-            for (found.values) |value| if (!isName(value)) return error.InvalidActionType;
-            for (found.fields, 0..) |field, position| {
-                if (!isName(field.name)) return error.InvalidActionType;
-                for (found.fields[0..position]) |earlier| if (std.mem.eql(u8, earlier.name, field.name)) return error.InvalidActionType;
-                _ = try typeRef(self.arena, field.type);
-            }
+            if (composite and found.fields.len == 0) return reasons.refuse(wrong, &fields_at, "expected at least one field", .{});
+            if (!composite and found.fields.len != 0) return reasons.refuse(wrong, &fields_at, "only an input or an object has fields", .{});
+            if (found.kind == .@"enum" and found.values.len == 0) return reasons.refuse(wrong, &values_at, "expected at least one value", .{});
+            if (found.kind != .@"enum" and found.values.len != 0) return reasons.refuse(wrong, &values_at, "only an enum has values", .{});
+            for (found.values, 0..) |value, number| if (!schema.isName(value))
+                return reasons.refuse(wrong, &values_at.item(number), "'{s}' is no GraphQL name", .{value});
+            try self.checkFields(found.fields, &fields_at, wrong);
+        }
+    }
+
+    fn checkFields(self: Publication, fields: []const TypeDeclaration.Field, listed_at: *const Place, wrong: Error) Error!void {
+        for (fields, 0..) |field, number| {
+            const at = listed_at.item(number);
+            if (!schema.isName(field.name)) return self.reasons.refuse(wrong, &at.field("name"), "'{s}' is no GraphQL name", .{field.name});
+            for (fields[0..number]) |earlier| if (std.mem.eql(u8, earlier.name, field.name))
+                return self.reasons.refuse(wrong, &at.field("name"), "'{s}' is declared twice", .{field.name});
+            _ = try self.typed(field.type, &at.field("type"));
         }
     }
 
     /// Adds the action's root field, and its types, to one schema.
-    fn add(self: Publication, types: *Types, action: *const Action) Error!void {
+    fn add(self: Publication, types: *Types, action: *const Action, at: *const Place) Error!void {
         const arena = self.arena;
         const declared = action.declared;
+        const arguments_at = at.field("arguments");
         const arguments = try arena.alloc(graphql_schema.FieldArgument, declared.arguments.len);
-        for (declared.arguments, arguments) |argument, *out| {
+        for (declared.arguments, arguments, 0..) |argument, *out, number| {
+            const argument_at = arguments_at.item(number);
             out.* = .{ .name = argument.name, .type = try typeRef(arena, argument.type), .rule = .sent };
-            try self.need(types, namedOf(out.type), .input);
+            try self.need(types, namedOf(out.type), .input, &argument_at.field("type"));
         }
-        try self.need(types, namedOf(action.output), .output);
+        try self.need(types, namedOf(action.output), .output, &at.field("output"));
 
         if (!action.asynchronous())
             return self.root(types, action.mutation(), .{ .name = declared.name, .type = action.output, .arguments = arguments });
@@ -284,16 +337,18 @@ fn hasField(types: *const Types, root: []const u8, name: []const u8) bool {
     return false;
 }
 
-fn check(declared: Declaration) Error!void {
-    if (!isName(declared.name)) return error.InvalidAction;
-    for (declared.arguments, 0..) |argument, index| {
-        if (!isName(argument.name)) return error.InvalidAction;
-        for (declared.arguments[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, argument.name)) return error.InvalidAction;
-    }
-    if (declared.timeout_seconds == 0 or declared.timeout_seconds > max_timeout_seconds) return error.InvalidAction;
-    if (!validation.secureUrl(declared.url) or !validation.soundHeaders(declared.headers)) return error.InvalidAction;
-    if (declared.kind == .asynchronous and declared.operation != .mutation) return error.InvalidAction;
-    if (declared.idempotent and declared.kind != .asynchronous) return error.InvalidAction;
+fn check(arena: Allocator, declared: Declaration, at: *const Place, reasons: Reasons) Error!void {
+    const wrong = error.InvalidAction;
+    if (!schema.isName(declared.name)) return reasons.refuse(wrong, &at.field("name"), "'{s}' is no GraphQL name", .{declared.name});
+    try transform.checkCall(declared, max_timeout_seconds, wrong, at, reasons);
+    if (declared.kind == .asynchronous and declared.operation != .mutation)
+        return reasons.refuse(wrong, &at.field("kind"), "only a mutation is asynchronous", .{});
+    if (declared.idempotent and declared.kind != .asynchronous)
+        return reasons.refuse(wrong, &at.field("idempotent"), "only an asynchronous action is sent again", .{});
+    if (declared.request_transform) |request| transform.check(arena, request, declared.url, &at.field("request_transform"), reasons) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else wrong;
+    if (declared.response_transform) |template| _ = transform.readJson(arena, template, &at.field("response_transform"), reasons) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else wrong;
 }
 
 /// Puts every action into the operator's schema and into the schema of each
@@ -306,34 +361,33 @@ pub fn publish(
     inherited: []const schema.metadata.InheritedRole,
     declared_types: []const TypeDeclaration,
     declarations: []const Declaration,
+    reasons: Reasons,
 ) Error!Actions {
-    var publication: Publication = .{ .arena = arena, .admin = types, .declared = declared_types };
+    const top: Place = .{};
+    const listed_at = top.field("actions");
+    var publication: Publication = .{ .arena = arena, .admin = types, .declared = declared_types, .listed_at = top.field("action_types"), .reasons = reasons };
     try publication.checkTypes();
     try publication.checkRelationships(model);
     const items = try arena.alloc(Action, declarations.len);
-    for (declarations, items) |declared, *action| {
-        try check(declared);
-        if (declared.request_transform) |request| {
-            transform.check(arena, request) catch |err|
-                return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAction;
-            // The path a template adds would land inside the URL's own query.
-            if (request.url != null and std.mem.indexOfScalar(u8, declared.url, '?') != null) return error.InvalidAction;
-        }
-        if (declared.response_transform) |template| _ = transform.parseJson(arena, template) catch |err|
-            return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidAction;
+    for (declarations, items, 0..) |declared, *action, index| {
+        const at = listed_at.item(index);
+        const name_at = at.field("name");
+        try check(arena, declared, &at, reasons);
+        try publication.checkFields(declared.arguments, &at.field("arguments"), error.InvalidAction);
         // Generated write names are read by prefix elsewhere.
-        for ([_][]const u8{ "insert_", "update_", "delete_" }) |prefix|
-            if (std.mem.startsWith(u8, declared.name, prefix)) return error.SchemaCollision;
-        if (hasField(types, types.query_type_name, declared.name) or
-            hasField(types, types.mutation_type_name orelse "mutation_root", declared.name)) return error.SchemaCollision;
+        for ([_][]const u8{ "insert_", "update_", "delete_" }) |prefix| if (std.mem.startsWith(u8, declared.name, prefix))
+            return reasons.refuse(error.SchemaCollision, &name_at, "a name that starts with '{s}' is that of a table's write", .{prefix});
+        if (hasField(types, types.query_type_name, declared.name) or hasField(types, types.mutation_type_name orelse "mutation_root", declared.name))
+            return reasons.refuse(error.SchemaCollision, &name_at, "the schema has a field '{s}' already", .{declared.name});
         // The result of an asynchronous call is a type of the action's name.
         if (declared.kind == .asynchronous and (types.types.contains(declared.name) or publication.declaration(declared.name) != null))
-            return error.SchemaCollision;
-        action.* = .{ .declared = declared, .output = try typeRef(arena, declared.output) };
+            return reasons.refuse(error.SchemaCollision, &name_at, "the schema has a type '{s}' already", .{declared.name});
+        action.* = .{ .declared = declared, .output = try publication.typed(declared.output, &at.field("output")) };
         if (publication.declaration(namedOf(action.output))) |answered| action.relationships = answered.relationships;
         publication.grants = null;
-        try publication.add(types, action);
-        for (declared.roles) |name| if (!registry.contains(name)) return error.UnknownRole;
+        try publication.add(types, action, &at);
+        for (declared.roles) |name| if (!registry.contains(name))
+            return reasons.refuse(error.UnknownRole, &at.field("roles"), "'{s}' is no role", .{name});
 
         var iterator = registry.iterator();
         while (iterator.next()) |entry| {
@@ -350,7 +404,7 @@ pub fn publish(
             for ([_]?*roles_mod.Role{ role, if (role.backend) |backend| @constCast(backend) else null }) |target| {
                 const granted = target orelse continue;
                 publication.grants = &granted.grants;
-                try publication.add(&granted.type_system, action);
+                try publication.add(&granted.type_system, action, &at);
                 // The handler is told who calls, as v2 tells it.
                 granted.takes_session = true;
             }
@@ -506,7 +560,7 @@ pub const Refusal = struct {
 /// for the caller.
 pub fn refusal(arena: Allocator, status: u16, body: []const u8) Allocator.Error!?Refusal {
     if (status < 400 or status >= 500) return null;
-    const parsed = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch |err|
+    const parsed = json.parse(arena, body) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else null;
     if (parsed != .object) return null;
     const message = parsed.object.get("message") orelse return null;

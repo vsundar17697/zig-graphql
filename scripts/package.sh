@@ -20,7 +20,7 @@ mkdir -p "$stage/$name/docs" "$stage/$name/share" "$out"
 cp -R "$root/console/dist" "$stage/$name/share/console"
 cp -R "$root/docs/guides" "$root/docs/operations" "$root/docs/reference" "$stage/$name/docs/"
 cp "$root/docs/importing.md" "$root/docs/standard.md" "$stage/$name/docs/"
-cp "$root/LICENSE" "$stage/$name/"
+cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$stage/$name/"
 # What was built, with what, and what it links. TLS is libpq's.
 if command -v otool >/dev/null; then
     linked=$(otool -L "$stage/$name/bin/pg-gql-server" | tail -n +2 | awk '{print $1}')

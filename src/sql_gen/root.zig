@@ -3,6 +3,7 @@
 //! generated SQL shapes its own JSON output rather than executor doing it.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const ast_mod = @import("ast.zig");
@@ -181,13 +182,13 @@ test "a write is told apart by its key and condition, whatever their types and n
         .columns = &.{ .{ .api = "key", .db = "key" }, .{ .api = "parts", .db = "parts" }, .{ .api = "place", .db = "db_place" } },
     });
 
-    const arguments = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"key\": {\"a\": [1]}, \"parts\": [2, 3]}", .{});
+    const arguments = try json.parse(a, "{\"key\": {\"a\": [1]}, \"parts\": [2, 3]}");
     var remove: ndc_ir.MutationOperation = .{ .name = "delete_item_by_pk", .arguments = arguments.object };
     var rendered = try generateMutation(a, &remove, &model);
     try std.testing.expectEqualStrings("{\"a\":[1]}", rendered.params[0].text);
     try std.testing.expectEqualStrings("{\"2\",\"3\"}", rendered.params[1].text);
 
-    const filter = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"where\": {}}", .{});
+    const filter = try json.parse(a, "{\"where\": {}}");
     remove = .{ .name = "delete_item", .arguments = filter.object, .predicate = .{ .binary_op = .{ .column = .{ .name = "place" }, .operator = .eq, .value = .{ .scalar = .{ .string = "(1,2)" } } } } };
     rendered = try generateMutation(a, &remove, &model);
     try std.testing.expect(std.mem.indexOf(u8, rendered.sql, "\"db_place\" = $1::\"geo\".\"spot\"") != null);
@@ -232,7 +233,7 @@ test "a rule names its own row from any depth, whatever the tables in between ar
         "EXISTS (SELECT NULL FROM (SELECT \"id\" AS \"id\", \"org_id\" AS \"org\" FROM \"r\".\"notes\") AS \"__pg_gql_2\" WHERE (\"__pg_gql_2\".\"id\" = \"__pg_gql_1\".\"id\" AND \"__pg_gql_2\".\"org\" = \"" ++ notes ++ "\".\"org\"))))) AS \"t\""));
 
     // The table that a write changes is read under its own column names.
-    const key = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"id\": 1}", .{});
+    const key = try json.parse(a, "{\"id\": 1}");
     const remove: ndc_ir.MutationOperation = .{ .name = "delete_" ++ notes ++ "_by_pk", .arguments = key.object, .predicate = rule };
     const wrote = try generateMutation(a, &remove, &model);
     try std.testing.expect(std.mem.indexOf(u8, wrote.sql, "\"__pg_gql_2\".\"org\" = \"notes\".\"org_id\"") != null);

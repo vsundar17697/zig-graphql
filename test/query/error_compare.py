@@ -64,6 +64,7 @@ READS = [
     ("{ customer(limit: 1.5) { id } }",),
     ("{ customer(limit: -1) { id } }",),
     ("{ customer(limit: 3000000000) { id } }",),
+    ("{ customer(limit: 99999999999999999999) { id } }",),
     ("{ customer(offset: -1) { id } }", None, ("expected a non-negative 32-bit integer for type 'Int', but found an integer", "$.selectionSet.customer.args.offset", "validation-failed")),
     ("{ customer(offset: \"x\") { id } }", None, ("expected a non-negative 32-bit integer for type 'Int', but found a string", "$.selectionSet.customer.args.offset", "validation-failed")),
     ("{ customer(offset: 3000000000) { id } }", None, ("expected a non-negative 32-bit integer for type 'Int', but found an integer", "$.selectionSet.customer.args.offset", "validation-failed")),

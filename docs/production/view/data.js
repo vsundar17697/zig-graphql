@@ -2284,7 +2284,7 @@ const project = {
    "kind": "Finding",
    "finding": "Columns collapsed into nine scalars (`timestamp`, `timestamptz` and `date` as one), arrays and most types could not be tracked, and long decimals were rounded in literals, variables and `jsonb` results",
    "lesson": "A type registry keyed to v2 names; parse every JSON number without loss",
-   "link": "../../src/json_numbers/root.zig",
+   "link": "../../src/json/root.zig",
    "id": "G3.06"
   },
   {

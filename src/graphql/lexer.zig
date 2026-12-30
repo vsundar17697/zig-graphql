@@ -45,6 +45,22 @@ pub const Lexer = struct {
         return .{ .src = src, .allocator = allocator };
     }
 
+    pub const Position = struct {
+        line: usize,
+        column: usize,
+
+        pub fn format(self: Position, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            try writer.print("at line {d}, column {d}", .{ self.line, self.column });
+        }
+    };
+
+    /// Where `offset` is, both counted from 1.
+    pub fn position(self: *const Lexer, offset: usize) Position {
+        const before = self.src[0..offset];
+        const line_start = if (std.mem.lastIndexOfScalar(u8, before, '\n')) |end| end + 1 else 0;
+        return .{ .line = std.mem.count(u8, before, "\n") + 1, .column = offset - line_start + 1 };
+    }
+
     pub fn skipIgnored(self: *Lexer) void {
         while (self.pos < self.src.len) {
             const c = self.src[self.pos];

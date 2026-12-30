@@ -26,6 +26,9 @@ For a database on another host use `pg_gql_connect_verified`, or in Zig set
 | Strings from `pg_gql_result_json` | Owned by the result | As the result |
 | `pg_gql_last_error` | Per thread, overwritten by that thread's next failure | Per thread |
 
+In Zig, write a result with `pg_gql.json.text`. `std.json.Stringify` ends the process where
+a stored value nests past 256 levels.
+
 Arguments are copied or used only during the call. Two schemas in one process
 are independent engines, even when they name the same role differently.
 
@@ -35,7 +38,9 @@ The C library loads only a database that `pg-gql setup` has bound to a project.
 Every connection has a 30 second statement timeout unless a Zig host asks for
 none. A C connection also has the server's default row
 and byte limits. It has no whole-call deadline: run a timer and cancel. Zig
-hosts may set `deadline_ms` on a leased connection.
+hosts may set `deadline_ms` on a leased connection. A thread that calls the C library needs
+256 KB of stack, however deep the values that it reads nest. Threads that do not call it
+lose nothing to it.
 
 Metadata that cannot be kept is refused whole. What is wrong with it and where, such as
 `'titel' is no column or relationship of 'todo' at $.roles.user.todo.predicate.titel`, is

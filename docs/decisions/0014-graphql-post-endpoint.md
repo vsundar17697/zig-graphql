@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted.
+Accepted. Replaced in part. The address is `/v1/graphql`. The NDC routes are gone
+([0052](0052-one-way-to-say-each-thing.md)), and with them what is said of `/query` and
+`/mutation` below. Ordinary answers are shaped as text, without a tree
+([0051](0051-rows-in-rows-come-bare.md)); `envelope.zig` shapes the rest. Browsers are let in
+from the origins in `PG_GQL_CORS_ORIGINS` alone.
 
 ## Context
 

@@ -10,6 +10,22 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A read answers at most 5,000 rows, nested ones included, and 5 MB.** It was
   100,000 rows, and 32 MB for each root field. Over that it fails with the code `result-too-large` and asks
   for a smaller page. `PG_GQL_MAX_ROWS` and `PG_GQL_MAX_RESULT_BYTES` raise it.
+- **Deeply nested JSON no longer ends the server.** One request of 2 KB could: a value
+  for a `jsonb` column with 257 objects or lists inside each other. So did reading a
+  stored one, or an action or a remote schema that answered with one. Any earlier build:
+  take this one if callers whom you do not trust can reach the server. JSON may now nest
+  as deep as PostgreSQL stores it; the limit of 500 levels in a body is gone. In Zig the
+  module `json_numbers` is now `json`. Write results with `pg_gql.json.text`:
+  `std.json.Stringify` ends the process at such a value. See
+  [decision 0055](docs/decisions/0055-no-json-is-too-deep.md).
+- **On Linux, the C library takes nothing from the threads of a program that links it.**
+  It took 256 KB from the stack of each, and as much memory, also of threads that never
+  call it. A thread with a smaller stack could not start at all.
+- **A table or a column that GraphQL cannot name no longer spoils the rest.** One such as
+  `order-line` or `__EFMigrationsHistory` was published as it was, and GraphQL's own tools
+  then refused the whole schema. Metadata that lists such a table, or grants such a column,
+  is now refused and says which key gives it a name. What nobody asked for is left out, and
+  the log says so. See [decision 0056](docs/decisions/0056-names-that-graphql-does-not-have.md).
 - **A subscription that selects a remote join is one caller's.** Two users of a
   role whose own rules read no claim shared one read, so one could be sent what
   the service had answered the other. Builds of 23 December 2026 only.
@@ -30,9 +46,14 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   may compare one column with another. They were limited to nine operators on
   integers, text, `uuid`, booleans and enums, and an import from v2 stopped at the rest.
   See [rules](docs/guides/permissions.md#rules).
-- **Metadata that cannot be loaded says why,** with the entry and the place, such as
-  `$.functions[2]` or a key that does not exist, in the log, in `pg-gql` and in the answer to `POST /revision`. It was the
-  name of an error, such as `InvalidGrant`.
+- **Metadata that cannot be loaded says why,** whichever part of it is wrong. For
+  `$.roles[0].select[0]` that is `'collection' is missing`, and for `$.pages[0]` it is
+  `'log' has no primary key to order its pages by`. It is in the log, in `pg-gql` and in
+  the answer to `POST /revision`. It was the name of an error, such as `InvalidGrant`,
+  which is still there for programs.
+- **Two tables whose operations would have one name are refused.** `update_todo_by_pk` is the
+  update by key of `todo`, and that of a table `todo_by_pk`: the administrator's schema
+  left the second out and said nothing. Name one of them in `collection_names`.
 - **`row_filter`, `insert_check` and `update_check` are gone from a grant.** Write
   `{"column": {"_eq": value}}` in `predicate`, `insert_predicate` or `update_predicate`, and
   `{"_is_null": true}` for null. A project from the importer has them empty: import it
@@ -47,6 +68,20 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **Every project has a new `bundle` and `contract` digest.** Set `PG_GQL_CONTRACT` to the
   new one. The old one missed a relationship that a rule follows inside `_exists`: changing
   it changed no digest.
+- **Slow services and slow clients no longer hold up everybody else.** Sixteen requests
+  that waited for an action, for the rest of a body or for a client to read its answer
+  stopped all others, `/healthz` too, for as long as they took. Now they wait without
+  taking anybody's place, and health checks are answered in any case. When every
+  connection is taken, the one idle for longest makes room for a new one, which used to
+  be refused. Idle connections are therefore kept for 75 seconds, not 10.
+  `PG_GQL_HTTP_WRITE_TIMEOUT_SECONDS` is how long a client may take nothing of its
+  answer, no longer how long it may take for all of it. The server raises its limit on
+  open files by itself, and may use two for each connection. In Kubernetes give it 1.5 GB
+  at the most, where it was 1. Calls to actions, remote schemas and auth hooks take less
+  memory, and twice as many can be made in the same time. An application of your own that
+  starts the server should have the line `pub const std_options = server.std_options;`,
+  which exports its logs and keeps its threads small. `server.logFn` is gone. See
+  [decision 0054](docs/decisions/0054-who-waits-gives-up-its-place.md).
 - **One request can no longer exhaust memory or hold a worker.** A variable is
   counted wherever it is used, up to 262,140 values, `_entities` counts its rows
   times their fields, and comparing fields of one name is bounded. Over that a
@@ -61,6 +96,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - **A busy server is still ready.** `/readyz` answered 503 while every database
   connection was in use, so an orchestrator could take servers away for being under
   load. Any earlier build: take this one if `/readyz` decides where requests go.
+- **Requests that wait for a database connection get one in the order they came.** A
+  later one was often served first, and under load some waited their five seconds
+  (`PG_GQL_POOL_WAIT_MS`) and failed while others were answered at once.
 - **A nested insert may repeat what the role presets.** One whose link includes
   the tenant's column, or another the role presets, was refused with
   `LinkedColumnAssigned`. It is still refused where the two values differ.
@@ -95,8 +133,10 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   array columns and `ltree`'s lists were refused. A key may be `jsonb` or an array.
 - Accepted as in v2, and refused before: `__typename` beside a mutation's fields, a
   column named twice in `update_columns`, `count(columns: null)`, a variable as the
-  `ttl` of `@cached`, a null inside a list sent as a variable to an array column, and a
-  token whose times have fractions.
+  `ttl` of `@cached`, a null inside a list sent as a variable to an array column, a
+  token whose times have fractions, `_inc` on a `real` or `double precision` column by a
+  number of over 15 digits (`0.1 + 0.2` has 17 in JavaScript), and a whole number over 64
+  bits written in the document, which a `numeric` column holds.
 - Refused, and accepted before: a directive's argument given twice, and null in an
   extension's filter, which matched nothing.
 - An imported role states the rows of each write, where they are not those it reads, so
@@ -105,6 +145,11 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `StreamTooLong`.
 - A server that stops says so to every WebSocket client. One it was answering at that
   moment was cut off without a word.
+- A client of HTTP/1.0 that asks to keep its connection, such as `ab -k`, no longer hangs.
+  Its connection closes after each answer.
+- A stop no longer records an asynchronous action's call as failed when the handler takes
+  longer than the ten seconds it waits. The call ends as unknown, or is sent again if the
+  action is `idempotent`, as documented.
 - Writes that repeat cost PostgreSQL less than half of what they did: it keeps them
   prepared, as it does reads.
 - Subscriptions that wait cost PostgreSQL a quarter of what they did: those that
@@ -148,6 +193,9 @@ Before you upgrade from a build of `main` made before 22 December 2026:
 - Release archives run on any CPU of their architecture. They used the
   builder's own instructions before, and stopped with an illegal instruction on
   older machines.
+- Release archives and the image hold the licences of others' work in them:
+  [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and `licenses.txt` beside the
+  console, which the server serves with it.
 - A `json` value stored with a key given twice is read with the last one, as
   `jsonb` would keep it. It failed the whole query before.
 - A client at the connection limit that connects again the moment its last
@@ -176,7 +224,7 @@ Before you upgrade from a build of `main` made before 22 December 2026:
   `"subscription_root_fields": []` in a grant takes it away. The importer carries
   v2's setting over, and allow-listed subscriptions.
 - A request body may hold 1 MB, and `PG_GQL_MAX_REQUEST_BYTES` sets it. It was 64 KB,
-  fixed. It may hold 65,535 values, 500 deep. More values in one statement than
-  PostgreSQL takes now say so; they were reported as a lost connection.
+  fixed. It may hold 65,535 values. More values in one statement than PostgreSQL
+  takes now say so; they were reported as a lost connection.
 - Memory taken by large answers is given back within seconds. A server that idled
   at 18 MB stayed at 212 after them.

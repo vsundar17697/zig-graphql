@@ -46,7 +46,8 @@ run. A tag `v<version>` makes the archives, for Linux and macOS, and the image
 in CI, once the unit tests pass on macOS too, and leaves the release as a draft. `gh attestation verify <archive>
 --repo <owner>/<repository>` shows which commit an archive came from.
 `pg-gql version`, `GET /revision` and `pg_gql_build_info` say which
-release runs.
+release runs. `THIRD_PARTY_NOTICES.md`, in the image under `/usr/share/doc/pg-gql`, and the
+console's `licenses.txt` are the licences of others' work in a release: pass them on with it.
 
 - **Upgrade and go back.** Run `pg-gql setup` with the new release: it only adds
   to `pggql_control`, so the release before it still reads the database. A

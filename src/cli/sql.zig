@@ -3,6 +3,7 @@
 //! Listens on loopback only; each start has its own token.
 
 const std = @import("std");
+const json = @import("pg_gql").json;
 const Io = std.Io;
 const setup = @import("setup.zig");
 
@@ -35,12 +36,12 @@ pub fn run(io: Io, out: *Io.Writer, options: Options) !u8 {
     defer listener.deinit(io);
 
     var url: [32]u8 = undefined;
-    try std.json.Stringify.value(.{
+    try json.write(out, .{
         .url = try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}", .{options.port}),
         .token = @as([]const u8, &runner.token),
         .origin = options.origin,
         .migrations = options.directory,
-    }, .{}, out);
+    }, .{});
     try out.writeByte('\n');
     try out.flush();
 
@@ -80,14 +81,14 @@ fn handle(runner: *Runner, arena: std.mem.Allocator, request: *std.http.Server.R
     var host: []const u8 = "";
     var origin: ?[]const u8 = null;
     var authorization: []const u8 = "";
-    var json = false;
+    var is_json = false;
     var private_network = false;
     var headers = request.iterateHeaders();
     while (headers.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "host")) host = header.value;
         if (std.ascii.eqlIgnoreCase(header.name, "origin")) origin = header.value;
         if (std.ascii.eqlIgnoreCase(header.name, "authorization")) authorization = header.value;
-        if (std.ascii.eqlIgnoreCase(header.name, "content-type")) json = std.ascii.startsWithIgnoreCase(header.value, "application/json");
+        if (std.ascii.eqlIgnoreCase(header.name, "content-type")) is_json = std.ascii.startsWithIgnoreCase(header.value, "application/json");
         if (std.ascii.eqlIgnoreCase(header.name, "access-control-request-private-network")) private_network = true;
     }
     const reply: Reply = .{ .request = request, .origin = runner.options.origin };
@@ -110,7 +111,7 @@ fn handle(runner: *Runner, arena: std.mem.Allocator, request: *std.http.Server.R
             return reply.fail(.internal_server_error, @errorName(err));
         return reply.send(arena, .ok, state);
     }
-    if (request.head.method != .POST or !json) return reply.fail(.method_not_allowed, "send JSON by POST");
+    if (request.head.method != .POST or !is_json) return reply.fail(.method_not_allowed, "send JSON by POST");
     const length = request.head.content_length orelse return reply.fail(.length_required, "length required");
     if (length > 2 * limit) return reply.fail(.payload_too_large, "too large");
     var body_buffer: [4096]u8 = undefined;
@@ -166,13 +167,13 @@ const Reply = struct {
     }
 
     fn send(self: Reply, arena: std.mem.Allocator, status: std.http.Status, value: anytype) !void {
-        try self.respond(status, try std.json.Stringify.valueAlloc(arena, value, .{}), &.{});
+        try self.respond(status, try json.text(arena, value), &.{});
     }
 
     fn fail(self: Reply, status: std.http.Status, why: []const u8) !void {
         var buffer: [256]u8 = undefined;
         var body: Io.Writer = .fixed(&buffer);
-        try std.json.Stringify.value(.{ .@"error" = why }, .{}, &body);
+        try json.write(&body, .{ .@"error" = why }, .{});
         try self.respond(status, body.buffered(), &.{});
     }
 };

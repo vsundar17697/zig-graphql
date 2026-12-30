@@ -1,6 +1,6 @@
 # Execution handoff
 
-**2026-12-23 · What to do next is in the [roadmap](next.md).** Below is the state of the gates when they were last worked.
+**2026-12-29 · What to do next is in the [way to 1.0](../roadmap.md).** Below is the state of the gates when they were last worked.
 
 **2026-12-18 · G4 · Next: G4.06, G4.08**
 

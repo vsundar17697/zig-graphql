@@ -2,7 +2,8 @@
 //! (ADR 0019), into the same `TypeSystem` the engine builds for its own.
 //!
 //! Descriptions and directives are read past. Extensions are
-//! refused: a snapshot is the whole schema.
+//! refused: a snapshot is the whole schema. A refusal says which type, or
+//! which line, does not hold together.
 
 const std = @import("std");
 const graphql_parser = @import("graphql");
@@ -10,6 +11,8 @@ const type_system = @import("types.zig");
 
 const Lexer = graphql_parser.Lexer;
 const Token = graphql_parser.Token;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const TypeSystem = type_system.TypeSystem;
 const TypeDef = type_system.TypeDef;
 const TypeRef = type_system.TypeRef;
@@ -17,28 +20,49 @@ const ObjectField = type_system.ObjectField;
 const FieldArgument = type_system.FieldArgument;
 const InputField = type_system.InputField;
 
-pub const Error = std.mem.Allocator.Error || type_system.Error || error{InvalidSchema};
+pub const Error = std.mem.Allocator.Error || error{InvalidSchema};
+
+/// `Unexpected` is what stands at `mark`, which `readAs` says.
+const Failure = Error || error{Unexpected};
+
+const max_depth = 32;
 
 const builtins = [_][]const u8{ "Int", "Float", "String", "Boolean", "ID" };
 
 const Reader = struct {
     arena: std.mem.Allocator,
     lexer: Lexer,
+    /// Where the schema is declared.
+    at: *const Place,
+    reasons: Reasons,
+    /// Where what was last looked at starts.
+    mark: usize = 0,
     depth: usize = 0,
     /// Set for a role's permission, which alone has presets.
     permission: bool = false,
     preset: ?FieldArgument.Preset = null,
 
+    fn refuse(self: *const Reader, comptime format: []const u8, args: anytype) Error {
+        return self.reasons.refuse(error.InvalidSchema, self.at, format, args);
+    }
+
     fn peek(self: *Reader) u8 {
         self.lexer.skipIgnored();
+        self.mark = self.lexer.pos;
         return if (self.lexer.pos < self.lexer.src.len) self.lexer.src[self.lexer.pos] else 0;
     }
 
-    fn next(self: *Reader) Error!Token {
+    fn next(self: *Reader) Failure!Token {
+        _ = self.peek();
         return self.lexer.next() catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
-            else => error.InvalidSchema,
+            else => error.Unexpected,
         };
+    }
+
+    fn enter(self: *Reader) Error!void {
+        if (self.depth == max_depth) return self.refuse("a type or a value nests over {d} deep", .{max_depth});
+        self.depth += 1;
     }
 
     fn eat(self: *Reader, character: u8) bool {
@@ -47,17 +71,18 @@ const Reader = struct {
         return true;
     }
 
-    fn expect(self: *Reader, character: u8) Error!void {
-        if (!self.eat(character)) return error.InvalidSchema;
+    fn expect(self: *Reader, character: u8) Failure!void {
+        if (!self.eat(character)) return error.Unexpected;
     }
 
-    fn name(self: *Reader) Error![]const u8 {
+    fn name(self: *Reader) Failure![]const u8 {
         const token = try self.next();
-        if (token.type != .name or std.mem.startsWith(u8, token.text, "__")) return error.InvalidSchema;
+        if (token.type != .name) return error.Unexpected;
+        if (std.mem.startsWith(u8, token.text, "__")) return self.refuse("'{s}' starts with '__', as only the names of GraphQL itself do", .{token.text});
         return token.text;
     }
 
-    fn string(self: *Reader) Error!void {
+    fn string(self: *Reader) Failure!void {
         const rest = self.lexer.src[self.lexer.pos..];
         if (std.mem.startsWith(u8, rest, "\"\"\"")) {
             var at: usize = 3;
@@ -68,28 +93,27 @@ const Reader = struct {
                 }
                 at = end + 3;
             }
-            return error.InvalidSchema;
+            return error.Unexpected;
         }
         const token = try self.next();
-        if (token.type != .string) return error.InvalidSchema;
+        if (token.type != .string) return error.Unexpected;
     }
 
-    fn description(self: *Reader) Error!void {
+    fn description(self: *Reader) Failure!void {
         if (self.peek() == '"') try self.string();
     }
 
     /// Reads past a constant value and answers it as written.
-    fn value(self: *Reader) Error![]const u8 {
+    fn value(self: *Reader) Failure![]const u8 {
         _ = self.peek();
         const start = self.lexer.pos;
         try self.skipValue();
         return self.lexer.src[start..self.lexer.pos];
     }
 
-    fn skipValue(self: *Reader) Error!void {
-        self.depth += 1;
+    fn skipValue(self: *Reader) Failure!void {
+        try self.enter();
         defer self.depth -= 1;
-        if (self.depth > 32) return error.InvalidSchema;
         switch (self.peek()) {
             '"' => try self.string(),
             '[' => {
@@ -106,15 +130,17 @@ const Reader = struct {
             },
             else => switch ((try self.next()).type) {
                 .name, .int, .float => {},
-                else => return error.InvalidSchema,
+                else => return error.Unexpected,
             },
         }
     }
 
-    /// Reads past directives, keeping a permission's `@preset`.
-    fn directives(self: *Reader) Error!void {
+    /// Reads past directives, keeping a permission's `@preset`, which stands
+    /// only where a value is sent.
+    fn directives(self: *Reader, sent: bool) Failure!void {
         self.preset = null;
         while (self.eat('@')) {
+            const mark = self.mark;
             const named_preset = std.mem.eql(u8, try self.name(), "preset");
             const preset = self.permission and named_preset;
             var written: ?[]const u8 = null;
@@ -126,24 +152,20 @@ const Reader = struct {
                 if (!preset) continue;
                 if (std.mem.eql(u8, argument, "value") and written == null) written = text else if (std.mem.eql(u8, argument, "static") and std.mem.eql(u8, text, "true"))
                     static = true
-                else if (!std.mem.eql(u8, argument, "static") or !std.mem.eql(u8, text, "false")) return error.InvalidSchema;
+                else if (!std.mem.eql(u8, argument, "static") or !std.mem.eql(u8, text, "false"))
+                    return self.refuse("@preset takes one 'value', and 'static', which is true or false: not '{s}: {s}'", .{ argument, text });
             };
             if (!preset) continue;
-            if (self.preset != null) return error.InvalidSchema;
-            self.preset = .{ .value = written orelse return error.InvalidSchema, .static = static };
+            const where = "@preset {s} {f}";
+            if (!sent) return self.refuse(where, .{ "belongs to an argument or a field of an input, and stands elsewhere", self.lexer.position(mark) });
+            if (self.preset != null) return self.refuse(where, .{ "stands twice in one place", self.lexer.position(mark) });
+            self.preset = .{ .value = written orelse return self.refuse(where, .{ "has no 'value'", self.lexer.position(mark) }), .static = static };
         }
     }
 
-    /// Directives where no preset may stand.
-    fn plainDirectives(self: *Reader) Error!void {
-        try self.directives();
-        if (self.preset != null) return error.InvalidSchema;
-    }
-
-    fn typeRef(self: *Reader) Error!TypeRef {
-        self.depth += 1;
+    fn typeRef(self: *Reader) Failure!TypeRef {
+        try self.enter();
         defer self.depth -= 1;
-        if (self.depth > 32) return error.InvalidSchema;
         var ref: TypeRef = undefined;
         if (self.eat('[')) {
             const inner = try self.arena.create(TypeRef);
@@ -159,38 +181,37 @@ const Reader = struct {
         return ref;
     }
 
-    fn defaultValue(self: *Reader) Error!?[]const u8 {
+    fn defaultValue(self: *Reader) Failure!?[]const u8 {
         return if (self.eat('=')) try self.value() else null;
     }
 
-    fn arguments(self: *Reader) Error![]const FieldArgument {
+    fn arguments(self: *Reader) Failure![]const FieldArgument {
         var out: std.ArrayListUnmanaged(FieldArgument) = .empty;
         if (self.eat('(')) while (!self.eat(')')) {
             try self.description();
             const argument = try self.name();
+            for (out.items) |previous| if (std.mem.eql(u8, previous.name, argument))
+                return self.refuse("the argument '{s}' is declared twice, {f}", .{ argument, self.lexer.position(self.mark) });
             try self.expect(':');
             const ref = try self.typeRef();
             const default = try self.defaultValue();
-            try self.directives();
+            try self.directives(true);
             const preset = self.preset;
-            for (out.items) |previous| {
-                if (std.mem.eql(u8, previous.name, argument)) return error.InvalidSchema;
-            }
             try out.append(self.arena, .{ .name = argument, .type = ref, .default_value = default, .preset = preset });
         };
         return out.toOwnedSlice(self.arena);
     }
 
     /// `implements A & B`, then the fields.
-    fn objectType(self: *Reader, type_name: []const u8) Error!type_system.ObjectTypeDef {
+    fn objectType(self: *Reader, type_name: []const u8) Failure!type_system.ObjectTypeDef {
         var interfaces: std.ArrayListUnmanaged([]const u8) = .empty;
         if (self.peek() == 'i') {
-            if (!std.mem.eql(u8, try self.name(), "implements")) return error.InvalidSchema;
+            if (!std.mem.eql(u8, try self.name(), "implements")) return error.Unexpected;
             _ = self.eat('&');
             try interfaces.append(self.arena, try self.name());
             while (self.eat('&')) try interfaces.append(self.arena, try self.name());
         }
-        try self.plainDirectives();
+        try self.directives(false);
         try self.expect('{');
         var fields: std.ArrayListUnmanaged(ObjectField) = .empty;
         while (!self.eat('}')) {
@@ -199,28 +220,47 @@ const Reader = struct {
             const declared = try self.arguments();
             try self.expect(':');
             const ref = try self.typeRef();
-            try self.plainDirectives();
+            try self.directives(false);
             try fields.append(self.arena, .{ .name = field, .type = ref, .arguments = declared });
         }
-        if (fields.items.len == 0) return error.InvalidSchema;
+        if (fields.items.len == 0) return self.refuse("'{s}' has no field", .{type_name});
         return .{ .name = type_name, .fields = try fields.toOwnedSlice(self.arena), .interfaces = try interfaces.toOwnedSlice(self.arena) };
     }
 };
 
-/// The result borrows names and values from `text`.
-pub fn read(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
-    return readAs(arena, text, false);
+/// The schema `text`, which is declared at `at`. The result borrows names and
+/// values from it.
+pub fn read(arena: std.mem.Allocator, text: []const u8, at: *const Place, reasons: Reasons) Error!TypeSystem {
+    return readAs(arena, text, false, at, reasons);
 }
 
 /// A role's permission: a schema whose field arguments may carry `@preset`.
-pub fn readPermission(arena: std.mem.Allocator, text: []const u8) Error!TypeSystem {
-    return readAs(arena, text, true);
+pub fn readPermission(arena: std.mem.Allocator, text: []const u8, at: *const Place, reasons: Reasons) Error!TypeSystem {
+    return readAs(arena, text, true, at, reasons);
 }
 
-fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!TypeSystem {
-    var reader: Reader = .{ .arena = arena, .lexer = Lexer.init(arena, text), .permission = permission };
+fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool, at: *const Place, reasons: Reasons) Error!TypeSystem {
+    var reader: Reader = .{ .arena = arena, .lexer = Lexer.init(arena, text), .permission = permission, .at = at, .reasons = reasons };
+    return readAll(&reader) catch |err| switch (err) {
+        error.Unexpected => {
+            const rest = text[reader.mark..];
+            const names = for (rest, 0..) |byte, index| {
+                if (!std.ascii.isAlphanumeric(byte) and byte != '_') break index;
+            } else rest.len;
+            const where = reader.lexer.position(reader.mark);
+            if (rest.len == 0) return reader.refuse("unexpected end {f}", .{where});
+            const letter = @min(rest.len, std.unicode.utf8ByteSequenceLength(rest[0]) catch 1);
+            return reader.refuse("unexpected '{s}' {f}", .{ rest[0..@max(names, letter)], where });
+        },
+        error.OutOfMemory => error.OutOfMemory,
+        error.InvalidSchema => error.InvalidSchema,
+    };
+}
+
+fn readAll(reader: *Reader) Failure!TypeSystem {
+    const arena = reader.arena;
     var ts: TypeSystem = .{};
-    for (builtins) |name| try ts.register(arena, name, .{ .scalar = .of(name) });
+    for (builtins) |name| try ts.types.put(arena, name, .{ .scalar = .of(name) });
     var query: ?[]const u8 = null;
     var mutation: ?[]const u8 = null;
     var subscription: ?[]const u8 = null;
@@ -231,15 +271,15 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
         const keyword = try reader.name();
         const eql = std.mem.eql;
         if (eql(u8, keyword, "schema")) {
-            if (declared_roots) return error.InvalidSchema;
+            if (declared_roots) return reader.refuse("'schema' stands twice", .{});
             declared_roots = true;
-            try reader.plainDirectives();
+            try reader.directives(false);
             try reader.expect('{');
             while (!reader.eat('}')) {
                 const operation = try reader.name();
+                const root = if (eql(u8, operation, "query")) &query else if (eql(u8, operation, "mutation")) &mutation else if (eql(u8, operation, "subscription")) &subscription else return error.Unexpected;
                 try reader.expect(':');
-                const root = try reader.name();
-                if (eql(u8, operation, "query")) query = root else if (eql(u8, operation, "mutation")) mutation = root else if (eql(u8, operation, "subscription")) subscription = root else return error.InvalidSchema;
+                root.* = try reader.name();
             }
         } else if (eql(u8, keyword, "directive")) {
             try reader.expect('@');
@@ -247,85 +287,91 @@ fn readAs(arena: std.mem.Allocator, text: []const u8, permission: bool) Error!Ty
             _ = try reader.arguments();
             var word = try reader.name();
             if (eql(u8, word, "repeatable")) word = try reader.name();
-            if (!eql(u8, word, "on")) return error.InvalidSchema;
+            if (!eql(u8, word, "on")) return error.Unexpected;
             _ = reader.eat('|');
             _ = try reader.name();
             while (reader.eat('|')) _ = try reader.name();
         } else {
+            const Kind = enum { type, interface, scalar, @"union", @"enum", input };
+            const kind = std.meta.stringToEnum(Kind, keyword) orelse return error.Unexpected;
             const name = try reader.name();
             for (builtins) |builtin| {
-                if (eql(u8, name, builtin)) return error.InvalidSchema;
+                if (eql(u8, name, builtin)) return reader.refuse("'{s}' is a type of GraphQL itself, and is not declared", .{name});
             }
-            const definition: TypeDef = if (eql(u8, keyword, "type"))
-                .{ .object = try reader.objectType(name) }
-            else if (eql(u8, keyword, "interface"))
-                .{ .interface = try reader.objectType(name) }
-            else if (eql(u8, keyword, "scalar")) scalar: {
-                try reader.plainDirectives();
-                break :scalar .{ .scalar = .any };
-            } else if (eql(u8, keyword, "union")) members: {
-                try reader.plainDirectives();
-                try reader.expect('=');
-                var members: std.ArrayListUnmanaged([]const u8) = .empty;
-                _ = reader.eat('|');
-                try members.append(arena, try reader.name());
-                while (reader.eat('|')) try members.append(arena, try reader.name());
-                break :members .{ .union_ = .{ .name = name, .members = try members.toOwnedSlice(arena) } };
-            } else if (eql(u8, keyword, "enum")) values: {
-                try reader.plainDirectives();
-                try reader.expect('{');
-                var values: std.ArrayListUnmanaged([]const u8) = .empty;
-                while (!reader.eat('}')) {
-                    try reader.description();
-                    try values.append(arena, try reader.name());
-                    try reader.plainDirectives();
-                }
-                if (values.items.len == 0) return error.InvalidSchema;
-                break :values .{ .enum_ = .{ .name = name, .values = try values.toOwnedSlice(arena) } };
-            } else if (eql(u8, keyword, "input")) inputs: {
-                try reader.plainDirectives();
-                try reader.expect('{');
-                var fields: std.ArrayListUnmanaged(InputField) = .empty;
-                while (!reader.eat('}')) {
-                    try reader.description();
-                    const field = try reader.name();
-                    try reader.expect(':');
-                    const ref = try reader.typeRef();
-                    const default = try reader.defaultValue();
-                    try reader.directives();
-                    try fields.append(arena, .{ .name = field, .type = ref, .default_value = default, .preset = reader.preset });
-                }
-                break :inputs .{ .input_object = .{ .name = name, .fields = try fields.toOwnedSlice(arena) } };
-            } else return error.InvalidSchema;
-            try ts.register(arena, name, definition);
+            const definition: TypeDef = switch (kind) {
+                .type => .{ .object = try reader.objectType(name) },
+                .interface => .{ .interface = try reader.objectType(name) },
+                .scalar => scalar: {
+                    try reader.directives(false);
+                    break :scalar .{ .scalar = .any };
+                },
+                .@"union" => members: {
+                    try reader.directives(false);
+                    try reader.expect('=');
+                    var members: std.ArrayListUnmanaged([]const u8) = .empty;
+                    _ = reader.eat('|');
+                    try members.append(arena, try reader.name());
+                    while (reader.eat('|')) try members.append(arena, try reader.name());
+                    break :members .{ .union_ = .{ .name = name, .members = try members.toOwnedSlice(arena) } };
+                },
+                .@"enum" => values: {
+                    try reader.directives(false);
+                    try reader.expect('{');
+                    var values: std.ArrayListUnmanaged([]const u8) = .empty;
+                    while (!reader.eat('}')) {
+                        try reader.description();
+                        try values.append(arena, try reader.name());
+                        try reader.directives(false);
+                    }
+                    if (values.items.len == 0) return reader.refuse("'{s}' has no value", .{name});
+                    break :values .{ .enum_ = .{ .name = name, .values = try values.toOwnedSlice(arena) } };
+                },
+                .input => inputs: {
+                    try reader.directives(false);
+                    try reader.expect('{');
+                    var fields: std.ArrayListUnmanaged(InputField) = .empty;
+                    while (!reader.eat('}')) {
+                        try reader.description();
+                        const field = try reader.name();
+                        try reader.expect(':');
+                        const ref = try reader.typeRef();
+                        const default = try reader.defaultValue();
+                        try reader.directives(true);
+                        try fields.append(arena, .{ .name = field, .type = ref, .default_value = default, .preset = reader.preset });
+                    }
+                    break :inputs .{ .input_object = .{ .name = name, .fields = try fields.toOwnedSlice(arena) } };
+                },
+            };
+            ts.register(arena, name, definition) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.DuplicateGraphQLTypeName => reader.refuse("'{s}' is declared twice", .{name}),
+                error.DuplicateGraphQLFieldName => reader.refuse("'{s}' has two fields '{s}'", .{ name, ts.refused.field }),
+            };
         }
     }
     if (!declared_roots) {
+        if (ts.get("Query") == null) return reader.refuse("there is no type 'Query', and no 'schema' that names another", .{});
         query = "Query";
         if (ts.get("Mutation") != null) mutation = "Mutation";
     }
-    ts.query_type_name = query orelse return error.InvalidSchema;
+    ts.query_type_name = query orelse return reader.refuse("'schema' names no type for 'query'", .{});
     ts.mutation_type_name = mutation;
     ts.subscription_type_name = subscription;
-    for ([_]?[]const u8{ query, mutation, subscription }) |root| {
-        const found = ts.get(root orelse continue) orelse return error.InvalidSchema;
-        if (found != .object) return error.InvalidSchema;
+    for ([_]?[]const u8{ query, mutation, subscription }) |given| {
+        const root = given orelse continue;
+        const found = ts.get(root) orelse return reader.refuse("'schema' names '{s}', which is not declared", .{root});
+        if (found != .object) return reader.refuse("operations start at '{s}', which is not declared as a 'type'", .{root});
     }
-    try check(&ts);
+    try check(reader, &ts);
     return ts;
 }
 
-fn named(ref: TypeRef) []const u8 {
-    return switch (ref) {
-        .named => |name| name,
-        .list, .non_null => |inner| named(inner.*),
-    };
-}
-
-fn accepted(ts: *const TypeSystem, ref: TypeRef) Error!void {
-    switch (ts.get(named(ref)) orelse return error.InvalidSchema) {
+/// The argument or field `member` of `holder` is of a type that can be sent.
+fn accepted(reader: *const Reader, ts: *const TypeSystem, holder: []const u8, member: []const u8, ref: TypeRef) Error!void {
+    const name = ref.innermost();
+    switch (ts.get(name) orelse return reader.refuse("'{s}' in '{s}' is of the type '{s}', which is not declared", .{ member, holder, name })) {
         .scalar, .enum_, .input_object => {},
-        else => return error.InvalidSchema,
+        else => return reader.refuse("'{s}' in '{s}' is of the type '{s}', which is answered and not sent", .{ member, holder, name }),
     }
 }
 
@@ -355,43 +401,49 @@ fn implementsName(ts: *const TypeSystem, type_name: []const u8, interface: []con
     return false;
 }
 
-fn unique(names: []const []const u8) Error!void {
+fn unique(reader: *const Reader, holder: []const u8, names: []const []const u8) Error!void {
     for (names, 0..) |name, index| {
         for (names[0..index]) |previous| {
-            if (std.mem.eql(u8, name, previous)) return error.InvalidSchema;
+            if (std.mem.eql(u8, name, previous)) return reader.refuse("'{s}' lists '{s}' twice", .{ holder, name });
         }
     }
 }
 
 /// Every name refers to something of the kind its place needs.
-fn check(ts: *const TypeSystem) Error!void {
-    for (ts.types.values()) |definition| switch (definition) {
+fn check(reader: *const Reader, ts: *const TypeSystem) Error!void {
+    for (ts.types.keys(), ts.types.values()) |holder, definition| switch (definition) {
         .object, .interface => |object| {
             for (object.fields) |field| {
-                if ((ts.get(named(field.type)) orelse return error.InvalidSchema) == .input_object) return error.InvalidSchema;
-                for (field.arguments) |argument| try accepted(ts, argument.type);
+                const answered = field.type.innermost();
+                const found = ts.get(answered) orelse
+                    return reader.refuse("'{s}.{s}' is of the type '{s}', which is not declared", .{ holder, field.name, answered });
+                if (found == .input_object)
+                    return reader.refuse("'{s}.{s}' is of the type '{s}', which is sent and not answered", .{ holder, field.name, answered });
+                for (field.arguments) |argument| try accepted(reader, ts, field.name, argument.name, argument.type);
             }
-            try unique(object.interfaces);
+            try unique(reader, holder, object.interfaces);
             for (object.interfaces) |name| {
-                if (std.mem.eql(u8, name, object.name)) return error.InvalidSchema;
-                const interface = ts.get(name) orelse return error.InvalidSchema;
-                if (interface != .interface) return error.InvalidSchema;
+                const interface = ts.get(name) orelse return reader.refuse("'{s}' implements '{s}', which is not declared", .{ holder, name });
+                if (interface != .interface or std.mem.eql(u8, name, holder))
+                    return reader.refuse("'{s}' implements '{s}', which is no other interface", .{ holder, name });
                 for (interface.interface.fields) |promised| {
                     const given = for (object.fields) |field| {
                         if (std.mem.eql(u8, field.name, promised.name)) break field;
-                    } else return error.InvalidSchema;
-                    if (!answers(ts, given.type, promised.type)) return error.InvalidSchema;
+                    } else return reader.refuse("'{s}' implements '{s}' and has no field '{s}'", .{ holder, name, promised.name });
+                    if (!answers(ts, given.type, promised.type))
+                        return reader.refuse("'{s}.{s}' is '{f}', and '{f}' in '{s}', which it implements", .{ holder, promised.name, given.type, promised.type, name });
                 }
             }
         },
-        .input_object => |input| for (input.fields) |field| try accepted(ts, field.type),
+        .input_object => |input| for (input.fields) |field| try accepted(reader, ts, holder, field.name, field.type),
         .union_ => |union_| {
-            try unique(union_.members);
+            try unique(reader, holder, union_.members);
             for (union_.members) |member| {
-                if ((ts.get(member) orelse return error.InvalidSchema) != .object) return error.InvalidSchema;
+                const found = ts.get(member) orelse return reader.refuse("'{s}' lists '{s}', which is not declared", .{ holder, member });
+                if (found != .object) return reader.refuse("'{s}' lists '{s}', which is not declared as a 'type'", .{ holder, member });
             }
         },
-        .enum_ => |enumeration| try unique(enumeration.values),
+        .enum_ => |enumeration| try unique(reader, holder, enumeration.values),
         .scalar => {},
     };
 }

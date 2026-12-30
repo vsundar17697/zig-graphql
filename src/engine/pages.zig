@@ -4,6 +4,7 @@
 //! order, bound to the caller, the filter and the order it came from.
 
 const std = @import("std");
+const json = @import("json");
 const ndc_ir = @import("ndc_ir");
 const schema = @import("schema");
 const graphql_parser = @import("graphql_parser");
@@ -13,6 +14,8 @@ const roles_mod = @import("roles.zig");
 
 const Field = graphql_parser.Field;
 const Value = graphql_parser.Value;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Argument = graphql_parser.ast.Argument;
 const ObjectField = graphql_parser.ast.ObjectField;
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
@@ -34,21 +37,25 @@ pub fn table(pages: []const []const u8, name: []const u8) ?[]const u8 {
 
 /// Adds `<table>_page` to the operator's schema and to each role that can read
 /// the table and its whole primary key.
-pub fn publish(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *graphql_schema.TypeSystem, registry: *roles_mod.Registry, pages: []const []const u8) !void {
-    for (pages) |name| {
-        const collection = model.collections.get(name) orelse return error.UnpageableTable;
-        if (collection.primary_key.len == 0) return error.UnpageableTable;
-        if (!try add(arena, types, name, collection.primary_key)) return error.UnpageableTable;
+pub fn publish(arena: std.mem.Allocator, model: *const schema.SchemaModel, types: *graphql_schema.TypeSystem, registry: *roles_mod.Registry, pages: []const []const u8, reasons: Reasons) !void {
+    const top: Place = .{};
+    const listed = top.field("pages");
+    for (pages, 0..) |name, index| {
+        const at = listed.item(index);
+        const collection = model.collections.get(name) orelse return reasons.refuse(error.UnpageableTable, &at, "'{s}' is no tracked table", .{name});
+        const key = collection.primary_key;
+        if (key.len == 0) return reasons.refuse(error.UnpageableTable, &at, "'{s}' has no primary key to order its pages by", .{name});
+        if (!try add(arena, types, name, key, &at, reasons)) return reasons.refuse(error.UnpageableTable, &at, "the schema does not show the whole primary key of '{s}'", .{name});
         var roles = registry.iterator();
         while (roles.next()) |entry| {
-            _ = try add(arena, &entry.value_ptr.type_system, name, collection.primary_key);
+            _ = try add(arena, &entry.value_ptr.type_system, name, key, &at, reasons);
             // Allocated by `roles.compile` for this project alone, and not yet served.
-            if (entry.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, name, collection.primary_key);
+            if (entry.value_ptr.backend) |backend| _ = try add(arena, &@constCast(backend).type_system, name, key, &at, reasons);
         }
     }
 }
 
-fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []const u8, key: []const []const u8) !bool {
+fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []const u8, key: []const []const u8, at: *const Place, reasons: Reasons) !bool {
     const root = types.get(types.query_type_name) orelse return false;
     const list = for (root.object.fields) |field| {
         if (std.mem.eql(u8, field.name, name)) break field;
@@ -60,8 +67,9 @@ fn add(arena: std.mem.Allocator, types: *graphql_schema.TypeSystem, name: []cons
         } else return false;
     }
     const page = try std.fmt.allocPrint(arena, "{s}" ++ suffix, .{name});
-    for (root.object.fields) |field| if (std.mem.eql(u8, field.name, page)) return error.SchemaCollision;
-    if (types.types.contains(page)) return error.SchemaCollision;
+    if (types.types.contains(page) or for (root.object.fields) |field| {
+        if (std.mem.eql(u8, field.name, page)) break true;
+    } else false) return reasons.refuse(error.SchemaCollision, at, "the schema has a '{s}' already", .{page});
     for ([_][]const u8{ "Int", "String" }) |scalar|
         if (!types.types.contains(scalar)) try types.types.put(arena, scalar, graphql_schema.scalarOf(scalar));
 
@@ -318,10 +326,10 @@ fn canonical(arena: std.mem.Allocator, value: Value, out: *std.ArrayListUnmanage
 /// Who is asking, what they filtered by and how they ordered it.
 fn scopeOf(arena: std.mem.Allocator, name: []const u8, session: ?commands.Session, where: ?Value, keys: []const Key) ![64]u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
-    const who = if (session) |bound| try std.json.Stringify.valueAlloc(arena, .{
+    const who = if (session) |bound| try json.text(arena, .{
         if (bound.tenant) |pinned| pinned.id else null,
         try bound.claims.document(arena, bound.role.name),
-    }, .{}) else "operator";
+    }) else "operator";
     try out.print(arena, "{d}:{s}{d}:{s}", .{ name.len, name, who.len, who });
     if (where) |value| try canonical(arena, value, &out);
     for (keys) |key| {
@@ -336,14 +344,14 @@ fn scopeOf(arena: std.mem.Allocator, name: []const u8, session: ?commands.Sessio
 const Payload = struct { s: []const u8, e: i64, k: []const std.json.Value };
 
 fn seal(arena: std.mem.Allocator, codec: Codec, scope: []const u8, position: []const std.json.Value) ![]const u8 {
-    const json = try std.json.Stringify.valueAlloc(arena, Payload{ .s = scope, .e = codec.now + codec.lifetime_seconds, .k = position }, .{});
+    const signed = try json.text(arena, Payload{ .s = scope, .e = codec.now + codec.lifetime_seconds, .k = position });
     var mac: [Hmac.mac_length]u8 = undefined;
-    Hmac.create(&mac, json, codec.keys[0]);
+    Hmac.create(&mac, signed, codec.keys[0]);
     // Never hand out a cursor that would be refused.
-    if (base64.Encoder.calcSize(json.len) + 64 > max_cursor) return Error.CursorTooLarge;
-    const body = try arena.alloc(u8, base64.Encoder.calcSize(json.len));
+    if (base64.Encoder.calcSize(signed.len) + 64 > max_cursor) return Error.CursorTooLarge;
+    const body = try arena.alloc(u8, base64.Encoder.calcSize(signed.len));
     var tail: [base64.Encoder.calcSize(Hmac.mac_length)]u8 = undefined;
-    return std.fmt.allocPrint(arena, "v1.{s}.{s}", .{ base64.Encoder.encode(body, json), base64.Encoder.encode(&tail, &mac) });
+    return std.fmt.allocPrint(arena, "v1.{s}.{s}", .{ base64.Encoder.encode(body, signed), base64.Encoder.encode(&tail, &mac) });
 }
 
 fn open(arena: std.mem.Allocator, codec: Codec, scope: []const u8, columns: usize, cursor: []const u8) ![]const std.json.Value {
@@ -356,16 +364,15 @@ fn open(arena: std.mem.Allocator, codec: Codec, scope: []const u8, columns: usiz
     var given: [Hmac.mac_length]u8 = undefined;
     if ((base64.Decoder.calcSizeForSlice(tail) catch return Error.InvalidCursor) != given.len) return Error.InvalidCursor;
     base64.Decoder.decode(&given, tail) catch return Error.InvalidCursor;
-    const json = try arena.alloc(u8, base64.Decoder.calcSizeForSlice(body) catch return Error.InvalidCursor);
-    base64.Decoder.decode(json, body) catch return Error.InvalidCursor;
+    const signed = try arena.alloc(u8, base64.Decoder.calcSizeForSlice(body) catch return Error.InvalidCursor);
+    base64.Decoder.decode(signed, body) catch return Error.InvalidCursor;
     for (codec.keys) |key| {
         var mac: [Hmac.mac_length]u8 = undefined;
-        Hmac.create(&mac, json, key);
+        Hmac.create(&mac, signed, key);
         if (std.crypto.timing_safe.eql([Hmac.mac_length]u8, mac, given)) break;
     } else return Error.InvalidCursor;
     // Signed, so ours: now whether it is for this question, and still current.
-    var parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{ .parse_numbers = false }) catch return Error.InvalidCursor;
-    ndc_ir.numbers.restore(&parsed);
+    const parsed = json.parse(arena, signed) catch return Error.InvalidCursor;
     if (parsed != .object) return Error.InvalidCursor;
     const for_scope = parsed.object.get("s") orelse return Error.InvalidCursor;
     const expires = parsed.object.get("e") orelse return Error.InvalidCursor;

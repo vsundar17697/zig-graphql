@@ -2,6 +2,8 @@
 //! the same role, claims and documents (test/replay/expected.json), and are
 //! denied what HTTP denies.
 const std = @import("std");
+const builtin = @import("builtin");
+const json = @import("pg_gql").json;
 const pg_gql = @import("pg_gql");
 const c_abi = @import("c_abi");
 const fixture = @import("fixture.zig");
@@ -44,7 +46,7 @@ fn expectSame(want: std.json.Value, got: std.json.Value) !void {
 fn expectRows(a: std.mem.Allocator, expected: std.json.Value, case: Case, actual: []const u8) !void {
     const http = expected.object.get("cases").?.object.get(case.name).?.object.get("zig").?.object.get("body").?;
     const want = http.object.get("data").?.object.get(case.root).?;
-    const got = try std.json.parseFromSliceLeaky(std.json.Value, a, actual, .{});
+    const got = try json.parse(a, actual);
     // The library returns the NDC row set; HTTP wraps the same rows in `data`.
     const row_set = if (got == .array) got.array.items[0] else got;
     try expectSame(want, row_set.object.get("rows").?);
@@ -59,24 +61,24 @@ test "session: HTTP, Zig and C agree on rows and denials for one role" {
 
     const metadata_json = @embedFile("replay_metadata.json");
     const metadata = try pg_gql.schema.metadata.parse(a, metadata_json);
-    const expected = try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("replay_expected.json"), .{});
+    const expected = try json.parse(a, @embedFile("replay_expected.json"));
 
     const conn = try fixture.connect(allocator);
     defer conn.close();
     const model = try pg_gql.executor.introspectLive(a, conn);
-    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
+    const types = try pg_gql.graphql_schema.buildTypeSystem(a, &model, .none);
     const registry = try pg_gql.engine.compileRoles(a, &model, metadata.roles, .none);
     const role = registry.getPtr("artist").?;
 
     for (allowed) |case| {
-        const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
+        const claims = try json.parse(a, claims_json);
         const query = try pg_gql.engine.planDocument(a, &model, &types, case.query, .{ .role = role, .claims = .{ .signed = claims.object } }, null);
         var result = try pg_gql.executor.run(allocator, conn, &query, &model);
         defer result.deinit();
-        try expectRows(a, expected, case, try std.json.Stringify.valueAlloc(a, result.value, .{}));
+        try expectRows(a, expected, case, try json.text(a, result.value));
     }
     for (denied) |case| {
-        const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, case.claims, .{});
+        const claims = try json.parse(a, case.claims);
         const outcome = pg_gql.engine.planDocument(a, &model, &types, case.query, .{ .role = role, .claims = .{ .signed = claims.object } }, null);
         try std.testing.expect(std.meta.isError(outcome));
     }
@@ -102,8 +104,8 @@ test "session: HTTP, Zig and C agree on rows and denials for one role" {
     for (allowed) |case| {
         const result = c_abi.pg_gql_query_graphql_as(connection, schema, "artist", claims_json, try a.dupeSentinel(u8, case.query, 0)) orelse return error.CallFailed;
         defer c_abi.pg_gql_free_result(result);
-        const json = c_abi.pg_gql_result_json(result) orelse return error.CallFailed;
-        try expectRows(a, expected, case, std.mem.span(json));
+        const text = c_abi.pg_gql_result_json(result) orelse return error.CallFailed;
+        try expectRows(a, expected, case, std.mem.span(text));
     }
     for (denied) |case|
         try std.testing.expect(c_abi.pg_gql_query_graphql_as(connection, schema, "artist", try a.dupeSentinel(u8, case.claims, 0), try a.dupeSentinel(u8, case.query, 0)) == null);
@@ -135,7 +137,7 @@ test "session: Zig and C bound writes change the same rows and refuse the same d
     const metadata = try pg_gql.schema.metadata.parse(a, writer_metadata);
     const rows = try pg_gql.executor.introspectRowsWithScope(a, conn, true);
     const project = try pg_gql.engine.compileProject(a, .{ .rows = rows, .metadata = metadata }, null);
-    const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
+    const claims = try json.parse(a, claims_json);
     const session: pg_gql.engine.Session = .{ .role = project.roles.getPtr("writer").?, .claims = .{ .signed = claims.object } };
 
     const request = try pg_gql.engine.planMutationDocument(a, &project.model, &project.types, rename, session, null);
@@ -161,7 +163,7 @@ test "session: Zig and C bound writes change the same rows and refuse the same d
     var again = try conn.query(restore, &.{.{ .text = name }});
     again.deinit();
 
-    const zig_json = try std.json.Stringify.valueAlloc(a, zig_result.value, .{});
+    const zig_json = try json.text(a, zig_result.value);
     try std.testing.expectEqualStrings(zig_json, c_json);
     // Ownership limits an unfiltered update to the caller's single row.
     try std.testing.expect(std.mem.indexOf(u8, zig_json, "\"affected_rows\":1") != null);
@@ -186,7 +188,7 @@ test "session: joins supplied by a caller are replaced by the server's" {
     defer conn.close();
     const model = try pg_gql.executor.introspectLive(a, conn);
     const role = (try pg_gql.engine.compileRoles(a, &model, metadata.roles, .none)).get("artist").?;
-    const claims = try std.json.parseFromSliceLeaky(std.json.Value, a, claims_json, .{});
+    const claims = try json.parse(a, claims_json);
 
     var query = try pg_gql.graphql_parser.parseToIr(a, allowed[1].query, &model);
     // Point the join at an unrelated column, as a hostile builder caller could.
@@ -198,6 +200,38 @@ test "session: joins supplied by a caller are replaced by the server's" {
     const authorized = try pg_gql.executor.select_policy.apply(a, &query, &model, role.grants, .{ .signed = claims.object });
     var result = try pg_gql.executor.run(allocator, conn, &authorized, &model);
     defer result.deinit();
-    const expected = try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("replay_expected.json"), .{});
-    try expectRows(a, expected, allowed[1], try std.json.Stringify.valueAlloc(a, result.value, .{}));
+    const expected = try json.parse(a, @embedFile("replay_expected.json"));
+    try expectRows(a, expected, allowed[1], try json.text(a, result.value));
+}
+
+test "session: a C caller's thread reads a value however deep it nests" {
+    try fixture.bind(std.testing.allocator);
+    if (fixture.options().ssl_root_cert != null) return error.SkipZigTest;
+    const conn = try fixture.connect(std.testing.allocator);
+    defer conn.close();
+    try conn.script("DROP TABLE IF EXISTS deep_probe; CREATE TABLE deep_probe AS SELECT (repeat('[', 3000) || repeat(']', 3000))::jsonb AS body");
+    defer conn.script("DROP TABLE deep_probe") catch {};
+
+    // The library that C callers link needs little. The calls of a debug build take far more,
+    // and a Zig program's own signal stack comes out of it on Linux.
+    const needed: usize = if (builtin.mode == .debug) 4 << 20 else 256 << 10;
+    const stack = needed + (std.options.signal_stack_size orelse 0);
+    var read: ?usize = null;
+    (try std.Thread.spawn(.{ .stack_size = stack }, struct {
+        fn run(found: *?usize) void {
+            const options = fixture.options();
+            var texts: [4][:0]const u8 = undefined;
+            for (&texts, [_][]const u8{ options.host, options.user, options.password, options.database }) |*text, given|
+                text.* = std.heap.c_allocator.dupeSentinel(u8, given, 0) catch return;
+            defer for (texts) |text| std.heap.c_allocator.free(text);
+            const connection = c_abi.pg_gql_connect(texts[0], options.port, texts[1], texts[2], texts[3]) orelse return;
+            defer c_abi.pg_gql_close(connection);
+            const schema = c_abi.pg_gql_load_project(connection, "{\"version\":1,\"tables\":[\"deep_probe\"]}") orelse return;
+            defer c_abi.pg_gql_free_schema(schema);
+            const result = c_abi.pg_gql_query_graphql(connection, schema, "{ deep_probe { body } }") orelse return;
+            defer c_abi.pg_gql_free_result(result);
+            found.* = std.mem.count(u8, std.mem.span(c_abi.pg_gql_result_json(result) orelse return), &@as([3000]u8, @splat('[')));
+        }
+    }.run, .{&read})).join();
+    try std.testing.expectEqual(1, read);
 }

@@ -7,10 +7,14 @@
 //! it is and anything else as JSON, as Kriti does.
 
 const std = @import("std");
+const json = @import("json");
+const refusal = @import("refusal");
 const schema = @import("schema");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
+const Place = refusal.Place;
+const Reasons = refusal.Reasons;
 
 pub const Error = Allocator.Error || error{
     /// Not JSON with substitutions, or a construct beyond substitution.
@@ -56,6 +60,18 @@ const Parser = struct {
     arena: Allocator,
     source: []const u8,
     at: usize = 0,
+
+    fn whole(self: *Parser) Error!Node {
+        const node = try self.value(0);
+        self.space();
+        if (self.at != self.source.len) return error.UnsupportedTemplate;
+        return node;
+    }
+
+    fn unread(self: *const Parser, err: Error, at: *const Place, reasons: Reasons) Error {
+        if (err != error.UnsupportedTemplate) return err;
+        return reasons.refuse(err, at, "not read past character {d}: {{{{ }}}} holds a path from $body, $session_variables or $base_url, and no condition, loop or function", .{self.at});
+    }
 
     fn space(self: *Parser) void {
         while (self.at < self.source.len and std.ascii.isWhitespace(self.source[self.at])) self.at += 1;
@@ -211,17 +227,23 @@ const Parser = struct {
 
 /// A JSON template, such as a body.
 pub fn parseJson(arena: Allocator, source: []const u8) Error!Node {
-    var parser: Parser = .{ .arena = arena, .source = source };
-    const node = try parser.value(0);
-    parser.space();
-    if (parser.at != source.len) return error.UnsupportedTemplate;
-    return node;
+    return readJson(arena, source, &.{}, .none);
 }
 
 /// A text template, such as a URL or a header's value.
 pub fn parseText(arena: Allocator, source: []const u8) Error![]const Part {
+    return readText(arena, source, &.{}, .none);
+}
+
+/// `parseJson`, saying what stands in the way of what is declared at `at`.
+pub fn readJson(arena: Allocator, source: []const u8, at: *const Place, reasons: Reasons) Error!Node {
     var parser: Parser = .{ .arena = arena, .source = source };
-    return parser.parts(false);
+    return parser.whole() catch |err| parser.unread(err, at, reasons);
+}
+
+fn readText(arena: Allocator, source: []const u8, at: *const Place, reasons: Reasons) Error![]const Part {
+    var parser: Parser = .{ .arena = arena, .source = source };
+    return parser.parts(false) catch |err| parser.unread(err, at, reasons);
 }
 
 pub fn resolve(path: Path, variables: Variables) Error!Value {
@@ -244,7 +266,7 @@ pub fn resolve(path: Path, variables: Variables) Error!Value {
 pub fn asText(arena: Allocator, value: Value) Error![]const u8 {
     return switch (value) {
         .string => |text| text,
-        else => try std.json.Stringify.valueAlloc(arena, value, .{}),
+        else => try json.text(arena, value),
     };
 }
 
@@ -285,17 +307,36 @@ pub fn secureUrl(url: []const u8) bool {
     return false;
 }
 
-/// Headers an outgoing call may carry: each named, with one source of a value.
-pub fn soundHeaders(headers: []const schema.metadata.Validation.Header) bool {
-    for (headers) |header| {
-        if ((header.value == null) == (header.value_from_env == null)) return false;
-        if (header.name.len == 0) return false;
-        // Otherwise metadata could send the server's own secrets anywhere.
-        if (header.value_from_env) |name| if (name.len == 0 or std.mem.startsWith(u8, name, "PG")) return false;
-        for (header.name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '-' and byte != '_') return false;
-        if (header.value) |value| if (std.mem.indexOfAny(u8, value, "\r\n") != null) return false;
-    }
-    return true;
+const Header = schema.metadata.Validation.Header;
+
+/// Headers an outgoing call may carry.
+pub fn soundHeaders(headers: []const Header) bool {
+    return for (headers) |header| {
+        if (faultOf(header) != null) break false;
+    } else true;
+}
+
+fn faultOf(header: Header) ?[]const u8 {
+    if (!isHeaderName(header.name)) return "expected a name of letters, digits, '-' and '_'";
+    if ((header.value == null) == (header.value_from_env == null)) return "expected either a 'value' or a 'value_from_env'";
+    // Otherwise metadata could send the server's own secrets anywhere.
+    if (header.value_from_env) |name| if (name.len == 0 or std.mem.startsWith(u8, name, "PG"))
+        return "expected a variable whose name does not start with PG, as this server's own do";
+    if (header.value) |value| if (std.mem.indexOfAny(u8, value, "\r\n") != null) return "expected a value of one line";
+    return null;
+}
+
+/// Refuses, as `err`, a call that would cross a network in the clear, wait for
+/// longer than `longest` seconds, or carry what no header can. `call` has the
+/// `url`, `headers` and `timeout_seconds` that are declared at `at`.
+pub fn checkCall(call: anytype, comptime longest: u32, err: anytype, at: *const Place, reasons: Reasons) (@TypeOf(err) || Allocator.Error)!void {
+    if (!secureUrl(call.url))
+        return reasons.refuse(err, &at.field("url"), "expected an address that starts with https://, or on this machine with http://localhost:", .{});
+    if (call.timeout_seconds == 0 or call.timeout_seconds > longest)
+        return reasons.refuse(err, &at.field("timeout_seconds"), "expected 1 to {d} seconds", .{longest});
+    const headers = at.field("headers");
+    for (call.headers, 0..) |header, index| if (faultOf(header)) |fault|
+        return reasons.refuse(err, &headers.item(index), "{s}", .{fault});
 }
 
 pub const Request = struct {
@@ -322,32 +363,43 @@ fn isHeaderName(name: []const u8) bool {
     return true;
 }
 
-/// Refuses a transform whose templates do not parse, or that could send a call
-/// somewhere other than the declared URL, or that HTTP here cannot make.
-pub fn check(arena: Allocator, declared: Transform) Error!void {
-    const method = methodOf(declared) orelse return error.UnsupportedTemplate;
+/// Refuses a transform of calls to `base_url` whose templates do not parse, or
+/// that could send a call somewhere other than there, or that HTTP here cannot
+/// make.
+pub fn check(arena: Allocator, declared: Transform, base_url: []const u8, at: *const Place, reasons: Reasons) Error!void {
+    const wrong = error.UnsupportedTemplate;
+    const method = methodOf(declared) orelse return reasons.refuse(wrong, &at.field("method"), "expected GET, POST, PUT, PATCH or DELETE", .{});
     var bodies: usize = 0;
     for ([_]bool{ declared.body != null, declared.form != null, declared.remove_body }) |set| bodies += @intFromBool(set);
-    if (bodies > 1) return error.UnsupportedTemplate;
-    // A body cannot be sent with these.
-    if (!method.requestHasBody() and !declared.remove_body) return error.UnsupportedTemplate;
+    if (bodies > 1) return reasons.refuse(wrong, at, "expected at most one of 'body', 'form' and 'remove_body'", .{});
+    if (!method.requestHasBody() and !declared.remove_body)
+        return reasons.refuse(wrong, &at.field("remove_body"), "expected true, for a {t} request has no body", .{method});
     if (declared.url) |url| {
-        const parts = try parseText(arena, url);
-        if (parts.len == 0 or parts[0] != .ref or parts[0].ref.root != .base_url) return error.UnsupportedTemplate;
+        const here = at.field("url");
+        const parts = try readText(arena, url, &here, reasons);
+        if (parts.len == 0 or parts[0] != .ref or parts[0].ref.root != .base_url)
+            return reasons.refuse(wrong, &here, "expected {{{{$base_url}}}} at its start", .{});
         // Anything else after it could name another host.
-        if (parts.len > 1 and (parts[1] != .text or parts[1].text[0] != '/')) return error.UnsupportedTemplate;
-        // A query belongs in `query_params`.
+        if (parts.len > 1 and (parts[1] != .text or parts[1].text[0] != '/'))
+            return reasons.refuse(wrong, &here, "expected a '/' after {{{{$base_url}}}}", .{});
         for (parts) |part| if (part == .text and std.mem.indexOfScalar(u8, part.text, '?') != null)
-            return error.UnsupportedTemplate;
+            return reasons.refuse(wrong, &here, "a query belongs in 'query_params'", .{});
+        // The path would land inside it.
+        if (std.mem.indexOfScalar(u8, base_url, '?') != null)
+            return reasons.refuse(wrong, &here, "the address has a query, and no path can follow that", .{});
     }
-    for ([_]std.json.ArrayHashMap([]const u8){ declared.query_params orelse .{}, declared.add_headers, declared.form orelse .{} }) |map| {
-        for (map.map.keys(), map.map.values()) |name, value| {
-            _ = try parseText(arena, name);
-            _ = try parseText(arena, value);
+    inline for (.{ "query_params", "add_headers", "form" }) |key| {
+        const listed = at.field(key);
+        const given = @as(?std.json.ArrayHashMap([]const u8), @field(declared, key)) orelse std.json.ArrayHashMap([]const u8){};
+        for (given.map.keys(), given.map.values()) |name, value| {
+            const here = listed.field(name);
+            _ = try readText(arena, name, &here, reasons);
+            _ = try readText(arena, value, &here, reasons);
+            if (comptime std.mem.eql(u8, key, "add_headers")) if (!isHeaderName(name))
+                return reasons.refuse(wrong, &here, "expected a name of letters, digits, '-' and '_'", .{});
         }
     }
-    for (declared.add_headers.map.keys()) |name| if (!isHeaderName(name)) return error.UnsupportedTemplate;
-    if (declared.body) |body| _ = try parseJson(arena, body);
+    if (declared.body) |body| _ = try readJson(arena, body, &at.field("body"), reasons);
 }
 
 fn encode(arena: Allocator, out: *std.ArrayListUnmanaged(u8), text: []const u8) Allocator.Error!void {
@@ -377,7 +429,7 @@ fn pairs(arena: Allocator, out: *std.ArrayListUnmanaged(u8), map: std.json.Array
 /// The call `declared` makes of the one that would have been made: a POST of
 /// `body` to `url` with `headers`.
 pub fn apply(arena: Allocator, declared: Transform, url: []const u8, headers: []const std.http.Header, body: []const u8) Error!Request {
-    const payload = std.json.parseFromSliceLeaky(Value, arena, body, .{}) catch |err|
+    const payload = json.parse(arena, body) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.UnsupportedTemplate;
     const variables: Variables = .{
         .body = payload,
@@ -428,7 +480,7 @@ pub fn apply(arena: Allocator, declared: Transform, url: []const u8, headers: []
     const sent: []const u8 = if (declared.remove_body)
         ""
     else if (declared.body) |template|
-        try std.json.Stringify.valueAlloc(arena, try render(arena, try parseJson(arena, template), variables), .{})
+        try json.text(arena, try render(arena, try parseJson(arena, template), variables))
     else if (declared.form) |fields| blk: {
         var form: std.ArrayListUnmanaged(u8) = .empty;
         try pairs(arena, &form, fields, variables, 0);
@@ -442,7 +494,7 @@ test "a value cannot move a call to another path or host" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const declared: Transform = .{ .url = "{{$base_url}}/u/{{$body.input.id}}", .method = "GET", .remove_body = true };
-    try check(arena, declared);
+    try check(arena, declared, "https://h.example/b", &.{}, .none);
     const made = try apply(arena, declared, "https://h.example/b", &.{}, "{\"input\":{\"id\":\"a/../x?y=1 #\"}}");
     try std.testing.expectEqualStrings("https://h.example/b/u/a%2F..%2Fx%3Fy%3D1%20%23", made.url);
     try std.testing.expect(made.body == null);
@@ -453,15 +505,34 @@ test "a value cannot move a call to another path or host" {
     try std.testing.expectError(error.UnsupportedTemplate, apply(arena, beside, "https://h.example", &.{}, "{\"input\":{\"id\":\".\"}}"));
     const header: Transform = .{ .add_headers = .{ .map = try .init(arena, &.{"x-a"}, &.{"{{$body.input.id}}"}) } };
     try std.testing.expectError(error.UnsupportedTemplate, apply(arena, header, "https://h.example", &.{}, "{\"input\":{\"id\":\"a\\r\\nx: y\"}}"));
-    for ([_]Transform{
-        .{ .url = "https://elsewhere.example/" },
-        .{ .url = "{{$base_url}}@elsewhere.example/" },
-        .{ .url = "{{$base_url}}{{$body.input.id}}" },
-        .{ .url = "{{$base_url}}?k=v" },
-        .{ .method = "GET" },
-        .{ .method = "TRACE", .remove_body = true },
-        .{ .body = "{}", .remove_body = true },
-    }) |refused| try std.testing.expectError(error.UnsupportedTemplate, check(arena, refused));
+}
+
+test "a refused transform says where it cannot be followed" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const unread = "{{ }} holds a path from $body, $session_variables or $base_url, and no condition, loop or function";
+    const text: std.json.ArrayHashMap([]const u8) = .{ .map = try .init(arena, &.{"a b"}, &.{"{{$body.input.id}}"}) };
+    const loop: std.json.ArrayHashMap([]const u8) = .{ .map = try .init(arena, &.{"id"}, &.{"{{range $i := $body}}"}) };
+    for ([_]struct { Transform, []const u8, []const u8 }{
+        .{ .{ .method = "TRACE", .remove_body = true }, "$.method", "expected GET, POST, PUT, PATCH or DELETE" },
+        .{ .{ .body = "{}", .remove_body = true }, "$", "expected at most one of 'body', 'form' and 'remove_body'" },
+        .{ .{ .method = "GET" }, "$.remove_body", "expected true, for a GET request has no body" },
+        .{ .{ .url = "https://elsewhere.example/" }, "$.url", "expected {{$base_url}} at its start" },
+        .{ .{ .url = "{{$base_url}}@elsewhere.example/" }, "$.url", "expected a '/' after {{$base_url}}" },
+        .{ .{ .url = "{{$base_url}}{{$body.input.id}}" }, "$.url", "expected a '/' after {{$base_url}}" },
+        .{ .{ .url = "{{$base_url}}/?k=v" }, "$.url", "a query belongs in 'query_params'" },
+        .{ .{ .url = "{{$base_url}}/x" }, "$.url", "the address has a query, and no path can follow that" },
+        .{ .{ .add_headers = text }, "$.add_headers.a b", "expected a name of letters, digits, '-' and '_'" },
+        .{ .{ .query_params = loop }, "$.query_params.id", "not read past character 2: " ++ unread },
+        .{ .{ .form = loop }, "$.form.id", "not read past character 2: " ++ unread },
+        .{ .{ .body = "{\"a\": {{if true}} 1 {{end}}}" }, "$.body", "not read past character 8: " ++ unread },
+    }) |case| {
+        var why: refusal.Refusal = .{};
+        try std.testing.expectError(error.UnsupportedTemplate, check(arena, case[0], "https://h.example/?q=1", &.{}, .{ .arena = arena, .into = &why }));
+        try std.testing.expectEqualStrings(case[2], why.message);
+        try std.testing.expectEqualStrings(case[1], why.path);
+    }
 }
 
 test "substitution reads as Kriti does" {
@@ -469,8 +540,8 @@ test "substitution reads as Kriti does" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const variables: Variables = .{
-        .body = try std.json.parseFromSliceLeaky(Value, arena, "{\"input\":{\"s\":\"a\\\"b\",\"n\":3,\"o\":{\"k\":[\"v\"]},\"z\":null}}", .{}),
-        .session_variables = try std.json.parseFromSliceLeaky(Value, arena, "{\"x-hasura-user-id\":\"u1\"}", .{}),
+        .body = try json.parse(arena, "{\"input\":{\"s\":\"a\\\"b\",\"n\":3,\"o\":{\"k\":[\"v\"]},\"z\":null}}"),
+        .session_variables = try json.parse(arena, "{\"x-hasura-user-id\":\"u1\"}"),
         .base_url = "https://h.example/b",
     };
     const rendered = try render(arena, try parseJson(arena,
@@ -480,7 +551,7 @@ test "substitution reads as Kriti does" {
     try std.testing.expectEqualStrings(
         "{\"v\":{\"k\":[\"v\"]},\"t\":\"s=a\\\"b n=3 z=null o={\\\"k\\\":[\\\"v\\\"]}\",\"who\":\"u1\",\"first\":\"v\"," ++
             "\"u\":\"https://h.example/b\\n\u{e9}\",\"l\":[1.50,true,null,{}]}",
-        try std.json.Stringify.valueAlloc(arena, rendered, .{}),
+        try json.text(arena, rendered),
     );
     try std.testing.expectError(error.MissingValue, render(arena, try parseJson(arena, "{{$body.input.absent}}"), variables));
     try std.testing.expect(try render(arena, try parseJson(arena, "{{$body.input?.absent?.more}}"), variables) == .null);

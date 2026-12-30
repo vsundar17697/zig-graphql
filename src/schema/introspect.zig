@@ -6,6 +6,7 @@ const refusal = @import("refusal");
 const because = @import("because.zig").because;
 const Place = refusal.Place;
 const Reasons = refusal.Reasons;
+const isName = model.isName;
 
 /// Raw catalog rows are shared by live introspection and saved snapshots.
 pub const TableRow = struct {
@@ -123,17 +124,13 @@ pub const IntrospectionRows = struct {
     unindexed: []const UnindexedRow = &.{},
 };
 
-pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource, InvalidLogicalModel, InvalidNativeQuery, NativeQueryColumnMismatch } || std.mem.Allocator.Error;
+pub const Error = error{ UnknownPgType, DuplicateRelationshipName, UnknownTrackedTable, DuplicateTrackedTable, DuplicateCollectionName, InvalidCollectionName, InvalidEnumTable, UnknownRenamedColumn, InvalidColumnName, DuplicateColumnName, UnknownTrackedFunction, InvalidFunctionName, OverloadedFunction, UnsupportedFunction, VolatileFunction, InvalidSessionArgument, UnknownComputedSource, InvalidLogicalModel, InvalidNativeQuery, NativeQueryColumnMismatch } || std.mem.Allocator.Error;
 
 /// The scalar an enum column takes: its type's name, when that can be one.
 fn enumScalarName(pg_type: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, pg_type, "enum:")) return null;
     const name = pg_type["enum:".len..];
-    if (name.len == 0 or !model.isEnumScalar(name) or std.mem.startsWith(u8, name, "__")) return null;
-    for (name, 0..) |byte, index| {
-        if (byte != '_' and !std.ascii.isAlphabetic(byte) and (index == 0 or !std.ascii.isDigit(byte))) return null;
-    }
-    return name;
+    return if (isName(name) and model.isEnumScalar(name)) name else null;
 }
 
 /// PostgreSQL's spelling of the types whose scalar is named differently.
@@ -249,14 +246,6 @@ pub fn findCollection(schema: *const model.SchemaModel, namespace: []const u8, t
     return tables.get(table);
 }
 
-fn isName(value: []const u8) bool {
-    if (value.len == 0 or std.mem.startsWith(u8, value, "__")) return false;
-    for (value, 0..) |byte, index| {
-        if (byte != '_' and !std.ascii.isAlphabetic(byte) and (index == 0 or !std.ascii.isDigit(byte))) return false;
-    }
-    return true;
-}
-
 fn renamedColumn(schema: *const model.SchemaModel, namespace: []const u8, table: []const u8, column: []const u8) []const u8 {
     const name = findCollection(schema, namespace, table) orelse return column;
     return schema.collections.get(name).?.apiColumn(column);
@@ -299,12 +288,8 @@ fn applyColumnNames(allocator: std.mem.Allocator, schema: *model.SchemaModel, ro
 }
 
 fn isEnumValueName(value: []const u8) bool {
-    if (value.len == 0 or std.mem.startsWith(u8, value, "__")) return false;
     for ([_][]const u8{ "true", "false", "null" }) |reserved| if (std.mem.eql(u8, value, reserved)) return false;
-    for (value, 0..) |byte, index| {
-        if (byte != '_' and !std.ascii.isAlphabetic(byte) and (index == 0 or !std.ascii.isDigit(byte))) return false;
-    }
-    return true;
+    return isName(value);
 }
 
 /// As v2: every column referencing the table's text key takes the enum
@@ -581,6 +566,7 @@ fn applyFunction(allocator: std.mem.Allocator, schema: *model.SchemaModel, rows:
     if (tracked.session_argument != null and !session_found) return Error.InvalidSessionArgument;
 
     const name = try collectionName(allocator, first.schema_name, first.function_name);
+    if (!isName(name)) return Error.InvalidFunctionName;
     if (schema.collections.contains(name) or schema.functions.contains(name) or schema.functionRoot(name) != null) return Error.DuplicateCollectionName;
     const given: model.TrackedFunction.RootNames = tracked.root_fields orelse .{};
     for ([_]?[]const u8{ given.function, given.function_aggregate }) |other| {
@@ -620,13 +606,16 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     }
 
     for (rows.tables) |table| {
-        const name = if (tracking.tables) |names| blk: {
-            const tracked = for (names) |entry| {
-                if (matchesTracking(entry, table)) break entry;
-            } else continue;
-            break :blk tracking.collection_names.map.get(tracked) orelse
-                try collectionName(allocator, table.schema_name, table.table_name);
-        } else try collectionName(allocator, table.schema_name, table.table_name);
+        const entry = if (tracking.tables) |names| for (names, 0..) |entry, index| {
+            if (matchesTracking(entry, table)) break index;
+        } else continue else null;
+        const given = if (entry) |index| tracking.collection_names.map.get(tracking.tables.?[index]) else null;
+        const name = given orelse try collectionName(allocator, table.schema_name, table.table_name);
+        if (!isName(name)) {
+            if (entry) |index| return tracking.reasons.refuse(Error.InvalidCollectionName, &listed.item(index), "'{s}' is no GraphQL name: give the table one in `collection_names`", .{name});
+            log.warn("table {s}.{s} is left out, for '{s}' is no GraphQL name. `collection_names` in the metadata can give it one", .{ table.schema_name, table.table_name, name });
+            continue;
+        }
         if (schema.collections.contains(name)) return tracking.reasons.refuse(Error.DuplicateCollectionName, &listed, "'{s}' is the name of two tables, {s}.{s} for one", .{ name, table.schema_name, table.table_name });
         try schema.collections.put(allocator, name, .{
             .db_schema = table.schema_name,
@@ -728,7 +717,29 @@ pub fn buildTracked(allocator: std.mem.Allocator, rows: IntrospectionRows, track
     for (tracking.computed_fields, 0..) |tracked, i| applyComputedField(allocator, &schema, rows, tracked) catch |err| return tracking.refuse(err, "computed_fields", i, tracked.name);
     for (tracking.logical_models, 0..) |declared, i| applyLogicalModel(allocator, &schema, declared) catch |err| return tracking.refuse(err, "logical_models", i, declared.name);
     for (tracking.native_queries, 0..) |declared, i| applyNativeQuery(allocator, &schema, rows, declared, tracking.logical_models) catch |err| return tracking.refuse(err, "native_queries", i, declared.name);
+    try reportUnnamed(allocator, &schema);
     return schema;
+}
+
+/// Says what the database has that GraphQL cannot call by its name, a line for each table.
+fn reportUnnamed(allocator: std.mem.Allocator, schema: *const model.SchemaModel) Error!void {
+    var collections = schema.collections.valueIterator();
+    while (collections.next()) |collection| {
+        const columns = try unnamed(allocator, schema.object_types.get(collection.object_type).?.fields.keys());
+        if (columns.len != 0) log.warn("columns of {s}.{s} are left out, for these are no GraphQL names: {s}. `column_names` in the metadata can give them others", .{ collection.db_schema, collection.db_table, columns });
+        var constraints: std.ArrayListUnmanaged([]const u8) = .empty;
+        var entries = collection.conflict_constraints.keyIterator();
+        while (entries.next()) |name| try constraints.append(allocator, name.*);
+        const kept = try unnamed(allocator, constraints.items);
+        if (kept.len != 0) log.warn("constraints of {s}.{s} cannot be used in on_conflict, for these are no GraphQL names: {s}. They can be renamed in the database", .{ collection.db_schema, collection.db_table, kept });
+    }
+}
+
+/// Those of `names` that GraphQL does not have, as a list to read.
+fn unnamed(allocator: std.mem.Allocator, names: []const []const u8) Error![]const u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    for (names) |name| if (!isName(name)) try out.print(allocator, "{s}'{s}'", .{ if (out.items.len == 0) "" else ", ", name });
+    return out.items;
 }
 
 /// One column of one FK constraint, source/target column names paired up

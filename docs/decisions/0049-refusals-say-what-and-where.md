@@ -34,6 +34,14 @@ failure the caller is told the SQLSTATE.
 the caller may not see. We tell what we recognize, so a message new to us is kept back.
 *Not in logs, as before:* the words can quote the request.
 
+**Metadata that is refused says the same of itself:** the key, as `$.actions[0].url`, and what
+was expected there. The words are ours, for v2 has no such metadata. Each rule writes them
+where it finds the fault, because only there is it known which column or role was meant. The
+error keeps its name beside them, for programs.
+
+*Not one table of errors with their texts, as there was:* it could say `InvalidAction` in
+other words, and not which of twenty rules an action had broken.
+
 **A failed sign-in has v2's words and code, and a status that says so.** v2 answers 200 to
 all of them. Here a token that is not accepted is a 401 with `WWW-Authenticate`, a role
 that is not allowed is a 403, and a webhook or key set that cannot be asked is a 503:
@@ -54,6 +62,7 @@ proxies, browsers and REST callers read the status. A REST caller gets a problem
 |---|---|
 | Over 300 bad requests, writes and callers say the same as v2, or what the test says we answer on purpose | `test/query/error_compare.py` |
 | Each kind of refusal, with its words and path | `src/graphql_types/validate_test.zig`, `src/graphql/request.zig` |
+| Each rule of the metadata, with its words and path | `src/engine/refused_test.zig`, `src/engine/rules_test.zig`, `src/graphql_types/sdl_read_test.zig` |
 | Which of PostgreSQL's words are told | `src/pg_wire/connection.zig`, `src/engine/refusal.zig` |
 | Nothing hidden changes an answer, failures included | `test/permission/hidden_e2e.py` |
 | Failed sign-ins: status, code and words, for GraphQL and for REST | `test/http/auth_e2e.py`, `src/http_server/jwt_session.zig` |

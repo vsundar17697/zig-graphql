@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const graphql = @import("graphql");
 const schema = @import("types.zig");
 const prepare = @import("validate.zig").prepare;
@@ -28,7 +29,7 @@ const shop =
 ;
 
 fn types(a: Allocator) !schema.TypeSystem {
-    var out = try read(a, shop);
+    var out = try read(a, shop, &.{}, .none);
     for ([_]struct { []const u8, schema.Takes }{
         .{ "bigint", .integer }, .{ "numeric", .number }, .{ "uuid", .text }, .{ "vector", .list }, .{ "geometry", .object },
     }) |entry| out.types.getPtr(entry[0]).?.scalar = entry[1];
@@ -45,10 +46,6 @@ fn types(a: Allocator) !schema.TypeSystem {
     roots[0].arguments = arguments;
     out.types.getPtr("query_root").?.object.fields = roots;
     return out;
-}
-
-fn json(a: Allocator, text: []const u8) !std.json.Value {
-    return std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
 }
 
 /// A value as GraphQL writes it, to compare by.
@@ -111,7 +108,8 @@ test "a refusal says what does not fit, and where" {
         .{ "{ item(order_by: {id: up}) { id } }", "{}", error.InvalidFieldArgument, "$.selectionSet.item.args.order_by[0].id", "expected one of the values ['asc', 'desc'] for type 'order_by', but found 'up'" },
         .{ "{ item(order_by: {id: \"asc\"}) { id } }", "{}", error.InvalidFieldArgument, "$.selectionSet.item.args.order_by[0].id", "expected an enum value for type 'order_by', but found a string" },
         .{ "{ item_by_pk(id: null) { id } }", "{}", error.InvalidFieldArgument, "$.selectionSet.item_by_pk.args.id", "unexpected null value for type 'bigint'" },
-        .{ "{ item_by_pk(id: 1.5) { id } }", "{}", error.InvalidFieldArgument, "$.selectionSet.item_by_pk.args.id", "expected an integer for type 'bigint', but found a float" },
+        .{ "{ item_by_pk(id: 1.5) { id } }", "{}", error.InvalidFieldArgument, "$.selectionSet.item_by_pk.args.id", "expected a 64-bit integer for type 'bigint', but found a float" },
+        .{ "{ item_by_pk(id: 9223372036854775808) { id } }", "{}", error.InvalidFieldArgument, "$.selectionSet.item_by_pk.args.id", "expected a 64-bit integer for type 'bigint', but found an integer" },
         .{ "{ value(u: 5) }", "{}", error.InvalidFieldArgument, "$.selectionSet.value.args.u", "expected a string for type 'uuid', but found an integer" },
         .{ "{ value(n: true) }", "{}", error.InvalidFieldArgument, "$.selectionSet.value.args.n", "expected a number for type 'numeric', but found a boolean" },
         .{ "{ value(g: \"x\") }", "{}", error.InvalidFieldArgument, "$.selectionSet.value.args.g", "expected an object for type 'geometry', but found a string" },
@@ -146,13 +144,13 @@ test "a refusal says what does not fit, and where" {
     }) |case| {
         const document = try graphql.parse(a, case[0]);
         var why: graphql.Refusal = .{};
-        const refused = prepare(a, &document, null, try json(a, case[1]), &known, &why);
+        const refused = prepare(a, &document, null, try json.parse(a, case[1]), &known, &why);
         errdefer std.debug.print("{s} {s}\n", .{ case[0], case[1] });
         try std.testing.expectError(case[2], refused);
         try std.testing.expectEqualStrings(case[4], why.message);
         try std.testing.expectEqualStrings(case[3], why.path);
         // One who asks for no reason is refused all the same.
-        try std.testing.expectError(case[2], prepare(a, &document, null, try json(a, case[1]), &known, null));
+        try std.testing.expectError(case[2], prepare(a, &document, null, try json.parse(a, case[1]), &known, null));
     }
 }
 
@@ -196,7 +194,7 @@ test "a value ends in the form its place takes" {
         errdefer std.debug.print("{s} {s}\n", .{ case[0], case[1] });
         const document = try graphql.parse(a, case[0]);
         var why: graphql.Refusal = .{};
-        const operation = prepare(a, &document, null, try json(a, case[1]), &known, &why) catch |err| {
+        const operation = prepare(a, &document, null, try json.parse(a, case[1]), &known, &why) catch |err| {
             std.debug.print("{t}: {s} at {s}\n", .{ err, why.message, why.path });
             return err;
         };

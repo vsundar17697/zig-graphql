@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted.
+Accepted. What clients see has since been made to agree with v2, which replaces parts of the
+naming below: an aggregate is `{aggregate {…} nodes {…}}` and not flat, `_is_null` stands with
+the other comparisons, every column of `<t>_insert_input` is optional, and `insert_<t>` takes
+many rows and answers `<t>_mutation_response`.
 
 ## Context
 
@@ -66,12 +69,8 @@ surface are completely untouched; this is a GraphQL-surface-only change.
 - Relationship field nullability: array relationships are always `[<target>!]!`; object
   relationships are `<target>!` only when every source-side column in the FK's column mapping
   is itself `NOT NULL`, else nullable `<target>`.
-- **Name-grammar exclusion**: any collection/column/relationship name failing
-  `/[_A-Za-z][_0-9A-Za-z]*/` is silently excluded from every GraphQL type it would otherwise
-  appear in (object type field, bool_exp field, insert_input field, ...) — the NDC surface
-  keeps exposing it unchanged. No warning log exists yet for this (deferred; low-risk since
-  Postgres identifiers failing this pattern are rare and the exclusion is a strict subset, not
-  a silent corruption).
+- **Names that GraphQL does not have** were left out without a word, and those of tables not
+  at all. Replaced by [0056](0056-names-that-graphql-does-not-have.md).
 
 ## Consequences
 

@@ -17,6 +17,9 @@ const Place = graphql_parser.Place;
 const Reasons = graphql_parser.Reasons;
 pub const Registry = std.StringHashMapUnmanaged(Role);
 
+const unnamed = "'{s}' is no GraphQL name: ";
+const unnamed_column = unnamed ++ "give the column one in `column_names`";
+
 pub const Role = struct {
     name: []const u8 = "",
     /// Its grants as the metadata has them, once composed roles are made of
@@ -146,6 +149,7 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
                 if (!field.isColumn()) continue;
             }
             const field = table.object.fields.get(name) orelse return compiler.refuse(&place, "'{s}' has no column '{s}'", .{ declared.collection, name });
+            if (!schema.isName(name)) return compiler.refuse(&place, unnamed_column, .{name});
             const column = try projection.fields.getOrPut(arena, name);
             if (column.found_existing) return reasons.refuse(error.DuplicateGrantColumn, &place, "the column is named twice", .{});
             column.value_ptr.* = field;
@@ -183,6 +187,7 @@ fn compileOne(arena: std.mem.Allocator, base: *const schema.SchemaModel, declara
             const found = if (base.relationships.get(view.collection)) |known| known.get(name) else null;
             const relationship = found orelse return compiler.refuse(&place, "'{s}' has no relationship '{s}'", .{ view.collection, name });
             if (relationship.column_mapping.count() == 0) return compiler.refuse(&place, "it joins no columns", .{});
+            if (!schema.isName(name)) return compiler.refuse(&place, unnamed ++ "declare it under another in `relationships`", .{name});
             if (!readable(grants, relationship.target_collection)) return compiler.refuse(&place, "the role reads nothing of '{s}', where it leads", .{relationship.target_collection});
             const kept = try allowed.getOrPut(arena, name);
             if (kept.found_existing) return reasons.refuse(error.DuplicateGrantRelationship, &place, "the relationship is named twice", .{});
@@ -333,15 +338,19 @@ const Table = struct {
             .{ "insert_scope", declared.insert_scope != null, "insert_columns", inserts },
             .{ "insert_presets", declared.insert_presets.map.count() != 0, "insert_columns", inserts },
             .{ "insert_session_presets", declared.insert_session_presets.map.count() != 0, "insert_columns", inserts },
+            .{ "insert_validation", declared.insert_validation != null, "insert_columns", inserts },
             .{ "allow_explicit_owner", declared.allow_explicit_owner, "insert_columns", inserts },
             .{ "allow_explicit_owner", declared.allow_explicit_owner, "owner", declared.owner != null },
             .{ "update_predicate", declared.update_predicate != null, "update_columns", updates },
             .{ "update_filter", declared.update_filter != null, "update_columns", updates },
             .{ "update_presets", declared.update_presets.map.count() != 0, "update_columns", updates },
             .{ "update_session_presets", declared.update_session_presets.map.count() != 0, "update_columns", updates },
+            .{ "update_validation", declared.update_validation != null, "update_columns", updates },
             .{ "delete_filter", declared.delete_filter != null, "allow_delete", deletes },
+            .{ "delete_validation", declared.delete_validation != null, "allow_delete", deletes },
         }) |part| if (part[1] and !part[3]) return self.rules.refuse(&at.field(part[0]), "it is of no use without '{s}'", .{part[2]});
-        validation.check(declared) catch return self.rules.refuse(at, "a validation hook needs its write, an https address, 1 to {d} seconds and well-formed headers", .{validation.max_timeout_seconds});
+        inline for (.{ "insert_validation", "update_validation", "delete_validation" }) |key|
+            if (@field(declared, key)) |hook| try validation.check(hook, &at.field(key), self.rules.reasons);
 
         const scoped = declared.owner != null or declared.predicate != null;
         for ([_]struct { bool, []const u8 }{
@@ -363,6 +372,7 @@ const Table = struct {
         var projection: schema.ObjectType = .{};
         for (names) |name| {
             const field = try self.settable(name, at);
+            if (!schema.isName(name)) return self.rules.refuse(at, unnamed_column, .{name});
             const column = try projection.fields.getOrPut(self.rules.arena, name);
             if (column.found_existing) return self.rules.reasons.refuse(error.DuplicateGrantColumn, at, "'{s}' is named twice", .{name});
             column.value_ptr.* = field;

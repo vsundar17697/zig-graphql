@@ -11,6 +11,8 @@ record has no line, a record from 0037 on has no *Tests* section, or a test it
 names does not exist. What was measured on the way goes to the
 [journal](../production/journal.md).
 
+Still to be made before 1.0: [twelve, each with its choices](open.md).
+
 | | Decision | Tests |
 |---|---|---|
 | [0001](0001-native-postgres-wire-protocol.md) | Native Postgres wire protocol instead of libpq | Superseded by 0016 |
@@ -27,9 +29,9 @@ names does not exist. What was measured on the way goes to the
 | [0012](0012-permanent-relationship-naming.md) | Permanent relationship naming (supersedes 0006) | `test/schema/schema_compare.py`, `src/schema/introspect.zig` |
 | [0013](0013-graphql-type-system.md) | GraphQL type system as a cached derived artifact; SDL naming and Gate 2 | `test/schema/schema_compare.py` |
 | [0014](0014-graphql-post-endpoint.md) | `/graphql` as a post-processing envelope over the existing NDC pipeline | `test/http/graphql_http_e2e.py` |
-| [0015](0015-connection-pool.md) | Connection pool: fixed-size, blocking acquire, lazy invalidation | `src/pg_wire/pool.zig`, `test/operations/pooler_e2e.py` |
+| [0015](0015-connection-pool.md) | Connection pool: fixed-size, served in turn, lazy invalidation | `src/pg_wire/pool.zig`, `test/operations/pooler_e2e.py` |
 | [0016](0016-adopt-libpq.md) | Adopt libpq for Postgres communication (supersedes 0001) | Every end-to-end suite |
-| [0017](0017-connections-wait-off-workers.md) | Connections wait off the workers | `test/http/connections_e2e.py` |
+| [0017](0017-connections-wait-off-workers.md) | Connections wait off the workers | Superseded by 0054 |
 | [0018](0018-actions-are-declared-http-operations.md) | Actions are declared HTTP operations | `test/mutation/action_compare.py` |
 | [0019](0019-remote-schemas-are-pinned-snapshots.md) | Remote schemas are pinned snapshots | `test/remote/remote_schema_e2e.py` |
 | [0020](0020-remote-joins-run-after-the-rows.md) | Remote joins run after the rows | `test/remote/join_compare.py` |
@@ -66,3 +68,6 @@ names does not exist. What was measured on the way goes to the
 | [0051](0051-rows-in-rows-come-bare.md) | Rows in rows come bare, and any name may be asked for | `test/query/shape_compare.py`, `src/graphql_schema/shape.zig` |
 | [0052](0052-one-way-to-say-each-thing.md) | One way to say each thing | `test/cli/standard_e2e.py`, `test/integration/snapshot_e2e.py` |
 | [0053](0053-a-write-takes-two-trips.md) | A write takes two trips to PostgreSQL | `test/mutation/trips_e2e.py`, `test/integration/connection_test.zig` |
+| [0054](0054-who-waits-gives-up-its-place.md) | Who waits for somebody outside gives up its place | `test/http/connections_e2e.py`, `src/http_transport/crew.zig` |
+| [0055](0055-no-json-is-too-deep.md) | No JSON is too deep | `test/http/deep_json_e2e.py`, `src/json/root.zig` |
+| [0056](0056-names-that-graphql-does-not-have.md) | Names that GraphQL does not have are refused or left out, aloud | `test/schema/names_e2e.py`, `src/graphql_schema/derived_test.zig` |

@@ -5,10 +5,10 @@ queries. Answers are `Cache-Control: no-store`, and those of 1 KiB or more are
 gzipped for clients that send `Accept-Encoding: gzip`. A request body must not
 be compressed.
 
-A body may hold 1 MiB (`PG_GQL_MAX_REQUEST_BYTES`), 65,535 values, as many as
-PostgreSQL takes in one statement, and lists or objects 500 deep. Over that it is
-refused with 413 before it is read. The documents in it may hold 64 KiB in all, so
-send data as variables, and a bulk load in parts. A variable counts wherever it is
+A body may hold 1 MiB (`PG_GQL_MAX_REQUEST_BYTES`) and 65,535 values, as many as
+PostgreSQL takes in one statement. Over that it is refused with 413 before it is
+read. JSON may nest as deep as PostgreSQL stores it. The documents in a body may hold
+64 KiB in all, so send data as variables, and a bulk load in parts. A variable counts wherever it is
 used: together an operation's arguments may hold 262,140 values. So may
 `_entities`: its rows times the fields asked of each.
 

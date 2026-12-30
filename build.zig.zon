@@ -10,6 +10,8 @@
         "src",
         "test",
         "README.md",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
         "examples/reservations/build.zig",
         "examples/reservations/build.zig.zon",
         "examples/reservations/dev",

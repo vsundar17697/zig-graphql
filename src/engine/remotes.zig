@@ -3,17 +3,18 @@
 //! operation go to it as one document.
 
 const std = @import("std");
-const log = std.log.scoped(.engine);
 const schema = @import("schema");
 const graphql_schema = @import("graphql_schema");
 const graphql_parser = @import("graphql_parser");
-const validation = @import("validation.zig");
+const request_template = @import("request_template");
 const roles_mod = @import("roles.zig");
 
 const Allocator = std.mem.Allocator;
 const Types = graphql_schema.TypeSystem;
 const TypeDef = graphql_schema.TypeDef;
 const TypeRef = graphql_schema.TypeRef;
+const Place = graphql_parser.Place;
+const Reasons = graphql_parser.Reasons;
 const Field = graphql_parser.Field;
 const Declaration = schema.metadata.RemoteSchema;
 const Names = std.StringHashMapUnmanaged([]const u8);
@@ -83,31 +84,25 @@ pub const Remotes = struct {
     }
 };
 
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.mem.startsWith(u8, name, "__")) return false;
-    if (!(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
-    for (name[1..]) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
-    return true;
+fn renamed(arena: Allocator, renaming: Declaration.Renaming, name: []const u8) Allocator.Error![]const u8 {
+    return renaming.mapping.map.get(name) orelse
+        try std.mem.concat(arena, u8, &.{ renaming.prefix, name, renaming.suffix });
 }
 
-fn renamed(arena: Allocator, renaming: Declaration.Renaming, name: []const u8) Error![]const u8 {
-    const out = renaming.mapping.map.get(name) orelse
-        try std.mem.concat(arena, u8, &.{ renaming.prefix, name, renaming.suffix });
-    if (!isName(out)) return error.InvalidRemoteSchema;
-    return out;
+/// `name` under its new name, which the renaming declared at `at` gives it.
+fn soundName(arena: Allocator, renaming: Declaration.Renaming, name: []const u8, at: *const Place, reasons: Reasons) Error![]const u8 {
+    const out = try renamed(arena, renaming, name);
+    if (schema.isName(out)) return out;
+    return reasons.refuse(error.InvalidRemoteSchema, at, "it makes '{s}' of '{s}', which is no GraphQL name", .{ out, name });
 }
 
 fn mapped(remote: *const Remote, name: []const u8) []const u8 {
     return remote.published.get(name) orelse name;
 }
 
-fn publishedRef(arena: Allocator, remote: *const Remote, ref: TypeRef) Error!TypeRef {
+fn publishedRef(arena: Allocator, remote: *const Remote, ref: TypeRef) Allocator.Error!TypeRef {
     switch (ref) {
-        .named => |name| {
-            // Its root types are not published, so nothing may lead to one.
-            if (isRoot(&remote.own, name)) return error.InvalidRemoteSchema;
-            return .{ .named = mapped(remote, name) };
-        },
+        .named => |name| return .{ .named = mapped(remote, name) },
         inline .list, .non_null => |inner, tag| {
             const boxed = try arena.create(TypeRef);
             boxed.* = try publishedRef(arena, remote, inner.*);
@@ -116,7 +111,7 @@ fn publishedRef(arena: Allocator, remote: *const Remote, ref: TypeRef) Error!Typ
     }
 }
 
-fn publishedFields(arena: Allocator, remote: *const Remote, fields: []const graphql_schema.ObjectField) Error![]const graphql_schema.ObjectField {
+fn publishedFields(arena: Allocator, remote: *const Remote, fields: []const graphql_schema.ObjectField) Allocator.Error![]graphql_schema.ObjectField {
     const out = try arena.dupe(graphql_schema.ObjectField, fields);
     for (out) |*field| {
         field.type = try publishedRef(arena, remote, field.type);
@@ -128,25 +123,30 @@ fn publishedFields(arena: Allocator, remote: *const Remote, fields: []const grap
 }
 
 /// The published name of the field `name` of the service's type `type_name`.
-pub fn fieldName(arena: Allocator, declared: Declaration, type_name: []const u8, name: []const u8) Error![]const u8 {
+pub fn fieldName(arena: Allocator, declared: Declaration, type_name: []const u8, name: []const u8) Allocator.Error![]const u8 {
     const renaming = declared.field_names.map.get(type_name) orelse return name;
     return renamed(arena, renaming, name);
 }
 
-fn renamedFields(arena: Allocator, remote: *const Remote, own_type: []const u8, fields: []const graphql_schema.ObjectField) Error![]const graphql_schema.ObjectField {
-    const out = @constCast(try publishedFields(arena, remote, fields));
+fn renamedFields(arena: Allocator, remote: *const Remote, own_type: []const u8, fields: []const graphql_schema.ObjectField) Allocator.Error![]const graphql_schema.ObjectField {
+    const out = try publishedFields(arena, remote, fields);
     for (out) |*field| field.name = try fieldName(arena, remote.declared, own_type, field.name);
     return out;
 }
 
 /// Every name given must be of a field there is, no two fields of a type may be
 /// published alike, and a type must name an interface's fields as it does.
-fn renameFields(arena: Allocator, remote: *Remote) Error!void {
+fn renameFields(arena: Allocator, remote: *Remote, at: *const Place, reasons: Reasons) Error!void {
     const own = &remote.own;
+    const wrong = error.InvalidRemoteSchema;
+    const listed_at = at.field("field_names");
     for (remote.declared.field_names.map.keys(), remote.declared.field_names.map.values()) |type_name, renaming| {
-        const definition = own.get(type_name) orelse return error.InvalidRemoteSchema;
-        if (isRoot(own, type_name) or definition.selectable() == null) return error.InvalidRemoteSchema;
-        for (renaming.mapping.map.keys()) |name| if (!hasField(own, type_name, name)) return error.InvalidRemoteSchema;
+        const here = listed_at.field(type_name);
+        const definition = own.get(type_name) orelse return reasons.refuse(wrong, &here, "the service has no type '{s}'", .{type_name});
+        if (isRoot(own, type_name)) return reasons.refuse(wrong, &here, "'root_fields' and 'mutation_fields' name the fields of '{s}'", .{type_name});
+        if (definition.selectable() == null) return reasons.refuse(wrong, &here, "'{s}' has no fields that are answered", .{type_name});
+        for (renaming.mapping.map.keys()) |name| if (!hasField(own, type_name, name))
+            return reasons.refuse(wrong, &here.field("mapping"), "'{s}' has no field '{s}'", .{ type_name, name });
     }
     for (own.types.keys(), own.types.values()) |type_name, definition| {
         if (isRoot(own, type_name)) continue;
@@ -154,31 +154,33 @@ fn renameFields(arena: Allocator, remote: *Remote) Error!void {
             .object, .interface => |object| object,
             else => continue,
         };
+        const here = listed_at.field(type_name);
         var taken_names: std.StringHashMapUnmanaged(void) = .empty;
-        for (object.fields) |field| {
-            const name = try fieldName(arena, remote.declared, type_name, field.name);
-            if ((try taken_names.getOrPut(arena, name)).found_existing) return error.InvalidRemoteSchema;
+        if (remote.declared.field_names.map.get(type_name)) |renaming| for (object.fields) |field| {
+            const name = try soundName(arena, renaming, field.name, &here, reasons);
+            if ((try taken_names.getOrPut(arena, name)).found_existing) return reasons.refuse(wrong, &here, "it makes '{s}' of two fields", .{name});
             if (std.mem.eql(u8, name, field.name)) continue;
             try remote.fields.put(arena, try std.mem.concat(arena, u8, &.{ type_name, ".", name }), field.name);
-        }
+        };
         for (object.interfaces) |interface| {
             const promised = own.get(interface) orelse continue;
             for (promised.selectable() orelse continue) |field| {
                 const one = try fieldName(arena, remote.declared, type_name, field.name);
                 const other = try fieldName(arena, remote.declared, interface, field.name);
-                if (!std.mem.eql(u8, one, other)) return error.InvalidRemoteSchema;
+                if (!std.mem.eql(u8, one, other))
+                    return reasons.refuse(wrong, &listed_at, "'{s}' would be '{s}' in '{s}', and '{s}' in '{s}', which implements it", .{ field.name, other, interface, one, type_name });
             }
         }
     }
 }
 
-fn publishedNames(arena: Allocator, remote: *const Remote, names: []const []const u8) Error![]const []const u8 {
+fn publishedNames(arena: Allocator, remote: *const Remote, names: []const []const u8) Allocator.Error![]const []const u8 {
     const out = try arena.dupe([]const u8, names);
     for (out) |*name| name.* = mapped(remote, name.*);
     return out;
 }
 
-fn publishedType(arena: Allocator, remote: *const Remote, name: []const u8, definition: TypeDef) Error!TypeDef {
+fn publishedType(arena: Allocator, remote: *const Remote, name: []const u8, definition: TypeDef) Allocator.Error!TypeDef {
     return switch (definition) {
         .scalar => definition,
         .enum_ => |enumeration| .{ .enum_ = .{ .name = name, .values = enumeration.values } },
@@ -207,59 +209,73 @@ fn isBuiltin(name: []const u8) bool {
     return false;
 }
 
-fn taken(remote: *const Remote, what: []const u8, name: []const u8) Error {
-    log.warn("remote schema {s}: the {s} {s} is already published", .{ remote.declared.name, what, name });
-    return error.RemoteCollision;
+/// Its root types are not published, so nothing may lead to one.
+fn rootsApart(own: *const Types, at: *const Place, reasons: Reasons) Error!void {
+    for (own.types.keys(), own.types.values()) |holder, definition| {
+        const names = if (definition == .union_) definition.union_.members else &.{};
+        for (names) |name| if (isRoot(own, name))
+            return reasons.refuse(error.InvalidRemoteSchema, at, "'{s}' lists '{s}', where operations start, which is not published", .{ holder, name });
+        for (definition.selectable() orelse continue) |field| if (isRoot(own, field.type.innermost()))
+            return reasons.refuse(error.InvalidRemoteSchema, at, "'{s}.{s}' answers '{s}', where operations start, which is not published", .{ holder, field.name, field.type.innermost() });
+    }
 }
 
 /// Adds every remote's types and root fields to `types`. Nothing published
 /// already, locally or by an earlier remote, is replaced or shared, but for
 /// scalars of one name.
-pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaration) Error!Remotes {
+pub fn publish(arena: Allocator, types: *Types, declarations: []const Declaration, reasons: Reasons) Error!Remotes {
+    const wrong = error.InvalidRemoteSchema;
+    const top: Place = .{};
+    const listed_at = top.field("remote_schemas");
     var composed: Remotes = .{};
     const items = try arena.alloc(Remote, declarations.len);
     for (declarations, items, 0..) |declared, *remote, index| {
-        if (declared.namespace.len != 0 and !isName(declared.namespace)) return error.InvalidRemoteSchema;
-        if (declared.name.len == 0 or declared.timeout_seconds == 0 or declared.timeout_seconds > max_timeout_seconds)
-            return error.InvalidRemoteSchema;
-        for (declarations[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, declared.name)) return error.InvalidRemoteSchema;
-        if (!validation.secureUrl(declared.url) or !validation.soundHeaders(declared.headers)) return error.InvalidRemoteSchema;
-        remote.* = .{ .declared = declared, .own = graphql_schema.readSdl(arena, declared.sdl) catch |err| {
-            if (err == error.OutOfMemory) return error.OutOfMemory;
-            log.warn("remote schema {s}: its SDL is not read: {t}", .{ declared.name, err });
-            return error.InvalidRemoteSchema;
-        } };
+        const at = listed_at.item(index);
+        const name_at = at.field("name");
+        if (declared.name.len == 0) return reasons.refuse(wrong, &name_at, "expected a name", .{});
+        for (declarations[0..index]) |earlier| if (std.mem.eql(u8, earlier.name, declared.name))
+            return reasons.refuse(wrong, &name_at, "'{s}' is declared twice", .{declared.name});
+        if (declared.namespace.len != 0 and !schema.isName(declared.namespace))
+            return reasons.refuse(wrong, &at.field("namespace"), "'{s}' is no GraphQL name", .{declared.namespace});
+        try request_template.checkCall(declared, max_timeout_seconds, wrong, &at, reasons);
+        const sdl_at = at.field("sdl");
+        remote.* = .{ .declared = declared, .own = graphql_schema.readSdl(arena, declared.sdl, &sdl_at, reasons) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else wrong };
         const own = &remote.own;
+        try rootsApart(own, &sdl_at, reasons);
 
+        const types_at = at.field("type_names");
         for (declared.type_names.mapping.map.keys()) |name| {
-            if (own.get(name) == null or isRoot(own, name) or isBuiltin(name)) return error.InvalidRemoteSchema;
+            if (own.get(name) == null) return reasons.refuse(wrong, &types_at.field("mapping"), "the service has no type '{s}'", .{name});
+            if (isRoot(own, name) or isBuiltin(name)) return reasons.refuse(wrong, &types_at.field("mapping"), "'{s}' is not published, or is a type of GraphQL itself, and gets no other name", .{name});
         }
         for (own.types.keys(), own.types.values()) |name, definition| {
             if (isRoot(own, name) or isBuiltin(name)) continue;
             // A scalar keeps its name unless one is given: it is one type.
-            const other = if (definition == .scalar)
-                declared.type_names.mapping.map.get(name) orelse name
-            else
-                try renamed(arena, declared.type_names, name);
-            if (!isName(other)) return error.InvalidRemoteSchema;
+            if (definition == .scalar and !declared.type_names.mapping.map.contains(name)) continue;
+            const other = try soundName(arena, declared.type_names, name, &types_at, reasons);
             if (std.mem.eql(u8, other, name)) continue;
             try remote.published.put(arena, name, other);
             const back = try remote.original.getOrPut(arena, other);
-            if (back.found_existing) return taken(remote, "type", other);
+            if (back.found_existing) return reasons.refuse(error.RemoteCollision, &types_at, "it makes '{s}' of two types", .{other});
             back.value_ptr.* = name;
         }
 
-        try renameFields(arena, remote);
-        try compose(arena, types, &composed.types, remote, index, &composed.query, &composed.mutation);
+        try renameFields(arena, remote, &at, reasons);
         // A name to be changed must be one there is.
         const mutations = own.mutation_type_name orelse own.query_type_name;
+        const roots_at = at.field("root_fields");
         for (declared.root_fields.mapping.map.keys()) |name| {
             if (!hasField(own, own.query_type_name, name) and
-                (declared.mutation_fields != null or !hasField(own, mutations, name))) return error.InvalidRemoteSchema;
+                (declared.mutation_fields != null or !hasField(own, mutations, name)))
+                return reasons.refuse(wrong, &roots_at.field("mapping"), "the service has no root field '{s}'", .{name});
         }
+        const mutations_at = at.field("mutation_fields");
         if (declared.mutation_fields) |renaming| for (renaming.mapping.map.keys()) |name| {
-            if (own.mutation_type_name == null or !hasField(own, mutations, name)) return error.InvalidRemoteSchema;
+            if (own.mutation_type_name == null or !hasField(own, mutations, name))
+                return reasons.refuse(wrong, &mutations_at.field("mapping"), "the service has no mutation '{s}'", .{name});
         };
+        try compose(arena, types, &composed.types, remote, index, &composed.query, &composed.mutation, &at, reasons);
     }
     composed.items = items;
     return composed;
@@ -274,6 +290,8 @@ fn compose(
     index: usize,
     query_roots: *std.StringHashMapUnmanaged(Root),
     mutation_roots: *std.StringHashMapUnmanaged(Root),
+    at: *const Place,
+    reasons: Reasons,
 ) Error!void {
     const own = &remote.own;
     // Its fields may be of a built-in scalar nothing local is.
@@ -290,21 +308,25 @@ fn compose(
             const leaf = made == .scalar or made == .enum_ or made == .input_object;
             if ((made == .scalar and existing == .scalar) or
                 ((leaf or remote_types.contains(other)) and sameType(existing, made))) continue;
-            return taken(remote, "type", other);
+            return reasons.refuse(error.RemoteCollision, at, "the schema has another type '{s}' already: 'type_names' gives the service's a name of its own", .{other});
         }
         try types.register(arena, other, made);
         try remote_types.put(arena, other, {});
     }
 
     const declared = &remote.declared;
-    try publishRoots(arena, types, query_roots, remote, index, own.query_type_name, types.query_type_name, declared.root_fields);
+    const naming: RootNames = .{ .renaming = declared.root_fields, .at = &at.field("root_fields"), .reasons = reasons };
+    try publishRoots(arena, types, query_roots, remote, index, own.query_type_name, types.query_type_name, naming);
     if (own.mutation_type_name) |root| {
         const name = types.mutation_type_name orelse "mutation_root";
         if (types.mutation_type_name == null) {
             try types.register(arena, name, .{ .object = .{ .name = name, .fields = &.{} } });
             types.mutation_type_name = name;
         }
-        try publishRoots(arena, types, mutation_roots, remote, index, root, name, declared.mutation_fields orelse declared.root_fields);
+        try publishRoots(arena, types, mutation_roots, remote, index, root, name, if (declared.mutation_fields) |own_names|
+            .{ .renaming = own_names, .at = &at.field("mutation_fields"), .reasons = reasons }
+        else
+            naming);
     }
 }
 
@@ -355,56 +377,139 @@ fn argumentNamed(arguments: []const graphql_schema.FieldArgument, name: []const 
     return null;
 }
 
-/// A permission may leave things out and preset arguments. It may not add to
-/// the service's schema, change it, or leave out what a call cannot do without.
-fn permits(own: *const Types, permitted: *const Types) bool {
-    if (!std.mem.eql(u8, own.query_type_name, permitted.query_type_name)) return false;
-    if (permitted.mutation_type_name) |name| {
-        if (own.mutation_type_name == null or !std.mem.eql(u8, own.mutation_type_name.?, name)) return false;
+/// A role's permission for one service, and where it is declared.
+const Permission = struct {
+    own: *const Types,
+    permitted: *const Types,
+    at: *const Place,
+    reasons: Reasons,
+
+    fn refuse(self: Permission, comptime format: []const u8, args: anytype) Error {
+        return self.reasons.refuse(error.InvalidRemoteSchema, self.at, format, args);
     }
-    for (permitted.types.keys(), permitted.types.values()) |name, definition| {
-        if (isBuiltin(name)) continue;
-        const real = own.get(name) orelse return false;
-        if (std.meta.activeTag(real) != std.meta.activeTag(definition)) return false;
-        switch (definition) {
-            .scalar => {},
-            .enum_ => |enumeration| if (!within(enumeration.values, real.enum_.values)) return false,
-            .union_ => |union_| if (!within(union_.members, real.union_.members)) return false,
-            .input_object => |input| {
-                for (input.fields) |field| {
-                    const declared = for (real.input_object.fields) |candidate| {
+
+    /// It may leave things out and preset arguments. It may not add to the
+    /// service's schema, change it, or leave out what a call cannot do without.
+    fn check(self: Permission) Error!void {
+        const own = self.own;
+        const permitted = self.permitted;
+        if (!std.mem.eql(u8, own.query_type_name, permitted.query_type_name))
+            return self.refuse("queries start at '{s}' here, and at '{s}' in the service's schema", .{ permitted.query_type_name, own.query_type_name });
+        if (permitted.mutation_type_name) |name| {
+            const real = own.mutation_type_name orelse return self.refuse("the service has no mutations", .{});
+            if (!std.mem.eql(u8, real, name)) return self.refuse("mutations start at '{s}' here, and at '{s}' in the service's schema", .{ name, real });
+        }
+        for (permitted.types.keys(), permitted.types.values()) |name, definition| {
+            if (isBuiltin(name)) continue;
+            const real = own.get(name) orelse return self.refuse("the service has no type '{s}'", .{name});
+            if (std.meta.activeTag(real) != std.meta.activeTag(definition)) return self.refuse("'{s}' is of another kind in the service's schema", .{name});
+            switch (definition) {
+                .scalar => {},
+                .enum_ => |enumeration| try self.within(name, enumeration.values, real.enum_.values),
+                .union_ => |union_| try self.within(name, union_.members, real.union_.members),
+                .input_object => |input| {
+                    for (input.fields) |field| try self.same(name, field, for (real.input_object.fields) |candidate| {
                         if (std.mem.eql(u8, candidate.name, field.name)) break candidate;
-                    } else return false;
-                    if (!sameRef(field.type, declared.type)) return false;
-                    if (field.default_value) |value| if (declared.default_value == null or !sameText(value, declared.default_value.?)) return false;
-                }
-                for (real.input_object.fields) |declared| {
-                    if (declared.type != .non_null or declared.default_value != null) continue;
-                    for (input.fields) |field| {
-                        if (std.mem.eql(u8, field.name, declared.name)) break;
-                    } else return false;
-                }
-            },
-            .object, .interface => |object| {
-                const whole = if (real == .object) real.object else real.interface;
-                if (!within(object.interfaces, whole.interfaces)) return false;
-                for (object.fields) |field| {
-                    const declared = fieldNamed(whole.fields, field.name) orelse return false;
-                    if (!sameRef(field.type, declared.type)) return false;
-                    for (field.arguments) |argument| {
-                        const full = argumentNamed(declared.arguments, argument.name) orelse return false;
-                        if (!sameRef(argument.type, full.type)) return false;
-                        if (argument.default_value) |value| if (full.default_value == null or !sameText(value, full.default_value.?)) return false;
+                    } else null);
+                    for (real.input_object.fields) |declared| {
+                        if (declared.type != .non_null or declared.default_value != null) continue;
+                        for (input.fields) |field| {
+                            if (std.mem.eql(u8, field.name, declared.name)) break;
+                        } else return self.refuse("'{s}' cannot be sent without '{s}', which is left out", .{ name, declared.name });
                     }
-                    for (declared.arguments) |full| {
-                        if (full.type == .non_null and full.default_value == null and argumentNamed(field.arguments, full.name) == null) return false;
+                },
+                .object, .interface => |object| {
+                    const whole = if (real == .object) real.object else real.interface;
+                    try self.within(name, object.interfaces, whole.interfaces);
+                    for (object.fields) |field| {
+                        const declared = fieldNamed(whole.fields, field.name) orelse
+                            return self.refuse("'{s}' has no '{s}' in the service's schema", .{ name, field.name });
+                        if (!sameRef(field.type, declared.type))
+                            return self.refuse("'{s}.{s}' is '{f}' here, and '{f}' in the service's schema", .{ name, field.name, field.type, declared.type });
+                        for (field.arguments) |argument| try self.same(field.name, argument, argumentNamed(declared.arguments, argument.name));
+                        for (declared.arguments) |full| {
+                            if (full.type == .non_null and full.default_value == null and argumentNamed(field.arguments, full.name) == null)
+                                return self.refuse("'{s}.{s}' cannot be asked without '{s}', which is left out", .{ name, field.name, full.name });
+                        }
                     }
-                }
-            },
+                },
+            }
         }
     }
-    return true;
-}
+
+    fn within(self: Permission, name: []const u8, part: []const []const u8, whole: []const []const u8) Error!void {
+        for (part) |one| if (!listed(whole, one)) return self.refuse("'{s}' has no '{s}' in the service's schema", .{ name, one });
+    }
+
+    /// Whether the argument or input field `given` of `holder` is as the
+    /// service declares it. A default may be left out.
+    fn same(self: Permission, holder: []const u8, given: anytype, declared: ?@TypeOf(given)) Error!void {
+        const real = declared orelse return self.refuse("'{s}' has no '{s}' in the service's schema", .{ holder, given.name });
+        if (!sameRef(given.type, real.type))
+            return self.refuse("'{s}' of '{s}' is '{f}' here, and '{f}' in the service's schema", .{ given.name, holder, given.type, real.type });
+        const value = given.default_value orelse return;
+        if (real.default_value == null or !sameText(value, real.default_value.?))
+            return self.refuse("'{s}' of '{s}' has another default in the service's schema", .{ given.name, holder });
+    }
+
+    /// A field selected through an interface is preset as the interface says,
+    /// so it must say what every type implementing it says, or a preset is
+    /// passed by.
+    fn consistent(self: Permission) Error!void {
+        const permitted = self.permitted;
+        for (permitted.types.keys(), permitted.types.values()) |name, definition| {
+            if (definition != .interface) continue;
+            for (permitted.types.keys(), permitted.types.values()) |other, implementer| {
+                const real = self.own.get(other) orelse continue;
+                const interfaces = switch (real) {
+                    .object, .interface => |object| object.interfaces,
+                    else => continue,
+                };
+                if (!listed(interfaces, name)) continue;
+                for (definition.interface.fields) |promised| {
+                    const given = fieldNamed(implementer.selectable().?, promised.name) orelse continue;
+                    if (!presetsAgree(promised, given))
+                        return self.refuse("'{s}' is preset one way in '{s}' and another in '{s}', which implements it, so one could be asked past the other", .{ promised.name, name, other });
+                }
+            }
+        }
+    }
+
+    /// The preset as the service is sent it, or where to read it from.
+    fn preset(self: Permission, arena: Allocator, argument: graphql_schema.FieldArgument) Error!Preset {
+        const declared = argument.preset.?;
+        const parsed = graphql_parser.parse(arena, try std.mem.concat(arena, u8, &.{ "{ f(a: ", declared.value, ") }" })) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else self.refuse("the preset of '{s}' is no value", .{argument.name});
+        const value = parsed.operations[0].selection_set[0].field.arguments[0].value;
+        if (!declared.static and value == .string and std.ascii.startsWithIgnoreCase(value.string, "x-hasura-")) {
+            // One session variable is one value.
+            const inner = if (argument.type == .non_null) argument.type.non_null.* else argument.type;
+            const kind = if (inner == .named) self.own.get(inner.named) else null;
+            if (kind == null or (kind.? != .scalar and kind.? != .enum_))
+                return self.refuse("'{s}' is '{f}', which one session variable cannot fill", .{ argument.name, argument.type });
+            return .{ .argument = argument.name, .type = argument.type, .value = .{ .session = try std.ascii.allocLowerString(arena, value.string) } };
+        }
+        const literal = coerced: {
+            if (value == .variable) break :coerced error.InvalidVariableValue;
+            const held = graphql_schema.coerceValue(arena, self.own, argument.type, value) catch |err| break :coerced err;
+            break :coerced graphql_parser.toJson(arena, held);
+        } catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else self.refuse("the preset of '{s}' is no '{f}'", .{ argument.name, argument.type });
+        return .{ .argument = argument.name, .type = argument.type, .value = .{ .literal = literal } };
+    }
+
+    /// Whether `ref` is of a wholly preset type. v2 was not measured on a list
+    /// of one, so it is refused.
+    fn isWhole(self: Permission, whole: *const std.StringHashMapUnmanaged(void), ref: TypeRef) Error!bool {
+        return switch (ref) {
+            .named => |name| whole.contains(name),
+            .non_null => |inner| self.isWhole(whole, inner.*),
+            .list => |inner| if (try self.isWhole(whole, inner.*))
+                self.refuse("every field of '{s}' is preset, and a list of it cannot be", .{ref.innermost()})
+            else
+                false,
+        };
+    }
+};
 
 fn presetsAgree(one: graphql_schema.ObjectField, other: graphql_schema.ObjectField) bool {
     for ([_][2]graphql_schema.ObjectField{ .{ one, other }, .{ other, one } }) |pair| {
@@ -417,66 +522,26 @@ fn presetsAgree(one: graphql_schema.ObjectField, other: graphql_schema.ObjectFie
     return true;
 }
 
-/// A field selected through an interface is preset as the interface says, so it
-/// must say what every type implementing it says, or a preset is passed by.
-fn consistent(own: *const Types, permitted: *const Types) bool {
-    for (permitted.types.keys(), permitted.types.values()) |name, definition| {
-        if (definition != .interface) continue;
-        for (permitted.types.keys(), permitted.types.values()) |other, implementer| {
-            const real = own.get(other) orelse continue;
-            const interfaces = switch (real) {
-                .object, .interface => |object| object.interfaces,
-                else => continue,
-            };
-            if (!listed(interfaces, name)) continue;
-            for (definition.interface.fields) |promised| {
-                const given = fieldNamed(implementer.selectable().?, promised.name) orelse continue;
-                if (!presetsAgree(promised, given)) return false;
-            }
-        }
-    }
-    return true;
-}
-
-/// The preset as the service is sent it, or where to read it from.
-fn makePreset(arena: Allocator, own: *const Types, argument: graphql_schema.FieldArgument) Error!Preset {
-    const declared = argument.preset.?;
-    const parsed = graphql_parser.parse(arena, try std.mem.concat(arena, u8, &.{ "{ f(a: ", declared.value, ") }" })) catch |err|
-        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
-    const value = parsed.operations[0].selection_set[0].field.arguments[0].value;
-    if (value == .variable) return error.InvalidRemoteSchema;
-    if (!declared.static and value == .string and std.ascii.startsWithIgnoreCase(value.string, "x-hasura-")) {
-        // One session variable is one value.
-        const inner = if (argument.type == .non_null) argument.type.non_null.* else argument.type;
-        if (inner != .named) return error.InvalidRemoteSchema;
-        const kind = own.get(inner.named) orelse return error.InvalidRemoteSchema;
-        if (kind != .scalar and kind != .enum_) return error.InvalidRemoteSchema;
-        return .{ .argument = argument.name, .type = argument.type, .value = .{ .session = try std.ascii.allocLowerString(arena, value.string) } };
-    }
-    const coerced = graphql_schema.coerceValue(arena, own, argument.type, value) catch |err|
-        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
-    const literal = graphql_parser.toJson(arena, coerced) catch |err|
-        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
-    return .{ .argument = argument.name, .type = argument.type, .value = .{ .literal = literal } };
-}
-
 /// Gives each role its permitted part of each service: the fields in its
 /// schema, the values filled in for it, and the session variables those read.
-pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registry) Error!void {
+pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registry, reasons: Reasons) Error!void {
+    const top: Place = .{};
+    const listed_at = top.field("remote_schemas");
     for (composed.items, 0..) |*remote, index| {
+        const remote_at = listed_at.item(index);
+        const roles_at = remote_at.field("roles");
         for (remote.declared.roles, 0..) |permission, position| {
-            for (remote.declared.roles[0..position]) |earlier|
-                if (std.mem.eql(u8, earlier.role, permission.role)) return error.InvalidRemoteSchema;
-            const role = registry.getPtr(permission.role) orelse return error.UnknownRole;
-            var permitted = graphql_schema.readPermissionSdl(arena, permission.sdl) catch |err| {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                log.warn("remote schema {s}: the SDL of role {s} is not read: {t}", .{ remote.declared.name, permission.role, err });
-                return error.InvalidRemoteSchema;
-            };
-            if (!permits(&remote.own, &permitted) or !consistent(&remote.own, &permitted)) {
-                log.warn("remote schema {s}: role {s} is permitted what the schema does not hold, or presets that pass each other by", .{ remote.declared.name, permission.role });
-                return error.InvalidRemoteSchema;
-            }
+            const at = roles_at.item(position);
+            for (remote.declared.roles[0..position]) |earlier| if (std.mem.eql(u8, earlier.role, permission.role))
+                return reasons.refuse(error.InvalidRemoteSchema, &at.field("role"), "'{s}' is declared twice", .{permission.role});
+            const role = registry.getPtr(permission.role) orelse
+                return reasons.refuse(error.UnknownRole, &at.field("role"), "'{s}' is no role", .{permission.role});
+            const sdl_at = at.field("sdl");
+            var permitted = graphql_schema.readPermissionSdl(arena, permission.sdl, &sdl_at, reasons) catch |err|
+                return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
+            const judged: Permission = .{ .own = &remote.own, .permitted = &permitted, .at = &sdl_at, .reasons = reasons };
+            try judged.check();
+            try judged.consistent();
 
             // A preset argument or input field leaves the role's schema.
             var presets: Presets = .empty;
@@ -495,8 +560,8 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                             if (std.mem.eql(u8, candidate.name, field.name)) break candidate;
                         } else unreachable;
                         if (field.preset) |preset| {
-                            try filled.append(arena, try makePreset(arena, &remote.own, .{ .name = field.name, .type = full.type, .preset = preset }));
-                        } else if (try isWhole(&whole, full.type)) {
+                            try filled.append(arena, try judged.preset(arena, .{ .name = field.name, .type = full.type, .preset = preset }));
+                        } else if (try judged.isWhole(&whole, full.type)) {
                             try filled.append(arena, .{ .argument = field.name, .type = full.type, .value = .object });
                         } else try kept.append(arena, field);
                     }
@@ -518,12 +583,12 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                     var filled: std.ArrayListUnmanaged(Preset) = .empty;
                     for (field.arguments) |argument| {
                         if (argument.preset == null) {
-                            if (try isWhole(&whole, argument.type)) {
+                            if (try judged.isWhole(&whole, argument.type)) {
                                 try filled.append(arena, .{ .argument = argument.name, .type = argument.type, .value = .object });
                             } else try kept.append(arena, argument);
                             continue;
                         }
-                        const made = try makePreset(arena, &remote.own, argumentNamed(fieldNamed(remote.own.get(name).?.selectable().?, field.name).?.arguments, argument.name).?.withPreset(argument.preset.?));
+                        const made = try judged.preset(arena, argumentNamed(fieldNamed(remote.own.get(name).?.selectable().?, field.name).?.arguments, argument.name).?.withPreset(argument.preset.?));
                         try filled.append(arena, made);
                     }
                     field.arguments = kept.items;
@@ -541,7 +606,7 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
                 const scoped = target orelse continue;
                 var query_roots: std.StringHashMapUnmanaged(Root) = .empty;
                 var mutation_roots: std.StringHashMapUnmanaged(Root) = .empty;
-                try compose(arena, &scoped.type_system, &composed.types, &view, index, &query_roots, &mutation_roots);
+                try compose(arena, &scoped.type_system, &composed.types, &view, index, &query_roots, &mutation_roots, &remote_at, reasons);
                 var values = presets.valueIterator();
                 while (values.next()) |filled| for (filled.*) |one| {
                     if (one.value == .session) try scoped.claim_names.put(arena, one.value.session, {});
@@ -557,16 +622,6 @@ pub fn permit(arena: Allocator, composed: *Remotes, registry: *roles_mod.Registr
     }
 }
 
-/// Whether `ref` is of a wholly preset type. v2 was not measured on a list of
-/// one, so it is refused.
-fn isWhole(whole: *const std.StringHashMapUnmanaged(void), ref: TypeRef) Error!bool {
-    return switch (ref) {
-        .named => |name| whole.contains(name),
-        .non_null => |inner| isWhole(whole, inner.*),
-        .list => |inner| if (try isWhole(whole, inner.*)) error.InvalidRemoteSchema else false,
-    };
-}
-
 fn hasField(types: *const Types, type_name: []const u8, field: []const u8) bool {
     const definition = types.get(type_name) orelse return false;
     for (definition.selectable() orelse return false) |candidate| {
@@ -574,6 +629,9 @@ fn hasField(types: *const Types, type_name: []const u8, field: []const u8) bool 
     }
     return false;
 }
+
+/// How a service's root fields are named, and where that is declared.
+const RootNames = struct { renaming: Declaration.Renaming, at: *const Place, reasons: Reasons };
 
 fn publishRoots(
     arena: Allocator,
@@ -583,27 +641,30 @@ fn publishRoots(
     index: usize,
     own_root: []const u8,
     root: []const u8,
-    renaming: Declaration.Renaming,
+    naming: RootNames,
 ) Error!void {
+    const reasons = naming.reasons;
     const namespace = remote.declared.namespace;
     const declared = remote.own.get(own_root).?.object.fields;
     const fields = try publishedFields(arena, remote, declared);
-    for (@constCast(fields), declared) |*field, before| {
-        field.name = try renamed(arena, renaming, before.name);
+    for (fields, declared) |*field, before| {
+        field.name = try soundName(arena, naming.renaming, before.name, naming.at, reasons);
         const key = if (namespace.len == 0) field.name else try std.mem.concat(arena, u8, &.{ namespace, ".", field.name });
         if (namespace.len == 0 and (hasField(types, root, field.name) or types.root_names.contains(field.name)))
-            return taken(remote, "root field", field.name);
+            return reasons.refuse(error.RemoteCollision, naming.at, "the schema has a root field '{s}' already: another name here, or a 'namespace', keeps them apart", .{field.name});
         const entry = try roots.getOrPut(arena, key);
-        if (entry.found_existing) return taken(remote, "root field", key);
+        if (entry.found_existing) return reasons.refuse(error.RemoteCollision, naming.at, "it makes '{s}' of two root fields", .{field.name});
         entry.value_ptr.* = .{ .remote = index, .name = before.name };
     }
-    var added = fields;
+    var added: []const graphql_schema.ObjectField = fields;
     if (namespace.len != 0) {
+        const at = naming.at.above.?.field("namespace");
         // As v2 names it: the namespace, then the service's name of its root.
         const name = try std.mem.concat(arena, u8, &.{ namespace, own_root });
-        if (types.get(name) != null) return taken(remote, "type", name);
+        if (types.get(name) != null) return reasons.refuse(error.RemoteCollision, &at, "the schema has a type '{s}' already", .{name});
         try types.register(arena, name, .{ .object = .{ .name = name, .fields = fields } });
-        if (hasField(types, root, namespace) or types.root_names.contains(namespace)) return taken(remote, "root field", namespace);
+        if (hasField(types, root, namespace) or types.root_names.contains(namespace))
+            return reasons.refuse(error.RemoteCollision, &at, "the schema has a root field '{s}' already", .{namespace});
         try roots.put(arena, namespace, .{ .remote = index, .name = "" });
         added = try arena.dupe(graphql_schema.ObjectField, &.{.{ .name = namespace, .type = .{ .named = name } }});
     }
@@ -651,8 +712,8 @@ fn sameType(one: TypeDef, other: TypeDef) bool {
 }
 
 /// The services' own names of their query and mutation types.
-pub fn rootNames(arena: Allocator, sdl: []const u8) error{ OutOfMemory, InvalidRemoteSchema }!struct { query: []const u8, mutation: ?[]const u8, subscription: ?[]const u8 } {
-    const own = graphql_schema.readSdl(arena, sdl) catch |err|
+pub fn rootNames(arena: Allocator, sdl: []const u8, reasons: Reasons) error{ OutOfMemory, InvalidRemoteSchema }!struct { query: []const u8, mutation: ?[]const u8, subscription: ?[]const u8 } {
+    const own = graphql_schema.readSdl(arena, sdl, &.{}, reasons) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidRemoteSchema;
     return .{ .query = own.query_type_name, .mutation = own.mutation_type_name, .subscription = own.subscription_type_name };
 }

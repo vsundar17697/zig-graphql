@@ -97,7 +97,7 @@ test "metadata declares a relationship and executes it against Postgres" {
     );
     var model = try pg_gql.executor.introspectTrackedLive(a, conn, metadata.tables);
     try pg_gql.schema.metadata.compileRelationships(a, &model, metadata, .none);
-    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &model);
+    const type_system = try pg_gql.graphql_schema.buildTypeSystem(a, &model, .none);
     _ = type_system;
     const query = try pg_gql.graphql_parser.parseToIr(
         a,
@@ -137,8 +137,8 @@ test "saved catalog rows rebuild the same tracked GraphQL schema" {
     const stored = try pg_gql.schema.snapshot.parse(a, serialized);
     try std.testing.expectEqual(@as(usize, 2), stored.tables.len);
     const rebuilt = try pg_gql.schema.buildSchemaModel(a, stored);
-    const live_types = try pg_gql.graphql_schema.buildTypeSystem(a, &live);
-    const rebuilt_types = try pg_gql.graphql_schema.buildTypeSystem(a, &rebuilt);
+    const live_types = try pg_gql.graphql_schema.buildTypeSystem(a, &live, .none);
+    const rebuilt_types = try pg_gql.graphql_schema.buildTypeSystem(a, &rebuilt, .none);
     try std.testing.expectEqualStrings(
         try pg_gql.graphql_schema.renderSdl(a, &live_types),
         try pg_gql.graphql_schema.renderSdl(a, &rebuilt_types),

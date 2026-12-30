@@ -1,11 +1,8 @@
-//! `/v1/graphql`: the real-client-compatible surface, distinct from the
-//! NDC-native `/query`/`/mutation` (see docs/decisions/0014-graphql-post-endpoint.md).
-//! Reuses the existing parse -> resolve -> lower -> executor pipeline per
-//! root field and reshapes NDC's JSON into `{"data": ..., "errors": [...]}`
-//! via `graphql_schema/envelope.zig` -- a pure post-processing pass, so
-//! `/query`/`/mutation` stay byte-exact and untouched.
+//! `/v1/graphql`: reads a request, runs each of its root fields, and answers
+//! `{"data": ..., "errors": [...]}`. See docs/decisions/0014-graphql-post-endpoint.md.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const rest_route = @import("rest_route.zig");
@@ -233,7 +230,7 @@ pub fn handle(allocator: std.mem.Allocator, io: std.Io, request: *std.http.Serve
             return respondRefusal(reply, a, why.status, .{ .message = why.message, .code = why.code });
         },
     };
-    switch (parsed.value) {
+    switch (parsed) {
         .object => |object| return execute(work, reply, object, false),
         .array => |entries| return executeBatch(work, reply, entries.items),
         else => return refuseMalformed(reply, a, .{ .message = "request body must be a JSON object", .code = "parse-failed" }),
@@ -338,7 +335,7 @@ fn executeBatch(work: Work, reply: Reply, entries: []const std.json.Value) !void
             try respondRefusal(one, a, .ok, .{ .message = "not run: the batch response limit was reached; send this request alone" });
         } else try execute(alone, one, entry.object, false);
         if (index != 0) try body.append(a, ',');
-        try body.appendSlice(a, try std.json.Stringify.valueAlloc(a, slot, .{}));
+        try body.appendSlice(a, try json.text(a, slot));
     }
     try body.append(a, ']');
     return write(reply, a, .ok, "application/json", body.items);
@@ -487,7 +484,7 @@ fn execute(work: Work, reply: Reply, parameters: std.json.ObjectMap, is_get: boo
             if (!options.refresh and !routes.primary_reads) if (try keep.get(a)) |kept| {
                 _ = ctx.metrics.cache_hits.fetchAdd(1, .monotonic);
                 if (reply.slot) |slot| {
-                    slot.* = try std.json.parseFromSliceLeaky(std.json.Value, a, kept, .{ .parse_numbers = false });
+                    slot.* = try json.read(a, kept, .{ .numbers = .text });
                     return;
                 }
                 return write(reply, a, .ok, reply.media.contentType(), kept);
@@ -612,9 +609,9 @@ fn parseGetParameters(a: std.mem.Allocator, target: []const u8) !std.json.Object
         else if (operation_name)
             .{ .string = value }
         else blk: {
-            const json = try pg_gql.ndc_ir.numbers.parse(a, value);
-            if (json != .object) return error.InvalidParameterType;
-            break :blk json;
+            const given = try json.parse(a, value);
+            if (given != .object) return error.InvalidParameterType;
+            break :blk given;
         };
         try parameters.put(a, name, parsed);
     }
@@ -697,22 +694,22 @@ fn handleStream(
     var cursor = pg_gql.graphql_parser.streamCursor(asked) catch |err| return refuseFailed(reply, a, work.ctx, err, work.session);
     const start = if (subscribed.stream) |from| from.cursor else blk: {
         const value = try pg_gql.graphql_parser.toJson(a, cursor.after);
-        break :blk try std.json.Stringify.valueAlloc(a, value, .{});
+        break :blk try json.text(a, value);
     };
-    cursor.after = try pg_gql.graphql_parser.fromJson(a, try pg_gql.ndc_ir.numbers.parse(a, start));
+    cursor.after = try pg_gql.graphql_parser.fromJson(a, try json.parse(a, start));
 
     var field = asked;
     var others: std.ArrayListUnmanaged(pg_gql.graphql_parser.Argument) = .empty;
     for (asked.arguments) |argument| if (!std.mem.eql(u8, argument.name, "cursor")) try others.append(a, argument);
     field.arguments = others.items;
-    const asks = try std.json.Stringify.valueAlloc(a, .{
+    const asks = try json.text(a, .{
         .query = parameters.get("query"),
         .operation = parameters.get("operationName"),
         .extensions = parameters.get("extensions"),
         .field = field,
         .column = cursor.column,
         .descending = cursor.descending,
-    }, .{});
+    });
 
     try others.append(a, try pg_gql.graphql_parser.cursorArgument(a, cursor));
     field.arguments = others.items;
@@ -729,7 +726,7 @@ fn handleStream(
         const reached = (row.object.fetchOrderedRemove(cursor_key) orelse continue).value;
         // A null is past no cursor, and one is read only where a rule hides it.
         if (reached == .null) continue;
-        stream.cursor = try std.json.Stringify.valueAlloc(a, reached, .{});
+        stream.cursor = try json.text(a, reached);
         stream.rows += 1;
     }
 }
@@ -1001,7 +998,7 @@ fn planEntities(
                     .field = found.field,
                     .query = try engine.planRead(a, ctx.schema_model, .query, found.field, session),
                     // Each item's fields are the selection's, so the key is its values.
-                    .key = try std.json.Stringify.valueAlloc(a, .{ field.responseKey(), found.table, found.field.arguments }, .{}),
+                    .key = try json.text(a, .{ field.responseKey(), found.table, found.field.arguments }),
                 },
             },
         };
@@ -1105,7 +1102,7 @@ pub fn handlePage(
     if (envelope.object.get("errors")) |errors| return refusedProblem(a, request, errors);
     var key: [256]u8 = undefined;
     const data = envelope.object.get("data").?.object.get(try std.fmt.bufPrint(&key, "{s}" ++ engine.pages.suffix, .{name})).?;
-    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+    return routes.respondJson(request, try json.text(a, data), .ok);
 }
 
 /// `GET /api/v1/objects/<globalId>`: the row an ID names, whatever its type.
@@ -1150,7 +1147,7 @@ pub fn handleObject(
     var key: [256]u8 = undefined;
     const data = envelope.object.get("data").?.object.get(try std.fmt.bufPrint(&key, "{s}" ++ engine.identity.suffix, .{name})).?;
     if (data == .null) return rest_route.problem(request, .not_found, "not_found");
-    return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+    return routes.respondJson(request, try json.text(a, data), .ok);
 }
 
 fn objectRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSystem, row: anytype, name: []const u8, id: []const u8, target: []const u8) !std.json.ObjectMap {
@@ -1175,7 +1172,7 @@ fn objectRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeS
 fn appendColumns(a: std.mem.Allocator, columns: *std.ArrayListUnmanaged(u8), value: []const u8) !void {
     var names = std.mem.splitScalar(u8, value, ',');
     while (names.next()) |column| {
-        if (!isName(column)) return error.InvalidParameter;
+        if (!pg_gql.schema.isName(column)) return error.InvalidParameter;
         try columns.print(a, "{s} ", .{column});
     }
 }
@@ -1201,12 +1198,6 @@ fn refusedProblem(a: std.mem.Allocator, request: *std.http.Server.Request, error
         if (extensions.contains("committed")) "committed-" else "", if (std.mem.eql(u8, code, "postgres-error")) "unavailable" else code,
     });
     return rest_route.explained(a, request, if (status == .unprocessable_entity) .bad_request else status, try rest_route.codeOf(a, stable), first.get("message").?.string, null);
-}
-
-fn isName(text: []const u8) bool {
-    if (text.len == 0 or std.ascii.isDigit(text[0])) return false;
-    for (text) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
 }
 
 /// Whether a field of `row` is a value and not another row.
@@ -1241,9 +1232,9 @@ fn pageRequest(a: std.mem.Allocator, types: *const pg_gql.graphql_schema.TypeSys
         else if (std.mem.eql(u8, key, "after") or std.mem.eql(u8, key, "before"))
             .{ "String", .{ .string = value } }
         else if (std.mem.eql(u8, key, "where"))
-            .{ try std.fmt.allocPrint(a, "{s}_bool_exp", .{name}), try pg_gql.ndc_ir.numbers.parse(a, value) }
+            .{ try std.fmt.allocPrint(a, "{s}_bool_exp", .{name}), try json.parse(a, value) }
         else if (std.mem.eql(u8, key, "order_by"))
-            .{ try std.fmt.allocPrint(a, "[{s}_order_by!]", .{name}), try pg_gql.ndc_ir.numbers.parse(a, value) }
+            .{ try std.fmt.allocPrint(a, "[{s}_order_by!]", .{name}), try json.parse(a, value) }
         else
             return error.InvalidParameter;
         if (variables.contains(key)) return error.InvalidParameter;
@@ -1324,12 +1315,12 @@ fn ask(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, session: Ses
 
     var data: std.json.ObjectMap = .empty;
     try data.put(a, "input", call.input);
-    const payload = try std.json.Stringify.valueAlloc(a, .{
+    const payload = try json.text(a, .{
         .version = 1,
         .role = session.role.name,
         .session_variables = try engine.sessionVariables(a, session),
         .data = std.json.Value{ .object = data },
-    }, .{});
+    });
     const answer = @import("http_client").fetch(io, a, .{
         .url = call.hook.url,
         .headers = headers,
@@ -1683,7 +1674,7 @@ fn respondEnvelope(reply: Reply, a: std.mem.Allocator, status: std.http.Status, 
     if (reply.slot) |slot| {
         slot.* = envelope;
         routes.observed.status = @intCast(@backingInt(status));
-        if (keep) |kept| kept.put(a, try std.json.Stringify.valueAlloc(a, envelope, .{}));
+        if (keep) |kept| kept.put(a, try json.text(a, envelope));
         return;
     }
     const text = try envelopeText(a, envelope);
@@ -1700,7 +1691,7 @@ fn envelopeText(a: std.mem.Allocator, envelope: std.json.Value) ![]const u8 {
         if (value == .number_string) room += value.number_string.len;
     };
     var out: std.Io.Writer.Allocating = try .initCapacity(a, room);
-    try std.json.Stringify.value(envelope, .{}, &out.writer);
+    try json.write(&out.writer, envelope, .{});
     return out.written();
 }
 
@@ -1794,8 +1785,8 @@ pub fn handleEndpoint(
             error.OutOfMemory => return error.OutOfMemory,
             else => |fault| return rest_route.unread(a, request, fault),
         };
-        if (parsed.value != .object) return rest_route.problem(request, .bad_request, "invalid_body");
-        body = parsed.value.object;
+        if (parsed != .object) return rest_route.problem(request, .bad_request, "invalid_body");
+        body = parsed.object;
     }
     const variables = engine.endpoints.variables(a, endpoint, target, body) catch |err| switch (err) {
         error.OutOfMemory => return err,
@@ -1835,7 +1826,7 @@ pub fn handleEndpoint(
             break :blk envelope.object.get("data").?.object.get(root.responseKey()).?;
         },
     };
-    if (data != .null) return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, data, .{}), .ok);
+    if (data != .null) return routes.respondJson(request, try json.text(a, data), .ok);
     // An insert its conflict clause skipped did nothing, and is not lost.
     if (endpoint.mutation and std.mem.startsWith(u8, root.name, "insert_"))
         return routes.respond(request, "", .{ .status = .no_content, .extra_headers = &.{.{ .name = "cache-control", .value = "no-store" }} });

@@ -3,6 +3,7 @@
 //! is run. It shows the rules a role is held to, so it is the administrator's.
 
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const routes = @import("routes.zig");
 const Server = @import("server.zig").Server;
@@ -27,7 +28,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     defer arena.deinit();
     const a = arena.allocator();
     const parsed = try routes.readJsonBody(a, request, server.context.max_request_bytes) orelse return;
-    const body = std.json.parseFromValueLeaky(Body, a, parsed.value, .{}) catch
+    const body = std.json.parseFromValueLeaky(Body, a, parsed, .{}) catch
         return routes.respondJson(request, "{\"error\":\"expected {\\\"query\\\":...,\\\"session\\\":{}}\"}", .bad_request);
     const active = server.revisions.pin(io);
     defer server.revisions.unpin(io, active);
@@ -35,7 +36,7 @@ pub fn handle(server: *Server, io: std.Io, request: *std.http.Server.Request) !v
     var why: engine.Refusal = .{};
     const answer = explain(server, io, a, &active.project, body, &session, &why) catch |err| {
         if (why.message.len == 0) why = try engine.refusalOf(a, err, session);
-        return routes.respondJson(request, try std.json.Stringify.valueAlloc(a, .{ .@"error" = try std.fmt.allocPrint(a, "{f}", .{why}) }, .{}), .unprocessable_entity);
+        return routes.respondJson(request, try json.text(a, .{ .@"error" = try std.fmt.allocPrint(a, "{f}", .{why}) }), .unprocessable_entity);
     };
     return routes.respondJson(request, answer, .ok);
 }
@@ -73,8 +74,8 @@ fn explain(server: *Server, io: std.Io, a: std.mem.Allocator, project: *const en
         statement.* = .{
             .field = field.responseKey(),
             .sql = found.sql,
-            .plan = try std.json.parseFromSliceLeaky(std.json.Value, a, found.plan, .{}),
+            .plan = try json.parse(a, found.plan),
         };
     }
-    return std.json.Stringify.valueAlloc(a, .{ .statements = statements }, .{});
+    return json.text(a, .{ .statements = statements });
 }

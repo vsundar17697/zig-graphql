@@ -5,9 +5,10 @@ const graphql = @import("graphql");
 const graphql_types = @import("graphql_types");
 const http_client = @import("http_client");
 const http_transport = @import("http_transport");
-const json_numbers = @import("json_numbers");
+const json = @import("json");
 const jwt = @import("jwt");
 
+const Crew = http_transport.Crew;
 const Dispatcher = http_transport.Dispatcher;
 const signer: jwt.Config = .{ .key = "a-shared-key-of-at-least-32-bytes", .issuer = "consumer", .audience = "modules" };
 
@@ -17,7 +18,7 @@ const Service = struct {
     types: graphql_types.TypeSystem,
     io: std.Io,
     gpa: std.mem.Allocator,
-    queue: Dispatcher.Queue,
+    crew: Crew = undefined,
     dispatcher: Dispatcher = undefined,
     active: std.atomic.Value(u64) = .init(0),
     timeouts: std.atomic.Value(u64) = .init(0),
@@ -28,20 +29,19 @@ const Service = struct {
         if (!self.dispatcher.admit(self.io, stream)) stream.close(self.io);
     }
 
-    fn work(self: *Service) void {
-        while (true) {
-            var conn = self.queue.getOne(self.io) catch return;
-            conn.served += 1;
-            const kept = self.serve(&conn) catch false;
-            if (!kept or !self.dispatcher.park(self.io, conn)) self.dispatcher.finish(self.io, conn);
-        }
+    fn answer(context: *anyopaque, io: std.Io, given: Dispatcher.Conn) void {
+        const self: *Service = @ptrCast(@alignCast(context));
+        var conn = given;
+        conn.served += 1;
+        const kept = self.serve(io, &conn) catch false;
+        if (!kept or !self.dispatcher.park(io, conn)) self.dispatcher.finish(io, conn);
     }
 
-    fn serve(self: *Service, conn: *Dispatcher.Conn) !bool {
+    fn serve(self: *Service, io: std.Io, conn: *Dispatcher.Conn) !bool {
         var read_buffer: [4096]u8 = undefined;
         var write_buffer: [4096]u8 = undefined;
-        var reader: http_transport.DeadlineReader = .init(self.io, conn.stream, &read_buffer);
-        var writer: http_transport.DeadlineWriter = .init(self.io, conn.stream.socket.handle, &write_buffer, 5000);
+        var reader: http_transport.DeadlineReader = .init(io, conn.stream, &read_buffer);
+        var writer: http_transport.DeadlineWriter = .init(io, conn.stream.socket.handle, &write_buffer, 5000);
         reader.begin(5000);
         writer.begin();
         var server: std.http.Server = .init(&reader.interface, &writer.interface);
@@ -56,7 +56,7 @@ const Service = struct {
             if (std.ascii.eqlIgnoreCase(header.name, "authorization") and std.mem.startsWith(u8, header.value, "Bearer "))
                 break try a.dupe(u8, header.value["Bearer ".len..]);
         } else "";
-        const claims = jwt.verify(a, signer, token, std.Io.Clock.real.now(self.io).toSeconds()) catch {
+        const claims = jwt.verify(a, signer, token, std.Io.Clock.real.now(io).toSeconds()) catch {
             try request.respond("{}", .{ .status = .unauthorized });
             return true;
         };
@@ -73,7 +73,7 @@ const Service = struct {
         if (std.mem.eql(u8, field.name, "whoami"))
             try out.writer.print("{{\"{s}\":\"{s}\"}}", .{ field.responseKey(), jwt.stringField(claims, "sub").? })
         else
-            try std.json.Stringify.value(try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{}, &out.writer);
+            try json.write(&out.writer, try graphql_types.executeIntrospection(a, &self.types, operation.root_fields), .{});
         try request.respond(out.written(), .{});
         return true;
     }
@@ -96,22 +96,36 @@ fn sign(a: std.mem.Allocator, payload: []const u8) ![]const u8 {
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
-    var held: [4]Dispatcher.Conn = undefined;
-    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl), .io = io, .gpa = init.gpa, .queue = .init(&held) };
-    service.dispatcher = try .init(init.gpa, &service.queue, held.len, 5000, 5000, .{
+    var service: Service = .{ .types = try graphql_types.readSdl(a, sdl, &.{}, .none), .io = io, .gpa = init.gpa };
+    const connections = 4;
+    service.crew = try .init(init.gpa, .{
+        .places = 2,
+        .connections = connections + Dispatcher.margin,
+        .outside = 0,
+        .context = &service,
+        .serve = Service.answer,
+    });
+    defer service.crew.deinit();
+    service.dispatcher = try .init(init.gpa, &service.crew, .{
+        .limit = connections,
+        .idle_ms = 5000,
+        .read_ms = 5000,
+        .write_ms = 5000,
+        .unsent = 0,
+    }, .{
         .active = &service.active,
         .read_timeouts = &service.timeouts,
+        .write_timeouts = &service.timeouts,
     });
     defer service.dispatcher.deinit();
     var listener = try http_transport.listen(try .parse("127.0.0.1", 0));
     defer listener.deinit(io);
+    defer service.crew.finish(io);
+    try service.crew.start(io);
     const held_loop = try std.Thread.spawn(.{}, Dispatcher.run, .{ &service.dispatcher, io, &service.stopping });
-    const worker = try std.Thread.spawn(.{}, Service.work, .{&service});
     defer {
         service.stopping.store(true, .release);
         held_loop.join();
-        service.queue.close(io);
-        worker.join();
     }
 
     const url = try std.fmt.allocPrint(a, "http://127.0.0.1:{d}/", .{listener.socket.address.getPort()});
@@ -138,6 +152,6 @@ pub fn main(init: std.process.Init) !void {
             return error.WrongAnswer;
         }
     }
-    if (json_numbers.fitsDouble("0.12345678901234567890")) return error.WrongAnswer;
+    if (json.fitsDouble("0.12345678901234567890")) return error.WrongAnswer;
     std.debug.print("modules: ok\n", .{});
 }

@@ -3,7 +3,11 @@
 ## Status
 
 Accepted (2026-07-07). Supersedes [0001](0001-native-postgres-wire-protocol.md); makes
-[0002](0002-scram-auth-not-md5.md) historical (auth is now libpq's job).
+[0002](0002-scram-auth-not-md5.md) historical (auth is now libpq's job). What holds on 30
+December 2026: releases use the libpq of the system they run on, 14 or later, and hold none of
+their own. Statements go out with `PQsendQueryParams` and `PQsendQueryPrepared`, which a deadline
+can interrupt, and those of a write together, in pipeline mode
+([0053](0053-a-write-takes-two-trips.md)).
 
 ## Context
 

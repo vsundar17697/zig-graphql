@@ -3,6 +3,7 @@
 //! What cannot be said as an action is reported, never approximated.
 
 const std = @import("std");
+const json = @import("json");
 const schema = @import("schema");
 const engine = @import("engine");
 const yaml = @import("yaml.zig");
@@ -49,12 +50,6 @@ fn text(value: ?Value) ?[]const u8 {
 fn truthy(value: ?Value) bool {
     const present = value orelse return false;
     return present == .bool and present.bool;
-}
-
-fn isName(name: []const u8) bool {
-    if (name.len == 0 or std.ascii.isDigit(name[0]) or std.mem.startsWith(u8, name, "__")) return false;
-    for (name) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '_') return false;
-    return true;
 }
 
 /// `written` as a GraphQL name.
@@ -220,7 +215,7 @@ const Generator = struct {
             if (item == .null) continue;
             const written = text(item) orelse return null;
             for ([_][]const u8{ "true", "false", "null" }) |word| if (std.mem.eql(u8, written, word)) return null;
-            if (!isName(written)) return null;
+            if (!schema.isName(written)) return null;
             try values.append(self.arena, written);
         }
         if (values.items.len == 0) return null;
@@ -253,14 +248,14 @@ const Generator = struct {
         try self.properties(value, &found, 0);
         // A map, or any object: its keys are not fields.
         var usable: usize = 0;
-        for (found.all.keys()) |key| usable += @intFromBool(isName(key));
+        for (found.all.keys()) |key| usable += @intFromBool(schema.isName(key));
         if (usable == 0) return .{ .name = (try self.scalar("JSON")).name, .nullable = nullable };
 
         const wanted = if (position == .input and !std.mem.endsWith(u8, name, "Input"))
             try std.fmt.allocPrint(self.arena, "{s}Input", .{name})
         else
             name;
-        const key = try std.fmt.allocPrint(self.arena, "{t} {s}", .{ position, try std.json.Stringify.valueAlloc(self.arena, value, .{}) });
+        const key = try std.fmt.allocPrint(self.arena, "{t} {s}", .{ position, try json.text(self.arena, value) });
         const claimed = try self.claim(wanted, key);
         if (!claimed.new) return .{ .name = claimed.name, .nullable = nullable };
         const index = self.types.items.len;
@@ -274,7 +269,7 @@ const Generator = struct {
                 if (position == .output and truthy(given.get("writeOnly"))) continue;
             }
             const required = found.required.contains(property);
-            if (!isName(property)) {
+            if (!schema.isName(property)) {
                 // The body is sent, and the answer read, under the names given.
                 if (required and position == .input) return self.refuse("the required property {s} is not a GraphQL name", .{property});
                 try self.note("the property {s} of {s} is not a GraphQL name and is left out", .{ property, claimed.name });
@@ -415,7 +410,7 @@ const Generator = struct {
                 request.remove_body = false;
             } else if (required) return self.refuse("the request body is not JSON", .{}) else try self.note("the optional body is not JSON and is left out", .{});
         }
-        engine.transform.check(self.arena, request) catch |err| {
+        engine.transform.check(self.arena, request, base_url, &.{}, .none) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             return self.refuse("the path {s} cannot be written as a template", .{path});
         };
@@ -445,7 +440,7 @@ const Generator = struct {
 fn read(arena: Allocator, document: []const u8) Error!std.json.ObjectMap {
     const trimmed = std.mem.trimStart(u8, document, " \t\r\n");
     const value = if (std.mem.startsWith(u8, trimmed, "{"))
-        std.json.parseFromSliceLeaky(Value, arena, trimmed, .{}) catch |err|
+        json.parse(arena, trimmed) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidDocument
     else
         yaml.parse(arena, document, null) catch |err|

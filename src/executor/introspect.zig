@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const log = std.log.scoped(.executor);
 const schema = @import("schema");
 const pg_wire = @import("pg_wire");
@@ -213,7 +214,7 @@ const callables_query =
 
 fn readCallables(allocator: std.mem.Allocator, connection: *pg_wire.Connection, names: []const []const u8) Error![]const schema.extension.CallableRow {
     if (names.len == 0) return &.{};
-    var result = try connection.query(callables_query, &.{.{ .text = try std.json.Stringify.valueAlloc(allocator, names, .{}) }});
+    var result = try connection.query(callables_query, &.{.{ .text = try json.text(allocator, names) }});
     defer result.deinit();
     const rows = try allocator.alloc(schema.extension.CallableRow, result.rows.len);
     for (result.rows, rows) |row, *out| {

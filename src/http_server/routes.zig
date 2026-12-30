@@ -1,4 +1,5 @@
 const std = @import("std");
+const json = @import("json");
 const pg_gql = @import("pg_gql");
 const engine = pg_gql.engine;
 const graphql_route = @import("graphql_route.zig");
@@ -9,6 +10,7 @@ const auth_hook = @import("auth_hook.zig");
 const jwt = @import("jwt_session.zig");
 const refused = @import("refused.zig");
 const startup_policy = @import("startup_policy.zig");
+const http_transport = @import("http_transport");
 
 pub const ServerContext = graphql_route.ServerContext;
 pub const Route = graphql_route.Route;
@@ -385,7 +387,7 @@ fn backlogMetrics(a: std.mem.Allocator, io: std.Io, ctx: *const ServerContext, w
         defer lease.release(io);
         lease.conn.deadline_ms = pg_gql.pg_wire.monotonicMs() + 1000;
         break :read engine.event_store.backlog(a, lease.conn, .{
-            .schemas = try std.json.Stringify.valueAlloc(a, declared.items, .{}),
+            .schemas = try json.text(a, declared.items),
             .tenant = if (ctx.tenancy) |pinned| pinned.tenant else null,
             .epoch = if (ctx.tenancy) |pinned| pinned.epoch else 0,
         }) catch |err| {
@@ -616,12 +618,12 @@ fn namedTenant(request: *const std.http.Server.Request) ?[]const u8 {
 /// this isn't a practical limitation. Returns `null` (having already sent an
 /// error response) on any failure, matching this file's existing
 /// early-return-on-error style. `pub` since `graphql_route.zig` reuses it.
-pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) !?std.json.Parsed(std.json.Value) {
+pub fn readJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) !?std.json.Value {
     return parseJsonBody(arena, request, limit) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => |fault| {
             const why = unread(fault);
-            try respondJson(request, try std.json.Stringify.valueAlloc(arena, .{ .@"error" = why.message }, .{}), why.status);
+            try respondJson(request, try json.text(arena, .{ .@"error" = why.message }), why.status);
             return null;
         },
     };
@@ -634,7 +636,7 @@ pub fn unread(err: Unread) struct { status: std.http.Status, message: []const u8
     return switch (err) {
         error.LengthRequired => .{ .status = .length_required, .message = "Content-Length required", .code = "length-required" },
         error.TooLarge => .{ .status = .payload_too_large, .message = "request body too large", .code = "body-too-large" },
-        error.TooManyValues => .{ .status = .payload_too_large, .message = std.fmt.comptimePrint("request body holds over {d} values, or nests over {d} deep", .{ max_values, max_nesting }), .code = "body-too-large" },
+        error.TooManyValues => .{ .status = .payload_too_large, .message = std.fmt.comptimePrint("request body holds over {d} values", .{max_values}), .code = "body-too-large" },
         error.ReadTimedOut => .{ .status = .request_timeout, .message = "request body read deadline exceeded", .code = "read-timeout" },
         error.ReadFailed => .{ .status = .bad_request, .message = "failed to read request body", .code = "invalid-json" },
         error.InvalidJson => .{ .status = .bad_request, .message = "invalid JSON", .code = "invalid-json" },
@@ -642,74 +644,23 @@ pub fn unread(err: Unread) struct { status: std.http.Status, message: []const u8
 }
 
 /// `readJsonBody` for a caller that answers in its own form.
-pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) (Unread || std.mem.Allocator.Error)!std.json.Parsed(std.json.Value) {
+pub fn parseJsonBody(arena: std.mem.Allocator, request: *std.http.Server.Request, limit: usize) (Unread || std.mem.Allocator.Error)!std.json.Value {
     const content_length = request.head.content_length orelse return error.LengthRequired;
     if (content_length > limit) return error.TooLarge;
     const body_text = try arena.alloc(u8, @intCast(content_length));
+    http_transport.Crew.holds(arena);
     const body_reader = request.readerExpectContinue(&.{}) catch return error.ReadFailed;
     body_reader.readSliceAll(body_text) catch {
-        if (@import("http_transport").DeadlineReader.timedOut(request.server.reader.in)) return error.ReadTimedOut;
+        if (http_transport.DeadlineReader.timedOut(request.server.reader.in)) return error.ReadTimedOut;
         return error.ReadFailed;
     };
 
-    if (!withinBounds(body_text)) return error.TooManyValues;
-
-    var parsed = std.json.parseFromSlice(std.json.Value, arena, body_text, .{ .allocate = .alloc_always, .parse_numbers = false }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidJson,
-    };
-    pg_gql.ndc_ir.numbers.restore(&parsed.value);
-    return parsed;
+    if (json.measure(body_text).values > max_values) return error.TooManyValues;
+    return json.parse(arena, body_text) catch |err| if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
 }
 
 /// The most values one request may hold: what PostgreSQL takes in a statement.
 pub const max_values = pg_gql.pg_wire.max_values;
-/// The most lists and objects one inside the other. What reads them calls itself for each.
-const max_nesting = 500;
-
-/// Whether JSON holds no more than a request may. Looked at before it is read, for
-/// each value takes far more memory than its text. Counts at least as many as there
-/// are: each follows a comma or opens a list or an object.
-pub fn withinBounds(text: []const u8) bool {
-    var count: usize = 0;
-    var depth: usize = 0;
-    var quoted = false;
-    var at: usize = 0;
-    while (at < text.len) : (at += 1) switch (text[at]) {
-        '"' => quoted = !quoted,
-        '\\' => at += 1,
-        ',' => count += @intFromBool(!quoted),
-        '[', '{' => if (!quoted) {
-            count += 1;
-            depth += 1;
-            if (depth > max_nesting) return false;
-        },
-        ']', '}' => if (!quoted) {
-            depth -|= 1;
-        },
-        else => {},
-    };
-    return count <= max_values;
-}
-
-test "values and nesting are bounded, outside strings" {
-    try std.testing.expect(withinBounds("{\"a\": [1, 2, 3]}"));
-    var text: [max_values + 1]u8 = undefined;
-    // The list itself, then one for each comma.
-    @memset(&text, ',');
-    text[0] = '[';
-    try std.testing.expect(withinBounds(text[0..max_values]));
-    try std.testing.expect(!withinBounds(&text));
-    text[0] = '"';
-    try std.testing.expect(withinBounds(&text));
-    try std.testing.expect(withinBounds("\"\\\"[[\\\\\""));
-    @memset(&text, '[');
-    try std.testing.expect(withinBounds(text[0..max_nesting]));
-    try std.testing.expect(!withinBounds(text[0 .. max_nesting + 1]));
-    // Side by side is not inside.
-    for (&text, 0..) |*byte, at| byte.* = if (at % 2 == 0) '[' else ']';
-    try std.testing.expect(withinBounds(&text));
-}
 
 /// The allowed origin of the request this thread is serving.
 threadlocal var cors_origin: ?[]const u8 = null;
