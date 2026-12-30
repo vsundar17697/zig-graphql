@@ -168,7 +168,7 @@ over REST. The server turns one into the other.
 
 **Background.** PostgreSQL [supports a version for five years](https://www.postgresql.org/support/versioning/).
 14 ended on 12 November 2026. 15 ends in November 2027, 16 in 2028. Each change is tested in full
-on 16, and in part on 17, 18 and 19.
+on 16, and in part on 17, 18 and 19, where every suite runs each Sunday.
 
 | Choice | For | Against |
 |---|---|---|

@@ -1,0 +1,53 @@
+# Every suite on each later PostgreSQL: Sundays on main, by hand, and when this file
+# changes. Each change runs all of them on 16, and a part on the others (ci.yml).
+#   gh workflow run versions.yml --ref <branch>
+name: PostgreSQL versions
+
+on:
+  schedule:
+    - cron: "11 2 * * 0"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/versions.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: versions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suites:
+    name: every suite (PostgreSQL ${{ matrix.postgres }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { postgres: 17, postgis: 17-3.5 }
+          - { postgres: 18, postgis: 18-3.6 }
+          - { postgres: 19, postgis: 19-3.7 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+
+      - name: Install libpq and pgbouncer
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev pgbouncer
+
+      # The console's sign-in code runs against the test's provider.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - run: zig build
+
+      - run: python3 scripts/run-suites.py
+        env:
+          PG_GQL_TEST_POSTGRES: postgres:${{ matrix.postgres }}
+          PG_GQL_TEST_POSTGIS: postgis/postgis:${{ matrix.postgis }}
+          PG_GQL_TEST_PGVECTOR: pgvector/pgvector:pg${{ matrix.postgres }}

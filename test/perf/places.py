@@ -23,7 +23,7 @@ for place in ("test", "test/perf", "test/replay"):
 import baseline  # noqa: E402
 import replay  # noqa: E402
 
-IMAGE = "postgis/postgis@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5"
+IMAGE = replay.POSTGIS
 PLACES, OWNERS = 200000, 2000
 SECONDS = int(os.environ.get("BASELINE_SECONDS", "15"))
 # A tenth is hidden from all but its owner. Half stand in one city, as people do.

@@ -7,7 +7,8 @@ revision.
 One contract: no compatibility switches, no legacy routes. How to build on it is
 in [the guides](guides/README.md); how to move from Hasura v2, and every
 stated difference, in [importing.md](importing.md). PostgreSQL 16 is tested
-in full for each change; on 17, 18 and 19, the integration tests and eleven suites are.
+in full for each change. On 17, 18 and 19 the integration tests and eleven suites are, and
+every suite each Sunday.
 
 ## Out of scope
 

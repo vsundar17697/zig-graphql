@@ -13,9 +13,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
 import replay  # noqa: E402
 
-# PostGIS 3.4 on PostgreSQL 16, by digest. The image has an amd64 build only, so a Mac runs it emulated.
-IMAGE = "postgis/postgis@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5"
-
 SEED = r"""
 CREATE EXTENSION postgis;
 CREATE TABLE place (id int PRIMARY KEY, name text, pt geometry(Point, 4326), area geometry(Polygon, 4326), loc geography(Point, 4326));
@@ -164,7 +161,7 @@ OURS = [
 
 
 def main():
-    replay.POSTGRES = IMAGE
+    replay.POSTGRES = replay.POSTGIS
     observed = replay.run_engines(CASES + REFUSED + [spec for spec, _ in OURS], None, SEED, lambda metadata, admin: None, imported)
     failed = []
     for spec in CASES + REFUSED:

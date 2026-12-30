@@ -21,13 +21,10 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test/replay"))
 sys.path.insert(0, str(ROOT / "test/http"))
-from replay import bind, docker, free_port, http_ok, port, post, wait  # noqa: E402
+from replay import PGVECTOR, POSTGIS, bind, docker, free_port, http_ok, port, post, wait  # noqa: E402
 from subscriptions_e2e import client  # noqa: E402
 
 BIN = ROOT / "zig-out/bin/pg-gql-server"
-# Both by digest: PostGIS 3.4 (amd64 only) and pgvector 0.8, each on PostgreSQL 16.
-POSTGIS = "postgis/postgis@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5"
-PGVECTOR = "pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30"
 
 PLACES = """
 CREATE EXTENSION IF NOT EXISTS postgis;
